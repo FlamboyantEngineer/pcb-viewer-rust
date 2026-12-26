@@ -13,6 +13,7 @@ const ROOM: f32 = 0.1;
 
 /// What [`DrawingView::fit`] and the fit key show.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[non_exhaustive]
 pub enum FitArea {
     /// The frame of the drawing: the paper, or the board with a margin.
     #[default]

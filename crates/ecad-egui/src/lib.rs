@@ -49,7 +49,14 @@
     )
 )]
 
-pub mod assembly;
+/// Placing the boards and parts of an assembly: [`ecad_scene::assembly`].
+pub mod assembly {
+    pub use ecad_scene::assembly::*;
+    pub(crate) use ecad_scene::internal::{Drawn, is_body, trimmed};
+}
+mod background {
+    pub(crate) use ecad_scene::internal::{Background, Wake, WorkProgress as Progress};
+}
 pub mod camera;
 pub mod canvas;
 pub mod contact;
@@ -61,12 +68,20 @@ pub mod item;
 #[cfg(feature = "legend")]
 pub mod legend;
 pub mod material;
-pub mod measure;
+/// Measuring in a 3D scene: [`ecad_scene::measure`].
+pub mod measure {
+    pub(crate) use ecad_scene::internal::{REST, stretch};
+    pub use ecad_scene::measure::*;
+}
 pub mod navigation;
 mod plate;
 pub mod review;
 pub mod scene3d;
 pub mod section;
+
+/// The scene, the camera, alignment and measuring without a window. Its types are here under their old paths
+/// too.
+pub use ecad_scene;
 
 pub use camera::Camera2d;
 pub use canvas::{
@@ -84,12 +99,14 @@ pub use material::{MaterialMap, MaterialView, material_legend};
 pub use navigation::{NavigationScheme, ViewKind};
 pub use scene3d::{
     Clip, ComponentBatches, GpuMemory, HighlightedMesh, MemoryModels, MeshHighlight, MeshId,
-    NET_FADE, NetHighlighter, NetOverlay, OrbitCamera, PlaneDrag, Projection, Scene3dData,
-    Scene3dEvents, Scene3dView, Uploads, ViewPreset,
+    NET_FADE, NetHighlighter, NetOverlay, OrbitCamera, PlaneEvent, PlaneGrip, PlaneHandle,
+    Projection, Scene3dData, Scene3dEvents, Scene3dLook, Scene3dView, SceneWord, Uploads,
+    ViewPreset,
 };
+pub use scene3d::{CubeArrow, CubeNames, CubePlace, ViewCube};
 pub use scene3d::{
-    LayerRow, LayerVisibility, ModelCache, ModelStream, Overlay3d, PreparedModel, SceneContext,
-    SceneLayer, SceneState, triangles_text,
+    HandlesOf, Hit, InstanceLook, LayerRow, LayerVisibility, ModelCache, ModelStream, NoHandles,
+    Overlay3d, PreparedModel, SceneContext, SceneLayer, SceneState, triangles_text,
 };
 #[cfg(feature = "legend")]
 pub use scene3d::{scene_controls, scene_legend, scene_legend_within};

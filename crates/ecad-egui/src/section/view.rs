@@ -11,12 +11,13 @@ use egui::{
 
 use super::faces::FaceGpu;
 use super::raster;
+use crate::assembly::LengthUnit;
 use crate::camera::Camera2d;
 use crate::field::gpu::{FieldGpu, paint_flat};
-use crate::field::pick::{Bound, Candidate, Picker, bind_planes};
+use crate::field::pick::{Bound, Candidate, Picker, bind_planes, probe};
 use crate::field::{FieldPlane, Pin, Probe, pins};
 use crate::scene3d::cut::{Cutter, Placed, Rank, muted};
-use crate::scene3d::{CpuMesh, MeshId, Scene3dData};
+use crate::scene3d::{CpuMesh, MeshId, Scene3dData, english};
 
 /// Corners nearer than this on the screen are drawn as one, in points.
 const DETAIL: f32 = 0.5;
@@ -40,6 +41,7 @@ pub struct Section<'a> {
 
 /// What happened in the section view this frame.
 #[derive(Debug, Clone, Default)]
+#[non_exhaustive]
 pub struct SectionEvents {
     /// The point of the scene under the pointer.
     pub pointer: Option<V3>,
@@ -223,7 +225,7 @@ impl SectionView {
         }
         let mut complete = true;
         if !cut {
-            let (bodies, all) = self.cutter.cut(section.scene, section.plane, &|_| true);
+            let (bodies, all) = self.cutter.cut(section.scene, section.plane);
             (self.bodies, complete) = (Arc::new(bodies), all);
             self.cut_for = complete.then_some((scene, *section.plane));
             self.serial += 1;
@@ -258,7 +260,7 @@ impl SectionView {
                 parts: vec![b],
             })
         });
-        let hit = (self.picker).probe(faces.chain(field), from, scaled(n, -1.0));
+        let hit = probe(&mut self.picker, faces.chain(field), from, scaled(n, -1.0));
         hit.map(|(_, probe)| probe.within(section.scene))
     }
 
@@ -315,10 +317,11 @@ impl SectionView {
             let scale = (self.field.as_ref())
                 .filter(|(f, _)| Some(f.info()) == pin.probe.field.as_ref())
                 .map(|(f, _)| f.scale());
+            let pin = (pin, pins::text(pin, english));
             pins::paint(&painter, rect, at, pin, scale, true, pins::Look::Pin);
         }
         paint_axes(&painter, rect, section.plane);
-        paint_bar(&painter, rect, self.camera.scale);
+        paint_bar(&painter, rect, self.camera.scale, LengthUnit::Mm);
         paint_title(&painter, rect, section.plane);
         events
     }
@@ -351,7 +354,7 @@ impl SectionView {
     /// Makes the shapes of the bodies and the lines of equal value, when they are not those of the
     /// last frame.
     fn draw(&mut self, ui: &Ui, rect: Rect, section: &Section<'_>) {
-        let flat_faces = self.faces.lock().is_ok_and(|g| g.failed);
+        let flat_faces = self.faces.lock().is_ok_and(|g| g.is_refused());
         let no_buffers = self.field.is_some() && self.field_unavailable();
         let flat = [flat_faces, no_buffers];
         let now = (*section.plane, self.camera, rect, self.serial, flat);
@@ -496,9 +499,9 @@ impl SectionView {
                 return;
             };
             crate::scene3d::free_orphans(painter.gl());
-            let failed = gpu.failed;
+            let was_refused = gpu.is_refused();
             gpu.paint(painter.gl(), faces(&bodies), &vp);
-            if gpu.failed != failed {
+            if gpu.is_refused() != was_refused {
                 ctx.request_repaint();
             }
         });
@@ -594,7 +597,8 @@ fn paint_axes(painter: &Painter, rect: Rect, plane: &Plane) {
 }
 
 /// A bar of a round length.
-pub(crate) fn paint_bar(painter: &Painter, rect: Rect, scale: f32) {
+pub(crate) fn paint_bar(painter: &Painter, rect: Rect, scale: f32, unit: LengthUnit) {
+    let scale = scale * unit.to_mm(1.0) as f32;
     let most = (rect.width() * 0.3).min(140.0) / scale;
     if !(most.is_finite() && most > 0.0) {
         return;
@@ -602,10 +606,10 @@ pub(crate) fn paint_bar(painter: &Painter, rect: Rect, scale: f32) {
     let power = 10_f32.powf(most.log10().floor());
     let long = [5.0, 2.0, 1.0].map(|k| k * power);
     let long = long.into_iter().find(|l| *l <= most).unwrap_or(power);
-    let text = if long < 0.1 {
+    let text = if long < 0.1 && unit == LengthUnit::Mm {
         format!("{} µm", number(long * 1e3))
     } else {
-        format!("{} mm", number(long))
+        format!("{} {}", number(long), unit.symbol())
     };
     let end = rect.right_bottom() + vec2(-14.0, -14.0);
     let start = end - vec2(long * scale, 0.0);

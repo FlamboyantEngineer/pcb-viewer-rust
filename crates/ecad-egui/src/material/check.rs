@@ -5,12 +5,13 @@ use std::fmt;
 use std::sync::{Arc, Weak};
 
 use super::interface::places;
-use super::region::{Fingerprints, own_name, own_regions};
 use super::{Assignment, Basis, Feature, Interface, MaterialMap, Part, Region, RegionId};
 use crate::scene3d::{BufferKey, CpuMesh, MeshId, Scene3dData};
+use ecad_scene::internal::{Fingerprints, own_name, own_regions};
 
 /// What is known of the material of a region.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+#[non_exhaustive]
 pub enum RegionState {
     /// It has one.
     Assigned,
@@ -39,6 +40,7 @@ pub enum Group {
 
 /// A region of the scene with what is known of it.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct CheckedRegion {
     /// The region. Its parts are as given; a face over it takes its triangles from the picture.
     pub region: Region,
@@ -53,6 +55,7 @@ pub struct CheckedRegion {
 
 /// An interface with what of it holds in the scene.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct CheckedInterface {
     /// Whether each side is in the scene with the geometry it was made for.
     pub sides: [bool; 2],
@@ -69,6 +72,7 @@ impl CheckedInterface {
 
 /// Something in a [`MaterialMap`] that does not fit the scene. Its text is for a person.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum Problem {
     /// A region of the map has a part that is not in the scene.
     RegionNotFound(RegionId),
@@ -123,24 +127,6 @@ impl fmt::Display for Problem {
                 write!(f, "the contact of interface {id} was found before a move")
             }
         }
-    }
-}
-
-impl fmt::Display for RegionId {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self.feature {
-            Feature::Layer(layer) => write!(f, "layer {}", layer.id())?,
-            Feature::Mesh(n) => write!(f, "mesh {n}")?,
-            Feature::Solid(n) => write!(f, "solid {n}")?,
-            Feature::Face(n) => write!(f, "face {n}")?,
-        }
-        if let Some(part) = self.component {
-            write!(f, " of component {part}")?;
-        }
-        if self.instance != 0 {
-            write!(f, " in instance {}", self.instance)?;
-        }
-        Ok(())
     }
 }
 

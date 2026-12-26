@@ -2,154 +2,50 @@
 //! dimensions that stay on the picture.
 
 use ecad_field::geometry::{V3, add, cross, dot, length, scaled, sub, unit};
-use egui::{Color32, FontId, Key, Modifiers, Painter, Pos2, Rect, Response, Stroke, Ui, vec2};
+use egui::{Align2, Color32, Key, Modifiers, Painter, Pos2, Rect, Stroke, vec2};
+use pcb_scene3d::math::lerp;
 
-use super::edit::FeatureFilter;
+use super::clicks::PickClicks;
 use super::gizmo::box_lines;
 use super::instance::joined;
-use super::{Filter, MeshId, PickKey, Remembered, Scene3dView};
-use crate::assembly::{Feature, FeatureId, LengthUnit, Shape};
+use super::tool::Tool;
+use super::view::Pass;
+use super::{Filter, MeshId, PickKey, Remembered, Scene3dLook, Scene3dView, SceneWord};
+use crate::assembly::{AssemblyError, Feature, FeatureFilter, FeatureId, Shape};
 use crate::measure::{
-    Anchor, BodyId, BodyPart, MeasureError, Measurement, Measurer, Quantity, Query, Spot, Subject,
-    stretch,
+    Anchor, Annotation, Annotations, BodyId, BodyPart, Detail, MeasureError, MeasureSession,
+    MeasureStage, MeasureState, Measurement, PickFilter, Quantity, Query, Spot, Subject, stretch,
 };
+use crate::plate::Plate;
 
 /// How near to the end or the middle of an edge a pick takes that place, in points.
 const SPOT_REACH: f32 = 12.0;
 /// Radius of the arc of an angle, in points.
 const ARC: f64 = 46.0;
 
-const DIMENSION: Color32 = Color32::from_rgb(0xff, 0xd1, 0x66);
-const PREVIEW: Color32 = Color32::from_rgb(0xff, 0xf0, 0x8a);
-const PICKED: Color32 = Color32::from_rgb(0x36, 0xd6, 0xe7);
-const GROUND: Color32 = Color32::from_black_alpha(200);
-
-/// What the pointer finds in Measure mode.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Hash)]
-pub enum PickFilter {
-    /// What suits the quantity: points for distances, faces for areas, corners, edges and faces for
-    /// clearances, edges and faces else.
-    #[default]
-    Auto,
-    /// Ends and middles of straight edges, middles of round ones, and places on a surface.
-    Points,
-    /// Edges.
-    Edges,
-    /// Faces.
-    Faces,
-    /// The endless line along a straight edge, or through the middle of a round edge or wall.
-    Axes,
-    /// Whole bodies: a component, a board or a part.
-    Bodies,
-}
-
-/// What Measure mode measures. A host may change it at any time; picks that do not suit another
-/// quantity are dropped.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub struct MeasureSettings {
-    /// What is measured next.
-    pub quantity: Quantity,
-    /// What the pointer finds.
-    pub filter: PickFilter,
-    /// The unit of what is written on the screen. Values are always in millimetres and degrees.
-    pub unit: LengthUnit,
-}
-
-impl Default for MeasureSettings {
-    fn default() -> Self {
-        Self {
-            quantity: Quantity::Distance,
-            filter: PickFilter::Auto,
-            unit: LengthUnit::Mm,
-        }
-    }
-}
-
-/// What happened in Measure mode.
-#[derive(Debug, Clone, PartialEq)]
-pub enum MeasureEvent {
-    /// A click picked this. Picks a host makes itself are not told back to it.
-    Picked(Subject),
-    /// A click or a scene that changed left something out. Earlier picks that still hold stay.
-    Refused(MeasureError),
-    /// Enough was picked. The dimension stays on the picture and the next picks begin another one.
-    Measured {
-        /// [`Annotation::id`].
-        id: u64,
-        /// The value.
-        measurement: Measurement,
-    },
-    /// Escape dropped the picks.
-    Cancelled,
-}
-
-/// A dimension on the picture. It follows the instances it measures.
-#[derive(Debug, Clone, PartialEq)]
-pub struct Annotation {
-    /// Names it in this view.
-    pub id: u64,
-    /// What it measures. A host that keeps dimensions saves this.
-    pub query: Query,
-    /// The value in the scene as it is now, or why there is none any more.
-    pub result: Result<Measurement, MeasureError>,
-}
-
-/// The measurement under way.
-#[derive(Debug, Clone, PartialEq)]
-pub struct MeasureState {
-    /// What was picked, in order.
-    pub picks: Vec<Subject>,
-    /// What a click at the pointer would pick.
-    pub hovered: Option<Subject>,
-    /// The value with what is under the pointer, or of the faces picked so far.
-    pub preview: Option<Measurement>,
-    /// Why the last pick was refused, or why what is under the pointer cannot be picked.
-    pub problem: Option<MeasureError>,
-    /// What to do next, for a person.
-    pub prompt: &'static str,
-}
-
-#[derive(Debug, Default)]
-struct Session {
-    quantity: Option<Quantity>,
-    picks: Vec<Subject>,
-    hovered: Option<Subject>,
-    /// Of what is under the pointer.
-    problem: Option<MeasureError>,
-    /// Of the last pick, until the next one.
-    refused: Option<MeasureError>,
-    preview: Option<(Query, u64, Result<Measurement, MeasureError>)>,
-}
-
 type Found = Result<Option<Subject>, MeasureError>;
 
-/// How near two clicks are to be a double click, in points.
-const SAME_PLACE: f32 = 6.0;
-
-/// The state of measuring. The dimensions stay when Measure mode is turned off.
+/// Measuring in a view: the dimensions, and what only a pointer and a screen need.
 #[derive(Default)]
 pub(super) struct Measuring {
-    measurer: Measurer,
-    session: Option<Session>,
-    annotations: Vec<Annotation>,
-    last_id: u64,
-    /// The generation of the scene that the annotations were worked out for.
-    known_for: Option<u64>,
+    pub dimensions: Annotations,
     last: Remembered<(PickKey, PickFilter, bool), Found>,
-    /// Where the last click was.
-    clicked: Option<Pos2>,
-    pub events: Vec<MeasureEvent>,
+    clicks: PickClicks,
+    /// Where the pointer is.
+    pointer: Option<Pos2>,
 }
 
 impl Measuring {
     /// Everything that was measured or found is asked for again: the names of features stay, and what
     /// they name is another shape.
     pub fn features_changed(&mut self) {
-        self.known_for = None;
+        self.dimensions.features_changed();
         self.last.forget();
-        if let Some(session) = &mut self.session {
-            session.preview = None;
-        }
+    }
+
+    /// Forgets what was under the pointer.
+    pub fn forget_last(&mut self) {
+        self.last.forget();
     }
 }
 
@@ -166,197 +62,129 @@ fn suited(filter: PickFilter, quantity: Quantity) -> (PickFilter, FeatureFilter)
         (PickFilter::Points | PickFilter::Edges, _) => (filter, FeatureFilter::Edges),
         (PickFilter::Faces, _) => (filter, FeatureFilter::Faces),
         (PickFilter::Axes | PickFilter::Bodies, _) => (filter, FeatureFilter::All),
-    }
-}
-
-fn prompt(quantity: Quantity, picks: usize) -> &'static str {
-    match (quantity, picks) {
-        (Quantity::Distance, 0) => "Pick the first point",
-        (Quantity::Distance, _) => "Pick the second point",
-        (Quantity::Along(_), 0) => "Pick where the distance begins",
-        (Quantity::Along(_), _) => "Pick where the distance ends",
-        (Quantity::Clearance, 0) => "Pick a corner, an edge or a face",
-        (Quantity::Clearance, _) => "Pick what to measure to",
-        (Quantity::Angle, 0) => "Pick a straight edge, a flat face or an axis",
-        (Quantity::Angle, _) => "Pick the other side of the angle",
-        (Quantity::Radius, _) => "Pick a round edge or wall",
-        (Quantity::Area, 0) => "Pick a face",
-        (Quantity::Area, _) => "Pick more faces, or press Enter to finish",
+        _ => edges_and_faces,
     }
 }
 
 impl Scene3dView {
     /// Turns Measure mode on or off. It is off at first, and clicks then do what they did. While it
     /// is on they pick what [`Self::measure`] asks for and select nothing. The camera moves as
-    /// always, and handles and alignments of assembly editing come first. Turning it off drops the
-    /// picks and keeps the dimensions.
+    /// always. Turning it on ends a drag of a handle and align mode. Turning it off, or align mode on,
+    /// drops the picks and keeps the dimensions, and is told as [`MeasureEvent::Ended`](crate::measure::MeasureEvent::Ended).
     pub fn set_measuring(&mut self, on: bool) {
-        if !on {
-            self.measuring.session = None;
-        } else if self.measuring.session.is_none() {
-            self.measuring.session = Some(Session::default());
+        if on != self.is_measuring() {
+            self.switch_to(if on {
+                Tool::Measure(MeasureSession::default())
+            } else {
+                Tool::Select
+            });
         }
     }
 
     /// Whether Measure mode is on.
     pub fn is_measuring(&self) -> bool {
-        self.measuring.session.is_some()
+        matches!(self.tools.on, Tool::Measure(_))
+    }
+
+    /// What measuring works on, and the session while Measure mode is on.
+    fn measure_stage(&mut self) -> (Option<&mut MeasureSession>, MeasureStage<'_>) {
+        let tools = &mut self.tools;
+        let (features, dimensions) = (&mut tools.finder.features, &mut tools.measuring.dimensions);
+        let stage = MeasureStage::new(&self.data, features, &self.measure, dimensions);
+        let session = match &mut tools.on {
+            Tool::Measure(session) => Some(session),
+            Tool::Select | Tool::Align(_) => None,
+        };
+        (session, stage)
     }
 
     /// Measures without a click, whether Measure mode is on and whether the subjects are shown or
-    /// not. Nothing is put on the picture.
+    /// not. Nothing is put on the picture. The call waits for the value, which for bodies of many
+    /// triangles can take seconds: a host with threads asks a [`Measurer`](crate::measure::Measurer)
+    /// of its own on one of them.
     ///
     /// # Errors
-    /// Those of [`Measurer::measure`].
+    /// Those of [`Measurer::measure`](crate::measure::Measurer::measure).
     pub fn measure_now(&mut self, query: &Query) -> Result<Measurement, MeasureError> {
-        let features = &mut self.finder.features;
-        (self.measuring.measurer).measure(&self.data, features, query)
+        let features = &mut self.tools.finder.features;
+        (self.tools.measuring.dimensions).measure(&self.data, features, query)
     }
 
-    /// The dimensions on the picture, with values for the scene of the last frame.
+    /// The dimensions on the picture, with values for the scene of the last frame. One that takes long
+    /// to measure again is [`MeasureError::Pending`] meanwhile and has [`Annotation::earlier`].
     pub fn annotations(&self) -> &[Annotation] {
-        &self.measuring.annotations
+        self.tools.measuring.dimensions.all()
     }
 
-    /// Puts a dimension on the picture and gives its number.
+    /// Puts a dimension on the picture and gives its number. It waits for the value as
+    /// [`Self::measure_now`] does.
     ///
     /// # Errors
-    /// Those of [`Measurer::measure`]. Nothing is added then.
+    /// Those of [`Measurer::measure`](crate::measure::Measurer::measure). Nothing is added then.
     pub fn annotate(&mut self, query: &Query) -> Result<u64, MeasureError> {
         let measurement = self.measure_now(query)?;
-        Ok(self.keep(measurement))
-    }
-
-    fn keep(&mut self, measurement: Measurement) -> u64 {
-        self.measuring.last_id += 1;
-        let id = self.measuring.last_id;
-        self.measuring.annotations.push(Annotation {
-            id,
-            query: measurement.query.clone(),
-            result: Ok(measurement),
-        });
-        id
+        let dimensions = &mut self.tools.measuring.dimensions;
+        Ok(dimensions.add(&self.data, measurement))
     }
 
     /// Takes a dimension from the picture. Tells whether there was one.
     pub fn remove_annotation(&mut self, id: u64) -> bool {
-        let before = self.measuring.annotations.len();
-        self.measuring.annotations.retain(|a| a.id != id);
-        self.measuring.annotations.len() != before
+        self.tools.measuring.dimensions.remove(id)
     }
 
     /// Takes all dimensions from the picture.
     pub fn clear_annotations(&mut self) {
-        self.measuring.annotations.clear();
+        self.tools.measuring.dimensions.clear();
     }
 
     /// The measurement under way: what was picked, what comes next and the value so far. `None`
     /// while Measure mode is off.
     pub fn measure_state(&self) -> Option<MeasureState> {
-        let session = self.measuring.session.as_ref()?;
-        let preview = session
-            .preview
-            .as_ref()
-            .and_then(|(_, _, r)| r.as_ref().ok());
-        Some(MeasureState {
-            picks: session.picks.clone(),
-            hovered: session.hovered,
-            preview: preview.cloned(),
-            problem: session.problem.or(session.refused),
-            prompt: prompt(self.measure.quantity, session.picks.len()),
-        })
+        match &self.tools.on {
+            Tool::Measure(session) => Some(session.state(&self.measure)),
+            Tool::Select | Tool::Align(_) => None,
+        }
     }
 
     /// Picks a subject, as a click on it does, also one that is hidden. With enough of them the
-    /// dimension is put on the picture and its number returned. For an area each face is added, and
+    /// dimension is put on the picture and its number returned. Its value is
+    /// [`MeasureError::Pending`] for some frames when it takes long. For an area each face is added, and
     /// one that was picked before is taken out again, until [`Self::finish_measuring`].
     ///
     /// # Errors
-    /// [`MeasureError::Off`] and those of [`Measurer::measure`]. What was picked before stays.
+    /// [`MeasureError::Off`] and those of [`Measurer::measure`](crate::measure::Measurer::measure).
+    /// What was picked before stays.
     pub fn measure_pick(&mut self, subject: Subject) -> Result<Option<u64>, MeasureError> {
-        self.sort_out();
-        let picked = self.try_pick_subject(subject);
-        if let Some(session) = &mut self.measuring.session {
-            session.refused = picked.as_ref().err().copied();
-        }
-        picked
-    }
-
-    fn try_pick_subject(&mut self, subject: Subject) -> Result<Option<u64>, MeasureError> {
-        let quantity = self.measure.quantity;
-        let picks = match &mut self.measuring.session {
-            None => return Err(MeasureError::Off),
-            Some(session) => &mut session.picks,
-        };
-        if quantity == Quantity::Area {
-            let before = picks.len();
-            picks.retain(|p| *p != subject);
-            if picks.len() == before {
-                self.accepts(&subject)?;
-                self.push(subject);
-            }
-            return Ok(None);
-        }
-        let mut subjects = picks.clone();
-        self.accepts(&subject)?;
-        subjects.push(subject);
-        if subjects.len() < quantity.subjects().0 {
-            self.push(subject);
-            return Ok(None);
-        }
-        let id = self.annotate(&Query::new(quantity, subjects))?;
-        self.drop_picks();
-        Ok(Some(id))
-    }
-
-    fn push(&mut self, subject: Subject) {
-        if let Some(session) = &mut self.measuring.session {
-            session.picks.push(subject);
-        }
-    }
-
-    fn drop_picks(&mut self) {
-        if let Some(session) = &mut self.measuring.session {
-            session.picks.clear();
-            session.preview = None;
-            session.refused = None;
-        }
-    }
-
-    fn accepts(&mut self, subject: &Subject) -> Result<(), MeasureError> {
-        let (quantity, features) = (self.measure.quantity, &mut self.finder.features);
-        (self.measuring.measurer).accepts(&self.data, features, quantity, subject)
+        let (session, mut stage) = self.measure_stage();
+        let session = session.ok_or(MeasureError::Off)?;
+        session.pick(&mut stage, subject)
     }
 
     /// Ends the choice of faces and puts their area on the picture.
     ///
     /// # Errors
     /// [`MeasureError::Off`], [`MeasureError::Count`] when too little was picked, and those of
-    /// [`Measurer::measure`].
+    /// [`Measurer::measure`](crate::measure::Measurer::measure).
     pub fn finish_measuring(&mut self) -> Result<u64, MeasureError> {
-        self.sort_out();
-        let session = self.measuring.session.as_ref().ok_or(MeasureError::Off)?;
-        let query = Query::new(self.measure.quantity, session.picks.iter().copied());
-        let id = self.annotate(&query)?;
-        self.drop_picks();
-        Ok(id)
+        let (session, mut stage) = self.measure_stage();
+        let session = session.ok_or(MeasureError::Off)?;
+        session.finish(&mut stage)
     }
 
     /// Drops the picks, as Escape does. The dimensions stay. Tells whether there were any picks.
     pub fn cancel_measuring(&mut self) -> bool {
-        let session = self.measuring.session.as_ref();
-        let had_some = session.is_some_and(|s| !s.picks.is_empty());
-        self.drop_picks();
-        had_some
+        let (session, _) = self.measure_stage();
+        session.is_some_and(MeasureSession::cancel)
     }
 
     /// What a click at a point of the last frame would pick, with the quantity and the filter of
     /// [`Self::measure`]. Only what is shown is found. Works with Measure mode off too.
     ///
     /// # Errors
-    /// Why the surface there has nothing to pick.
+    /// Why the surface there has nothing to pick. [`MeasureError::Pending`] while the faces and edges
+    /// of a large part are looked for, which goes on in each frame of the view in which this is asked.
     pub fn subject_at(&mut self, at: Pos2) -> Result<Option<Subject>, MeasureError> {
-        let (rect, _) = self.last;
+        let (rect, _) = self.picture.last;
         if !rect.contains(at) {
             return Ok(None);
         }
@@ -366,44 +194,8 @@ impl Scene3dView {
 
     /// Brings picks and dimensions up to date with the scene and the settings.
     pub(super) fn sort_out(&mut self) {
-        let quantity = self.measure.quantity;
-        let generation = self.data.generation;
-        let is_new_scene = self.measuring.known_for != Some(generation);
-        if is_new_scene {
-            self.measuring.known_for = Some(generation);
-            self.measuring.measurer.retain(&self.data);
-            let mut all = std::mem::take(&mut self.measuring.annotations);
-            for annotation in &mut all {
-                annotation.result = self.measure_now(&annotation.query);
-            }
-            self.measuring.annotations = all;
-        }
-        let Some(session) = &mut self.measuring.session else {
-            return;
-        };
-        let is_other = session.quantity != Some(quantity);
-        session.quantity = Some(quantity);
-        if !is_other && !is_new_scene || session.picks.is_empty() {
-            return;
-        }
-        let picks = std::mem::take(&mut session.picks);
-        let mut problem = None;
-        for pick in picks.into_iter().take(quantity.subjects().1) {
-            match self.accepts(&pick) {
-                Ok(()) => self.push(pick),
-                Err(e) => problem = Some(e),
-            }
-        }
-        if let (Some(problem), Some(session)) = (problem, &mut self.measuring.session) {
-            session.refused = Some(problem);
-            self.measuring.events.push(MeasureEvent::Refused(problem));
-        }
-        let is_complete = (self.measuring.session.as_ref())
-            .is_some_and(|s| quantity != Quantity::Area && s.picks.len() >= quantity.subjects().0);
-        if is_complete {
-            // A choice of faces does not become a radius on its own.
-            self.drop_picks();
-        }
+        let (session, mut stage) = self.measure_stage();
+        stage.refresh(session);
     }
 
     fn subject_under(&mut self, rect: Rect, shown: &Filter, at: Pos2) -> Found {
@@ -411,7 +203,9 @@ impl Scene3dView {
         let has_corners =
             (self.measure.filter, self.measure.quantity) == (PickFilter::Auto, Quantity::Clearance);
         let key = (self.solid_key(rect, shown, at), filter, has_corners);
-        if let Some(found) = self.measuring.last.get(&key) {
+        // Also when the answer is remembered: a part that was too large for it may still be wanted.
+        self.tools.finder.keep_on();
+        if let Some(found) = self.tools.measuring.last.get(&key) {
             return found;
         }
         let found = match filter {
@@ -423,37 +217,60 @@ impl Scene3dView {
                     f.filter(has_axis).map(|f| Subject::Axis(f.id))
                 })
                 .map_err(MeasureError::from),
-            PickFilter::Auto | PickFilter::Edges | PickFilter::Faces => (self
-                .feature_under(rect, shown, at, features))
-            .map(|f| {
-                let feature = f?;
-                let corner = if has_corners {
-                    self.corner_near(&feature, at)
-                } else {
-                    None
-                };
-                Some(corner.map_or(Subject::Feature(feature.id), |spot| {
-                    Subject::Spot(feature.id, spot)
-                }))
-            })
-            .map_err(MeasureError::from),
+            _ => (self.feature_under(rect, shown, at, features))
+                .map(|f| {
+                    let feature = f?;
+                    let corner = (has_corners)
+                        .then(|| self.corner_near(rect, shown, &feature, at))
+                        .flatten();
+                    Some(corner.map_or(Subject::Feature(feature.id), |spot| {
+                        Subject::Spot(feature.id, spot)
+                    }))
+                })
+                .map_err(MeasureError::from),
         };
-        self.measuring.last.put(key, found)
+        if found == Err(MeasureError::Pending) {
+            return found;
+        }
+        self.tools.measuring.last.put(key, found)
     }
 
-    /// The end of a straight edge that is meant by a point of the screen. An edge that is short on the
-    /// screen keeps its middle half for itself.
-    fn corner_near(&self, edge: &Feature, at: Pos2) -> Option<Spot> {
-        let [from, to] =
-            [Spot::Start, Spot::End].map(|s| s.of(&edge.shape).and_then(|p| self.seen(p)));
-        let (from, to) = (from?, to?);
-        let reach = SPOT_REACH.min(from.distance(to) / 4.0);
-        let (far, spot) = if from.distance(at) <= to.distance(at) {
-            (from.distance(at), Spot::Start)
-        } else {
-            (to.distance(at), Spot::End)
+    /// The end of a straight edge that is meant by a point of the screen, if it can be seen there. An
+    /// edge that is short on the screen keeps its middle half for itself.
+    fn corner_near(
+        &mut self,
+        rect: Rect,
+        shown: &Filter,
+        edge: &Feature,
+        at: Pos2,
+    ) -> Option<Spot> {
+        let Shape::Line { from, to } = edge.shape else {
+            return None;
         };
-        (far <= reach).then_some(spot)
+        // An end behind the eye does not take the other one away.
+        let [a, b] = self.project_segment([from, to])?;
+        let reach = SPOT_REACH.min(a.distance(b) / 4.0);
+        self.spot_near(rect, shown, edge, at, (reach, &[Spot::Start, Spot::End]))
+    }
+
+    /// The nearest of some places of an edge that is within reach of a point of the screen and can be
+    /// seen.
+    fn spot_near(
+        &mut self,
+        rect: Rect,
+        shown: &Filter,
+        edge: &Feature,
+        at: Pos2,
+        (reach, spots): (f32, &[Spot]),
+    ) -> Option<Spot> {
+        let near = spots.iter().filter_map(|spot| {
+            let place = spot.of(&edge.shape)?;
+            let far = self.seen(place)?.distance(at);
+            (far <= reach).then_some((far, *spot, place))
+        });
+        let (_, spot, place) = near.min_by(|a, b| a.0.total_cmp(&b.0))?;
+        self.is_place_seen(rect, shown, edge.id, place)
+            .then_some(spot)
     }
 
     fn body_under(&mut self, rect: Rect, shown: &Filter, at: Pos2) -> Option<Subject> {
@@ -477,15 +294,11 @@ impl Scene3dView {
                 return Ok(Some(Subject::Spot(edge.id, Spot::Center)));
             }
             let spots = [Spot::Start, Spot::End, Spot::Middle];
-            let near = spots.into_iter().filter_map(|spot| {
-                let far = self.seen(spot.of(&edge.shape)?)?.distance(at);
-                (far <= SPOT_REACH).then_some((far, spot))
-            });
-            if let Some((_, spot)) = near.min_by(|a, b| a.0.total_cmp(&b.0)) {
+            if let Some(spot) = self.spot_near(rect, shown, &edge, at, (SPOT_REACH, &spots)) {
                 return Ok(Some(Subject::Spot(edge.id, spot)));
             }
             if let Some(on) = self.place_on(&edge, at) {
-                return Ok(self.anchored(edge.id.mesh, on, Some(edge.id), false));
+                return self.anchored(edge.id.mesh, on, Some(edge.id), false);
             }
         }
         let Some(hit) = self.solid(rect, shown, at) else {
@@ -495,21 +308,21 @@ impl Scene3dView {
             return Ok(None);
         };
         let face = self.feature_under(rect, shown, at, FeatureFilter::Faces);
+        if let Err(AssemblyError::Pending) = face {
+            return Err(MeasureError::Pending);
+        }
         let face = face.ok().flatten().map(|f| f.id);
-        Ok(self.anchored(mesh, hit.world, face, !hit.cut_face))
+        self.anchored(mesh, hit.world, face, !hit.cut_face)
     }
 
     /// A point of the scene fixed to the instance of a mesh. It is on a feature, or else on the surface of
     /// the mesh or on a cut through it.
-    fn anchored(
-        &mut self,
-        mesh: MeshId,
-        at: V3,
-        on: Option<FeatureId>,
-        is_surface: bool,
-    ) -> Option<Subject> {
-        let (data, features) = (&self.data, &mut self.finder.features);
-        let measurer = &mut self.measuring.measurer;
+    fn anchored(&mut self, mesh: MeshId, at: V3, on: Option<FeatureId>, is_surface: bool) -> Found {
+        let (_, mut stage) = self.measure_stage();
+        if on.is_some_and(|id| !stage.knows_slack(id)) {
+            return Err(MeasureError::Pending);
+        }
+        let (measurer, data, features) = (stage.dimensions.measurer(), stage.scene, stage.features);
         let slack = on.and_then(|id| measurer.slack(data, features, id));
         let slack = slack.or_else(|| {
             let mesh = data.mesh(mesh).filter(|_| is_surface)?;
@@ -519,10 +332,12 @@ impl Scene3dView {
         let largest = at.iter().fold(1.0_f64, |m, v| m.max(v.abs()));
         let back = data.instance_transform(mesh.instance).inverse();
         let rounded = largest * 4.0 * f64::from(f32::EPSILON) * stretch(&back);
-        let anchor = Anchor::new(data, mesh.instance, at)?;
-        Some(Subject::Point(Anchor {
-            tolerance: slack.unwrap_or(0.0).max(rounded),
-            ..anchor
+        let anchor = Anchor::new(data, mesh.instance, at);
+        Ok(anchor.map(|anchor| {
+            Subject::Point(Anchor {
+                tolerance: slack.unwrap_or(0.0).max(rounded),
+                ..anchor
+            })
         }))
     }
 
@@ -538,162 +353,114 @@ impl Scene3dView {
         nearest.map(|(_, on)| on)
     }
 
-    /// What the pointer and the keys do in Measure mode, once the camera is where it is in this frame.
-    pub(super) fn measure_pointer(
-        &mut self,
-        ui: &Ui,
-        rect: Rect,
-        shown: &Filter,
-        response: &Response,
-    ) {
-        if !self.is_measuring() || self.is_aligning() {
-            return;
+    /// What the pointer and Enter do in Measure mode, once the camera is where it is in this frame.
+    pub(super) fn measure_pointer(&mut self, pass: &Pass<'_>) {
+        let (ui, response) = (pass.ui, &pass.response);
+        let has_picks = matches!(&self.tools.on, Tool::Measure(session) if session.has_picks());
+        if has_picks
+            && self.measure.quantity == Quantity::Area
+            && response.has_focus()
+            && !ui.ctx().text_edit_focused()
+            && ui.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Enter))
+        {
+            let done = self.finish_measuring();
+            self.tools.measuring.dimensions.tell(done.map(Some));
         }
-        let has_picks = |v: &Self| {
-            let session = v.measuring.session.as_ref();
-            session.is_some_and(|s| !s.picks.is_empty())
-        };
-        if has_picks(self) && !ui.ctx().text_edit_focused() {
-            if ui.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape)) {
-                self.cancel_measuring();
-                self.measuring.events.push(MeasureEvent::Cancelled);
-            } else if self.measure.quantity == Quantity::Area
-                && response.has_focus()
-                && ui.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Enter))
-            {
-                let done = self.finish_measuring();
-                self.tell(done.map(Some));
-            }
-        }
-        let mut clicked = response
-            .interact_pointer_pos()
-            .filter(|_| response.clicked());
-        if let Some(at) = clicked {
-            // The second click of two at one place is none of its own. Two in quick succession at
-            // different places pick two things.
-            let before = self.measuring.clicked.replace(at);
-            let is_same = before.is_some_and(|before| before.distance(at) < SAME_PLACE);
-            if response.double_clicked() && is_same {
-                clicked = None;
-            }
-        }
-        let at = response.hover_pos().filter(|_| !response.dragged());
+        let clicked = self.tools.measuring.clicks.take(response);
+        let at = pass.resting_at();
+        self.tools.measuring.pointer = at;
         let found = at
             .or(clicked)
-            .map_or(Ok(None), |p| self.subject_under(rect, shown, p));
-        if clicked.is_some() {
-            match found {
-                Ok(Some(subject)) => {
-                    let picked = self.measure_pick(subject);
-                    if picked.is_ok() {
-                        self.measuring.events.push(MeasureEvent::Picked(subject));
-                    }
-                    self.tell(picked);
-                }
-                Err(problem) => {
-                    if let Some(session) = &mut self.measuring.session {
-                        session.refused = Some(problem);
-                    }
-                    self.tell(Err(problem));
-                }
-                // Beside everything: a click that means nothing.
-                Ok(None) => {}
-            }
-        }
-        let usable = match found {
-            Ok(Some(subject)) => self.accepts(&subject).map(|()| Some(subject)),
-            other => other,
-        };
-        if let Some(session) = &mut self.measuring.session {
-            session.hovered = usable.ok().flatten();
-            session.problem = usable.err();
-        }
-        self.work_out_preview();
-    }
-
-    fn tell(&mut self, picked: Result<Option<u64>, MeasureError>) {
-        match picked {
-            Ok(None) => {}
-            Ok(Some(id)) => {
-                let done = self.measuring.annotations.iter().find(|a| a.id == id);
-                if let Some(Ok(measurement)) = done.map(|a| a.result.clone()) {
-                    let event = MeasureEvent::Measured { id, measurement };
-                    self.measuring.events.push(event);
-                }
-            }
-            Err(problem) => self.measuring.events.push(MeasureEvent::Refused(problem)),
-        }
-    }
-
-    /// Works out the value with what is under the pointer.
-    fn work_out_preview(&mut self) {
-        let Some(session) = &self.measuring.session else {
+            .map_or(Ok(None), |p| self.subject_under(pass.rect, &pass.filter, p));
+        let (Some(session), mut stage) = self.measure_stage() else {
             return;
         };
-        let quantity = self.measure.quantity;
-        let mut subjects = session.picks.clone();
-        subjects.extend(session.hovered.filter(|h| !subjects.contains(h)));
-        let query = Query::new(quantity, subjects);
-        let generation = self.data.generation;
-        if let Some((last, with, _)) = &session.preview
-            && (last, *with) == (&query, generation)
-        {
-            return;
+        // One beside everything means nothing.
+        if let Some(found) = found.transpose().filter(|_| clicked.is_some()) {
+            session.click(&mut stage, found);
         }
-        let preview = (query.subjects.len() >= quantity.subjects().0).then(|| {
-            let result = self.measure_now(&query);
-            (query, generation, result)
-        });
-        if let Some(session) = &mut self.measuring.session {
-            session.preview = preview;
-        }
+        session.hover(&mut stage, found);
     }
 
     /// Draws the dimensions, the picks and the value under way over the scene.
     pub(super) fn paint_measurements(&mut self, painter: &Painter, rect: Rect) {
+        let look = self.look;
         let mut labels = Vec::new();
-        let annotations = std::mem::take(&mut self.measuring.annotations);
-        for annotation in &annotations {
-            if let Ok(measurement) = &annotation.result {
-                self.paint_dimension(painter, rect, measurement, DIMENSION, &mut labels);
+        for annotation in self.annotations() {
+            // Between parts of which one is hidden it would end in nothing.
+            let subjects = &annotation.query.subjects;
+            if !subjects.iter().all(|s| self.shows_subject(s)) {
+                continue;
+            }
+            match (&annotation.result, &annotation.earlier) {
+                (Ok(measurement), _) => {
+                    self.paint_dimension(painter, rect, measurement, look.dimension, &mut labels);
+                }
+                (Err(MeasureError::Pending), Some(earlier)) => {
+                    self.paint_earlier(painter, rect, earlier, &mut labels);
+                }
+                (Err(_), _) => {}
             }
         }
-        self.measuring.annotations = annotations;
-        if self.is_aligning() {
-            return;
-        }
-        let Some(session) = &self.measuring.session else {
+        let Tool::Measure(session) = &self.tools.on else {
             return;
         };
-        let (picks, hovered) = (session.picks.clone(), session.hovered);
-        // Right after the last pick the pointer is still there and would give the same once more.
-        let is_drawn = |q: &Query| self.measuring.annotations.iter().any(|a| a.query == *q);
-        let preview = session
-            .preview
-            .as_ref()
-            .filter(|(query, _, _)| !is_drawn(query))
-            .and_then(|(_, _, r)| r.clone().ok());
+        let under_way = session.picture(self.annotations());
+        let (picks, hovered) = (under_way.picks.to_vec(), under_way.hovered);
+        let preview = under_way.preview.map(Result::<&_, _>::cloned);
         for pick in &picks {
-            self.paint_subject(painter, pick, PICKED);
+            self.paint_subject(painter, pick, look.picked);
         }
-        if let Some(hovered) = hovered.filter(|h| !picks.contains(h)) {
-            self.paint_subject(painter, &hovered, PREVIEW);
+        if let Some(hovered) = hovered {
+            self.paint_subject(painter, &hovered, look.hovered);
         }
-        if let Some(measurement) = preview {
-            self.paint_dimension(painter, rect, &measurement, PREVIEW, &mut labels);
+        match (preview, self.tools.measuring.pointer) {
+            (Some(Ok(measurement)), _) => {
+                self.paint_dimension(painter, rect, &measurement, look.hovered, &mut labels);
+            }
+            (Some(Err(MeasureError::Pending)), Some(at)) => {
+                write(
+                    painter,
+                    &look,
+                    at,
+                    look.word(SceneWord::Pending).into(),
+                    look.hovered,
+                    &mut labels,
+                );
+            }
+            (Some(Err(_)) | None, _) => {}
+        }
+    }
+
+    /// A dimension that something large has moved away from: where and what it was, and that this is not
+    /// what it is now.
+    fn paint_earlier(
+        &self,
+        painter: &Painter,
+        rect: Rect,
+        earlier: &Measurement,
+        labels: &mut Vec<Rect>,
+    ) {
+        let look = &self.look;
+        let color = look.dimension.gamma_multiply(0.45);
+        let at = self.paint_lines(painter, rect, earlier, color);
+        if let Some(at) = at.and_then(|p| self.seen(p)) {
+            let [was, pending] = [SceneWord::Earlier, SceneWord::Pending].map(|w| look.word(w));
+            let text = format!("{was} {}\n{pending}", earlier.text(self.unit));
+            write(painter, look, at, text, color, labels);
         }
     }
 
     fn segment(&self, painter: &Painter, a: V3, b: V3, width: f32, color: Color32) {
-        if let (Some(a), Some(b)) = (self.seen(a), self.seen(b)) {
-            painter.line_segment([a, b], Stroke::new(width + 2.0, GROUND));
+        if let Some([a, b]) = self.project_segment([a, b]) {
+            painter.line_segment([a, b], Stroke::new(width + 2.0, self.look.under(200)));
             painter.line_segment([a, b], Stroke::new(width, color));
         }
     }
 
     fn dot(&self, painter: &Painter, p: V3, color: Color32) {
         if let Some(at) = self.seen(p) {
-            painter.circle(at, 4.0, color, Stroke::new(1.5, GROUND));
+            painter.circle(at, 4.0, color, Stroke::new(1.5, self.look.under(200)));
         }
     }
 
@@ -708,26 +475,15 @@ impl Scene3dView {
                     return;
                 };
                 self.paint_feature(painter, &feature, color);
-                let spot = match (subject, feature.shape) {
-                    (Subject::Spot(_, spot), shape) => spot.of(&shape),
-                    (
-                        Subject::Axis(_),
-                        Shape::Circle {
-                            center: point,
-                            axis,
-                            radius,
-                        }
-                        | Shape::Cylinder {
-                            point,
-                            axis,
-                            radius,
-                        },
-                    ) => {
-                        let reach = scaled(axis, radius * 3.0);
-                        let ends = (sub(point, reach), add(point, reach));
-                        self.segment(painter, ends.0, ends.1, 1.5, color);
-                        return;
-                    }
+                let round = feature.shape.axis().zip(feature.shape.radius());
+                if let (Subject::Axis(_), Some(((point, axis), radius))) = (subject, round) {
+                    let reach = scaled(axis, radius * 3.0);
+                    let ends = (sub(point, reach), add(point, reach));
+                    self.segment(painter, ends.0, ends.1, 1.5, color);
+                    return;
+                }
+                let spot = match subject {
+                    Subject::Spot(_, spot) => spot.of(&feature.shape),
                     _ => None,
                 };
                 if let Some(spot) = spot {
@@ -744,6 +500,7 @@ impl Scene3dView {
                     self.segment(painter, a, b, 1.0, color);
                 }
             }
+            _ => {}
         }
     }
 
@@ -755,51 +512,73 @@ impl Scene3dView {
         color: Color32,
         labels: &mut Vec<Rect>,
     ) {
-        let unit = self.measure.unit;
+        let (look, unit) = (&self.look, self.unit);
         let mut text = measurement.text(unit);
-        let points = &measurement.witnesses;
-        let at = match (measurement.query.quantity, points.as_slice()) {
-            (Quantity::Angle, [a, corner, b]) => {
-                self.paint_arc(painter, rect, [*a, *corner, *b], color)
+        if let Detail::Length { touches, round, .. } = &measurement.detail {
+            // Along one direction the parts say nothing more.
+            let has_parts = !matches!(measurement.query.quantity, Quantity::Along(_));
+            if *touches {
+                text = format!("{text}\n{}", look.word(SceneWord::Touching));
+            } else if let Some(parts) = measurement.components_text(unit).filter(|_| has_parts) {
+                text = format!("{text}\n{parts}");
             }
-            (Quantity::Area, [first, ..]) => {
-                for p in points {
+            if let Some(round) = round {
+                let kind = look.word(SceneWord::Round(round.kind));
+                text = format!("{text}\n{kind} {}", round.value_text(unit));
+            }
+        }
+        let at = self.paint_lines(painter, rect, measurement, color);
+        if let Some(at) = at.and_then(|p| self.seen(p)) {
+            write(painter, look, at, text, color, labels);
+        }
+    }
+
+    /// The lines of a dimension. Gives the place for the text, when one of them is in the picture.
+    fn paint_lines(
+        &self,
+        painter: &Painter,
+        rect: Rect,
+        measurement: &Measurement,
+        color: Color32,
+    ) -> Option<V3> {
+        let line = |a: V3, b: V3, width: f32| {
+            self.segment(painter, a, b, width, color);
+            self.dot(painter, a, color);
+            self.dot(painter, b, color);
+            // The middle of what is in the picture: an end may be behind the eye.
+            let (_, [from, to]) = self.project_part([a, b])?;
+            Some(lerp(a, b, f64::midpoint(from, to)))
+        };
+        match &measurement.detail {
+            Detail::Length {
+                from, to, round, ..
+            } => {
+                let at = line(*from, *to, 1.8);
+                if let Some(round) = round {
+                    line(round.from, round.to, 0.8);
+                }
+                at
+            }
+            Detail::Angle {
+                from,
+                corner: Some(corner),
+                to,
+                ..
+            } => self.paint_arc(painter, rect, [*from, *corner, *to], color),
+            Detail::Angle {
+                from,
+                corner: None,
+                to,
+                ..
+            } => line(*from, *to, 1.8),
+            Detail::Radius { center, rim, .. } => line(*center, *rim, 1.8),
+            Detail::Area { places, .. } => {
+                for p in places {
                     self.dot(painter, *p, color);
                 }
-                Some(*first)
-            }
-            (_, [a, b]) => {
-                self.segment(painter, *a, *b, 1.8, color);
-                self.dot(painter, *a, color);
-                self.dot(painter, *b, color);
-                Some(scaled(add(*a, *b), 0.5))
+                places.first().copied()
             }
             _ => None,
-        };
-        let has_parts = matches!(
-            measurement.query.quantity,
-            Quantity::Distance | Quantity::Clearance
-        );
-        if has_parts
-            && !measurement.is_touching()
-            && let Some(parts) = measurement.components_text(unit)
-        {
-            text = format!("{text}\n{parts}");
-        }
-        if measurement.is_touching() {
-            text += "\ntouching or crossing";
-        }
-        if let (Some(centers), Some(line)) = (&measurement.centers, measurement.centers_text(unit))
-        {
-            text = format!("{text}\n{line}");
-            if let [a, b] = centers.witnesses.as_slice() {
-                self.segment(painter, *a, *b, 0.8, color);
-                self.dot(painter, *a, color);
-                self.dot(painter, *b, color);
-            }
-        }
-        if let Some(at) = at.and_then(|p| self.seen(p)) {
-            write(painter, rect, at, &text, color, labels);
         }
     }
 
@@ -836,33 +615,18 @@ impl Scene3dView {
     }
 }
 
-/// Text on a dark ground beside a point, within the view and clear of the labels before it.
+/// Text on a plate beside a point, within the view and clear of the labels before it.
 fn write(
     painter: &Painter,
-    rect: Rect,
+    look: &Scene3dLook,
     at: Pos2,
-    text: &str,
+    text: String,
     color: Color32,
     labels: &mut Vec<Rect>,
 ) {
-    let text = painter.layout_no_wrap(text.to_owned(), FontId::proportional(13.0), Color32::WHITE);
-    let room = text.size() + vec2(12.0, 8.0);
-    let most = (rect.max - room).max(rect.min);
-    let place = |at: Pos2| Rect::from_min_size(at.clamp(rect.min, most), room);
-    let mut label = place(at + vec2(10.0, -room.y - 8.0));
-    for _ in 0..labels.len() {
-        let Some(other) = labels.iter().find(|l| l.intersects(label)) else {
-            break;
-        };
-        label = place(label.min + vec2(0.0, other.bottom() + 3.0 - label.top()));
-    }
-    painter.rect(
-        label,
-        4.0,
-        GROUND,
-        Stroke::new(1.0, color),
-        egui::StrokeKind::Inside,
-    );
-    painter.galley(label.min + vec2(6.0, 4.0), text, Color32::WHITE);
-    labels.push(label);
+    let (text, beside) = ((text, look.text_size), at + vec2(10.0, -8.0));
+    let mut plate = Plate::new(painter, text, look.plate(), Align2::LEFT_BOTTOM, beside);
+    plate.clear_of(labels, painter.clip_rect());
+    labels.push(plate.rect);
+    plate.edged(color).paint(painter);
 }

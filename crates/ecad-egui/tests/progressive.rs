@@ -200,13 +200,11 @@ fn board_coordinates_keep_the_midplane_and_restored_camera_survives_loading() {
     let (board, scene) = fixture();
     let initial = Arc::new(Scene3dData::board_only(&scene));
     let mut view = Scene3dView::new(initial.clone());
-    let camera = OrbitCamera {
-        target: [1.0, -2.0, 0.0],
-        yaw: 13.0,
-        pitch: -45.0,
-        distance: 18.0,
-        ..Default::default()
-    };
+    let mut camera = OrbitCamera::default();
+    camera.target = [1.0, -2.0, 0.0];
+    camera.yaw = 13.0;
+    camera.pitch = -45.0;
+    camera.distance = 18.0;
     view.restore_camera(camera);
     view.show_components = false;
     view.show_board = false;

@@ -153,7 +153,7 @@ impl Script {
                 self.take(handle);
                 self.by(move |v| match handle {
                     Handle::Move(axis) => way(v, axis, 3.0),
-                    Handle::Turn(_) => around(v, handle),
+                    _ => around(v, handle),
                 });
                 self.run(move |v| {
                     let drag = v.view.drag_state();
@@ -220,13 +220,13 @@ impl Script {
             v.view.camera = camera.take().unwrap_or(v.view.camera);
             v.view.camera.projection = Projection::Perspective;
             v.set_pose(BOARD_2, Pose::at([12.7, 20.0, 0.0]));
-            v.view.assembly.unit = LengthUnit::Mil;
+            v.view.unit = LengthUnit::Mil;
             Ok(())
         });
         s.drag(Axis::X, 2.54);
         s.run(|v| {
             let x = pose(v, BOARD_2).position[0];
-            let text = v.view.assembly.unit.text(x);
+            let text = v.view.unit.text(x);
             expect(text == "600 mil", || format!("one step gives {text}"))
         });
         s.shot("dragging");
@@ -234,7 +234,7 @@ impl Script {
         s.run(|v| {
             let first = pose(v, BOARD_1).position;
             same("the other copy", first, [-20.0, 20.0, 0.0])?;
-            v.view.assembly.unit = LengthUnit::Mm;
+            v.view.unit = LengthUnit::Mm;
             v.lock(ENCLOSURE, true);
             v.set_pose(BOARD_2, Pose::at([24.0, 20.0, 0.0]));
             Ok(())
@@ -265,7 +265,7 @@ impl Script {
                 },
             );
             v.view.assembly.filter = FeatureFilter::Faces;
-            v.view.begin_align().map_err(|e| e.to_string())
+            v.view.set_aligning(true).map_err(|e| e.to_string())
         });
         s.click(BOARD_1, [-8.0, -5.0, -0.8]);
         s.run(|v| step(v, AlignStep::Target));
@@ -289,7 +289,7 @@ impl Script {
             same("the way the bottom faces", normal, [0.0, 0.0, -1.0])?;
             let z = bottom.point([0.0, 0.0, -0.8])[2];
             same("the height of the bottom", [0.0, 0.0, z], [0.0, 0.0, 5.0])?;
-            v.view.begin_align().map_err(|e| e.to_string())
+            v.view.set_aligning(true).map_err(|e| e.to_string())
         });
         // The wall of the hole, so that the board keeps its height: two rims would meet.
         s.click(BOARD_1, [HOLE[0], HOLE[1] + 1.1, 0.5]);
@@ -301,7 +301,7 @@ impl Script {
         s.run(|v| {
             step(v, AlignStep::Ready)?;
             let state = v.view.align_state();
-            let target = state.and_then(|s| s.target).map(|t| t.shape);
+            let target = state.and_then(|s| s.target()).map(|t| t.shape);
             expect(matches!(target, Some(Shape::Circle { .. })), || {
                 format!("the target is {target:?}")
             })
@@ -312,7 +312,8 @@ impl Script {
             let place = pose(v, BOARD_1).transform().map_err(|e| e.to_string())?;
             let hole = place.point([HOLE[0], HOLE[1], -0.8]);
             let post = pose(v, STANDOFF).position;
-            same("the hole", hole, [post[0], post[1], 5.0])
+            same("the hole", hole, [post[0], post[1], 5.0])?;
+            v.view.set_aligning(false).map_err(|e| e.to_string())
         });
         s.shot("seated");
         s.run(move |v| {
@@ -327,7 +328,7 @@ impl Script {
 
 fn step(viewer: &mut Viewer, wanted: AlignStep) -> Check {
     let state = viewer.view.align_state();
-    expect(state.is_some_and(|s| s.step == wanted), || {
+    expect(state.is_some_and(|s| s.step() == wanted), || {
         format!("{wanted:?} was expected in {state:?}")
     })
 }

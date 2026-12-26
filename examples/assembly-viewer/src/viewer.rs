@@ -4,7 +4,7 @@ use std::collections::BTreeSet;
 use std::sync::Arc;
 
 use ecad_egui::assembly::{
-    AlignState, AlignStep, Alignment, AssemblyError, AssemblyEvent, Certainty, Feature,
+    AlignPicks, AlignState, AlignStep, Alignment, AssemblyError, AssemblyEvent, Certainty, Feature,
     FeatureFilter, FeatureKind, LengthStep, LengthUnit, Pose, Shape,
 };
 use ecad_egui::scene3d::{Projection, Scene3dView};
@@ -56,11 +56,12 @@ fn describe(feature: &Feature) -> String {
         (Shape::Cylinder { radius, .. }, _) => format!("round wall, radius {radius:.3} mm"),
         (Shape::Circle { radius, .. }, _) => format!("rim, radius {radius:.3} mm"),
         (Shape::Freeform | Shape::Ambiguous, FeatureKind::Face) => "face".to_owned(),
-        (Shape::Freeform | Shape::Ambiguous, FeatureKind::Edge) => "edge".to_owned(),
+        (Shape::Freeform | Shape::Ambiguous, _) => "edge".to_owned(),
+        (_, _) => "shape".to_owned(),
     };
     let how = match feature.certainty {
         Certainty::Exact => "exact",
-        Certainty::Inferred => "from triangles",
+        _ => "from triangles",
     };
     format!("{what} ({how})")
 }
@@ -101,7 +102,7 @@ impl Viewer {
 
     pub(crate) fn undo(&mut self) {
         if let Some(step) = self.document.last() {
-            let done = self.view.set_instance_pose(step.instance, step.from);
+            let done = self.view.restore_instance_pose(step.instance, step.from);
             if done.is_ok() {
                 self.document.undo();
             }
@@ -111,7 +112,7 @@ impl Viewer {
 
     pub(crate) fn redo(&mut self) {
         if let Some(step) = self.document.next() {
-            let done = self.view.set_instance_pose(step.instance, step.to);
+            let done = self.view.restore_instance_pose(step.instance, step.to);
             if done.is_ok() {
                 self.document.redo();
             }
@@ -138,8 +139,10 @@ impl Viewer {
                 AssemblyEvent::Refused(why) => self.tell(Err(why)),
                 AssemblyEvent::Selected(_)
                 | AssemblyEvent::Began { .. }
-                | AssemblyEvent::Cancelled { .. } => self.message = None,
-                AssemblyEvent::Previewed { .. } => {}
+                | AssemblyEvent::Cancelled { .. }
+                | AssemblyEvent::AlignEnded => self.message = None,
+                // What is shown on the way needs no word, nor does an event of a later version.
+                _ => {}
             }
         }
     }
@@ -169,7 +172,7 @@ impl Viewer {
             shown: shown.to_owned(),
             text: String::new(),
             instance: self.view.selected_instance(),
-            unit: self.view.assembly.unit,
+            unit: self.view.unit,
         });
         typed.place = response.rect;
         typed.text = text;
@@ -258,10 +261,10 @@ impl Viewer {
         ui.strong("Units and steps");
         ui.horizontal(|ui| {
             for unit in LengthUnit::ALL {
-                ui.selectable_value(&mut self.view.assembly.unit, unit, unit.symbol());
+                ui.selectable_value(&mut self.view.unit, unit, unit.symbol());
             }
         });
-        let unit = self.view.assembly.unit;
+        let unit = self.view.unit;
         let snap = self.view.assembly.snap;
         ui.horizontal(|ui| {
             let step = &mut self.view.assembly.snap.length;
@@ -296,7 +299,7 @@ impl Viewer {
     fn pose(&mut self, ui: &mut Ui, instance: u32, pose: Pose) {
         let name = self.document.part(instance).map_or("", |p| p.name);
         ui.strong(format!("Place of {name}"));
-        let unit = self.view.assembly.unit;
+        let unit = self.view.unit;
         egui::Grid::new("pose").num_columns(4).show(ui, |ui| {
             for (i, axis) in ["X", "Y", "Z"].into_iter().enumerate() {
                 let label = format!("{axis}, {}", unit.symbol());
@@ -313,20 +316,17 @@ impl Viewer {
 
     fn align(&mut self, ui: &mut Ui, state: &AlignState) {
         ui.strong("Align");
-        ui.label(match state.step {
-            AlignStep::Source => "Click a face or an edge. Its part moves.",
-            AlignStep::Target => "Click the face or the edge of another part that it goes to.",
-            AlignStep::Ready => "Apply, or change the options below.",
-        });
+        ui.label(state.step().to_string());
         ui.horizontal(|ui| {
             let filter = &mut self.view.assembly.filter;
             ui.selectable_value(filter, FeatureFilter::All, "Both");
             ui.selectable_value(filter, FeatureFilter::Faces, "Faces");
             ui.selectable_value(filter, FeatureFilter::Edges, "Edges");
         });
+        let source = state.moving().map(|moving| moving.source);
         for (label, feature, step) in [
-            ("Source", state.source, AlignStep::Source),
-            ("Target", state.target, AlignStep::Target),
+            ("Source", source, AlignStep::Source),
+            ("Target", state.target(), AlignStep::Target),
         ] {
             if let Some(feature) = feature {
                 ui.horizontal_wrapped(|ui| {
@@ -339,22 +339,50 @@ impl Viewer {
             }
         }
         let mut how = state.how;
-        if ui.checkbox(&mut how.reversed, "Reversed").changed() {
+        let mut relation = how.relation;
+        if let Some((source, target)) = source.zip(state.target()) {
+            relation = relation
+                .between(&source.shape, &target.shape)
+                .unwrap_or(relation);
+            ui.horizontal_wrapped(|ui| {
+                for other in source.shape.relations(&target.shape) {
+                    let button = egui::Button::selectable(*other == relation, format!("{other:?}"));
+                    if ui.add(button).clicked() {
+                        how.relation = *other;
+                    }
+                }
+            });
+        }
+        let turns = relation.uses_direction();
+        ui.add_enabled(turns, egui::Checkbox::new(&mut how.reversed, "Reversed"));
+        if how != state.how {
             self.set_alignment(how);
         }
-        let unit = self.view.assembly.unit;
+        if let AlignPicks::Both {
+            result: Err(why), ..
+        } = state.picks
+        {
+            ui.colored_label(ui.visuals().warn_fg_color, why.to_string());
+        }
+        let unit = self.view.unit;
         ui.horizontal(|ui| {
             let label = format!("Offset, {}", unit.symbol());
             self.number(ui, Field::Offset, &label, &unit.number(how.offset));
         });
         ui.horizontal(|ui| {
             let apply = egui::Button::new("Apply");
-            if ui.add_enabled(state.proposal.is_some(), apply).clicked() {
+            let is_ready = state.step() == AlignStep::Ready;
+            if ui.add_enabled(is_ready, apply).clicked() {
                 let done = self.view.apply_align().map(|_| ());
                 self.tell(done);
             }
-            if ui.button("Cancel").clicked() {
+            let cancel = egui::Button::new("Cancel");
+            if ui.add_enabled(source.is_some(), cancel).clicked() {
                 self.view.cancel_gesture();
+            }
+            if ui.button("Done").clicked() {
+                let done = self.view.set_aligning(false);
+                self.tell(done);
             }
         });
     }
@@ -391,7 +419,7 @@ impl Viewer {
         if let Some(state) = self.view.align_state() {
             self.align(ui, &state);
         } else if ui.button("Align…").clicked() {
-            let done = self.view.begin_align();
+            let done = self.view.set_aligning(true);
             self.tell(done);
         }
         if let Some(message) = &self.message {
@@ -625,7 +653,7 @@ mod tests {
         let mut window = Window::new();
         window.write("X, mm", "33.25");
         window.click(window.button("mil"));
-        assert_eq!(window.viewer.view.assembly.unit, LengthUnit::Mil);
+        assert_eq!(window.viewer.view.unit, LengthUnit::Mil);
         window.assert_moved(at_x(33.25));
     }
 

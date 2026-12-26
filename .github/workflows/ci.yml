@@ -61,12 +61,24 @@ jobs:
         run: |
           cargo deny --locked check
           cargo machete
+      - name: Check that the 3D scenes need no user interface
+        working-directory: pcb-viewer-rust
+        run: |
+          tree="$(cargo tree --locked -p ecad-scene -e normal --all-features --prefix none)"
+          if grep -E '^(egui|epaint|emath|ecolor|eframe|glow)' <<< "$tree"; then exit 1; fi
       - name: Verify clean builds and the profiling lease in disposable projects
         working-directory: pcb-viewer-rust
         run: |
           python -B scripts/test_clean_build.py
           python -B scripts/test_viewer_cleanup.py
           python -B scripts/test_pcb_test_scratch.py
+      # The tests of pictures (crates/ecad-egui/tests/scene_pictures.rs) draw with Mesa on a server of
+      # their own. ECAD_PICTURES makes them fail where they cannot.
+      - name: Install a screen to draw on
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes --no-install-recommends xvfb libgl1 libglx-mesa0 libgl1-mesa-dri libx11-6
+          echo "ECAD_PICTURES=1" >> "$GITHUB_ENV"
       # Every --workspace stage builds ecad-draw with the bundled fonts, because ecad-raster
       # asks for them; the last test runs the drawing without.
       # Check raster serialization separately so other crates cannot enable model serde for it.
@@ -81,7 +93,7 @@ jobs:
           ::: test --locked --workspace
           ::: test --locked --workspace --all-features
           ::: test --locked -p ecad-draw -p ecad-svg
-          ::: build --locked -p ecad-egui --all-features --target wasm32-unknown-unknown
+          ::: build --locked -p ecad-scene -p ecad-egui --all-features --target wasm32-unknown-unknown
       - name: Build the API documentation
         working-directory: pcb-viewer-rust
         env:

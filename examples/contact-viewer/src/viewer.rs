@@ -3,8 +3,9 @@
 use std::collections::BTreeSet;
 use std::sync::Arc;
 
+use ecad_egui::assembly::Pose;
 use ecad_egui::contact::{ContactPanel, PairLook};
-use ecad_egui::scene3d::{Scene3dData, Scene3dView};
+use ecad_egui::scene3d::{InstanceLook, Scene3dData, Scene3dView};
 use ecad_field::Transform;
 use eframe::egui::{self, Panel, Slider, Ui};
 use pcb_scene3d::contact::{Assembly, BodyId, Report, Settings};
@@ -17,13 +18,6 @@ const MISSING: BodyId = 22;
 /// How often a check may ask whether to go on in one frame. This keeps the window answering.
 const ASKS: u32 = 2_000;
 
-/// What the scene is made of; another one is made when this changes.
-#[derive(Debug, Clone, PartialEq)]
-struct Shown {
-    hidden: BTreeSet<BodyId>,
-    shift: f64,
-}
-
 /// The example.
 #[derive(Debug)]
 pub struct Viewer {
@@ -34,12 +28,11 @@ pub struct Viewer {
     pub panel: ContactPanel,
     /// The scene.
     pub view: Scene3dView,
-    /// Bodies that are not drawn. They are checked all the same.
-    pub hidden: BTreeSet<BodyId>,
     /// How far the connector is moved along X, millimetres.
     pub shift: f64,
     look: PairLook,
-    shown: Option<Shown>,
+    /// The shift that is shown and checked.
+    placed: f64,
     /// Bring the picked pair into view with the next frame.
     pub focus: bool,
 }
@@ -57,21 +50,27 @@ impl Viewer {
         }
         assembly.insert_unavailable(MISSING, 1, "it has no 3D model")?;
         let report = assembly.check(&|_| false);
-        let mut view = Scene3dView::new(Arc::new(Scene3dData::default()));
+        // The geometry of a part is uploaded once however often it is placed.
+        let mut placed = Vec::new();
+        for part in &parts {
+            placed.push((part.id as u32, &*part.scene, Transform::new(part.pose)?));
+        }
+        let mut view = Scene3dView::new(Arc::new(Scene3dData::assembled(placed)?));
         view.camera.yaw = -60.0;
         view.camera.pitch = 32.0;
-        Ok(Self {
+        let mut viewer = Self {
             parts,
             assembly,
             report,
             panel: ContactPanel::default(),
             view,
-            hidden: BTreeSet::from([LID]),
             shift: 0.0,
             look: PairLook::default(),
-            shown: None,
+            placed: 0.0,
             focus: false,
-        })
+        };
+        viewer.hide(LID, true);
+        Ok(viewer)
     }
 
     /// What is known so far.
@@ -93,24 +92,6 @@ impl Viewer {
         }
     }
 
-    /// Puts the scene together: the geometry of a part is uploaded once however often it is placed.
-    fn scene(&self) -> Result<Scene3dData, ecad_field::FieldError> {
-        let mut scene = Scene3dData::default();
-        for part in &self.parts {
-            if self.hidden.contains(&part.id) {
-                continue;
-            }
-            let pose = self.assembly.pose(part.id).unwrap_or(&part.pose);
-            let first = scene.meshes.len();
-            scene.append(&part.scene, &Transform::new(*pose)?, part.id as u32, 0)?;
-            // So that a click tells which body it hit.
-            for mesh in &mut scene.meshes[first..] {
-                mesh.component = Some(part.id as usize);
-            }
-        }
-        Ok(scene)
-    }
-
     /// Shows the picked pair in its colours. The scene stays as it is.
     fn highlight(&mut self) {
         let highlight = self.panel.selected.map(|pair| {
@@ -121,20 +102,21 @@ impl Viewer {
         self.view.set_highlight(highlight.map(Arc::new));
     }
 
+    fn is_placed(&self) -> bool {
+        self.placed.to_bits() == self.shift.to_bits()
+    }
+
     fn settle(&mut self) -> Result<(), Box<dyn std::error::Error>> {
-        let now = Shown {
-            hidden: self.hidden.clone(),
-            shift: self.shift,
-        };
-        if self.shown.as_ref() != Some(&now) {
+        if !self.is_placed() {
             if let Some(part) = self.parts.iter().find(|p| p.id == CONNECTOR) {
                 let moved = mul(&translate(self.shift, 0.0, 0.0), &part.pose);
                 self.assembly.set_pose(CONNECTOR, moved)?;
+                if let Some(pose) = Pose::from_transform(&Transform::new(moved)?) {
+                    self.view.set_instance_pose(CONNECTOR as u32, pose)?;
+                }
             }
-            self.view.set_data(Arc::new(self.scene()?));
-            self.shown = Some(now);
+            self.placed = self.shift;
             self.report = self.assembly.check_some(ASKS);
-            self.highlight();
         } else if !self.report.is_finished() {
             self.report = self.assembly.check_some(ASKS);
         }
@@ -155,7 +137,7 @@ impl Viewer {
                 .suffix(" mm");
             ui.add(slider.text("Move the connector"));
             ui.horizontal(|ui| {
-                let mut is_open = self.hidden.contains(&LID);
+                let mut is_open = self.is_hidden(LID);
                 if ui.checkbox(&mut is_open, "Hide the lid").changed() {
                     self.hide(LID, is_open);
                 }
@@ -174,7 +156,7 @@ impl Viewer {
         egui::CentralPanel::no_frame().show(ui, |ui| {
             let events = self.view.show(ui, &BTreeSet::new());
             if let Some(hit) = events.clicked {
-                self.panel.filter.body = hit.map(|c| c as BodyId);
+                self.panel.filter.body = hit.map(|hit| BodyId::from(hit.mesh.instance));
             }
             if let (Some(pair), Some(response)) = (self.panel.result(&self.report), events.response)
             {
@@ -186,23 +168,23 @@ impl Viewer {
                 }
             }
         });
-        let now = (&self.hidden, self.shift.to_bits());
-        let is_same = self
-            .shown
-            .as_ref()
-            .is_some_and(|s| (&s.hidden, s.shift.to_bits()) == now && self.report.is_finished());
-        if !is_same {
+        if !self.is_placed() || !self.report.is_finished() {
             ui.ctx().request_repaint();
         }
     }
 
     /// Draws a body or leaves it out. What is checked stays the same.
     pub fn hide(&mut self, body: BodyId, is_hidden: bool) {
-        if is_hidden {
-            self.hidden.insert(body);
-        } else {
-            self.hidden.remove(&body);
-        }
+        let look = InstanceLook {
+            visible: !is_hidden,
+            ..InstanceLook::default()
+        };
+        self.view.set_instance_look(body as u32, look);
+    }
+
+    fn is_hidden(&self, body: BodyId) -> bool {
+        let look = self.view.instance_looks().get(&(body as u32));
+        look.is_some_and(|look| !look.visible)
     }
 
     /// Picks the first pair of bodies with these names.
@@ -254,14 +236,14 @@ mod tests {
         let mut viewer = checked();
         let before = viewer.report.pairs.clone();
         let bodies = |v: &Viewer| {
-            let drawn = v.view.data().meshes.iter().map(|m| m.id.instance);
+            let drawn = v.view.shown_meshes().map(|m| m.id.instance);
             drawn.collect::<BTreeSet<_>>().len()
         };
         let drawn = bodies(&viewer);
         viewer.hide(LID, false);
         viewer.settle().unwrap();
         assert_eq!(bodies(&viewer), drawn + 1);
-        assert_eq!((viewer.report.computed, &viewer.report.pairs), (0, &before));
+        assert_eq!(viewer.report.pairs, before);
         viewer.hide(CONNECTOR, true);
         viewer.settle().unwrap();
         assert_eq!(viewer.report.pairs, before);

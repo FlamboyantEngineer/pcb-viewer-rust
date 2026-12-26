@@ -10,12 +10,11 @@ use ecad_model::board::Model3d;
 use pcb_scene3d::Scene;
 use pcb_scene3d::loaders::ModelError;
 
-use super::cache::PreparedModel;
-use super::progressive::{Progress, Snapshot};
-use super::{Scene3dData, Scene3dView};
+use super::progressive::{Limit, Progress, Snapshot};
+use super::{PreparedModel, Scene3dData, Scene3dView};
 
-/// Placements added in one call when models load between frames.
-const PER_CALL: usize = 4;
+/// How much one call adds when models load between frames, counted in vertices: a few milliseconds.
+const PER_CALL: Limit = Limit::Work(1_000_000);
 
 /// Loads the models of a board in the background and brings them into a view.
 ///
@@ -90,8 +89,8 @@ impl ModelStream {
     /// [`Scene3dData::board_only`].
     ///
     /// Up to `threads` models are decoded at the same time on threads of their own. With 0, on the
-    /// web and where the system gives no thread, each [`Self::poll`] decodes at most one new model
-    /// instead.
+    /// web and where the system gives no thread, each [`Self::poll`] decodes the models of at
+    /// most one component instead, and adds what is known already for a few milliseconds.
     ///
     /// `board` can be anything that gives the board, such as a wrapper around the `Arc` of a whole
     /// design, so that the board need not be copied. `decode` turns a model into meshes, or into a

@@ -15,6 +15,7 @@ categories = ["gui", "visualization"]
 ecad-model = { workspace = true }
 ecad-draw = { workspace = true }
 ecad-field = { workspace = true }
+ecad-scene = { workspace = true }
 pcb-scene3d = { workspace = true }
 egui = { version = "0.38", default-features = false }
 egui_glow = { version = "0.38", default-features = false }
@@ -39,9 +40,9 @@ image = { version = "0.25.10", default-features = false, features = ["png"] }
 default = []
 ## Bundles Liberation Sans and Serif (0.8 MB), metric-compatible with Arial and Times New Roman,
 ## so ECAD text runs as long as in the source tool. Without it text uses egui's own font.
-liberation-fonts = ["ecad-draw/liberation-fonts", "pcb-scene3d/liberation-fonts"]
+liberation-fonts = ["ecad-draw/liberation-fonts", "ecad-scene/liberation-fonts", "pcb-scene3d/liberation-fonts"]
 ## Loads STEP component models in the 3D view (pcb-scene3d's truck-based reader).
-step = ["pcb-scene3d/step"]
+step = ["ecad-scene/step", "pcb-scene3d/step"]
 ## Decodes embedded PNG, JPEG and BMP images on the 2D canvas (pure Rust, also on the web).
 ## Without it each image is drawn as a framed placeholder naming its type.
 images = ["ecad-draw/images"]
@@ -49,7 +50,7 @@ images = ["ecad-draw/images"]
 ## rusty-components design system.
 legend = ["dep:rusty-components"]
 ## Saves and reads the state of the views: cameras, layers, layer styles and mouse schemes.
-serde = ["dep:serde", "pcb-scene3d/serde"]
+serde = ["dep:serde", "ecad-scene/serde", "pcb-scene3d/serde"]
 
 # glow's OpenGL calls are unsafe, so this crate denies unsafe code instead of forbidding it and
 # allows it only in its GL module.

@@ -2,7 +2,7 @@
 
 mod fixture;
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
@@ -15,7 +15,7 @@ use ecad_egui::review::{
     Prefetch, ReviewState, Seeds, frame_controls, same_place,
 };
 use ecad_egui::scene3d::{Scene3dData, Scene3dView, SceneLayer, ViewPreset};
-use ecad_egui::{Clip, FieldPlane, Projection, SectionPlane, Surroundings};
+use ecad_egui::{Clip, FieldPlane, InstanceLook, Projection, SectionPlane, Surroundings};
 use ecad_field::arrows::at_points;
 use ecad_field::{
     ArrowLength, ArrowStyle, Basis, ColorScale, CompareError, Cycle, FieldError, FieldInfo,
@@ -766,6 +766,18 @@ fn a_saved_view_comes_back_from_its_text() {
     view.layers.set(SceneLayer::InnerCopper(2), true);
     view.show_components = false;
     view.wireframe = true;
+    let ghost = InstanceLook {
+        opacity: 0.1,
+        pickable: false,
+        ..InstanceLook::default()
+    };
+    let bare = InstanceLook {
+        visible: false,
+        board_visible: false,
+        hidden_components: BTreeSet::from([4, 17]),
+        ..InstanceLook::default()
+    };
+    view.set_instance_looks(BTreeMap::from([(2, ghost), (7, bare)]));
     let mut state = ReviewState::of(&view);
     state.frame = Some(FrameId {
         index: 3,
@@ -869,6 +881,7 @@ fn what_is_unknown_or_gone_is_reported_and_the_rest_is_restored() {
                 clip plane=0,0,1,0,0,1,1,0,0 only=zero\n\
                 frame index=2 phase=ten\n\
                 seeds line=1,2,3\n\
+                part instance=3 visible=off opacity=much without=1,x\n\
                 around ghost=7";
     let (state, unknown) = ReviewState::parse(text);
     assert_eq!(
@@ -880,6 +893,8 @@ fn what_is_unknown_or_gone_is_reported_and_the_rest_is_restored() {
             "clip plane=0,0,1,0,0,1,1,0,0 only=zero",
             "frame index=2 phase=ten",
             "seeds line=1,2,3",
+            "part opacity=much",
+            "part without=1,x",
             "around ghost=7",
         ]
     );

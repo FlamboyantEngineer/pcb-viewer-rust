@@ -324,11 +324,9 @@ mod tests {
         let ctx = egui::Context::default();
         let mut window = window();
         frame(&ctx, &mut window);
-        let camera = OrbitCamera {
-            distance: 6.0,
-            yaw: 12.0,
-            ..OrbitCamera::default()
-        };
+        let mut camera = OrbitCamera::default();
+        camera.distance = 6.0;
+        camera.yaw = 12.0;
         window.view.restore_camera(camera);
         let before = (window.view.data().clone(), window.analysis.revision);
         window.options.tolerance = 0.05;

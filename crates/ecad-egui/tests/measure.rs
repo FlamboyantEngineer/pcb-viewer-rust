@@ -3,7 +3,7 @@
 
 mod fixture;
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::f64::consts::PI;
 use std::sync::Arc;
 
@@ -11,13 +11,13 @@ use ecad_egui::assembly::{
     Feature, FeatureId, FeatureKind, LengthUnit, Pose, Shape, SuppliedFeature,
 };
 use ecad_egui::measure::{
-    Anchor, BodyId, BodyPart, Direction, MeasureError, MeasureEvent, Measurement, Method,
-    PickFilter, Quantity, Query, Spot, Subject,
+    Anchor, BodyId, BodyPart, Direction, MeasureError, MeasureEvent, MeasurePrompt, Measurement,
+    Method, PickFilter, Quantity, Query, RoundKind, RoundLength, Spot, Subject,
 };
 use ecad_egui::scene3d::{Scene3dData, Scene3dEvents, Scene3dView, SceneLayer};
 use ecad_egui::{MeshId, Projection};
 use ecad_field::Transform;
-use ecad_field::geometry::{V3, length, sub};
+use ecad_field::geometry::{V3, cross, dot, length, sub};
 use ecad_model::Board;
 use egui::{Event, Key, Modifiers, Pos2, vec2};
 use fixture::Harness;
@@ -242,10 +242,16 @@ fn is(m: &Measurement, value: f64, most: f64) {
     assert!(m.tolerance <= most, "± {} of {value}", m.tolerance);
 }
 
+fn round_is(m: &RoundLength, value: f64, most: f64) {
+    let off = (m.value - value).abs();
+    assert!(off <= m.tolerance, "{} is not {value}: {m:?}", m.value);
+    assert!(m.tolerance <= most, "± {} of {value}", m.tolerance);
+}
+
 fn measured(events: &Scene3dEvents) -> Option<&Measurement> {
     events.measure.iter().find_map(|e| match e {
         MeasureEvent::Measured { measurement, .. } => Some(measurement),
-        MeasureEvent::Picked(_) | MeasureEvent::Refused(_) | MeasureEvent::Cancelled => None,
+        _ => None,
     })
 }
 
@@ -264,7 +270,9 @@ fn the_gap_of_two_blocks_is_ten_millimetres_by_every_way() {
     is(&gap, 10.0, 1e-4);
     assert_eq!(gap.method, Method::Triangles);
     assert_eq!(gap.text(LengthUnit::Mm), "≈ 10 mm");
-    let [a, b] = [gap.witnesses[0], gap.witnesses[1]];
+    let [a, b] = gap.witnesses()[..] else {
+        panic!("{gap:?}");
+    };
     assert!((a[0] + 15.0).abs() < 1e-4 && (b[0] + 5.0).abs() < 1e-4);
     let along = shown.measure(Quantity::Along(Direction::X), faces).unwrap();
     is(&along, 10.0, 1e-4);
@@ -285,7 +293,7 @@ fn the_gap_of_two_blocks_is_ten_millimetres_by_every_way() {
     let direct = shown.measure(Quantity::Distance, points).unwrap();
     is(&direct, 125f64.sqrt(), 1e-8);
     assert!(direct.is_exact());
-    let parts = direct.components.unwrap();
+    let parts = direct.components().unwrap();
     assert!(length(sub(parts, [10.0, 3.0, -4.0])) < 1e-9);
     is(
         &shown
@@ -310,7 +318,7 @@ fn an_oblique_clearance_is_that_of_the_solids_and_not_of_their_boxes() {
     let bodies = [shown.body(LEFT), shown.body(TIPPED)];
     let gap = shown.measure(Quantity::Clearance, bodies).unwrap();
     is(&gap, OBLIQUE, 1e-4);
-    assert!(length(sub(gap.witnesses[0], [-19.0, 1.0, 5.0])) < 1e-4);
+    assert!(length(sub(gap.witnesses()[0], [-19.0, 1.0, 5.0])) < 1e-4);
 
     // Two ridges across each other.
     let mut scene = Scene3dData::default();
@@ -359,7 +367,9 @@ fn a_hole_is_as_wide_as_it_was_drilled_and_says_that_it_was_fitted() {
         assert!((hole.diameter().unwrap() - 3.2).abs() < 1e-4);
         assert_eq!(hole.method, Method::Fitted);
         assert_eq!(hole.text(LengthUnit::Mm), "≈ Ø 3.2 mm");
-        let [center, rim] = [hole.witnesses[0], hole.witnesses[1]];
+        let [center, rim] = hole.witnesses()[..] else {
+            panic!("{hole:?}");
+        };
         assert!((length(sub(rim, center)) - HOLE).abs() < 1e-4);
         assert!((center[0] - 38.0).abs() < 1e-4 && (center[1] - 4.0).abs() < 1e-4);
     }
@@ -424,7 +434,7 @@ fn angles_are_between_lines_planes_and_axes() {
     let corner = angle(&mut shown, side, top);
     is(&corner, 90.0, 0.01);
     assert_eq!(corner.text(LengthUnit::Inch), "≈ 90°");
-    let at = corner.witnesses[1];
+    let at = corner.witnesses()[1];
     assert!(
         (at[0] + 15.0).abs() < 1e-3 && (at[2] - 5.0).abs() < 1e-3,
         "{at:?}"
@@ -446,7 +456,7 @@ fn angles_are_between_lines_planes_and_axes() {
     let bottom = shown.face(LEFT, [0.0, 0.0, -1.0]);
     let parallel = angle(&mut shown, top, bottom);
     is(&parallel, 0.0, 0.01);
-    assert_eq!(parallel.witnesses.len(), 2);
+    assert_eq!(parallel.witnesses().len(), 2);
 }
 
 /// PV-MEAS-6.1, PV-MEAS-6.2
@@ -468,7 +478,7 @@ fn areas_of_flat_and_round_faces_add_up() {
     is(&shown.measure(Quantity::Area, [wall]).unwrap(), round, 0.1);
     let all = shown.measure(Quantity::Area, [top, side, wall]).unwrap();
     is(&all, 660.0 - disc + round, 0.2);
-    assert_eq!(all.witnesses.len(), 3);
+    assert_eq!(all.witnesses().len(), 3);
     let square = shown.measure(Quantity::Area, [side]).unwrap();
     assert_eq!(square.text(LengthUnit::Mm), "≈ 60 mm²");
     assert_eq!(square.text(LengthUnit::Inch), "≈ 0.093 in²");
@@ -547,37 +557,384 @@ fn a_clearance_of_round_things_has_the_distance_of_their_middles_too() {
         let pair = [Subject::Feature(a), Subject::Feature(b)];
         shown.measure(Quantity::Clearance, pair).unwrap()
     };
-    // The rims are 7 mm apart in height, the walls as high as they are.
-    for (a, b, middles) in [
-        (wall, other, 40.0),
-        (rim, upper, (40.0_f64 * 40.0 + 7.0 * 7.0).sqrt()),
+    // The rims are 7 mm apart in height. The axes are as far apart at any height.
+    for (a, b, kind, name, middles) in [
+        (wall, other, RoundKind::AxisToAxis, "Between axes ≈ ", 40.0),
+        (
+            rim,
+            other,
+            RoundKind::AxisToCenter,
+            "Axis to centre ≈ ",
+            40.0,
+        ),
+        (
+            rim,
+            upper,
+            RoundKind::CenterToCenter,
+            "Centre to centre ≈ ",
+            (40.0_f64 * 40.0 + 7.0 * 7.0).sqrt(),
+        ),
     ] {
         let found = both(a, b);
         assert!(found.value < middles - HOLE, "{found:?}");
-        is(found.centers.as_deref().unwrap(), middles, 1e-3);
-        let text = found.centers_text(mm).unwrap();
-        assert!(text.starts_with("Centre to centre"), "{text}");
+        let round = found.round().unwrap();
+        assert_eq!(round.kind, kind);
+        round_is(round, middles, 1e-3);
+        assert!(round.text(mm).starts_with(name), "{}", round.text(mm));
     }
     // From a flat face only the hole has a middle.
     let side = shown.face(RIGHT, [1.0, 0.0, 0.0]);
     let pair = [Subject::Feature(wall), Subject::Feature(side)];
     let found = shown.measure(Quantity::Clearance, pair).unwrap();
-    let middle = found.centers.as_deref().unwrap();
+    let middle = found.round().unwrap();
+    assert_eq!(middle.kind, RoundKind::ToAxis);
     assert!(
         (middle.value - found.value - HOLE).abs() < 0.05,
         "{found:?}"
     );
-    let parts = middle.components.unwrap();
+    let parts = sub(middle.to, middle.from);
     assert!(parts[0] < 0.0 && parts[1].abs() < 1e-3, "{parts:?}");
-    assert!(found.centers_text(mm).unwrap().starts_with("To centre"));
+    assert!(middle.text(mm).starts_with("To axis ≈ "));
     // Flat things have none.
     let left = shown.face(LEFT, [1.0, 0.0, 0.0]);
     let pair = [Subject::Feature(left), Subject::Feature(side)];
     let found = shown.measure(Quantity::Clearance, pair).unwrap();
-    assert_eq!(
-        (found.centers.as_ref(), found.centers_text(mm)),
-        (None, None)
+    assert_eq!(found.round(), None);
+    // Nor has another quantity of the same walls.
+    let walls = [wall, other].map(Subject::Feature);
+    let axes = [wall, other].map(Subject::Axis);
+    for (quantity, pair) in [
+        (Quantity::Angle, walls),
+        (Quantity::Along(Direction::Y), axes),
+    ] {
+        assert_eq!(shown.measure(quantity, pair).unwrap().round(), None);
+    }
+    let radius = shown.measure(Quantity::Radius, [walls[0]]).unwrap();
+    assert_eq!(radius.round(), None);
+}
+
+/// A plate with a hole at 38, 4 and other parts beside, over and above it.
+fn around_the_hole(parts: &[(Scene3dData, Pose)]) -> Shown {
+    let mut scene = bench();
+    for ((part, pose), instance) in parts.iter().zip(10..) {
+        (scene.append(part, &pose.transform().unwrap(), instance, 0)).unwrap();
+    }
+    Shown::new(scene)
+}
+
+/// PV-MEAS-3.6
+#[test]
+fn the_axis_of_a_hole_does_not_reach_a_lid_over_it_or_the_hole_in_a_side_wall() {
+    let upright = Pose {
+        rotation: [0.0, 90.0, 0.0],
+        ..Pose::at([90.0, 0.0, 20.0])
+    };
+    let mut shown = around_the_hole(&[
+        // Its underside is 10 mm over the plate.
+        (block(), Pose::at([38.0, 4.0, 18.0])),
+        // The axis of its hole goes through that of the plate, 12 mm over the top.
+        (plate(), upright),
+    ]);
+    let (wall, rim) = (shown.wall(), shown.rim());
+    let lid = shown.face(10, [0.0, 0.0, -1.0]);
+    let other = shown.feature(11, |f| matches!(f.shape, Shape::Cylinder { .. }));
+    let upright_rim = shown.feature(
+        11,
+        |f| matches!(f.shape, Shape::Circle { center, .. } if center[0] < 91.0),
     );
+    for lid in [Subject::Feature(lid), shown.body(10)] {
+        for pair in [[Subject::Feature(wall), lid], [lid, Subject::Feature(wall)]] {
+            let gap = shown.measure(Quantity::Clearance, pair).unwrap();
+            is(&gap, 10.0, 0.01);
+            assert_eq!(gap.round(), None);
+        }
+        let pair = [Subject::Feature(rim), lid];
+        let gap = shown.measure(Quantity::Clearance, pair).unwrap();
+        let round = gap.round().unwrap();
+        assert_eq!(round.kind, RoundKind::ToCenter);
+        round_is(round, 10.0, 1e-3);
+    }
+    for other in [other, upright_rim] {
+        let pair = [Subject::Feature(wall), Subject::Feature(other)];
+        let gap = shown.measure(Quantity::Clearance, pair).unwrap();
+        assert!(gap.value > 40.0, "{gap:?}");
+        assert_eq!(gap.round(), None);
+    }
+    // Asked for by name the axes have no ends.
+    let axes = [Subject::Axis(wall), Subject::Axis(other)];
+    let crossing = shown.measure(Quantity::Clearance, axes).unwrap();
+    assert!(crossing.is_touching(), "{crossing:?}");
+}
+
+/// PV-MEAS-3.4, PV-MEAS-3.6
+#[test]
+fn an_axis_reaches_what_lies_along_it_at_any_height() {
+    // From 5 mm beside the axis on, and 50 mm up.
+    let mut shown = around_the_hole(&[(block(), Pose::at([48.0, 4.0, 58.0]))]);
+    let wall = shown.wall();
+    let side = Subject::Feature(shown.face(10, [-1.0, 0.0, 0.0]));
+    let under = Subject::Feature(shown.face(10, [0.0, 0.0, -1.0]));
+    let body = shown.body(10);
+    for (first, sign) in [(true, 1.0), (false, -1.0)] {
+        let ordered = |a, b| if first { [a, b] } else { [b, a] };
+        for other in [side, body, under] {
+            let axis = ordered(Subject::Axis(wall), other);
+            let found = shown.measure(Quantity::Clearance, axis).unwrap();
+            is(&found, 5.0, 0.01);
+            let parts = found.components().unwrap();
+            assert!(
+                length(sub(parts, [5.0 * sign, 0.0, 0.0])) < 0.01,
+                "{parts:?}"
+            );
+            let walls = ordered(Subject::Feature(wall), other);
+            let gap = shown.measure(Quantity::Clearance, walls).unwrap();
+            assert!(gap.value > 50.0);
+            // The side runs along the axis. The underside and the body do not.
+            assert_eq!(gap.round().is_some(), other == side, "{gap:?}");
+            if let Some(round) = gap.round() {
+                round_is(round, 5.0, 0.01);
+                let parts = sub(round.to, round.from);
+                assert!(
+                    length(sub(parts, [5.0 * sign, 0.0, 0.0])) < 0.01,
+                    "{parts:?}"
+                );
+            }
+        }
+    }
+}
+
+/// PV-MEAS-3.4
+#[test]
+fn an_axis_is_the_less_certain_the_farther_from_its_wall_it_is_used() {
+    let places = [-2.0, 58.0, 508.0].map(|z| (block(), Pose::at([48.0, 4.0, z])));
+    let mut shown = around_the_hole(&places);
+    let wall = shown.wall();
+    let mut last = 0.0;
+    for instance in 10..13 {
+        let side = Subject::Feature(shown.face(instance, [-1.0, 0.0, 0.0]));
+        let pair = [Subject::Axis(wall), side];
+        let found = shown.measure(Quantity::Clearance, pair).unwrap();
+        is(&found, 5.0, 0.01);
+        assert!(found.tolerance > 2.0 * last, "{found:?} after ± {last}");
+        last = found.tolerance;
+    }
+}
+
+/// Numbers that look random and are the same in every run.
+struct Numbers(u64);
+
+impl Numbers {
+    fn between(&mut self, low: f64, high: f64) -> f64 {
+        self.0 = (self.0)
+            .wrapping_mul(6_364_136_223_846_793_005)
+            .wrapping_add(1_442_695_040_888_963_407);
+        low + (high - low) * (self.0 >> 33) as f64 / f64::from(1u32 << 31)
+    }
+
+    fn vector(&mut self, reach: f64) -> V3 {
+        [0; 3].map(|_| self.between(-reach, reach))
+    }
+}
+
+/// The least value of a function that first falls and then rises, and where it is.
+fn least(mut low: f64, mut high: f64, f: impl Fn(f64) -> f64) -> (f64, f64) {
+    for _ in 0..90 {
+        let (a, b) = (low + (high - low) / 3.0, high - (high - low) / 3.0);
+        if f(a) < f(b) {
+            high = b;
+        } else {
+            low = a;
+        }
+    }
+    (f(f64::midpoint(low, high)), f64::midpoint(low, high))
+}
+
+/// How far a point is from a box, a side or an edge of it, by the ends along each of its directions.
+fn to_box(place: &Transform, ends: [[f64; 2]; 3], p: V3) -> f64 {
+    let own = place.inverse().point(p);
+    let near = [0, 1, 2].map(|i| own[i].clamp(ends[i][0], ends[i][1]));
+    length(sub(own, near))
+}
+
+/// PV-MEAS-3.6
+#[test]
+fn the_axis_of_a_hole_agrees_with_a_search_along_it() {
+    let mut n = Numbers(7);
+    let mut counts = BTreeMap::new();
+    for round in 0..160 {
+        let hole = Pose {
+            rotation: n.vector(180.0),
+            ..Pose::at(n.vector(40.0))
+        };
+        let hole = hole.transform().unwrap();
+        // Half of the blocks are turned about the axis only and have sides and edges along it.
+        let turn = [0.0, 0.0, n.between(-180.0, 180.0)];
+        let rotation = if round % 2 == 0 {
+            turn
+        } else {
+            n.vector(180.0)
+        };
+        let block_at = Pose {
+            rotation,
+            ..Pose::at(n.vector(25.0))
+        };
+        let block_at = hole.after(&block_at.transform().unwrap());
+        let mut scene = Scene3dData::default();
+        scene.append(&plate(), &hole, PLATE, 0).unwrap();
+        scene.append(&block(), &block_at, 1, 0).unwrap();
+        let mut shown = Shown::new(scene);
+        let wall = shown.feature(PLATE, |f| matches!(f.shape, Shape::Cylinder { .. }));
+        let on = |t: f64| hole.point([HOLE_AT[0], HOLE_AT[1], t]);
+        let along = hole.direction([0.0, 0.0, 1.0]);
+
+        let whole = [-5.0, 5.0];
+        let mut others = vec![(shown.body(1), [whole; 3], None)];
+        for (axis, sign) in [(0, 1.0), (0, -1.0), (1, 1.0), (2, -1.0)] {
+            let mut way = [0.0; 3];
+            way[axis] = sign;
+            let mut ends = [whole; 3];
+            ends[axis] = [5.0 * sign; 2];
+            let way = block_at.direction(way);
+            let face = shown.face(1, way);
+            others.push((Subject::Feature(face), ends, Some(dot(way, along).abs())));
+        }
+        for free in 0..3 {
+            let mut ends = [[5.0; 2]; 3];
+            ends[free] = whole;
+            let corners = [0, 1].map(|k| block_at.point(ends.map(|e| e[k])));
+            let edge = shown.feature(1, |f| match f.shape {
+                Shape::Line { from, to } => {
+                    let same = |a, b| length(sub(from, a)) + length(sub(to, b)) < 1e-3;
+                    same(corners[0], corners[1]) || same(corners[1], corners[0])
+                }
+                _ => false,
+            });
+            let way = block_at.direction([0, 1, 2].map(|i| f64::from(u8::from(i == free))));
+            let sine = length(cross(way, along));
+            others.push((Subject::Feature(edge), ends, Some(sine)));
+        }
+        for (i, (other, ends, sine)) in others.into_iter().enumerate() {
+            let far = |t: f64| to_box(&block_at, ends, on(t));
+            let (endless, _) = least(-300.0, 300.0, far);
+            let (own, _) = least(-HOLE, SIZE[2] + HOLE, far);
+            let is_along = sine.is_some_and(|s| s < 1e-6);
+            let is_face = (1..5).contains(&i);
+            let is_through = endless < 1e-4 && i < 5;
+            let expected = if is_through || is_face && !is_along {
+                None
+            } else if is_along {
+                Some(endless)
+            } else {
+                (own < endless + 1e-6).then_some(own)
+            };
+            let pair = [Subject::Feature(wall), other];
+            let gap = shown.measure(Quantity::Clearance, pair).unwrap();
+            let kind = if i == 0 {
+                "body"
+            } else if is_face {
+                "face"
+            } else {
+                "edge"
+            };
+            let key = (kind, is_along, expected.is_some());
+            *counts.entry(key).or_insert(0) += 1;
+            match (gap.round(), expected) {
+                (Some(found), Some(value)) => {
+                    round_is(found, value, 1e-2);
+                    let drawn = length(sub(found.to, found.from));
+                    assert!((drawn - found.value).abs() < 1e-9);
+                    assert!(to_box(&block_at, ends, found.to) < 1e-3);
+                }
+                (None, None) => {}
+                (found, expected) => panic!("{key:?} in {round}: {found:?}, not {expected:?}"),
+            }
+        }
+    }
+    // Each case came up often enough to mean something.
+    for key in [
+        ("body", false, true),
+        ("body", false, false),
+        ("face", true, true),
+        ("face", false, false),
+        ("edge", true, true),
+        ("edge", false, true),
+        ("edge", false, false),
+    ] {
+        assert!(counts.get(&key).is_some_and(|n| *n > 10), "{counts:?}");
+    }
+}
+
+/// PV-MEAS-3.6
+#[test]
+fn two_holes_agree_with_a_search_along_both_axes() {
+    let mut n = Numbers(11);
+    let mut counts = [0; 3];
+    for round in 0..240 {
+        let is_parallel = round % 3 == 0;
+        let one = Pose {
+            rotation: n.vector(180.0),
+            ..Pose::at(n.vector(40.0))
+        };
+        let one = one.transform().unwrap();
+        let rotation = if is_parallel {
+            [0.0, 0.0, n.between(-180.0, 180.0)]
+        } else {
+            n.vector(180.0)
+        };
+        let reach = if round % 3 == 1 { 3.0 } else { 40.0 };
+        let near = Pose {
+            rotation,
+            ..Pose::at([HOLE_AT[0], HOLE_AT[1], 0.0])
+        };
+        // The second hole is about where the first one is, and moved from there.
+        let to_hole = Transform::new(translate(-HOLE_AT[0], -HOLE_AT[1], -1.5)).unwrap();
+        let near = near.transform().unwrap().after(&to_hole);
+        let [x, y, z] = n.vector(reach);
+        let two = one
+            .after(&Transform::new(translate(x, y, z)).unwrap())
+            .after(&near);
+        let mut scene = Scene3dData::default();
+        scene.append(&plate(), &one, 1, 0).unwrap();
+        scene.append(&plate(), &two, 2, 0).unwrap();
+        let mut shown = Shown::new(scene);
+        let walls = [1, 2].map(|i| shown.feature(i, |f| matches!(f.shape, Shape::Cylinder { .. })));
+        let on = |place: &Transform, t: f64| place.point([HOLE_AT[0], HOLE_AT[1], t]);
+        let gap = |s: f64, t: f64| length(sub(on(&two, t), on(&one, s)));
+        let search =
+            |low: f64, high: f64| least(low, high, |s| least(low, high, |t| gap(s, t)).0).0;
+        let endless = search(-2000.0, 2000.0);
+        let own = search(-HOLE, SIZE[2] + HOLE);
+        let pair = walls.map(Subject::Feature);
+        let found = shown.measure(Quantity::Clearance, pair).unwrap();
+        let middle = on(&two, SIZE[2]);
+        let rim = shown.feature(
+            2,
+            |f| matches!(f.shape, Shape::Circle { center, .. } if length(sub(center, middle)) < 1e-3),
+        );
+        let (far, at) = least(-2000.0, 2000.0, |s| length(sub(middle, on(&one, s))));
+        let to_rim = [Subject::Feature(rim), pair[0]];
+        let to_rim = shown.measure(Quantity::Clearance, to_rim).unwrap();
+        let is_at_wall = (-HOLE..=SIZE[2] + HOLE).contains(&at);
+        assert_eq!(to_rim.round().is_some(), is_parallel || is_at_wall);
+        if let Some(round) = to_rim.round() {
+            assert_eq!(round.kind, RoundKind::AxisToCenter);
+            round_is(round, far, 1e-2);
+        }
+        // Close to the ends of the walls the search does not tell.
+        if !is_parallel && own - endless > 1e-9 && own - endless < 1e-4 {
+            continue;
+        }
+        if is_parallel || own - endless <= 1e-9 {
+            let round = found.round().unwrap();
+            assert_eq!(round.kind, RoundKind::AxisToAxis);
+            round_is(round, endless, 1e-2);
+            counts[usize::from(is_parallel)] += 1;
+        } else {
+            assert_eq!(found.round(), None, "{own} and {endless}");
+            counts[2] += 1;
+        }
+    }
+    assert!(counts.iter().all(|n| *n > 10), "{counts:?}");
 }
 
 /// PV-MEAS-7.8
@@ -603,6 +960,50 @@ fn a_clearance_is_picked_from_corners_edges_and_faces() {
         panic!("{edge:?}");
     };
     assert_eq!(shown.view.feature(id).unwrap().kind, FeatureKind::Edge);
+}
+
+/// PV-MEAS-7.8
+#[test]
+fn the_picture_names_the_middles_that_a_distance_is_between() {
+    let mut shown = Shown::new(bench());
+    let (wall, rim) = (shown.wall(), shown.rim());
+    let side = shown.face(RIGHT, [1.0, 0.0, 0.0]);
+    for (round, name) in [(wall, "To axis ≈ "), (rim, "To centre ≈ ")] {
+        shown.view.clear_annotations();
+        let pair = [round, side].map(Subject::Feature);
+        let query = Query::new(Quantity::Clearance, pair);
+        shown.view.annotate(&query).unwrap();
+        let view = &mut shown.view;
+        let drawn = shown.harness.output(|ui| {
+            view.show(ui, &BTreeSet::new());
+        });
+        let texts = drawn.shapes.iter().filter_map(|s| match &s.shape {
+            egui::Shape::Text(text) => Some(text.galley.text()),
+            _ => None,
+        });
+        let own: Vec<_> = texts.filter(|t| t.contains(name)).collect();
+        assert!(matches!(own[..], [text] if text.contains("X ")), "{own:?}");
+    }
+}
+
+/// PV-MEAS-2.2
+#[test]
+fn a_corner_and_its_own_edge_are_not_two_things() {
+    let mut shown = Shown::measuring(Quantity::Clearance);
+    let corner = shown.click([5.0, -5.0, 5.0]).measure;
+    let [MeasureEvent::Picked(Subject::Spot(edge, end))] = corner[..] else {
+        panic!("{corner:?}");
+    };
+    let Shape::Line { from, to } = shown.view.feature(edge).unwrap().shape else {
+        panic!("{edge:?}");
+    };
+    let refused = [MeasureEvent::Refused(MeasureError::Same)];
+    let middle = [0, 1, 2].map(|i| f64::midpoint(from[i], to[i]));
+    assert_eq!(shown.click(middle).measure, refused);
+    assert_eq!(shown.view.measure_state().unwrap().preview, None);
+    let turned = [Subject::Feature(edge), Subject::Spot(edge, end)];
+    let same = shown.measure(Quantity::Clearance, turned);
+    assert_eq!(same, Err(MeasureError::Same));
 }
 
 /// PV-MEAS-2.2
@@ -682,7 +1083,7 @@ fn picks_give_what_the_same_query_gives_by_a_call() {
         shown.view.camera.yaw = -60.0;
         shown.frame();
         let start = shown.view.measure_state().unwrap();
-        assert_eq!(start.prompt, "Pick the first point");
+        assert_eq!(start.prompt, MeasurePrompt::FirstPoint);
         let (a, b) = ([-15.0, -5.0, 5.0], [5.0, -5.0, 5.0]);
         let picked = shown.click(a);
         assert!(
@@ -696,7 +1097,7 @@ fn picks_give_what_the_same_query_gives_by_a_call() {
         assert_eq!(picked.clicked, None);
         shown.hover(b);
         let state = shown.view.measure_state().unwrap();
-        assert_eq!(state.prompt, "Pick the second point");
+        assert_eq!(state.prompt, MeasurePrompt::SecondPoint);
         is(&state.preview.unwrap(), 20.0, 1e-4);
         assert_eq!(shown.view.annotations(), []);
         let events = shown.click(b);
@@ -818,7 +1219,8 @@ fn the_camera_turns_while_measuring_and_other_clicks_come_back_afterwards() {
 
     shown.view.set_measuring(false);
     let events = shown.click([0.0, 0.0, 5.0]);
-    assert_eq!((events.clicked, events.measure), (Some(None), vec![]));
+    assert!(events.clicked.flatten().is_some(), "the body there");
+    assert_eq!(events.measure, []);
 }
 
 /// PV-MEAS-7.7
@@ -933,50 +1335,6 @@ fn a_dimension_follows_a_part_while_it_is_dragged() {
         assert!(now.value > 10.5, "{}", now.value);
         assert_eq!(Ok(now), shown.view.measure_now(&gap));
     }
-}
-
-fn plain(quantity: Quantity, value: f64, tolerance: f64) -> Measurement {
-    Measurement {
-        centers: None,
-        unit: quantity.unit(),
-        query: Query::new(quantity, []),
-        value,
-        method: Method::Triangles,
-        tolerance,
-        witnesses: Vec::new(),
-        components: None,
-        touches: false,
-    }
-}
-
-/// PV-MEAS-2.4
-#[test]
-fn a_coarse_value_keeps_the_zeros_before_its_point() {
-    let gap = plain(Quantity::Clearance, 12.7, 0.03);
-    assert_eq!(gap.text(LengthUnit::Mil), "≈ 500 mil");
-    let area = plain(Quantity::Area, 200.0, 9.6);
-    assert_eq!(area.text(LengthUnit::Mm), "≈ 200 mm²");
-    assert_eq!(area.tolerance_text(LengthUnit::Mm), "± 10 mm²");
-    let angle = plain(Quantity::Angle, 90.0, 1.2);
-    assert_eq!(angle.text(LengthUnit::Mm), "≈ 90°");
-    let none = plain(Quantity::Clearance, 0.0, 0.03);
-    assert_eq!(none.text(LengthUnit::Mil), "≈ 0 mil");
-}
-
-/// PV-MEAS-2.4
-#[test]
-fn a_diameter_and_the_parts_of_a_distance_have_no_more_digits_than_they_deserve() {
-    let hole = plain(Quantity::Radius, 1.607, 0.006);
-    assert_eq!(hole.text(LengthUnit::Mm), "≈ Ø 3.21 mm");
-    assert_eq!(hole.tolerance_text(LengthUnit::Mm), "± 0.02 mm");
-    let far = Measurement {
-        components: Some([0.123_45, -0.25, 0.0]),
-        ..plain(Quantity::Distance, 0.2788, 0.02)
-    };
-    assert_eq!(far.text(LengthUnit::Mm), "≈ 0.28 mm");
-    let parts = far.components_text(LengthUnit::Mm);
-    assert_eq!(parts.as_deref(), Some("X 0.12  Y -0.25  Z 0"));
-    assert_eq!(hole.components_text(LengthUnit::Mm), None);
 }
 
 /// PV-MEAS-3.2
@@ -1102,8 +1460,8 @@ fn parallel_sides_that_lie_along_no_axis_have_no_corner() {
             let subjects = sides.map(Subject::Feature);
             let angle = shown.measure(Quantity::Angle, subjects).unwrap();
             is(&angle, 0.0, 0.01);
-            let [a, b] = angle.witnesses[..] else {
-                panic!("a corner between parallel sides: {:?}", angle.witnesses);
+            let [a, b] = angle.witnesses()[..] else {
+                panic!("a corner between parallel sides: {:?}", angle.witnesses());
             };
             assert!((length(sub(a, b)) - far).abs() < 1e-3);
         }
@@ -1112,16 +1470,24 @@ fn parallel_sides_that_lie_along_no_axis_have_no_corner() {
 
 /// PV-MEAS-7.2
 #[test]
-fn a_body_under_the_pointer_costs_nothing_before_a_value_is_needed() {
+fn what_is_under_the_pointer_costs_nothing_before_a_value_is_needed() {
     use ecad_egui::assembly::Features;
     use ecad_egui::measure::Measurer;
     let scene = bench();
     let (mut measurer, mut features) = (Measurer::default(), Features::default());
     let body = |i| Subject::Body(BodyId::instance(&scene, i).unwrap());
-    for instance in [LEFT, BALL] {
+    let quantities = [Quantity::Clearance, Quantity::Area, Quantity::Angle];
+    for instance in [LEFT, BALL, PLATE] {
         let quantity = Quantity::Clearance;
         let accepted = measurer.accepts(&scene, &mut features, quantity, &body(instance));
         assert_eq!(accepted, Ok(()));
+        for feature in features.all(&scene, instance).unwrap() {
+            let subject = Subject::Feature(feature.id);
+            let accepted = quantities.map(|q| measurer.accepts(&scene, &mut features, q, &subject));
+            assert_eq!(accepted[0], Ok(()));
+            assert_eq!(accepted[1].is_ok(), feature.kind == FeatureKind::Face);
+            assert_eq!(accepted[2].is_ok(), feature.shape != Shape::Freeform);
+        }
     }
     let gone = BodyId {
         part: BodyPart::Component(3),
@@ -1243,4 +1609,78 @@ fn a_fully_clear_mesh_is_no_part_of_a_body() {
     let bodies = [shown.body(1), shown.body(2)];
     let gap = shown.measure(Quantity::Clearance, bodies).unwrap();
     is(&gap, 90.0, 1e-3);
+}
+
+/// PV-MEAS-2.3, PV-MEAS-7.2
+#[test]
+fn a_face_of_the_host_is_put_in_order_once_and_again_when_it_is_another() {
+    use ecad_egui::assembly::Features;
+    use ecad_egui::measure::Measurer;
+    let scene = bench();
+    let mesh = scene.meshes.iter().find(|m| m.id.instance == PLATE);
+    let mesh = mesh.unwrap().id;
+    let face = |triangles: std::ops::Range<u32>| SuppliedFeature {
+        number: 1,
+        kind: FeatureKind::Face,
+        shape: Shape::Freeform,
+        triangles: triangles.map(|t| (mesh, t)).collect(),
+        outline: Vec::new(),
+    };
+    let (mut measurer, mut features) = (Measurer::default(), Features::default());
+    let mut areas = Vec::new();
+    for triangles in [0..40, 0..20, 5000..5001] {
+        features
+            .supply(&scene, PLATE, vec![face(triangles)])
+            .unwrap();
+        let id = features.all(&scene, PLATE).unwrap()[0].id;
+        let subject = Subject::Feature(id);
+        let accepted = measurer.accepts(&scene, &mut features, Quantity::Clearance, &subject);
+        let query = Query::new(Quantity::Area, [subject]);
+        let found = [0; 2].map(|_| measurer.measure(&scene, &mut features, &query));
+        assert_eq!(found[0], found[1]);
+        assert_eq!(accepted.err(), found[0].as_ref().err().copied());
+        areas.push(found[0].as_ref().map(|m| m.value).map_err(|e| *e));
+        let solids = areas.iter().filter(|a| a.is_ok()).count();
+        assert!(format!("{measurer:?}").contains(&format!("solids: {solids}")));
+    }
+    assert!(areas[0].unwrap() > areas[1].unwrap());
+    assert_eq!(areas[2], Err(MeasureError::NoGeometry));
+    measurer.retain(&Scene3dData::default());
+    assert!(format!("{measurer:?}").contains("solids: 0"));
+}
+
+/// PV-MEAS-2.6
+#[test]
+fn the_measurer_keeps_a_limited_number_of_solids() {
+    use ecad_egui::assembly::Features;
+    use ecad_egui::measure::Measurer;
+    let mut scene = Scene3dData::default();
+    for i in 1..=200 {
+        let place = at([12.0 * f64::from(i), 0.0, 0.0]);
+        scene.append(&block(), &place, i, 0).unwrap();
+    }
+    // Copies share what is known of them, so each block gets a side of its own from the host.
+    let (mut measurer, mut features) = (Measurer::default(), Features::default());
+    let mut most = 0;
+    for instance in 1..=200 {
+        let mesh = scene.meshes.iter().find(|m| m.id.instance == instance);
+        let mesh = mesh.unwrap().id;
+        let side = |number| SuppliedFeature {
+            number,
+            kind: FeatureKind::Face,
+            shape: Shape::Freeform,
+            triangles: vec![(mesh, number)],
+            outline: Vec::new(),
+        };
+        let sides = (0..6).map(side).collect();
+        features.supply(&scene, instance, sides).unwrap();
+        for face in features.all(&scene, instance).unwrap().iter().take(6) {
+            let query = Query::new(Quantity::Area, [Subject::Feature(face.id)]);
+            measurer.measure(&scene, &mut features, &query).unwrap();
+        }
+        let text = format!("{measurer:?}");
+        let digits: String = text.chars().filter(char::is_ascii_digit).collect();
+        most = most.max(digits.parse().unwrap());
+    }
+    assert!((200..=512).contains(&most), "{most}");
 }

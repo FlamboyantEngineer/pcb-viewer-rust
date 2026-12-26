@@ -1,247 +1,202 @@
-//! The way of the camera from one angle to another, as the view cube asks for it.
+//! The way of the camera from one view to another, as the view cube and the host ask for it.
 
-use egui::Ui;
+use egui::{Ui, Vec2};
 
-use super::{OrbitCamera, Scene3dView, cross, dot, normalize};
+use super::camera::Angles;
+use super::{OrbitCamera, Scene3dView};
 
-/// How long a turn takes, in seconds.
-const SECONDS: f64 = 0.45;
+/// How long a turn takes at first, in seconds.
+pub(super) const SECONDS: f32 = 0.45;
 
-/// How a camera is turned, without where it looks and from how far.
+/// Where a camera looks and from how far.
 #[derive(Debug, Clone, Copy, PartialEq)]
-struct Angles {
-    yaw: f32,
-    pitch: f32,
-    roll: f32,
+struct Framing {
+    target: [f32; 3],
+    distance: f32,
 }
 
-impl Angles {
+impl Framing {
     const fn of(camera: &OrbitCamera) -> Self {
         Self {
-            yaw: camera.yaw,
-            pitch: camera.pitch,
-            roll: camera.roll,
+            target: camera.target,
+            distance: camera.distance,
         }
     }
 
     const fn put(self, camera: &mut OrbitCamera) {
-        camera.yaw = self.yaw;
-        camera.pitch = self.pitch;
-        camera.roll = self.roll;
+        camera.target = self.target;
+        camera.distance = self.distance;
     }
 
-    /// The directions to the right, up and ahead.
-    fn axes(self) -> [[f32; 3]; 3] {
-        let mut camera = OrbitCamera::default();
-        self.put(&mut camera);
-        let (_, ahead, right, up) = camera.basis();
-        [right, up, ahead]
-    }
-
-    /// The angles of a camera that looks `ahead` with `up` to the top.
-    fn facing(ahead: [f32; 3], up: [f32; 3]) -> Self {
-        let [x, y, z] = ahead.map(|v| -v);
-        let level = x.hypot(y);
-        // Straight from above or below, the way up tells the angle about Z.
-        let yaw = if level > 1e-4 {
-            y.atan2(x)
-        } else {
-            (-z * up[1]).atan2(-z * up[0])
-        };
-        let upright = Self {
-            yaw: yaw.to_degrees(),
-            pitch: z.atan2(level).to_degrees(),
-            roll: 0.0,
-        };
-        let [right, top, _] = upright.axes();
-        let roll = (-dot(up, right)).atan2(dot(up, top)).to_degrees();
-        Self { roll, ..upright }
-    }
-
-    /// A part of the way to `to`, from 0 to 1: the shortest one, with the horizon level between two upright
-    /// views.
+    /// A part of the way to `to`, from 0 to 1. Every step comes closer by the same factor.
     fn toward(self, to: Self, part: f32) -> Self {
-        let is_upright = self.roll == 0.0 && to.roll == 0.0;
-        if is_upright || (self.yaw, self.pitch) == (to.yaw, to.pitch) {
-            let shortest = |from: f32, to: f32| (to - from + 180.0).rem_euclid(360.0) - 180.0;
-            return Self {
-                yaw: self.yaw + shortest(self.yaw, to.yaw) * part,
-                pitch: self.pitch + (to.pitch - self.pitch) * part,
-                roll: self.roll + shortest(self.roll, to.roll) * part,
-            };
+        let target = [0, 1, 2].map(|i| self.target[i] + (to.target[i] - self.target[i]) * part);
+        Self {
+            target,
+            distance: self.distance * (to.distance / self.distance).powf(part),
         }
-        let (from, goal) = (self.axes(), to.axes());
-        let (axis, angle) = rotation(from, goal);
-        let [_, up, ahead] = from;
-        let turned = |v| rotate(v, axis, angle * part);
-        Self::facing(turned(ahead), turned(up))
     }
 }
 
-/// The turn that brings three directions onto three others: its axis and angle in radians.
-fn rotation(from: [[f32; 3]; 3], to: [[f32; 3]; 3]) -> ([f32; 3], f32) {
-    let sum = |f: &dyn Fn(usize) -> f32| [0, 1, 2].into_iter().map(f).sum::<f32>();
-    let cos = (sum(&|k| dot(from[k], to[k])) - 1.0) / 2.0;
-    let crossed = [0, 1, 2].map(|k| cross(from[k], to[k]));
-    let axis = [0, 1, 2].map(|i| sum(&|k| crossed[k][i]) / 2.0);
-    let sin = dot(axis, axis).sqrt();
-    if sin > 1e-3 {
-        return (normalize(axis), sin.atan2(cos));
-    }
-    // Half a turn, or none. What is half way between a direction and its goal lies along the axis.
-    let middles = [0, 1, 2].map(|k| [0, 1, 2].map(|i| from[k][i] + to[k][i]));
-    let longest =
-        middles.into_iter().fold(
-            [0.0; 3],
-            |best, m| {
-                if dot(m, m) > dot(best, best) { m } else { best }
-            },
-        );
-    (normalize(longest), sin.atan2(cos))
-}
-
-fn rotate(v: [f32; 3], axis: [f32; 3], angle: f32) -> [f32; 3] {
-    let (sin, cos) = angle.sin_cos();
-    let (across, along) = (cross(axis, v), dot(axis, v) * (1.0 - cos));
-    [0, 1, 2].map(|i| v[i] * cos + across[i] * sin + axis[i] * along)
-}
-
-/// A turn that is under way.
+/// A way that is under way.
 #[derive(Debug, Clone, Copy)]
+struct Way<T> {
+    from: T,
+    to: T,
+    /// Where the last frame left the camera. Anything else means that somebody else moved it.
+    shown: T,
+    /// The time of its first frame, once that was drawn.
+    start: Option<f64>,
+}
+
+impl<T: Copy + PartialEq> Way<T> {
+    fn new(from: T, to: T) -> Option<Self> {
+        (from != to).then_some(Self {
+            from,
+            to,
+            shown: from,
+            start: None,
+        })
+    }
+
+    /// Goes to where the camera is at `now`, gently at both ends. Returns whether that is the end.
+    fn step(&mut self, now: f64, seconds: f32, toward: impl Fn(T, T, f32) -> T) -> bool {
+        let gone = (now - *self.start.get_or_insert(now)) as f32;
+        let is_over = seconds.is_nan() || gone >= seconds;
+        self.shown = if is_over {
+            self.to
+        } else {
+            let part = (gone / seconds).max(0.0);
+            toward(self.from, self.to, part * part * (3.0 - 2.0 * part))
+        };
+        is_over
+    }
+
+    /// Stands still. The next step begins here.
+    fn rest(&mut self) {
+        (self.from, self.start) = (self.shown, None);
+    }
+}
+
+/// The turn of the camera that is under way, if any is. How it is turned and where it looks end each by
+/// themselves when somebody else changes them.
+#[derive(Debug, Clone, Copy, Default)]
 pub(super) struct Turn {
-    from: Angles,
-    to: Angles,
-    /// Where the last frame left the camera. Anything else means that somebody else turned it.
-    shown: Angles,
-    start: f64,
+    angles: Option<Way<Angles>>,
+    framing: Option<Way<Framing>>,
+}
+
+impl Turn {
+    /// What nobody has interfered with.
+    fn left(self, camera: &OrbitCamera) -> Self {
+        Self {
+            angles: self.angles.filter(|w| w.shown == Angles::of(camera)),
+            framing: self.framing.filter(|w| w.shown == Framing::of(camera)),
+        }
+    }
 }
 
 impl Scene3dView {
-    /// Turns to the angles of `goal` within half a second, gently at both ends. The target and the
-    /// distance stay free. Without animations in the style it is there at once.
-    pub(super) fn glide_to(&mut self, ui: &Ui, goal: &OrbitCamera) {
-        let (from, to) = (Angles::of(&self.camera), Angles::of(goal));
-        self.turn = None;
-        if ui.style().animation_time <= 0.0 {
-            to.put(&mut self.camera);
-        } else if from != to {
-            self.turn = Some(Turn {
-                from,
-                to,
-                shown: from,
-                start: ui.input(|i| i.time),
-            });
-            ui.ctx().request_repaint();
+    /// Turns and moves the camera to `goal` within [`Self::turn_seconds`], gently at both ends and on the
+    /// shortest way. It begins with the next frame, so ask for one. The projection and the field of view
+    /// change at once. Whoever turns the camera meanwhile, the user or the host, takes its direction over,
+    /// and whoever pans or zooms takes over where it looks and from how far. Before the scene is framed the camera is there at once, as with [`Self::restore_camera`].
+    ///
+    /// To change one thing of the view, start from where it is or is on its way to:
+    ///
+    /// ```
+    /// # use ecad_egui::{Scene3dData, Scene3dView, ViewPreset};
+    /// # let mut view = Scene3dView::new(Scene3dData::default().into());
+    /// let mut goal = view.settled_camera();
+    /// goal.preset(ViewPreset::Top);
+    /// view.glide_to(goal);
+    /// ```
+    pub fn glide_to(&mut self, goal: OrbitCamera) {
+        if self.picture.fitted {
+            self.start_turn(goal);
+        } else {
+            self.restore_camera(goal);
         }
     }
 
-    /// The camera as it will be after a turn that is under way.
-    pub(super) fn settled_camera(&self) -> OrbitCamera {
+    pub(super) fn start_turn(&mut self, goal: OrbitCamera) {
+        self.tools.turn = Turn {
+            angles: Way::new(Angles::of(&self.camera), Angles::of(&goal)),
+            framing: Way::new(Framing::of(&self.camera), Framing::of(&goal)),
+        };
+        (self.camera.fov, self.camera.projection) = (goal.fov, goal.projection);
+    }
+
+    /// The camera as it will be after a turn that is under way ([`Self::glide_to`]), to save it or to give it to
+    /// another view. Without a turn it is [`Self::camera`].
+    pub fn settled_camera(&self) -> OrbitCamera {
         let mut camera = self.camera;
-        if let Some(turn) = &self.turn {
-            turn.to.put(&mut camera);
+        let turn = self.tools.turn.left(&camera);
+        if let Some(way) = turn.angles {
+            way.to.put(&mut camera);
+        }
+        if let Some(way) = turn.framing {
+            way.to.put(&mut camera);
         }
         camera
     }
 
-    /// Goes on with a turn. One that the user or the program interferes with is over.
+    /// Whether the camera is on its way to another view ([`Self::glide_to`]).
+    pub fn is_turning(&self) -> bool {
+        let turn = self.tools.turn.left(&self.camera);
+        turn.angles.is_some() || turn.framing.is_some()
+    }
+
+    /// Goes on with a turn. It waits while a plane or a part is in the hand, for that follows the pointer
+    /// by the camera it was taken with.
     pub(super) fn follow_turn(&mut self, ui: &Ui) {
-        let Some(mut turn) = self.turn.take() else {
+        let mut turn = self.tools.turn.left(&self.camera);
+        if self.is_holding() {
+            turn.angles.iter_mut().for_each(Way::rest);
+            turn.framing.iter_mut().for_each(Way::rest);
+            self.tools.turn = turn;
             return;
+        }
+        let now = ui.input(|i| i.time);
+        let seconds = if ui.style().animation_time > 0.0 {
+            self.turn_seconds
+        } else {
+            0.0
         };
-        if Angles::of(&self.camera) != turn.shown {
+        if let Some(way) = &mut turn.angles {
+            let is_over = way.step(now, seconds, Angles::toward);
+            way.shown.put(&mut self.camera);
+            turn.angles = turn.angles.filter(|_| !is_over);
+        }
+        if let Some(way) = &mut turn.framing {
+            let is_over = way.step(now, seconds, Framing::toward);
+            way.shown.put(&mut self.camera);
+            turn.framing = turn.framing.filter(|_| !is_over);
+        }
+        self.tools.turn = turn;
+        if self.is_turning() {
+            ui.ctx().request_repaint();
+        }
+    }
+
+    /// Turns the camera by a drag of the user, who takes the direction over from a turn. A picture that was
+    /// turning about the line of sight goes on to the end of that, or it would stay slanted.
+    pub(super) fn orbit(&mut self, delta: Vec2) {
+        if delta == Vec2::ZERO {
             return;
         }
-        let part = ((ui.input(|i| i.time) - turn.start) / SECONDS).clamp(0.0, 1.0) as f32;
-        if part >= 1.0 {
-            turn.to.put(&mut self.camera);
-            return;
-        }
-        turn.shown = turn.from.toward(turn.to, part * part * (3.0 - 2.0 * part));
-        turn.shown.put(&mut self.camera);
-        self.turn = Some(turn);
-        ui.ctx().request_repaint();
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::super::CubeArrow;
-    use super::*;
-
-    fn views() -> Vec<OrbitCamera> {
-        let mut views = vec![OrbitCamera::default()];
-        for place in [
-            [0, 0, 1],
-            [0, 0, -1],
-            [0, -1, 0],
-            [0, 1, 0],
-            [1, 0, 0],
-            [1, -1, 1],
-        ] {
-            let mut camera = OrbitCamera::default();
-            camera.look_from(place);
-            views.push(camera);
-            for arrow in CubeArrow::ALL {
-                let mut turned = camera;
-                turned.turn_quarter(arrow);
-                views.push(turned);
-            }
-        }
-        views
-    }
-
-    /// The angle between two views in degrees.
-    fn between(a: Angles, b: Angles) -> f32 {
-        let (_, angle) = rotation(a.axes(), b.axes());
-        angle.to_degrees()
-    }
-
-    /// PV-V3D-3.11
-    #[test]
-    fn a_turn_goes_without_a_jump_from_any_view_to_any_other() {
-        for from in views() {
-            for to in views() {
-                let (from, to) = (Angles::of(&from), Angles::of(&to));
-                let steps: Vec<_> = (0..=60u8)
-                    .map(|i| from.toward(to, f32::from(i) / 60.0))
-                    .collect();
-                assert!(between(steps[0], from) < 0.3, "{from:?} {to:?}");
-                assert!(between(steps[60], to) < 0.3, "{from:?} {to:?}");
-                for pair in steps.windows(2) {
-                    // At most half a turn about Z and a quarter down, in 60 steps.
-                    let step = between(pair[0], pair[1]);
-                    assert!(step < 5.0, "{from:?} {to:?}: {step} at {pair:?}");
+        let angles = self.tools.turn.left(&self.camera).angles;
+        self.camera.orbit(delta);
+        self.tools.turn.angles = angles
+            .filter(|w| (w.shown.roll - w.to.roll).abs() > 0.0)
+            .map(|mut way| {
+                if (way.from.yaw, way.from.pitch) != (way.to.yaw, way.to.pitch) {
+                    way.rest();
                 }
-            }
-        }
-    }
-
-    /// PV-V3D-3.11
-    #[test]
-    fn an_arrow_turns_about_one_axis_by_no_more_than_a_quarter() {
-        for from in views() {
-            for arrow in CubeArrow::ALL {
-                let mut to = from;
-                to.turn_quarter(arrow);
-                let (from, to) = (Angles::of(&from), Angles::of(&to));
-                let all = between(from, to);
-                let half = from.toward(to, 0.5);
-                let way = between(from, half) + between(half, to);
-                if from.roll != 0.0 || to.roll != 0.0 {
-                    assert!((way - all).abs() < 0.5, "{arrow:?} {from:?}: {way} {all}");
+                for angles in [&mut way.from, &mut way.to, &mut way.shown] {
+                    (angles.yaw, angles.pitch) = (self.camera.yaw, self.camera.pitch);
                 }
-            }
-        }
-    }
-
-    /// PV-V3D-3.11
-    #[test]
-    fn the_horizon_stays_level_between_upright_views() {
-        let mut to = OrbitCamera::default();
-        to.look_from([-1, 1, 1]);
-        let from = Angles::of(&OrbitCamera::default());
-        let half = from.toward(Angles::of(&to), 0.5);
-        assert_eq!(half.roll, 0.0);
+                way
+            });
     }
 }

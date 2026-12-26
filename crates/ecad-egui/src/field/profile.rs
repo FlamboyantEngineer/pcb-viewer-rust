@@ -12,7 +12,7 @@ use egui::{
     Align2, Color32, FontId, Pos2, Rect, Response, Sense, Shape, Stroke, Ui, Vec2, pos2, vec2,
 };
 
-use super::pick::{Bound, Candidate, Picker, Spot, bind, bind_planes, read};
+use super::pick::{Bound, Candidate, Picker, Spot, bind, bind_planes, probe, read};
 use super::pins::reason;
 use super::places::is_same_surface;
 use super::{FieldLayer, FieldPlane, Probe, SampleId};
@@ -162,8 +162,8 @@ impl FieldLayer {
             for way in [scaled(up, -1.0), up] {
                 let start = add(p, scaled(way, -BESIDE));
                 let found = picker.place(&surfaces, start, way);
-                let found = found.filter(|(far, _)| *far <= reach + 2.0 * BESIDE);
-                if let Some((far, spot)) = found
+                let found = found.filter(|(far, _, _)| *far <= reach + 2.0 * BESIDE);
+                if let Some((far, spot, _)) = found
                     && nearest.is_none_or(|(near, _)| far < near)
                 {
                     nearest = Some((far, spot));
@@ -254,7 +254,7 @@ impl FieldPlane {
         let down = scaled(plane.normal(), -1.0);
         Profile::read(self.info(), &path, spacing, |p| {
             let start = add(p, scaled(down, -1.0));
-            let (_, probe) = picker.probe(candidates(scene, None, &bound), start, down)?;
+            let (_, probe) = probe(&mut picker, candidates(scene, None, &bound), start, down)?;
             Some(probe)
         })
     }
@@ -262,6 +262,7 @@ impl FieldPlane {
 
 /// What happened in a [`profile_plot`].
 #[derive(Debug, Clone)]
+#[non_exhaustive]
 pub struct ProfilePlotEvents {
     /// The place under the pointer, by its index in [`Profile::points`]. Give it to
     /// [`ProfileMark::at`] to see where it is.

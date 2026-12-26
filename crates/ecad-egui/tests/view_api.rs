@@ -10,7 +10,7 @@ use ecad_draw::board::{BoardOptions, board_drawing};
 use ecad_draw::{Bounds, Owner};
 use ecad_egui::{
     Camera2d, DrawingView, FitArea, Highlight, Overlay, OverlayKind, OverlayLook, OwnerKind,
-    OwnerKinds, ViewEvents, ViewPadLabels, ViewState,
+    OwnerKinds, ViewEvents, ViewPadLabels,
 };
 use ecad_model::Board;
 use ecad_model::layer::{Layer, Side};
@@ -384,13 +384,12 @@ fn a_state_restores_the_view_after_a_reload() {
     assert!(!less.is_visible(&bottom) && !less.visible.contains_key(&top));
 
     let mut fitted = board_view(&b);
-    fitted.restore(&ViewState {
-        camera: Some(Camera2d {
-            scale: 0.0,
-            ..Camera2d::default()
-        }),
-        ..state
+    let mut state = state;
+    state.camera = Some(Camera2d {
+        scale: 0.0,
+        ..Camera2d::default()
     });
+    fitted.restore(&state);
     show(&mut h, &mut fitted, &[]);
     assert!((fitted.zoom_factor() - 1.0).abs() < 1e-3, "it fits instead");
 }
@@ -399,7 +398,7 @@ fn a_state_restores_the_view_after_a_reload() {
 #[cfg(feature = "serde")]
 #[test]
 fn saved_styles_and_states_are_read() {
-    use ecad_egui::LayerStyle;
+    use ecad_egui::{LayerStyle, ViewState};
     let stored =
         r#"{"copperOpacity":0.25,"othersBrightness":0.5,"othersOpacity":0.75,"netsOnTop":false}"#;
     let style: LayerStyle = serde_json::from_str(stored).unwrap();

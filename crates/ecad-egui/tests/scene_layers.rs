@@ -100,7 +100,7 @@ fn hovered(h: &mut Harness, v: &mut Scene3dView) -> [Option<usize>; 2] {
         h.hover(at.x, at.y);
         let mut part = None;
         h.frame_only(|ui| part = v.show(ui, &BTreeSet::new()).hovered);
-        part
+        part.and_then(|hit| hit.component)
     })
 }
 
@@ -304,9 +304,10 @@ fn the_saved_state_is_readable_and_has_defaults() {
     use ecad_egui::{OrbitCamera, Projection};
     let mut state = SceneState::default();
     state.layers.set(SceneLayer::InnerCopper(2), false);
-    state.camera = Some(OrbitCamera {
-        projection: Projection::Parallel,
-        ..OrbitCamera::default()
+    state.camera = Some({
+        let mut own = OrbitCamera::default();
+        own.projection = Projection::Parallel;
+        own
     });
     let text = serde_json::to_string(&state).unwrap();
     assert!(text.contains(r#""inner_copper_2":false"#), "{text}");

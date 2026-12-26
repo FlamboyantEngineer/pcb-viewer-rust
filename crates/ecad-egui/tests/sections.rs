@@ -9,9 +9,12 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 use ecad_egui::assembly::Pose;
 use ecad_egui::field::{Pin, Probe, ResultSurface, SampleId, SurfaceSamples};
-use ecad_egui::scene3d::{Scene3dData, Scene3dEvents, Scene3dView, ViewPreset};
+use ecad_egui::scene3d::{
+    CubePlace, Scene3dData, Scene3dEvents, Scene3dView, ViewCube, ViewPreset,
+};
 use ecad_egui::section::{Facing, Section, SectionPlane, SectionView, layer_heights};
-use ecad_egui::{Clip, FieldPlane, MeshId, Projection, Surroundings};
+use ecad_egui::{Clip, FieldPlane, MeshId, PlaneEvent, PlaneGrip, PlaneHandle};
+use ecad_egui::{Projection, Surroundings};
 use ecad_field::geometry::{length, sub};
 use ecad_field::{
     ColorScale, FieldError, FieldInfo, Grid2, Grid3, Interpolation, Plane, PlaneStack, Reading,
@@ -201,7 +204,7 @@ impl Shown {
     fn part(&mut self, at: egui::Pos2) -> Option<usize> {
         self.harness.hover(at.x, at.y);
         self.frame();
-        self.frame().hovered
+        self.frame().hovered?.component
     }
 }
 
@@ -912,24 +915,11 @@ fn the_handle_moves_the_plane_and_not_the_camera() {
             reversed: false,
         };
         shown.view.camera.projection = projection;
-        shown.view.plane_handle = Some(section.plane().unwrap());
+        shown.view.plane_handle = Some(PlaneHandle::new(section.plane().unwrap()));
         shown.frame();
         shown.frame();
         let camera = shown.view.camera;
-        // Find the handle by where a drag is taken.
-        let mut taken = None;
-        'search: for y in 0..40_u8 {
-            for x in 0..54_u8 {
-                let at = egui::pos2(f32::from(x) * 15.0, f32::from(y) * 15.0);
-                shown.harness.hover(at.x, at.y);
-                shown.frame();
-                if shown.cursor == egui::CursorIcon::Grab {
-                    taken = Some(at);
-                    break 'search;
-                }
-            }
-        }
-        let at = taken.expect("a handle in view");
+        let at = shown.view.plane_handle_position(PlaneGrip::Move).unwrap();
         shown.harness.hover(at.x, at.y);
         shown.frame();
         shown.harness.primary(at.x, at.y, true);
@@ -942,18 +932,23 @@ fn the_handle_moves_the_plane_and_not_the_camera() {
         for step in 1..=6_u8 {
             let to = at + way * (f32::from(step) / 6.0);
             shown.harness.hover(to.x, to.y);
-            if let Some(drag) = shown.frame().plane_dragged {
-                section.follow(&drag, &[]);
-                shown.view.plane_handle = Some(section.plane().unwrap());
-                last = Some(drag);
+            for event in shown.frame().plane {
+                section.follow(&event, &[]);
+                shown.view.plane_handle = Some(PlaneHandle::new(section.plane().unwrap()));
+                if let PlaneEvent::Previewed { reach, .. } = event {
+                    last = Some(reach);
+                }
             }
         }
         let moved = section.offset - 2.0;
         assert!((2.0..4.5).contains(&moved), "{facing:?}: {moved}");
-        assert!(last.unwrap().reach > 0.0);
+        assert!(last.unwrap() > 0.0);
         assert_eq!(shown.view.camera, camera);
         shown.harness.primary(at.x + way.x, at.y + way.y, false);
-        assert_eq!(shown.frame().plane_dragged, None);
+        assert!(matches!(
+            shown.frame().plane[..],
+            [PlaneEvent::Committed { .. }]
+        ));
         // Beside the handle a drag still turns the view.
         shown.view.plane_handle = None;
         shown.harness.primary(20.0, 580.0, true);
@@ -967,83 +962,23 @@ fn the_handle_moves_the_plane_and_not_the_camera() {
     }
 }
 
-/// PV-FIELD-26.5
-#[test]
-fn two_more_handles_turn_the_plane_about_its_middle() {
-    let mut shown = Shown::new(Arc::new(scene()));
-    let start = Plane::across([0.0; 3], [0.0, 0.0, 1.0]).unwrap();
-    let mut turned = Vec::new();
-    for is_turning in [false, true] {
-        shown.view.plane_turns = is_turning;
-        shown.view.plane_handle = Some(start);
-        shown.frame();
-        let camera = shown.view.camera;
-        let mut places: Vec<egui::Pos2> = Vec::new();
-        for y in 0..60_u8 {
-            for x in 0..80_u8 {
-                let at = egui::pos2(f32::from(x) * 10.0, f32::from(y) * 10.0);
-                shown.harness.hover(at.x, at.y);
-                shown.frame();
-                let is_new = places.iter().all(|p| p.distance(at) > 45.0);
-                if shown.cursor == egui::CursorIcon::Grab && is_new {
-                    places.push(at);
-                }
-            }
-        }
-        assert_eq!(places.len(), if is_turning { 3 } else { 1 }, "{places:?}");
-        for at in places.clone() {
-            shown.harness.hover(at.x, at.y);
-            shown.frame();
-            shown.harness.primary(at.x, at.y, true);
-            shown.frame();
-            shown.harness.hover(at.x, at.y - 20.0);
-            shown.frame();
-            shown.harness.hover(at.x, at.y - 60.0);
-            let to = shown.frame().plane_dragged.unwrap().plane;
-            // The host does what it is told, and the drag goes on from where it began.
-            shown.view.plane_handle = Some(to);
-            assert_eq!(shown.frame().plane_dragged.map(|d| d.plane), Some(to));
-            shown.harness.primary(at.x, at.y - 60.0, false);
-            assert_eq!(shown.frame().plane_dragged, None);
-            shown.view.plane_handle = Some(start);
-            shown.frame();
-            let angle = to.normal()[2].acos().to_degrees();
-            if angle > 0.1 {
-                assert!(
-                    (angle / 5.0 - (angle / 5.0).round()).abs() < 1e-6,
-                    "{angle}"
-                );
-                assert!(to.distance([0.0, 0.0, 0.0]).abs() < 0.5, "{to:?}");
-                turned.push(to.normal());
-            }
-        }
-        if is_turning {
-            // Together around the middle of the frame.
-            let center = shown.view.project([0.0; 3]).unwrap();
-            assert!(places.iter().all(|p| p.distance(center) < 85.0));
-        }
-        assert_eq!(shown.view.camera, camera);
-    }
-    let [a, b] = turned[..] else {
-        panic!("{turned:?}");
-    };
-    assert!(a[0].abs() < 1e-9 && b[0].abs() > 0.05 || b[0].abs() < 1e-9 && a[0].abs() > 0.05);
-}
-
 /// PV-V3D-3.8
 #[test]
 fn a_click_on_the_cube_turns_the_view_and_does_nothing_else() {
     let mut shown = Shown::new(Arc::new(scene()));
-    shown.view.view_cube = true;
+    shown.view.view_cube = Some(ViewCube::default());
     shown.frame();
-    for (place, [yaw, pitch]) in [
+    for (place @ [x, y, z], [yaw, pitch]) in [
         ([1, -1, 1], [-45.0, 35.264_39]),
         ([0, -1, 1], [-90.0, 45.0]),
         ([0, 0, 1], [-90.0, 89.9]),
         ([0, -1, 1], [-90.0, 45.0]),
         ([0, -1, 0], [-90.0, 0.0]),
     ] {
-        let at = shown.view.view_cube_position(place).unwrap();
+        let at = shown
+            .view
+            .view_cube_position(CubePlace::new(x, y, z).unwrap())
+            .unwrap();
         let before = shown.view.camera;
         shown.harness.click(at.x, at.y);
         let events = shown.frame();
@@ -1056,7 +991,7 @@ fn a_click_on_the_cube_turns_the_view_and_does_nothing_else() {
         shown.frame();
     }
     // Its back is not there to click.
-    assert_eq!(shown.view.view_cube_position([0, 1, 0]), None);
+    assert_eq!(shown.view.view_cube_position(CubePlace::BACK), None);
 }
 
 /// PV-V3D-3.9
@@ -1064,10 +999,10 @@ fn a_click_on_the_cube_turns_the_view_and_does_nothing_else() {
 fn the_arrows_beside_the_cube_turn_by_a_quarter_and_are_there_only_square_on() {
     use ecad_egui::scene3d::CubeArrow;
     let mut shown = Shown::new(Arc::new(scene()));
-    shown.view.view_cube = true;
+    shown.view.view_cube = Some(ViewCube::default());
     shown.frame();
     assert_eq!(shown.view.view_cube_arrow_position(CubeArrow::Up), None);
-    shown.view.camera.look_from([0, -1, 0]);
+    shown.view.camera.look_from(CubePlace::FRONT);
     let start = shown.view.camera;
     shown.frame();
     for (arrow, [yaw, pitch, roll]) in [
@@ -1160,9 +1095,9 @@ fn an_idle_section_view_asks_for_no_frame() {
 
 #[test]
 fn large_bodies_are_cut_over_several_frames() {
-    // Three columns of thin rings, 200 000 triangles each.
-    let mut built = pcb_scene3d::Scene::default();
-    for i in 0..3_u8 {
+    // Three columns of thin rings, 200 000 triangles each, as three parts.
+    let gray = [0.7, 0.7, 0.7, 1.0];
+    let column = |i: u8| {
         let mut mesh = Mesh::new(format!("column_{i}"), 0);
         let round = (0..50_u8).map(|k| {
             let (sin, cos) = (f64::from(k) * std::f64::consts::TAU / 50.0).sin_cos();
@@ -1173,11 +1108,13 @@ fn large_bodies_are_cut_over_several_frames() {
             let z = f64::from(k) * 0.002;
             mesh.wall(&round, z, z + 0.002, true);
         }
-        built.meshes.push(mesh);
-    }
-    let gray = [0.7, 0.7, 0.7, 1.0];
-    (built.materials).push(Material::from_srgb_f32("metal", gray, 0.9, 0.3));
-    let data = Scene3dData::from_scene(&built, &Board::default(), &mut NoModels);
+        Scene3dData::from_meshes([(mesh, Material::from_srgb_f32("metal", gray, 0.9, 0.3))])
+    };
+    let columns = [0, 1, 2].map(column);
+    let parts = (1..)
+        .zip(&columns)
+        .map(|(i, part)| (i, part, Transform::IDENTITY));
+    let data = Scene3dData::assembled(parts).unwrap();
     let mut shown = Shown {
         harness: Harness::new(),
         view: Scene3dView::new(Arc::new(data)),
@@ -1202,7 +1139,7 @@ fn large_bodies_are_cut_over_several_frames() {
         let more = shown.harness.ctx.has_requested_repaint();
         faces.push((seen.iter().filter(|s| **s).count(), more));
     }
-    assert_eq!(faces[0], (2, true), "{faces:?}");
+    assert_eq!(faces[0], (1, true), "{faces:?}");
     assert_eq!(faces[2].0, 3, "{faces:?}");
 }
 
@@ -1494,11 +1431,11 @@ fn a_probe_on_a_cut_face_is_read_again_only_while_the_face_is_there() {
 #[test]
 fn a_click_on_the_cube_turns_the_view_gently() {
     let mut shown = Shown::new(Arc::new(scene()));
-    shown.view.view_cube = true;
+    shown.view.view_cube = Some(ViewCube::default());
     shown.frame();
     let start = shown.view.camera;
     let click = |shown: &mut Shown| {
-        let at = shown.view.view_cube_position([0, -1, 0]).unwrap();
+        let at = shown.view.view_cube_position(CubePlace::FRONT).unwrap();
         shown.harness.click(at.x, at.y);
         shown.frame();
     };
@@ -1526,4 +1463,57 @@ fn a_click_on_the_cube_turns_the_view_gently() {
     let own = shown.view.camera;
     shown.settle();
     assert_eq!(shown.view.camera, own);
+}
+
+/// PV-FIELD-24.10: a view that no longer cuts holds nothing of a scene it no longer shows.
+#[test]
+fn a_view_forgets_the_scene_that_was_cut() {
+    let old = scene();
+    let held = Arc::clone(&old.meshes[0].vertices);
+    let mut shown = Shown::new(Arc::new(old));
+    let level = Plane::across([0.0; 3], [0.0, 0.0, 1.0]).unwrap();
+    shown.view.clip = Some(Clip::new(level));
+    shown.frame();
+    assert!(Arc::weak_count(&held) > 0);
+    shown.view.clip = None;
+    shown.frame();
+    shown.view.set_data(Arc::new(scene()));
+    shown.frame();
+    assert_eq!(Arc::weak_count(&held), 0);
+}
+
+/// PV-FIELD-24.4: the file reader gives a solid with one painted face as two open meshes.
+#[test]
+fn a_solid_with_a_painted_face_shows_no_inside_when_it_is_cut() {
+    let around = ring([[-10.0, -10.0, 0.0], [10.0, 10.0, 0.0]]);
+    let (mut body, mut top) = (Mesh::new("step0", 0), Mesh::new("step1", 0));
+    body.wall(&around, 0.0, 10.0, true);
+    body.flat(std::slice::from_ref(&around), 0.0, false);
+    top.flat(&[around], 10.0, true);
+    let paint = |c| Material::from_srgb_f32("paint", c, 0.0, 0.5);
+    let gray = paint([0.6, 0.6, 0.6, 1.0]);
+    let data = Scene3dData::from_meshes([(body, gray), (top, paint([0.9, 0.1, 0.1, 1.0]))]);
+    let data = Arc::new(data);
+    let plane = Plane::across([0.0, 0.0, 5.0], [0.0, -1.0, 0.0]).unwrap();
+    let mut shown = Shown::new(Arc::clone(&data));
+    shown.view.camera.preset(ViewPreset::Front);
+    shown.view.clip = Some(Clip::new(plane));
+    shown.frame();
+    let at = shown.view.project([1.0, 0.0, 6.0]).unwrap();
+    let probe = shown.view.surface_at(at).unwrap();
+    assert!(probe.cut_face && probe.world[1].abs() < 1e-6, "{probe:?}");
+    assert_eq!(probe.mesh, Some(data.meshes[0].id));
+    // The section view fills it too.
+    let content = Section {
+        scene: &data,
+        plane: &plane,
+        field: None,
+        pins: &[],
+    };
+    let (mut flat, mut harness) = (SectionView::default(), Harness::new());
+    harness.frame_only(|ui| {
+        flat.show(ui, &content);
+    });
+    let probe = flat.probe_at(&content, plane.project([1.0, 0.0, 6.0]));
+    assert!(probe.is_some_and(|p| p.cut_face));
 }

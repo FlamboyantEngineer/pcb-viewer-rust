@@ -6,65 +6,12 @@ use std::sync::Arc;
 use egui::Color32;
 use pcb_scene3d::SceneLayer;
 
-use super::{CpuMesh, OrbitCamera, Scene3dView, Shown};
-
-/// The layers that are shown and hidden. It does not depend on what a scene has, so a choice also
-/// holds for a layer that comes later, such as models that are still loading.
-#[derive(Debug, Clone, PartialEq, Eq)]
-#[cfg_attr(
-    feature = "serde",
-    derive(serde::Serialize, serde::Deserialize),
-    serde(default, rename_all = "camelCase")
-)]
-pub struct LayerVisibility {
-    chosen: BTreeMap<SceneLayer, bool>,
-    /// Whether the layers that are not in `chosen` are shown.
-    others: bool,
-}
-
-impl Default for LayerVisibility {
-    /// Everything is shown.
-    fn default() -> Self {
-        Self {
-            chosen: BTreeMap::new(),
-            others: true,
-        }
-    }
-}
-
-impl LayerVisibility {
-    /// Whether a layer is shown.
-    pub fn is_visible(&self, layer: SceneLayer) -> bool {
-        self.chosen.get(&layer).copied().unwrap_or(self.others)
-    }
-
-    /// Whether the layers that were not set one by one are shown.
-    pub fn others(&self) -> bool {
-        self.others
-    }
-
-    /// The layers that were set one by one, and whether each is shown.
-    pub fn chosen(&self) -> impl Iterator<Item = (SceneLayer, bool)> {
-        self.chosen.iter().map(|(layer, shown)| (*layer, *shown))
-    }
-
-    /// Shows or hides a layer.
-    pub fn set(&mut self, layer: SceneLayer, visible: bool) {
-        self.chosen.insert(layer, visible);
-    }
-
-    /// Shows or hides every layer.
-    pub fn set_all(&mut self, visible: bool) {
-        self.chosen.clear();
-        self.others = visible;
-    }
-
-    /// Shows one layer and hides every other one.
-    pub fn isolate(&mut self, layer: SceneLayer) {
-        self.set_all(false);
-        self.set(layer, true);
-    }
-}
+use super::highlight::share;
+use super::{
+    CpuMesh, EMPTY_BOX, InstanceLook, LayerVisibility, Looks, Scene3dView, SceneState, Shown,
+    instance,
+};
+use crate::measure::Subject;
 
 /// All that decides whether a mesh is drawn and picked.
 #[derive(Debug, Clone, PartialEq)]
@@ -72,6 +19,7 @@ pub(super) struct Filter {
     pub shown: Shown,
     pub layers: LayerVisibility,
     pub not_fitted: Option<Arc<BTreeSet<usize>>>,
+    pub looks: Looks,
 }
 
 impl Filter {
@@ -83,15 +31,29 @@ impl Filter {
         }
     }
 
-    pub fn has(&self, m: &CpuMesh) -> bool {
-        self.shown.has(m)
+    /// How much is seen of a mesh by the switches, the layers and the look of its instance: 0 when it is
+    /// hidden. What fields, materials and highlights leave of it is in [`super::fields::FieldFrame`].
+    pub fn seen(&self, m: &CpuMesh) -> f32 {
+        let is_shown = self.shown.has(m)
             && self.layers.is_visible(self.layer(m))
-            && m.requires.is_none_or(|l| self.layers.is_visible(l))
+            && m.requires.is_none_or(|l| self.layers.is_visible(l));
+        if is_shown { self.looks.seen(m.id) } else { 0.0 }
+    }
+
+    /// Whether a mesh is shown.
+    pub fn has(&self, m: &CpuMesh) -> bool {
+        self.seen(m) > 0.0
+    }
+
+    /// Whether a mesh is shown and the pointer does not go through its instance.
+    pub fn takes_pointer(&self, m: &CpuMesh) -> bool {
+        self.looks.is_pickable(m.id.instance) && self.has(m)
     }
 }
 
 /// A layer of the scene in a view, for a legend.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct LayerRow {
     /// The layer. [`SceneLayer::label`] is its name.
     pub layer: SceneLayer,
@@ -99,45 +61,6 @@ pub struct LayerRow {
     pub color: Color32,
     /// Whether it is shown.
     pub visible: bool,
-}
-
-/// What a view keeps when its board is loaded again, see [`Scene3dView::state`].
-#[expect(
-    clippy::struct_excessive_bools,
-    reason = "the independent switches of the view"
-)]
-#[derive(Debug, Clone, PartialEq)]
-#[cfg_attr(
-    feature = "serde",
-    derive(serde::Serialize, serde::Deserialize),
-    serde(default, rename_all = "camelCase")
-)]
-pub struct SceneState {
-    /// The camera. `None` while the view has not framed a scene yet.
-    pub camera: Option<OrbitCamera>,
-    /// The layers shown and hidden.
-    pub layers: LayerVisibility,
-    /// [`Scene3dView::show_components`].
-    pub show_components: bool,
-    /// [`Scene3dView::show_board`].
-    pub show_board: bool,
-    /// [`Scene3dView::show_copper`].
-    pub show_copper: bool,
-    /// [`Scene3dView::wireframe`].
-    pub wireframe: bool,
-}
-
-impl Default for SceneState {
-    fn default() -> Self {
-        Self {
-            camera: None,
-            layers: LayerVisibility::default(),
-            show_components: true,
-            show_board: true,
-            show_copper: true,
-            wireframe: false,
-        }
-    }
 }
 
 impl Scene3dView {
@@ -163,19 +86,21 @@ impl Scene3dView {
     /// on the layer [`SceneLayer::NotFitted`] and all others on [`SceneLayer::Models`]. `None`, the
     /// initial value, follows the board as it is drawn. Loads and uploads nothing.
     pub fn set_not_fitted(&mut self, parts: Option<BTreeSet<usize>>) {
-        self.not_fitted = parts.map(Arc::new);
+        self.given.not_fitted = parts.map(Arc::new);
     }
 
-    /// The camera and the switches, to keep a view over a reload of its board.
+    /// The camera and the switches, to keep a view over a reload of its board. During a turn the camera is
+    /// the one that it ends with ([`Self::settled_camera`]).
     pub fn state(&self) -> SceneState {
-        SceneState {
-            camera: self.fitted.then_some(self.camera),
-            layers: self.layers.clone(),
-            show_components: self.show_components,
-            show_board: self.show_board,
-            show_copper: self.show_copper,
-            wireframe: self.wireframe,
-        }
+        let mut state = SceneState::default();
+        state.camera = self.picture.fitted.then(|| self.settled_camera());
+        state.layers = self.layers.clone();
+        state.show_components = self.show_components;
+        state.show_board = self.show_board;
+        state.show_copper = self.show_copper;
+        state.wireframe = self.wireframe;
+        state.instances = self.instance_looks().clone();
+        state
     }
 
     /// Takes over a [`Self::state`]. Without a camera in it the next scene is framed.
@@ -187,6 +112,8 @@ impl Scene3dView {
             show_board,
             show_copper,
             wireframe,
+            instances,
+            ..
         } = state;
         match camera {
             Some(camera) => self.restore_camera(camera),
@@ -197,6 +124,73 @@ impl Scene3dView {
         self.show_board = show_board;
         self.show_copper = show_copper;
         self.wireframe = wireframe;
+        self.set_instance_looks(instances);
+    }
+
+    /// Shows, hides or fades the instances of the scene. One without a look is shown as it is. Like
+    /// [`Self::layers`] this is of the view and not of the scene: nothing is uploaded, the revision stays,
+    /// and so do a gesture under way and the selection. A look holds by the number of its instance, also
+    /// for one that comes later.
+    ///
+    /// An opacity out of range is taken as the nearest one in it, and one that is no number as 0.
+    pub fn set_instance_looks(&mut self, mut looks: BTreeMap<u32, InstanceLook>) {
+        for look in looks.values_mut() {
+            look.opacity = share(look.opacity);
+        }
+        looks.retain(|_, look| *look != InstanceLook::default());
+        if *self.given.looks.all() != looks {
+            self.given.looks = Looks::new(looks);
+            self.picture.cuts.set_looks(self.given.looks.clone());
+        }
+    }
+
+    /// [`Self::set_instance_looks`] for one instance. The others keep theirs.
+    pub fn set_instance_look(&mut self, instance: u32, look: InstanceLook) {
+        let mut looks = self.instance_looks().clone();
+        looks.insert(instance, look);
+        self.set_instance_looks(looks);
+    }
+
+    /// The looks that were set and are not the default.
+    pub fn instance_looks(&self) -> &BTreeMap<u32, InstanceLook> {
+        self.given.looks.all()
+    }
+
+    /// Whether any of an instance is shown.
+    pub(super) fn shows_instance(&self, instance: u32) -> bool {
+        let filter = self.filter();
+        let mut own = (self.data.meshes.iter()).filter(|m| m.id.instance == instance);
+        filter.looks.shows(instance) && own.any(|m| filter.has(m))
+    }
+
+    /// Whether the part that something was picked on is shown.
+    pub(super) fn shows_subject(&self, subject: &Subject) -> bool {
+        let filter = self.filter();
+        match subject {
+            Subject::Point(anchor) => self.shows_instance(anchor.instance),
+            Subject::Feature(id) | Subject::Axis(id) | Subject::Spot(id, _) => {
+                self.is_shown(*id, &filter)
+            }
+            Subject::Body(body) => {
+                let mut meshes = body.meshes(&self.data);
+                meshes.any(|m| filter.has(m))
+            }
+            _ => false,
+        }
+    }
+
+    /// The box around the instances that are not hidden, or around all when all are.
+    pub(super) fn shown_bounds(&self) -> ([f32; 3], [f32; 3]) {
+        if self.given.looks.all().is_empty() {
+            return self.data.bounds;
+        }
+        let shown = (self.data.meshes.iter()).filter(|m| self.given.looks.seen(m.id) > 0.0);
+        let bounds = instance::joined(shown.map(|m| &m.bounds));
+        if bounds == EMPTY_BOX {
+            self.data.bounds
+        } else {
+            bounds
+        }
     }
 
     pub(super) fn filter(&self) -> Filter {
@@ -207,7 +201,8 @@ impl Scene3dView {
                 copper: self.show_copper,
             },
             layers: self.layers.clone(),
-            not_fitted: self.not_fitted.clone(),
+            not_fitted: self.given.not_fitted.clone(),
+            looks: self.given.looks.clone(),
         }
     }
 }

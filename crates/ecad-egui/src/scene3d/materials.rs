@@ -7,13 +7,17 @@ use std::ops::ControlFlow;
 use std::sync::Arc;
 
 use ecad_field::V3;
+use ecad_field::geometry::{add, scaled};
 use egui::{Align2, Color32, Painter, Pos2, Rect, Shape, Stroke, pos2, vec2};
 use pcb_scene3d::math::clip_convex;
 
 use super::flat::flat_polygon;
 use super::highlight::share;
 use super::layers::Filter;
-use super::{BufferKey, CpuMesh, PickKey, Remembered, Scene3dData, Scene3dEvents, Scene3dView};
+use super::{
+    BufferKey, CpuMesh, Hit, PickKey, Remembered, Scene3dData, Scene3dEvents, Scene3dLook,
+    Scene3dView, SceneWord,
+};
 use crate::field::pick::{Candidate, Picker};
 use crate::material::{
     Channel, Checked, CheckedInterface, ContactPatch, Cover, Interface, InterfaceSide, Link, Mark,
@@ -108,7 +112,7 @@ pub(super) struct Materials {
     /// Rises with each new frame.
     serial: u64,
     picker: Picker,
-    last_pick: Remembered<PickKey, Option<Hit>>,
+    last_pick: Remembered<PickKey, Option<OnRegion>>,
     patches: Remembered<PatchKey, Arc<Vec<Patch>>>,
     placed: Remembered<PlacedKey, Arc<Vec<Placed>>>,
     /// How many patches were put on the screen so far.
@@ -117,11 +121,11 @@ pub(super) struct Materials {
 }
 
 /// What is under a point of the view.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct Hit {
-    region: RegionId,
-    /// The component in the scene.
-    component: Option<usize>,
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct OnRegion {
+    /// `None` for a cut face through several regions.
+    region: Option<RegionId>,
+    hit: Hit,
 }
 
 impl Materials {
@@ -435,33 +439,33 @@ impl Scene3dView {
     /// says whether and how they are shown. Another map uploads no geometry of the scene, only the
     /// lists of triangles of a mesh that is divided in another way. `None` forgets the map.
     pub fn set_materials(&mut self, map: Option<Arc<MaterialMap>>) {
-        let same = match (&map, &self.materials.map) {
+        let same = match (&map, &self.values.materials.map) {
             (Some(a), Some(b)) => Arc::ptr_eq(a, b),
             (None, None) => true,
             _ => false,
         };
         if !same {
-            self.materials.set_map(map);
+            self.values.materials.set_map(map);
         }
     }
 
     /// The map given.
     pub fn materials(&self) -> Option<&Arc<MaterialMap>> {
-        self.materials.map.as_ref()
+        self.values.materials.map.as_ref()
     }
 
     /// The map held against the scene shown: the regions with their states, and what does not fit.
     pub fn checked_materials(&mut self) -> Option<Arc<Checked>> {
-        let map = self.materials.map.as_ref()?;
-        let checked = self.materials.checked.get_or_insert_with(|| {
-            Arc::new(map.check_with(&self.data, &mut self.materials.memory))
+        let map = self.values.materials.map.as_ref()?;
+        let checked = self.values.materials.checked.get_or_insert_with(|| {
+            Arc::new(map.check_with(&self.data, &mut self.values.materials.memory))
         });
         Some(Arc::clone(checked))
     }
 
     /// The colour that a material has in this view.
     pub fn material_color(&self, material: usize) -> Option<Color32> {
-        let map = self.materials.map.as_ref()?;
+        let map = self.values.materials.map.as_ref()?;
         let all = colors(&map.materials, self.material_view.coloring);
         all.get(material).copied()
     }
@@ -475,38 +479,38 @@ impl Scene3dView {
         let key = FrameKey {
             view: self.material_view.clone(),
             dim: self.dim,
-            net: self.net.is_some(),
-            parts: Arc::clone(&self.selected),
+            net: self.given.net.is_some(),
+            parts: Arc::clone(&self.picture.selected),
         };
-        if let Some((last, frame)) = &self.materials.frame
+        if let Some((last, frame)) = &self.values.materials.frame
             && *last == key
         {
             return Some(Arc::clone(frame));
         }
-        let map = self.materials.map.as_ref()?;
+        let map = self.values.materials.map.as_ref()?;
         let frame = Arc::new(MaterialFrame::new(&key, map, &checked, &self.data));
-        self.materials.serial += 1;
-        self.materials.frame = Some((key, Arc::clone(&frame)));
+        self.values.materials.serial += 1;
+        self.values.materials.frame = Some((key, Arc::clone(&frame)));
         Some(frame)
     }
 
     /// Whether the scene is coloured by material, so that fields and vectors wait.
     pub(super) fn shows_materials(&self) -> bool {
-        self.material_view.active && self.materials.map.is_some()
+        self.material_view.active && self.values.materials.map.is_some()
     }
 
     /// Names what is shown of the materials. `None` while they are not.
     pub(super) fn material_serial(&mut self) -> Option<u64> {
-        self.material_frame().map(|_| self.materials.serial)
+        self.material_frame().map(|_| self.values.materials.serial)
     }
 
     /// The region at a screen position of the last frame, also without the pointer there. What is
     /// see-through or hidden is passed. `None` too while materials are not shown.
     pub fn region_at(&mut self, at: Pos2) -> Option<RegionId> {
-        let (rect, _) = self.last;
+        let (rect, _) = self.picture.last;
         let shown = self.filter();
         let hit = rect.contains(at).then(|| self.region(rect, &shown, at));
-        hit?.map(|hit| hit.region)
+        hit??.region
     }
 
     /// The interface whose contact patch is at a screen position of the last frame. It is found
@@ -516,16 +520,16 @@ impl Scene3dView {
         placed.iter().rev().find(|p| p.is_hit(at)).map(|p| p.id)
     }
 
-    /// The component that is seen at a point while materials are shown.
-    pub(super) fn part_of_region(&mut self, rect: Rect, shown: &Filter, at: Pos2) -> Option<usize> {
-        self.region(rect, shown, at)?.component
+    /// What is seen at a point while materials are shown.
+    pub(super) fn hit_of_region(&mut self, rect: Rect, shown: &Filter, at: Pos2) -> Option<Hit> {
+        Some(self.region(rect, shown, at)?.hit)
     }
 
-    fn region(&mut self, rect: Rect, shown: &Filter, at: Pos2) -> Option<Hit> {
+    fn region(&mut self, rect: Rect, shown: &Filter, at: Pos2) -> Option<OnRegion> {
         let fields = self.solid_frame();
         let frame = fields.materials.as_ref()?;
         let key = self.pick_key(rect, shown, at);
-        if let Some(hit) = self.materials.last_pick.get(&key) {
+        if let Some(hit) = self.values.materials.last_pick.get(&key) {
             return hit;
         }
         let (origin, dir) = self.ray_at(rect, at);
@@ -533,7 +537,7 @@ impl Scene3dView {
         // The region of each surface, if it has one, and whether it is a cut face.
         let mut surfaces: Vec<(Option<usize>, Cow<'_, CpuMesh>, bool)> = Vec::new();
         for cap in cut.caps.iter().filter(|c| !c.on_net) {
-            let is_found = |m: &CpuMesh| shown.has(m) && fields.blocks(cap.of, m);
+            let is_found = |m: &CpuMesh| shown.takes_pointer(m) && fields.blocks(cap.of, m);
             if let Some(mesh) = cap.mesh().filter(|m| is_found(m)) {
                 let of = match frame.checked.cover.get(cap.of) {
                     Some(Cover::Whole(region)) => Some(*region),
@@ -543,7 +547,7 @@ impl Scene3dView {
             }
         }
         for (mesh, cover) in self.data.meshes.iter().zip(&frame.checked.cover) {
-            if !shown.has(mesh) {
+            if !shown.takes_pointer(mesh) {
                 continue;
             }
             let solid = |r: &usize| {
@@ -569,7 +573,7 @@ impl Scene3dView {
         }
         let used = surfaces.iter().map(|(_, m, _)| BufferKey::of(m));
         let used: HashSet<BufferKey> = used.collect();
-        let picker = &mut self.materials.picker;
+        let picker = &mut self.values.materials.picker;
         picker.keep(|key| used.contains(key));
         let (origin, dir) = (origin.map(f64::from), dir.map(f64::from));
         let candidates = surfaces.iter().map(|(_, mesh, cut_face)| Candidate {
@@ -579,14 +583,20 @@ impl Scene3dView {
             parts: Vec::new(),
         });
         let found = picker.nearest(candidates, origin, dir);
-        let hit = found.and_then(|(place, _)| {
-            let (region, mesh, _) = surfaces.get(place)?;
-            Some(Hit {
-                region: frame.checked.regions().get((*region)?)?.region.id,
-                component: mesh.component,
+        let hit = found.and_then(|(place, distance)| {
+            let (region, mesh, cut_face) = surfaces.get(place)?;
+            let region = region.and_then(|r| frame.checked.regions().get(r));
+            Some(OnRegion {
+                region: region.map(|r| r.region.id),
+                hit: Hit {
+                    mesh: mesh.id,
+                    component: mesh.component,
+                    world: add(origin, scaled(dir, distance)),
+                    cut_face: *cut_face,
+                },
             })
         });
-        self.materials.last_pick.put(key, hit)
+        self.values.materials.last_pick.put(key, hit)
     }
 
     /// Adds what the pointer finds of the materials to the events of a frame.
@@ -604,13 +614,13 @@ impl Scene3dView {
         if let Some(at) = hovered {
             ev.interface_hovered = self.interface_at(at);
             if ev.interface_hovered.is_none() {
-                ev.region_hovered = self.region(rect, shown, at).map(|h| h.region);
+                ev.region_hovered = self.region(rect, shown, at).and_then(|h| h.region);
             }
         }
         if let Some(at) = clicked {
             ev.interface_clicked = self.interface_at(at);
             if ev.interface_clicked.is_none() {
-                ev.region_clicked = Some(self.region(rect, shown, at).map(|h| h.region));
+                ev.region_clicked = Some(self.region(rect, shown, at).and_then(|h| h.region));
             }
         }
     }
@@ -619,14 +629,14 @@ impl Scene3dView {
     fn patches(&mut self, shown: &Filter) -> Option<(PatchKey, Arc<Vec<Patch>>)> {
         let frame = self.material_frame()?;
         let key = PatchKey {
-            frame: self.materials.serial,
+            frame: self.values.materials.serial,
             clip: self.clip.clone().filter(super::Clip::cuts_everything),
             shown: shown.clone(),
         };
-        if let Some(patches) = self.materials.patches.get(&key) {
+        if let Some(patches) = self.values.materials.patches.get(&key) {
             return Some((key, patches));
         }
-        let map = self.materials.map.clone()?;
+        let map = self.values.materials.map.clone()?;
         let mut patches = Vec::new();
         if !frame.patches.is_empty() {
             let index = self.data.index();
@@ -647,7 +657,11 @@ impl Scene3dView {
                 Some(Patch::new(i, patch, key.clip.as_ref(), mark))
             }));
         }
-        let patches = self.materials.patches.put(key.clone(), Arc::new(patches));
+        let patches = self
+            .values
+            .materials
+            .patches
+            .put(key.clone(), Arc::new(patches));
         Some((key, patches))
     }
 
@@ -663,23 +677,23 @@ impl Scene3dView {
         let Some((key, patches)) = self.patches(shown) else {
             return Arc::default();
         };
-        let key = (key, self.last);
-        if let Some(placed) = self.materials.placed.get(&key) {
+        let key = (key, self.picture.last);
+        if let Some(placed) = self.values.materials.placed.get(&key) {
             return placed;
         }
-        let Some(map) = self.materials.map.clone() else {
+        let Some(map) = self.values.materials.map.clone() else {
             return Arc::default();
         };
         #[cfg(test)]
         {
-            self.materials.placings += patches.len();
+            self.values.materials.placings += patches.len();
         }
         let placed = patches.iter().filter_map(|patch| {
             let id = map.interfaces.get(patch.interface)?.id;
             self.place(patch, id)
         });
         let placed = Arc::new(placed.collect());
-        self.materials.placed.put(key, placed)
+        self.values.materials.placed.put(key, placed)
     }
 
     fn place(&self, patch: &Patch, id: u64) -> Option<Placed> {
@@ -706,7 +720,7 @@ impl Scene3dView {
     /// Draws the contact patches with the text of both links.
     pub(super) fn paint_interfaces(&mut self, painter: &Painter, shown: &Filter) {
         let placed = self.place_interfaces(shown);
-        let Some(map) = self.materials.map.clone() else {
+        let Some(map) = self.values.materials.map.clone() else {
             return;
         };
         let interface = |patch: &Placed| map.interfaces.get(patch.interface);
@@ -731,14 +745,18 @@ impl Scene3dView {
         }
         // Texts lie over all patches. More than a few would hide them, and the scene.
         let few = placed.len() <= LABELS;
-        let mut taken = Vec::new();
+        let (look, mut taken) = (self.look, Vec::new());
         for patch in placed.iter().filter(|p| few || looked_at == Some(p.id)) {
             if let Some(interface) = interface(patch) {
                 let text = format!(
-                    "{}\nElectrical: {}\nThermal: {}",
-                    interface.name, interface.electrical, interface.thermal
+                    "{}\n{}: {}\n{}: {}",
+                    interface.name,
+                    look.word(SceneWord::Electrical),
+                    look.link(&interface.electrical),
+                    look.word(SceneWord::Thermal),
+                    look.link(&interface.thermal),
                 );
-                label(painter, patch, text, &mut taken);
+                label(painter, &look, patch, text, &mut taken);
             }
         }
     }
@@ -786,12 +804,18 @@ impl Patch {
 /// Patches up to which each one has its text beside it.
 const LABELS: usize = 6;
 
-/// A text on a dark plate above a patch, with a line down to it, clear of the plates that are there
+/// A text on a plate above a patch, with a line down to it, clear of the plates that are there
 /// already.
-fn label(painter: &Painter, patch: &Placed, text: String, taken: &mut Vec<Rect>) {
-    let ink = Color32::from_gray(240);
+fn label(
+    painter: &Painter,
+    look: &Scene3dLook,
+    patch: &Placed,
+    text: String,
+    taken: &mut Vec<Rect>,
+) {
+    let (ink, text) = (look.ink, (text, look.text_size - 2.0));
     let foot = pos2(patch.middle.x, patch.top - 11.0);
-    let mut plate = Plate::new(painter, (text, 11.0), ink, Align2::CENTER_BOTTOM, foot);
+    let mut plate = Plate::new(painter, text, look.plate(), Align2::CENTER_BOTTOM, foot);
     plate.clear_of(taken, painter.clip_rect());
     let end = plate.rect.center_bottom();
     painter.line_segment([end, patch.middle], Stroke::new(1.0, ink));
@@ -871,19 +895,19 @@ mod tests {
         let (mut h, mut view) = shown(&data, &map);
         let at = view.project([5.0, 5.0, 2.0]).unwrap();
         frame(&mut h, &mut view);
-        view.materials.placings = 0;
+        view.values.materials.placings = 0;
         h.hover(at.x, at.y);
         assert_eq!(frame(&mut h, &mut view).interface_hovered, Some(7));
-        assert_eq!(view.materials.placings, 0, "nothing has changed");
+        assert_eq!(view.values.materials.placings, 0, "nothing has changed");
         view.camera.yaw += 5.0;
         h.click(at.x, at.y);
         assert_eq!(frame(&mut h, &mut view).interface_clicked, Some(7));
-        assert_eq!(view.materials.placings, 1);
+        assert_eq!(view.values.materials.placings, 1);
         view.clip = Some(super::super::Clip::new(
             ecad_field::Plane::across([3.0, 0.0, 0.0], [1.0, 0.0, 0.0]).unwrap(),
         ));
         frame(&mut h, &mut view);
-        assert_eq!(view.materials.placings, 2);
+        assert_eq!(view.values.materials.placings, 2);
         let at = view.project([5.0, 5.0, 2.0]).unwrap();
         assert_eq!(view.interface_at(at), None, "it is cut away there");
     }
@@ -1011,6 +1035,7 @@ mod tests {
         };
         view.set_instance_pose(2, place(41.0)).unwrap();
         let moved = view
+            .values
             .materials
             .checked
             .clone()

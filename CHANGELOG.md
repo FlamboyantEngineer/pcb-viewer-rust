@@ -1,0 +1,234 @@
+# Changes
+
+What a program that uses these crates has to change, and what it can use now. The crates have one version and
+are released together.
+
+## Unreleased
+
+The 3D scenes, alignment and measuring are in the new crate `ecad-scene`, which needs no user interface.
+`ecad-egui` has the same types under their old paths, so no import changes. The tools of the 3D view have one
+protocol, and what it reports can grow without breaking a program.
+
+### Types that can grow
+
+These types are `#[non_exhaustive]`. A `match` on such an enum needs a `_` arm, a pattern of such a struct needs
+`..`, and a struct is not made with a literal.
+
+- **Reported by the library**: `Scene3dEvents`, `SceneContext`, `ViewEvents`, `ItemEvents`, `SectionEvents`,
+  `ContactEvents`, `ProfilePlotEvents`, `AlignState`, `DragState`, `MeasureState`, `Measurement`, `Annotation`,
+  `Feature`, `LayerRow`, `LayerHeight`, `GpuMemory`, `Uploads`, `MarkProbe`, `VectorProbe`, `LayerGap`, `LayerGaps`,
+  `CheckedRegion`, `CheckedInterface`, `Compared`, `FrameRequest`, `contact::Report` and `contact::Coverage`.
+- **Made by `InterfaceSide::whole` and `InterfaceSide::faces` only**: `InterfaceSide`.
+- **Saved with a view**: `SceneState`, `ViewState`, `ReviewState`, `SavedClip`, `SavedLayer`, `SavedPlane`,
+  `SavedVectors`, `SavedPin`.
+- **Settings**, made with `default()` and changed by assignment: `OrbitCamera`, `AssemblySettings`,
+  `MeasureSettings`, `ItemPanes`. `Alignment` has `new`, `with_offset` and `with_reversed` too.
+- **Enums**: `AssemblyEvent`, `AlignStep`, `FeatureFilter`, `FeatureKind`, `FeaturePart`, `Certainty`, `Shape`,
+  `Handle`, `MeasureEvent`, `MeasureError`, `PickFilter`, `Quantity`, `Spot`, `Subject`, `BodyPart`, `Unit`, `Method`,
+  `ViewPreset`, `Surface`, `NetOverlay`, `MaterialEvent`, `Coloring`, `Others`, `RegionState`, `Problem`, `Link`,
+  `DifferenceError`, `NotRestored`, `NavigationScheme`, `Motion`, `OverlayKind`, `OverlayLook`, `SelectionLook`,
+  `LayerAction`, `VectorKind`, `VectorPaint`.
+
+```rust
+use ecad_egui::{OrbitCamera, Projection};
+
+// Before: OrbitCamera { yaw: 30.0, projection: Projection::Parallel, ..OrbitCamera::default() }
+let mut camera = OrbitCamera::default();
+camera.yaw = 30.0;
+camera.projection = Projection::Parallel;
+```
+
+### Clicks and hovering
+
+| Before | Now |
+| --- | --- |
+| `Scene3dEvents::clicked: Option<Option<usize>>` | `Option<Option<Hit>>`; the component is `hit.component` |
+| `Scene3dEvents::{hovered, double_clicked}: Option<usize>` | `Option<Hit>` |
+| `SceneContext::component: Option<usize>` | `SceneContext::hit: Option<Hit>` |
+| `clicked == Some(None)` for a click on a body that is no component | `Some(Some(hit))` with `hit.component == None`; `Some(None)` is empty space only |
+| `Scene3dEvents::response` has clicks on the view cube | It has no hover and no click where the cube has the pointer, and no hover while the camera turns |
+
+A `Hit` has the mesh with its instance, the component, the place in the scene and whether it is a cut face.
+
+```rust
+use ecad_egui::Scene3dEvents;
+
+/// The instance and the component that were clicked, and where.
+fn clicked(events: &Scene3dEvents) -> Option<(u32, Option<usize>, [f64; 3])> {
+    let hit = events.clicked??;
+    Some((hit.mesh.instance, hit.component, hit.world))
+}
+```
+
+### The handles of a plane
+
+| Before | Now |
+| --- | --- |
+| `Scene3dView::plane_handle: Option<Plane>` | `Option<PlaneHandle>`: `PlaneHandle::new(plane)`, or `PlaneHandle::turning(plane)` with handles that turn it |
+| `Scene3dView::plane_turns` | `PlaneHandle::turns` |
+| `Scene3dEvents::plane_dragged: Option<PlaneDrag>` in each frame of a drag | `Scene3dEvents::plane: Vec<PlaneEvent>`: `Began`, `Previewed { plane, reach }` when the plane changes, then `Committed { from, to }` or `Cancelled { plane }` |
+| `SectionPlane::follow(&PlaneDrag, heights)` | `follow(&PlaneEvent, heights)`, for every event |
+
+`PlaneHandle::snap` has the steps of a drag. Escape cancels one.
+
+```rust
+use ecad_egui::section::layer_heights;
+use ecad_egui::{PlaneEvent, PlaneHandle, Scene3dView, SectionPlane};
+
+fn section_of(ui: &mut egui::Ui, view: &mut Scene3dView, section: &mut SectionPlane) {
+    view.plane_handle = section.plane().ok().map(PlaneHandle::turning);
+    let events = view.show(ui, &Default::default());
+    let heights = layer_heights(view.data());
+    for event in &events.plane {
+        section.follow(event, &heights);
+        if let PlaneEvent::Committed { from, .. } = event {
+            // One step of the undo history: `from` is the plane before.
+            let _before = SectionPlane::of(from);
+        }
+    }
+}
+```
+
+### Looks, the unit and the view cube
+
+| Before | Now |
+| --- | --- |
+| `AssemblySettings::unit`, `MeasureSettings::unit` | `Scene3dView::unit`, also for the scale bar |
+| `section_controls(ui, section, scene)` | `section_controls(ui, section, scene, unit)` |
+| `Scene3dView::view_cube: bool` | `Option<ViewCube>`: `Some(ViewCube::default())` for `true` |
+| The cube in every view | Not in one that is less than `ViewCube::least_view` wide or high, 200 points at first |
+| `Scene3dView::view_cube_room(rect) -> Rect` | `view.view_cube_room(rect) -> Option<Rect>` |
+| `CubePlace = [i8; 3]` | `CubePlace::new(x, y, z) -> Option<CubePlace>`, or `CubePlace::{TOP, BOTTOM, FRONT, BACK, RIGHT, LEFT}` |
+| `OrbitCamera::{orbit, pan}` take an `egui::Vec2` | They take what goes into `[f32; 2]`, which an `egui::Vec2` does. `x.into()` as the argument needs a type |
+
+New: `Scene3dView::look` has the colours, sizes and words of the cube, the handles, the picks and the dimensions,
+and `Scene3dView::set_instance_look` hides or fades an instance without another scene.
+
+```rust
+use ecad_egui::assembly::LengthUnit;
+use ecad_egui::{InstanceLook, Scene3dLook, Scene3dView, ViewCube};
+
+fn set_up(view: &mut Scene3dView) {
+    view.background = egui::Color32::WHITE;
+    view.look = Scene3dLook::light();
+    view.look.handle_scale = 1.25;
+    view.unit = LengthUnit::Inch;
+    view.view_cube = Some(ViewCube::default());
+    // Instance 2 is seen through and does not take the pointer.
+    let faded = InstanceLook { opacity: 0.3, pickable: false, ..InstanceLook::default() };
+    view.set_instance_look(2, faded);
+}
+```
+
+### Placing and aligning
+
+| Before | Now |
+| --- | --- |
+| `Scene3dView::begin_align()` | `set_aligning(true)`. It ends a drag instead of answering `Busy` |
+| `apply_align()` ends the mode | The mode stays on; `set_aligning(false)` ends it, told as `AssemblyEvent::AlignEnded` |
+| `cancel_gesture()` ends the mode | It drops the picks, and ends the mode when there are none |
+| `align_state(&mut self)` | `align_state(&self)` |
+| `AlignState::{instance, from, source}` | `state.moving()`, which gives `Option<MovingPick { instance, from, source }>` |
+| `AlignState::{target, step}` | `state.target()`, `state.step()` |
+| `AlignState::proposal: Option<Pose>` | `AlignPicks::Both { result, .. }` in `AlignState::picks`; `result` has the reason when there is no pose |
+| `Alignment { offset, reversed }` | `Alignment::new(relation)` or `default()`, then `with_offset` and `with_reversed` |
+| `set_alignment` gives an error for options without a result | It gives `Ok`, and the reason is in `AlignPicks::Both` |
+| `Shape::fits(&other)` | `Relation::Auto.between(&source, &target)`; `Shape::relations` lists all that two shapes can have |
+| `eligible_features` with assembly editing off gives `Incomplete` | It gives `Off` |
+| `AssemblyEvent::Selected(None)` when a new scene lacks the selected instance | `AssemblyEvent::SelectionGone(instance)` |
+| `Scene3dView::set_pivot` is kept by the view | It is written into the scene shown (`Scene3dData::set_instance_pivot`). A scene made anew has its own pivots. It works without assembly editing, and instance 0 gives `Fixed` |
+| `set_assembly_editing(false)` forgets the pivots | They stay |
+| `set_data` cancels a drag | The drag goes on when its instance has the same revision and is where the drag began or was shown |
+| `set_instance_pose` accepts any finite position | From 1e18 mm on it gives `Range` |
+| No way to place a locked instance | `restore_instance_pose` does, for undo and for documents |
+
+`feature_at` can answer `AssemblyError::Pending` for a large part, for some frames.
+
+```rust
+use ecad_egui::assembly::{AlignPicks, Alignment, AssemblyError, FeatureId, Pose, Relation};
+use ecad_egui::Scene3dView;
+
+/// Puts the part of `source` 0.2 mm in front of `target`.
+fn mate(view: &mut Scene3dView, source: FeatureId, target: FeatureId) -> Result<Pose, AssemblyError> {
+    view.set_assembly_editing(true);
+    view.set_aligning(true)?;
+    view.align_pick(source)?;
+    view.align_pick(target)?;
+    view.set_alignment(Alignment::new(Relation::Mate).with_offset(0.2))?;
+    if let Some(AlignPicks::Both { result: Err(why), .. }) = view.align_state().map(|s| s.picks) {
+        view.set_aligning(false)?;
+        return Err(why);
+    }
+    let pose = view.apply_align()?;
+    view.set_aligning(false)?;
+    Ok(pose)
+}
+```
+
+### Measuring
+
+| Before | Now |
+| --- | --- |
+| `set_measuring(true)` leaves align mode on | One tool is on at a time: turning one on ends the other and the drag of a handle, with its events |
+| `set_measuring(false)` tells nothing | `MeasureEvent::Cancelled` if there were picks, then `MeasureEvent::Ended` |
+| `Measurement::witnesses` (field) | `witnesses()`, or `Measurement::detail` with a name for each point |
+| `Measurement::components` (field) | `components()` |
+| `Measurement::touches` | `is_touching()` |
+| `Measurement::centers: Option<Box<Measurement>>` | `round() -> Option<&RoundLength>`, whose `kind` says between what |
+| `Measurement::centers_text(unit)` | `measurement.round().map(\|r\| r.text(unit))`, in other words |
+| `MeasureState::prompt: &'static str` | A `MeasurePrompt`; `to_string()` has it in English |
+| `MeasureEvent::Picked` for a face that is taken out | `MeasureEvent::Dropped(subject)` |
+| `MeasureEvent::Measured` with the last pick | It can come some frames later. `MeasureState::is_pending` says so, and `Annotation::result` is `Err(MeasureError::Pending)` meanwhile |
+| `subject_at` always knows | It can answer `Err(MeasureError::Pending)` for a large part |
+| Escape in a text field drops the picks | They stay |
+
+```rust
+use ecad_egui::assembly::LengthUnit;
+use ecad_egui::measure::{Detail, MeasureEvent, Quantity};
+use ecad_egui::{Scene3dEvents, Scene3dView};
+
+fn clearance_tool(view: &mut Scene3dView) {
+    view.measure.quantity = Quantity::Clearance;
+    view.unit = LengthUnit::Mm;
+    view.set_measuring(true);
+}
+
+fn lines(events: &Scene3dEvents, unit: LengthUnit) -> Vec<String> {
+    let mut lines = Vec::new();
+    for event in &events.measure {
+        let MeasureEvent::Measured { measurement, .. } = event else {
+            continue;
+        };
+        lines.push(measurement.text(unit));
+        lines.extend(measurement.round().map(|round| round.text(unit)));
+        if let Detail::Length { from, to, .. } = &measurement.detail {
+            lines.push(format!("from {from:?} to {to:?}"));
+        }
+    }
+    lines
+}
+```
+
+### Scenes and memory
+
+| Before | Now |
+| --- | --- |
+| `Scene3dData::from_meshes` takes the layer of a mesh from its name | Every mesh is on `SceneLayer::Models` with `Surface::Model`; `layer_id()` is `None` and `model_triangle_count` counts them |
+| `SceneState` without looks of instances | It has `instances`, and `Scene3dView::restore` puts them back |
+| `GpuMemory::scene` counts a mesh that two views share once | Each view counts it. `Uploads::geometry` counts it for the view that uploaded it |
+
+### New
+
+- **Without a window** (`ecad-scene`): `assembly::{AlignSession, AlignStage}` and
+  `measure::{MeasureSession, MeasureStage, Annotations}` are the steps of the two tools; `contact::clearances` and
+  `contact::bodies_of` check a scene; `OrbitCamera::{eye, direction, basis, fit_aspect, fit_points}`, `ray_box` and
+  `Scene3dData::{instance_bounds, instance_own_bounds, instance_transform, instance_pivot, settled_pose}` give its
+  geometry.
+- **Names that can be saved**: `MeshId` and `FeatureId` are written as text and read back, and `serde` covers
+  `Query`, `Annotation` and `SectionPlane`. `Query::rebound` and `FeatureId::rebound` find the same in a scene that was
+  built again, as long as `Features::VERSION` is the same.
+- **3D view**: `glide_to`, `settled_camera`, `is_turning` and `turn_seconds` for turns of the camera;
+  `why_no_handles`; `plane_handle_position`; `ray`; `adopt_features`; `scene_controls`; `SectionPlane::through_middle`.
+- **Shapes**: `Shape::{middle, axis, normal, radius}`.
+- **Contacts** (`pcb-scene3d`): `Assembly::{set_group, set_scope}` leave out pairs, and `Report::is_left_out` tells which.
+- **2D view**: `DrawingView::fit_area`.

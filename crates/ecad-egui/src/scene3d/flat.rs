@@ -20,6 +20,19 @@ fn longest_tip(points: &[Pos2]) -> f32 {
     ways.fold(1.0, f32::max)
 }
 
+/// Whether a point is in a polygon without dents. One that is seen from its edge has nothing in it.
+pub(super) fn contains(polygon: &[Pos2], p: Pos2) -> bool {
+    let ends = polygon.iter().cycle().skip(1);
+    let turns = polygon.iter().zip(ends).map(|(from, to)| {
+        let (edge, to_p) = (*to - *from, p - *from);
+        edge.x * to_p.y - edge.y * to_p.x
+    });
+    let (left, right) = turns.fold((false, false), |(left, right), t| {
+        (left || t > 0.001, right || t < -0.001)
+    });
+    left != right
+}
+
 /// A filled polygon without dents, with a line around it. One that is seen nearly from its edge has sharp
 /// corners, and egui draws the lines that meet there far beyond them. Such a polygon gets a line for each
 /// side, which ends at the corner.
@@ -50,6 +63,25 @@ pub(super) fn flat_polygon(points: Vec<Pos2>, fill: Color32, line: Stroke) -> Sh
 mod tests {
     use super::*;
     use egui::{Rect, epaint::ClippedShape, pos2};
+
+    #[test]
+    fn a_point_is_in_a_polygon_that_turns_either_way() {
+        let square = [(0.0, 0.0), (10.0, 0.0), (12.0, 10.0), (2.0, 10.0)];
+        let mut square = square.map(|(x, y)| pos2(x, y));
+        for _ in 0..2 {
+            for (x, y, is_in) in [(5.0, 5.0, true), (0.5, 9.0, false), (13.0, 5.0, false)] {
+                assert_eq!(contains(&square, pos2(x, y)), is_in, "{x}, {y}");
+            }
+            square.reverse();
+        }
+        // The corners of its box are beside a slanted one, and one seen from its edge is nowhere.
+        let slanted = [(5.0, 0.0), (10.0, 3.0), (5.0, 6.0), (0.0, 3.0)];
+        let slanted = slanted.map(|(x, y)| pos2(x, y));
+        assert!(contains(&slanted, pos2(7.0, 3.0)) && !contains(&slanted, pos2(1.0, 1.0)));
+        let edge = square.map(|p| pos2(p.x, 0.0));
+        assert!(!contains(&edge, pos2(5.0, 0.0)));
+        assert!(!contains(&[Pos2::ZERO; 4], Pos2::ZERO));
+    }
 
     /// PV-V3D-3.10
     #[test]

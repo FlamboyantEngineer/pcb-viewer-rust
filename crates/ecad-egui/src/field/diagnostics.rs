@@ -86,6 +86,7 @@ pub struct SampleMarks {
 
 /// The mark under a point of a view.
 #[derive(Debug, Clone, PartialEq)]
+#[non_exhaustive]
 pub struct MarkProbe {
     /// The mesh of the scene it lies on.
     pub mesh: Option<MeshId>,
@@ -395,6 +396,7 @@ impl SampleMarks {
 
 /// A region without a value and the surface it is on.
 #[derive(Debug, Clone, PartialEq)]
+#[non_exhaustive]
 pub struct LayerGap {
     /// The mesh of the scene. `None` for a plane.
     pub mesh: Option<MeshId>,
@@ -408,6 +410,7 @@ pub struct LayerGap {
 
 /// The regions without a value of a layer or a plane, the largest first.
 #[derive(Debug, Clone, PartialEq, Default)]
+#[non_exhaustive]
 pub struct LayerGaps {
     /// Those with the most samples.
     pub regions: Vec<LayerGap>,

@@ -10,6 +10,7 @@ use crate::camera::Camera2d;
 #[derive(Debug, Clone, Default, PartialEq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[cfg_attr(feature = "serde", serde(default, rename_all = "camelCase"))]
+#[non_exhaustive]
 pub struct ViewState {
     /// Where the view looks. `None` for a view that has not been shown yet: it fits its drawing
     /// first.

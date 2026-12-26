@@ -7,8 +7,9 @@ use ecad_model::Board;
 use ecad_model::layer::Side;
 use egui::{Align2, Color32, FontId, Painter, Pos2, Stroke};
 
-use super::flat::flat_polygon;
-use super::{EMPTY_BOX, Scene3dView, ViewPreset, grow};
+use super::camera::Angles;
+use super::flat::{contains, flat_polygon};
+use super::{EMPTY_BOX, Hit, OrbitCamera, Scene3dView, ViewPreset, grow};
 use crate::canvas::OverlayKind;
 
 /// Radius of a marker's head, in screen points.
@@ -19,6 +20,17 @@ const REACH: f32 = 11.0;
 const RING: f32 = 13.0;
 /// Room left around a framed area, in millimetres.
 const AROUND: f32 = 6.0;
+/// The angle to the board, in degrees, below which its sides are not seen.
+const EDGE_ON: f32 = 10.0;
+
+/// The side of the board that a camera looks at.
+fn side_of(camera: &OrbitCamera) -> Side {
+    if camera.pitch < 0.0 {
+        Side::Bottom
+    } else {
+        Side::Top
+    }
+}
 
 /// A marker on a face of the board, such as a review finding.
 #[derive(Debug, Clone, PartialEq)]
@@ -57,24 +69,14 @@ impl Overlay3d {
 
 /// What a secondary click of the 3D view hit, for a context menu.
 #[derive(Debug, Clone, Copy, PartialEq)]
+#[non_exhaustive]
 pub struct SceneContext {
     /// The board point, see [`Scene3dView::board_point_at`].
     pub point: Option<(Pt, Side)>,
-    /// The component.
-    pub component: Option<usize>,
+    /// The surface there, as [`Scene3dEvents::clicked`](super::Scene3dEvents::clicked) tells it.
+    pub hit: Option<Hit>,
     /// The marker, by its index in the list given to [`Scene3dView::show_with`].
     pub overlay: Option<usize>,
-}
-
-/// Whether `p` is in the four-sided figure itself: the box around it has large corners outside
-/// a zone that is seen at an angle.
-fn inside(corners: &[Pos2; 4], p: Pos2) -> bool {
-    let [a, b, c, d] = *corners;
-    let turns = [(a, b), (b, c), (c, d), (d, a)].map(|(from, to)| {
-        let (edge, to_p) = (to - from, p - from);
-        edge.x * to_p.y - edge.y * to_p.x
-    });
-    turns.iter().any(|t| *t > 0.001) != turns.iter().any(|t| *t < -0.001)
 }
 
 /// A marker on the screen.
@@ -85,7 +87,7 @@ pub(super) struct Placed {
 
 impl Placed {
     pub fn is_hit(&self, p: Pos2) -> bool {
-        p.distance(self.center) <= REACH || self.zone.is_some_and(|z| inside(&z, p))
+        p.distance(self.center) <= REACH || self.zone.is_some_and(|z| contains(&z, p))
     }
 
     pub fn paint(&self, painter: &Painter, o: &Overlay3d, hovered: bool) {
@@ -119,11 +121,7 @@ impl Placed {
 impl Scene3dView {
     /// The side of the board the camera looks at.
     pub fn viewed_side(&self) -> Side {
-        if self.camera.pitch < 0.0 {
-            Side::Bottom
-        } else {
-            Side::Top
-        }
+        side_of(&self.camera)
     }
 
     /// Height of a face of the board above its middle.
@@ -140,7 +138,7 @@ impl Scene3dView {
     /// seen, so a place does not move with what stands on it. `None` outside the view of the last
     /// frame and where the view looks past the plane.
     pub fn board_point_at(&self, pos: Pos2) -> Option<(Pt, Side)> {
-        let (rect, _) = self.last;
+        let (rect, _) = self.picture.last;
         if !rect.is_positive() || !rect.contains(pos) {
             return None;
         }
@@ -206,11 +204,22 @@ impl Scene3dView {
     }
 
     /// Turns the camera to a side of the board, keeping its angle to the board, unless it looks
-    /// at that side already.
+    /// at that side already or is on its way there ([`Self::glide_to`]). One that looks along the board, from
+    /// less than 10 degrees, would see nothing of the side so: it looks upright from 45 degrees then.
     pub fn turn_to(&mut self, side: Side) {
-        if self.viewed_side() != side {
-            self.camera.pitch = -self.camera.pitch;
+        let mut camera = self.settled_camera();
+        if side_of(&camera) == side {
+            return;
         }
+        camera.pitch = -camera.pitch;
+        if camera.pitch.abs() < EDGE_ON {
+            camera.roll = 0.0;
+            camera.pitch = match side {
+                Side::Top => 45.0,
+                Side::Bottom => -45.0,
+            };
+        }
+        Angles::of(&camera).put(&mut self.camera);
     }
 
     /// Centres on components. When all are mounted on the side that is not seen, the camera
@@ -223,7 +232,7 @@ impl Scene3dView {
             if let Some((low, high)) = self.data.components.get(&part) {
                 grow(&mut around, *low);
                 grow(&mut around, *high);
-                match self.data.sides.get(&part) {
+                match self.data.mounted_side(part) {
                     Some(Side::Top) => sides[0] = true,
                     Some(Side::Bottom) => sides[1] = true,
                     None => {}
@@ -239,7 +248,7 @@ impl Scene3dView {
             [false, true] => self.turn_to(Side::Bottom),
             _ => {}
         }
-        self.fitted = true;
+        self.picture.fitted = true;
         self.camera.target = [0, 1, 2].map(|i| f32::midpoint(low[i], high[i]));
         let size = [0, 1, 2]
             .map(|i| high[i] - low[i])
@@ -288,25 +297,7 @@ impl Scene3dView {
         camera.target = self.data.from_board([x, y, z]);
         let width = (area.max[0] - area.min[0]).max(area.max[1] - area.min[1]);
         camera.distance = camera.distance.min((width + AROUND) * 2.5);
-        self.restore_camera(camera);
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::inside;
-    use egui::{Pos2, pos2};
-
-    #[test]
-    fn a_zone_seen_at_an_angle_does_not_have_the_corners_of_its_box() {
-        let zone = [
-            pos2(5.0, 0.0),
-            pos2(10.0, 3.0),
-            pos2(5.0, 6.0),
-            pos2(0.0, 3.0),
-        ];
-        assert!(inside(&zone, pos2(7.0, 3.0)));
-        assert!(!inside(&zone, pos2(1.0, 1.0)));
-        assert!(!inside(&[Pos2::ZERO; 4], Pos2::ZERO));
+        // A turn goes on beside it when the direction stays.
+        (self.camera, self.picture.fitted) = (camera, true);
     }
 }

@@ -1,0 +1,379 @@
+//! What the 3D view really paints, with OpenGL as on a desktop and as in a browser.
+#![cfg(target_os = "linux")]
+#![expect(unsafe_code, reason = "a context of OpenGL is made and read by hand")]
+
+mod fixture;
+#[path = "fixture/screen.rs"]
+mod screen;
+
+use std::collections::BTreeSet;
+use std::sync::Arc;
+
+use ecad_egui::scene3d::{Scene3dData, Scene3dView, ViewPreset};
+use ecad_egui::{Clip, Projection};
+use ecad_field::{Plane, Transform};
+use ecad_model::Board;
+use ecad_model::board::Track;
+use ecad_model::geometry::{Contour, Shape, mm};
+use ecad_model::layer::Layer;
+use pcb_scene3d::mesh::Mesh;
+use pcb_scene3d::{Material, SceneOptions, loaders::NoModels};
+use screen::{Api, SIZE, Screen};
+
+const RED: [f32; 4] = [1.0, 0.0, 0.0, 0.7];
+const BLUE: [f32; 4] = [0.0, 0.0, 1.0, 0.7];
+
+fn block(name: &str, low: [f64; 3], high: [f64; 3], color: [f32; 4]) -> Scene3dData {
+    let mut mesh = Mesh::new(name, 0);
+    let ring = vec![
+        [low[0], low[1]],
+        [high[0], low[1]],
+        [high[0], high[1]],
+        [low[0], high[1]],
+    ];
+    mesh.prism(&[ring], low[2], high[2]);
+    Scene3dData::from_meshes([(mesh, Material::from_srgb_f32(name, color, 0.0, 0.5))])
+}
+
+fn at(p: [f64; 3]) -> Transform {
+    let [x, y, z] = p;
+    #[rustfmt::skip]
+    let m = [1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, x, y, z, 1.0];
+    Transform::new(m).unwrap()
+}
+
+fn assembled(parts: &[(&Scene3dData, [f64; 3])]) -> Scene3dData {
+    let parts = (1..).zip(parts).map(|(i, (part, p))| (i, *part, at(*p)));
+    Scene3dData::assembled(parts).unwrap()
+}
+
+/// A board of 30 by 20 mm with a wide track on both sides. Its top is red and its bottom blue, and all of
+/// it see-through.
+fn two_sided() -> Scene3dData {
+    let mut board = Board {
+        thickness: mm(1.6),
+        copper_layer_count: 2,
+        outlines: vec![Contour::rect(fixture::p(0.0, 0.0), fixture::p(30.0, 20.0))],
+        ..Board::default()
+    };
+    for layer in [Layer::TOP_COPPER, Layer::BOTTOM_COPPER] {
+        board.tracks.push(Track {
+            layer,
+            width: mm(6.0),
+            shape: Shape::Line {
+                start: fixture::p(5.0, 10.0),
+                end: fixture::p(25.0, 10.0),
+            },
+            net: None,
+            component: None,
+        });
+    }
+    let mut data = Scene3dData::build(&board, &SceneOptions::default(), &mut NoModels);
+    for mesh in &mut data.meshes {
+        mesh.color = match &*mesh.name {
+            name if !name.contains("mask") => [0.5, 0.5, 0.5, 0.1],
+            _ if mesh.bounds.0[2] > 0.0 => RED,
+            _ => BLUE,
+        };
+    }
+    data
+}
+
+fn view_of(data: Scene3dData) -> Scene3dView {
+    Scene3dView::new(Arc::new(data))
+}
+
+/// The mean colour where a point of the scene is seen, with the camera at `preset`.
+fn color_at(screen: &mut Screen, data: &Scene3dData, preset: ViewPreset, p: [f32; 3]) -> [u8; 3] {
+    let mut view = view_of(data.clone());
+    view.camera.preset(preset);
+    let picture = screen.picture(&mut view, &BTreeSet::new());
+    picture.at(view.project(p).unwrap())
+}
+
+fn is_red([r, _, b]: [u8; 3]) -> bool {
+    r > b.saturating_add(50)
+}
+
+fn is_blue([r, _, b]: [u8; 3]) -> bool {
+    b > r.saturating_add(50)
+}
+
+/// PV-V3D-4.12
+#[test]
+fn of_two_see_through_plates_the_nearer_one_is_seen_on_top() {
+    let Some(mut screen) = Screen::new(Api::Desktop) else {
+        return;
+    };
+    let plate = |color| block("plate", [-10.0, -10.0, 0.0], [10.0, 10.0, 1.0], color);
+    let (red, blue) = (plate(RED), plate(BLUE));
+    let (upper, lower) = ([0.0, 0.0, 9.0], [0.0; 3]);
+    for data in [
+        assembled(&[(&red, upper), (&blue, lower)]),
+        assembled(&[(&blue, lower), (&red, upper)]),
+    ] {
+        let top = color_at(&mut screen, &data, ViewPreset::Top, [0.0, 0.0, 10.0]);
+        assert!(is_red(top), "{top:?}");
+        let bottom = color_at(&mut screen, &data, ViewPreset::Bottom, [0.0; 3]);
+        assert!(is_blue(bottom), "{bottom:?}");
+    }
+}
+
+/// PV-V3D-4.12
+#[test]
+fn a_small_part_at_the_far_edge_is_seen_on_a_see_through_plate() {
+    let Some(mut screen) = Screen::new(Api::Desktop) else {
+        return;
+    };
+    let plate = block("plate", [-50.0, -50.0, 0.0], [50.0, 50.0, 2.0], BLUE);
+    let part = block("part", [-5.0, -5.0, 2.0], [5.0, 5.0, 4.0], RED);
+    // The middle of the part is farther from the eye than that of the plate.
+    let data = assembled(&[(&plate, [0.0; 3]), (&part, [0.0, 42.0, 0.0])]);
+    let mut view = view_of(data);
+    view.camera.preset(ViewPreset::Top);
+    view.camera.yaw = -90.0;
+    view.camera.pitch = 30.0;
+    let picture = screen.picture(&mut view, &BTreeSet::new());
+    let seen = picture.at(view.project([0.0, 42.0, 4.0]).unwrap());
+    assert!(is_red(seen), "{seen:?}");
+}
+
+/// PV-V3D-4.12
+#[test]
+fn a_see_through_board_shows_the_side_that_the_eye_is_on() {
+    let Some(mut screen) = Screen::new(Api::Desktop) else {
+        return;
+    };
+    let one = two_sided();
+    let turned = Transform::new([
+        1.0, 0.0, 0.0, 0.0, 0.0, -1.0, 0.0, 0.0, 0.0, 0.0, -1.0, 0.0, 0.0, 0.0, 0.0, 1.0,
+    ]);
+    let upside_down = Scene3dData::assembled([(1, &one, turned.unwrap())]).unwrap();
+    let two = assembled(&[(&one, [0.0, 0.0, 20.0]), (&one, [0.0; 3])]);
+    // Beside the track, and between its middle and the edge.
+    let place = |z| [0.0, 6.0, z];
+    for (data, high, top_is_red) in [
+        (one, 0.8, true),
+        (upside_down, 0.8, false),
+        (two, 20.8, true),
+    ] {
+        let top = color_at(&mut screen, &data, ViewPreset::Top, place(high));
+        let bottom = color_at(&mut screen, &data, ViewPreset::Bottom, place(-0.8));
+        let (upper, lower) = if top_is_red {
+            (top, bottom)
+        } else {
+            (bottom, top)
+        };
+        assert!(is_red(upper) && is_blue(lower), "{top:?} {bottom:?}");
+    }
+}
+
+/// PV-V3D-4.12
+#[test]
+fn a_see_through_part_between_two_boards_covers_the_lower_one_only() {
+    let Some(mut screen) = Screen::new(Api::Desktop) else {
+        return;
+    };
+    let board = two_sided();
+    let green = block(
+        "part",
+        [-9.0, -9.0, -1.0],
+        [9.0, 9.0, 1.0],
+        [0.0, 1.0, 0.0, 0.9],
+    );
+    let share = |green: [u8; 3]| i32::from(green[1]) - i32::from(green[0].max(green[2]));
+    let seen = [[0.0, 0.0, 30.0], [0.0, 0.0, 10.0], [0.0, 0.0, -10.0]].map(|part| {
+        // Listed first, so that the order of the list helps none of them.
+        let data = assembled(&[
+            (&green, part),
+            (&board, [0.0, 0.0, 20.0]),
+            (&board, [0.0; 3]),
+        ]);
+        share(color_at(
+            &mut screen,
+            &data,
+            ViewPreset::Top,
+            [0.0, 6.0, 20.8],
+        ))
+    });
+    assert!(seen.is_sorted_by(|a, b| a > &(b + 15)), "{seen:?}");
+}
+
+/// PV-V3D-4.11
+#[test]
+fn a_part_is_seen_through_a_board_that_is_half_clear() {
+    let Some(mut screen) = Screen::new(Api::Desktop) else {
+        return;
+    };
+    let mut board = two_sided();
+    let part = block(
+        "part",
+        [-9.0, -9.0, -6.0],
+        [9.0, 9.0, -3.0],
+        [1.0, 0.0, 0.0, 1.0],
+    );
+    let mut red = |alpha: f32| {
+        for mesh in &mut board.meshes {
+            mesh.color = [0.1, 0.4, 0.1, alpha];
+        }
+        let data = assembled(&[(&board, [0.0; 3]), (&part, [0.0; 3])]);
+        color_at(&mut screen, &data, ViewPreset::Top, [0.0, 6.0, 0.8])[0]
+    };
+    let (solid, half) = (red(1.0), red(0.3));
+    assert!(half > solid + 40, "{half} {solid}");
+}
+
+/// PV-V3D-4.6
+#[test]
+fn a_mirrored_see_through_body_looks_as_one_that_is_made_so() {
+    let Some(mut screen) = Screen::new(Api::Desktop) else {
+        return;
+    };
+    let clear = [0.8, 0.8, 0.8, 0.85];
+    let made = block("b", [-5.0, -5.0, 0.0], [12.0, 5.0, 20.0], clear);
+    let source = block("b", [-12.0, -5.0, 0.0], [5.0, 5.0, 20.0], clear);
+    let mirror = Transform::new([
+        -1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0,
+    ]);
+    let mirrored = Scene3dData::assembled([(1, &source, mirror.unwrap())]).unwrap();
+    let [made, mirrored] = [assembled(&[(&made, [0.0; 3])]), mirrored]
+        .map(|data| screen.picture(&mut view_of(data), &BTreeSet::new()));
+    assert_eq!(made.differs(&mirrored, 3), 0);
+}
+
+/// A view straight at the plane y = 0, which cuts the scene.
+fn cut_view(data: Scene3dData, target: [f32; 3], distance: f32) -> Scene3dView {
+    let mut view = view_of(data);
+    let plane = Plane::across([0.0; 3], [0.0, -1.0, 0.0]).unwrap();
+    view.clip = Some(Clip::new(plane));
+    let mut camera = view.camera;
+    camera.projection = Projection::Parallel;
+    (camera.yaw, camera.pitch) = (-90.0, 0.0);
+    (camera.target, camera.distance) = (target, distance);
+    view.restore_camera(camera);
+    view
+}
+
+/// PV-FIELD-24.4
+#[test]
+fn the_hatch_of_a_part_stays_while_another_one_is_moved() {
+    let Some(mut screen) = Screen::new(Api::Desktop) else {
+        return;
+    };
+    let gray = [0.8, 0.8, 0.8, 1.0];
+    let part = block("block", [100.0, -30.0, 0.0], [160.0, 30.0, 40.0], gray);
+    let other = block("other", [-3.0; 3], [3.0; 3], gray);
+    let data = assembled(&[(&part, [0.0; 3]), (&other, [-50.0, 60.0, 0.0])]);
+    let mut view = cut_view(data, [130.0, 0.0, 20.0], 90.0);
+    let before = screen.picture(&mut view, &BTreeSet::new());
+    let pose = ecad_egui::assembly::Pose::at([-300.0, 60.0, 0.0]);
+    view.set_instance_pose(2, pose).unwrap();
+    let after = screen.picture(&mut view, &BTreeSet::new());
+    assert_eq!(before.differs(&after, 3), 0);
+}
+
+/// PV-FIELD-24.4, PV-V3D-4.11
+#[test]
+fn a_cut_face_is_solid_and_its_hatch_stands_out_from_it() {
+    let Some(mut screen) = Screen::new(Api::Desktop) else {
+        return;
+    };
+    let light = |[r, g, b]: [u8; 3]| (u32::from(r) + u32::from(g) + u32::from(b)) / 3;
+    let mut faces = Vec::new();
+    // The second half of each is see-through.
+    for (gray, is_light) in [(0.85, true), (0.1, false)] {
+        for alpha in [1.0, 0.4] {
+            let part = block(
+                "block",
+                [-10.0, -10.0, 0.0],
+                [10.0, 10.0, 20.0],
+                [gray, gray, gray, alpha],
+            );
+            let mut view = cut_view(assembled(&[(&part, [0.0; 3])]), [0.0, 0.0, 10.0], 60.0);
+            let picture = screen.picture(&mut view, &BTreeSet::new());
+            let middle = view.project([0.0, 0.0, 10.0]).unwrap();
+            let mut face: Vec<u32> = picture.around(middle, 60).into_iter().map(light).collect();
+            face.sort_unstable();
+            // A fifth of the face is ink.
+            let ground = face[face.len() / 2];
+            let ink = if is_light {
+                face[face.len() / 20]
+            } else {
+                face[face.len() * 19 / 20]
+            };
+            assert!(ground.abs_diff(ink) > 60, "{gray} {alpha}: {ground} {ink}");
+            assert_eq!(ink < ground, is_light, "{gray} {alpha}: {ground} {ink}");
+            faces.push(picture.around(middle, 60));
+        }
+    }
+    assert!(
+        faces[0] == faces[1] && faces[2] == faces[3],
+        "the face is as solid in a clear body"
+    );
+}
+
+/// PV-FIELD-24.4
+#[test]
+fn bodies_of_one_file_that_touch_are_hatched_their_own_way() {
+    let Some(mut screen) = Screen::new(Api::Desktop) else {
+        return;
+    };
+    let gray = [0.8, 0.8, 0.8, 1.0];
+    let mut meshes = Vec::new();
+    for (low, high) in [(-20.0, 0.0), (0.0, 20.0)] {
+        let mut mesh = Mesh::new("body", 0);
+        mesh.prism(
+            &[vec![[low, -10.0], [high, -10.0], [high, 10.0], [low, 10.0]]],
+            0.0,
+            20.0,
+        );
+        meshes.push((mesh, Material::from_srgb_f32("gray", gray, 0.0, 0.5)));
+    }
+    let mut view = cut_view(Scene3dData::from_meshes(meshes), [0.0, 0.0, 10.0], 60.0);
+    let picture = screen.picture(&mut view, &BTreeSet::new());
+    // Along a line of the hatch nothing changes: the way with the least difference between neighbours is
+    // that of the lines.
+    let way = |x: f32| {
+        let at = view.project([x, 0.0, 10.0]).unwrap();
+        let far = 60;
+        let face = picture.around(at, far);
+        let side = 2 * far + 1;
+        let change = |dx: usize, up: bool| -> u32 {
+            let cells = (0..side - 4).flat_map(|y| (4..side - 4).map(move |x| (x, y)));
+            let step = cells.map(|(x, y)| {
+                let to = if up { x + dx } else { x - dx };
+                u32::from(face[y * side + x][0].abs_diff(face[(y + 3) * side + to][0]))
+            });
+            step.sum()
+        };
+        change(3, true) > change(3, false)
+    };
+    assert_ne!(way(-10.0), way(10.0));
+}
+
+/// PV-V3D-1.3
+#[test]
+fn a_browser_shows_the_same_picture_as_a_desktop() {
+    let board = fixture::board(6, 4);
+    let options = SceneOptions::default();
+    let data = Arc::new(Scene3dData::build(&board, &options, &mut NoModels));
+    let mut pictures = Vec::new();
+    for api in [Api::Desktop, Api::Embedded] {
+        let Some(mut screen) = Screen::new(api) else {
+            return;
+        };
+        let mut view = Scene3dView::new(Arc::clone(&data));
+        view.clip = Some(Clip::new(
+            Plane::across([0.0; 3], [0.0, -1.0, 0.2]).unwrap(),
+        ));
+        pictures.push(screen.picture(&mut view, &BTreeSet::from([1])));
+    }
+    let differ = pictures[0].differs(&pictures[1], 8);
+    assert!(differ < SIZE[0] * SIZE[1] / 500, "{differ}");
+    let empty = pictures[0]
+        .0
+        .iter()
+        .filter(|p| **p == pictures[0].0[0])
+        .count();
+    assert!(empty < SIZE[0] * SIZE[1] * 97 / 100, "something is seen");
+}

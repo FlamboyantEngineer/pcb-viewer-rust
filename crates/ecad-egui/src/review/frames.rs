@@ -31,6 +31,7 @@ impl Default for Prefetch {
 
 /// A frame to load.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct FrameRequest {
     /// Goes back with the answer.
     pub ticket: Ticket,

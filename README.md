@@ -36,6 +36,7 @@ All pictures come from the demo designs in `examples/`; see [how to make them](d
 | [`ecad-svg`](crates/ecad-svg/README.md) | Boards and sheets as SVG |
 | [`ecad-raster`](crates/ecad-raster/README.md) | PNG captures and pixel checks, without a GPU |
 | [`ecad-egui`](crates/ecad-egui/README.md) | Interactive 2D and 3D views for egui, on the desktop and the web |
+| [`ecad-scene`](crates/ecad-scene/README.md) | 3D scenes without a window: placed instances, camera, alignment, measuring, sections, clearances |
 | [`ecad-field`](crates/ecad-field/README.md) | Sampled fields on a board, without a renderer: validity, grids, colour scales |
 | [`pcb-scene3d`](crates/pcb-scene3d/README.md) | 3D scene, closed solids for analysis, contacts and clashes of bodies, component model loaders, GLB export |
 
@@ -172,6 +173,7 @@ with `depth_buffer: 24`.
 ## Documentation
 
 - [Specifications](specs/README.md): what each crate promises, with limits and known gaps.
+- [Changes](CHANGELOG.md): what a program has to change for a new version.
 - [Analysis viewer](examples/analysis-viewer/README.md): a board as closed solids, with plated edges and castellations.
 - [Measure viewer](examples/measure-viewer/README.md): distances, clearances, angles, radii and areas of known bodies in 3D.
 - [Model conventions](specs/CONVENTIONS.md): units, axes, bottom-side parts, text rotation, polarity.

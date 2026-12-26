@@ -6,7 +6,7 @@ use ecad_field::{ColorScale, FrameId, Mapping, Palette, Plane};
 
 use super::state::{ReviewState, SavedClip, SavedLayer, SavedPin, SavedPlane, SavedVectors, Seeds};
 use crate::field::Surroundings;
-use crate::scene3d::{MeshId, OrbitCamera, Projection, SceneLayer, SceneState};
+use crate::scene3d::{InstanceLook, MeshId, OrbitCamera, Projection, SceneLayer, SceneState};
 
 /// A name without anything that ends a word or an entry.
 struct Name<'a>(&'a str);
@@ -233,6 +233,9 @@ impl Display for ReviewState {
             write!(f, "\nshow others={}", switch(self.view.layers.others()))?;
             (words.iter()).try_for_each(|(name, on)| write!(f, " {name}={}", switch(*on)))?;
         }
+        for (instance, look) in &self.view.instances {
+            write_look(f, *instance, look)?;
+        }
         if let Some(clip) = &self.clip {
             write!(f, "\nclip")?;
             for plane in &clip.planes {
@@ -272,6 +275,41 @@ impl Display for ReviewState {
             write!(f, " world={}", Numbers(&p.world))?;
         }
         self.seeds.iter().try_for_each(|s| write_seeds(f, s))
+    }
+}
+
+/// What is not as usual of the look of an instance.
+fn write_look(f: &mut Formatter<'_>, instance: u32, look: &InstanceLook) -> Written {
+    write!(f, "\npart instance={instance}")?;
+    for (name, on) in [
+        ("visible", look.visible),
+        ("pickable", look.pickable),
+        ("board", look.board_visible),
+    ] {
+        if !on {
+            write!(f, " {name}=off")?;
+        }
+    }
+    if look.opacity.to_bits() != 1.0_f32.to_bits() {
+        write!(f, " opacity={:?}", look.opacity)?;
+    }
+    if !look.hidden_components.is_empty() {
+        let numbers = look.hidden_components.iter().map(ToString::to_string);
+        write!(f, " without={}", numbers.collect::<Vec<_>>().join(","))?;
+    }
+    Ok(())
+}
+
+fn look(words: &mut Words<'_>) -> InstanceLook {
+    let list = |v: &str| v.split(',').map(|n| n.parse().ok()).collect();
+    let mut on = |key| words.take(key, on_off).unwrap_or(true);
+    let (visible, pickable, board_visible) = (on("visible"), on("pickable"), on("board"));
+    InstanceLook {
+        visible,
+        opacity: words.take("opacity", number).unwrap_or(1.0),
+        pickable,
+        board_visible,
+        hidden_components: words.take("without", list).unwrap_or_default(),
     }
 }
 
@@ -358,19 +396,19 @@ impl<'a> Words<'a> {
 
 fn camera(words: &mut Words<'_>) -> Option<OrbitCamera> {
     let positive = |v: &str| number::<f32>(v).filter(|v| *v > 0.0);
-    Some(OrbitCamera {
-        target: words.take("target", numbers)?,
-        yaw: words.take("yaw", number)?,
-        pitch: words.take("pitch", number)?,
-        roll: words.take("roll", number).unwrap_or_default(),
-        distance: words.take("distance", positive)?,
-        fov: words.take("fov", |v| positive(v).filter(|v| *v < 180.0))?,
-        projection: words.take("projection", |v| match v {
-            "perspective" => Some(Projection::Perspective),
-            "parallel" => Some(Projection::Parallel),
-            _ => None,
-        })?,
-    })
+    let mut camera = OrbitCamera::default();
+    camera.target = words.take("target", numbers)?;
+    camera.yaw = words.take("yaw", number)?;
+    camera.pitch = words.take("pitch", number)?;
+    camera.roll = words.take("roll", number).unwrap_or_default();
+    camera.distance = words.take("distance", positive)?;
+    camera.fov = words.take("fov", |v| positive(v).filter(|v| *v < 180.0))?;
+    camera.projection = words.take("projection", |v| match v {
+        "perspective" => Some(Projection::Perspective),
+        "parallel" => Some(Projection::Parallel),
+        _ => None,
+    })?;
+    Some(camera)
 }
 
 fn clip(words: &mut Words<'_>) -> Option<SavedClip> {
@@ -492,10 +530,9 @@ impl ReviewState {
                 };
             }
             "show" => {
-                let mut view = SceneState {
-                    camera: self.view.camera,
-                    ..SceneState::default()
-                };
+                let mut view = SceneState::default();
+                view.camera = self.view.camera;
+                view.instances = std::mem::take(&mut self.view.instances);
                 let layers = &mut view.layers;
                 layers.set_all(words.take("others", on_off).unwrap_or(true));
                 words.words.retain(|word| {
@@ -510,6 +547,10 @@ impl ReviewState {
                     *on = words.take(name, on_off).unwrap_or(*on);
                 }
                 self.view = view;
+            }
+            "part" => {
+                let instance = words.take("instance", |v| v.parse().ok())?;
+                self.view.instances.insert(instance, look(words));
             }
             "clip" => self.clip = Some(clip(words)?),
             "layer" => self.layers.push(SavedLayer {

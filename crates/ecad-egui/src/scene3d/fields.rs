@@ -6,14 +6,15 @@ use std::sync::Arc;
 use ecad_field::V3;
 use egui::{Painter, Pos2, Rect};
 
+use super::camera::PARALLEL_BACK;
 use super::clip::Clip;
 use super::cut::CutFrame;
 use super::materials::MaterialFrame;
 use super::{
-    Filter, MeshHighlight, PARALLEL_BACK, PickKey, Projection, Remembered, Scene3dData, Scene3dView,
+    Filter, Looks, MeshHighlight, PickKey, Projection, Remembered, Scene3dData, Scene3dView,
 };
 use crate::field::gpu::FieldDraw;
-use crate::field::pick::{Bound, Candidate, Picker, bind, bind_planes, locate, read};
+use crate::field::pick::{Bound, Candidate, Picker, bind, bind_planes, locate, probe, read};
 use crate::field::pins;
 use crate::field::{FieldLayer, FieldPlane, Pin, Probe, Surroundings, same_layers};
 
@@ -58,6 +59,12 @@ pub(super) struct Setting {
 impl Fields {
     pub fn scene_changed(&mut self) {
         self.changed();
+    }
+
+    /// Whether there are surfaces that are not those of the scene.
+    pub fn reach_beyond(&self) -> bool {
+        let own = |l: &Arc<FieldLayer>| l.own_surfaces().next().is_some();
+        !self.planes.is_empty() || self.layers.iter().any(own)
     }
 
     fn changed(&mut self) {
@@ -111,6 +118,8 @@ pub(super) struct FieldFrame {
     pub materials: Option<Arc<MaterialFrame>>,
     /// [`Scene3dView::set_highlight`].
     pub highlight: Option<Arc<MeshHighlight>>,
+    /// [`Scene3dView::set_instance_looks`].
+    pub looks: Looks,
 }
 
 impl FieldFrame {
@@ -124,6 +133,7 @@ impl FieldFrame {
             density: 1.0,
             materials: None,
             highlight: None,
+            looks: Looks::default(),
         }
     }
 
@@ -232,7 +242,10 @@ impl FieldFrame {
         }
         // Before the scene, whose own surfaces win where they lie in the plane.
         let faces = self.cut.caps.iter().filter(|c| !c.on_net);
-        let faces = faces.filter_map(|c| c.mesh().filter(|m| shown.has(m) && self.blocks(c.of, m)));
+        let faces = faces.filter_map(|c| {
+            c.mesh()
+                .filter(|m| shown.takes_pointer(m) && self.blocks(c.of, m))
+        });
         let faces = faces.map(|mesh| Candidate {
             mesh,
             clip: self.cut.of(mesh),
@@ -241,7 +254,9 @@ impl FieldFrame {
         });
         let scene = data.meshes.iter().zip(parts).enumerate();
         let scene = scene
-            .filter(|(i, (m, parts))| shown.has(m) && (!parts.is_empty() || self.blocks(*i, m)))
+            .filter(|(i, (m, parts))| {
+                shown.takes_pointer(m) && (!parts.is_empty() || self.blocks(*i, m))
+            })
             .map(|(_, (mesh, parts))| Candidate {
                 mesh,
                 clip: self.cut.of(mesh),
@@ -276,29 +291,29 @@ impl Scene3dView {
     /// samples are, stay on the GPU. Layers made for a scene of another revision wait until it is
     /// shown ([`Self::field_is_current`]).
     pub fn set_fields(&mut self, layers: Vec<Arc<FieldLayer>>) {
-        if !same_layers(&layers, &self.fields.layers) {
-            self.fields.layers = layers;
-            self.fields.changed();
+        if !same_layers(&layers, &self.values.fields.layers) {
+            self.values.fields.layers = layers;
+            self.values.fields.changed();
         }
     }
 
     /// Shows values on planes of their own, over the fields of the surfaces where both are. It takes
     /// a view neither its camera nor its buffers, so a plane can move with every frame.
     pub fn set_field_planes(&mut self, planes: Vec<Arc<FieldPlane>>) {
-        if !same_layers(&planes, &self.fields.planes) {
-            self.fields.planes = planes;
-            self.fields.changed();
+        if !same_layers(&planes, &self.values.fields.planes) {
+            self.values.fields.planes = planes;
+            self.values.fields.changed();
         }
     }
 
     /// The planes given.
     pub fn field_planes(&self) -> &[Arc<FieldPlane>] {
-        &self.fields.planes
+        &self.values.fields.planes
     }
 
     /// The fields given.
     pub fn fields(&self) -> &[Arc<FieldLayer>] {
-        &self.fields.layers
+        &self.values.fields.layers
     }
 
     /// Whether a layer was made for the scene shown.
@@ -322,7 +337,7 @@ impl Scene3dView {
         let at = probe.place(&self.data)?;
         let known = (probe.primitive, probe.weights);
         if probe.cut_face {
-            let faces = self.cuts.frame.caps.iter().filter(|c| !c.on_net);
+            let faces = self.picture.cuts.frame.caps.iter().filter(|c| !c.on_net);
             let mut faces = faces.filter_map(|c| c.mesh().filter(|m| Some(m.id) == probe.mesh));
             let mut again = faces.find_map(|m| {
                 let (primitive, weights) = locate(m, at, known)?;
@@ -331,7 +346,7 @@ impl Scene3dView {
             again.cut_face = true;
             return Some(again.within(&self.data));
         }
-        let bound = Arc::clone(&self.fields.surfaces(&self.data).bound);
+        let bound = Arc::clone(&self.values.fields.surfaces(&self.data).bound);
         if probe.mesh.is_none() {
             let planes = || bound.iter().filter(|b| b.plane.is_some());
             let same = planes().find(|b| *b.layer.info().name == *probe.name);
@@ -364,7 +379,7 @@ impl Scene3dView {
 
     /// What a probe at a screen position of the last frame gives, also without the pointer there.
     pub fn probe_at(&mut self, at: Pos2) -> Option<Probe> {
-        let (rect, _) = self.last;
+        let (rect, _) = self.picture.last;
         let shown = self.filter();
         rect.contains(at).then(|| self.probe(rect, &shown, at))?
     }
@@ -372,7 +387,7 @@ impl Scene3dView {
     /// The visible surface at a screen position of the last frame, also when the view has no field:
     /// a place to trace from, for instance.
     pub fn surface_at(&mut self, at: Pos2) -> Option<Probe> {
-        let (rect, _) = self.last;
+        let (rect, _) = self.picture.last;
         let shown = self.filter();
         rect.contains(at).then(|| self.surface(rect, &shown, at))?
     }
@@ -382,7 +397,7 @@ impl Scene3dView {
     /// fields. A point nearer or farther than what the camera draws is not in it. Says nothing about a
     /// surface at the point itself, which may be on a hidden layer.
     pub fn is_visible(&mut self, p: V3) -> bool {
-        let (rect, m) = self.last;
+        let (rect, m) = self.picture.last;
         let at = p.map(|v| v as f32);
         let row = |r: usize| m[r] * at[0] + m[4 + r] * at[1] + m[8 + r] * at[2] + m[12 + r];
         let is_drawn = row(2).abs() <= row(3);
@@ -395,8 +410,9 @@ impl Scene3dView {
     pub(super) fn field_frame(&mut self, density: f32) -> FieldFrame {
         let plain = FieldFrame {
             density,
-            highlight: self.highlight.clone(),
-            ..FieldFrame::plain(self.cuts.frame.clone())
+            highlight: self.given.highlight.clone(),
+            looks: self.given.looks.clone(),
+            ..FieldFrame::plain(self.picture.cuts.frame.clone())
         };
         if let Some(materials) = self.material_frame() {
             return FieldFrame {
@@ -404,9 +420,9 @@ impl Scene3dView {
                 ..plain
             };
         }
-        let fields = self.fields.surfaces(&self.data).clone();
+        let fields = self.values.fields.surfaces(&self.data).clone();
         FieldFrame {
-            surroundings: if fields.bound.is_empty() && !self.vectors.any() {
+            surroundings: if fields.bound.is_empty() && !self.values.vectors.any() {
                 Surroundings::Solid
             } else {
                 self.surroundings
@@ -419,13 +435,15 @@ impl Scene3dView {
 
     /// The picker with the surfaces that this frame can meet.
     pub(super) fn picker(&mut self) -> &mut Picker {
-        let cuts = &self.cuts;
-        self.fields.picker(&self.data, &cuts.frame, cuts.serial)
+        let cuts = &self.picture.cuts;
+        self.values
+            .fields
+            .picker(&self.data, &cuts.frame, cuts.serial)
     }
 
     /// What is seen at a point of the view, while there are fields.
     pub(super) fn probe(&mut self, rect: Rect, shown: &Filter, at: Pos2) -> Option<Probe> {
-        if self.shows_materials() || self.fields.surfaces(&self.data).bound.is_empty() {
+        if self.shows_materials() || self.values.fields.surfaces(&self.data).bound.is_empty() {
             return None;
         }
         self.surface(rect, shown, at)
@@ -433,12 +451,12 @@ impl Scene3dView {
 
     fn surface(&mut self, rect: Rect, shown: &Filter, at: Pos2) -> Option<Probe> {
         let key = self.pick_key(rect, shown, at);
-        if let Some(probe) = self.fields.last_probe.get(&key) {
+        if let Some(probe) = self.values.fields.last_probe.get(&key) {
             return probe;
         }
         let frame = self.field_frame(1.0);
         let probe = self.first(&frame, rect, shown, at);
-        self.fields.last_probe.put(key, probe)
+        self.values.fields.last_probe.put(key, probe)
     }
 
     /// The first surface of a frame at a point of the view.
@@ -446,7 +464,12 @@ impl Scene3dView {
         let (origin, dir) = self.ray_at(rect, at);
         let data = Arc::clone(&self.data);
         let candidates = frame.candidates(&data, shown);
-        let hit = (self.picker()).probe(&candidates, origin.map(f64::from), dir.map(f64::from));
+        let hit = probe(
+            self.picker(),
+            &candidates,
+            origin.map(f64::from),
+            dir.map(f64::from),
+        );
         hit.map(|(_, probe)| probe.within(&data))
     }
 
@@ -455,8 +478,9 @@ impl Scene3dView {
     pub(super) fn solid_frame(&mut self) -> FieldFrame {
         FieldFrame {
             materials: self.material_frame(),
-            highlight: self.highlight.clone(),
-            ..FieldFrame::plain(self.cuts.frame.clone())
+            highlight: self.given.highlight.clone(),
+            looks: self.given.looks.clone(),
+            ..FieldFrame::plain(self.picture.cuts.frame.clone())
         }
     }
 
@@ -468,9 +492,9 @@ impl Scene3dView {
 
     pub(super) fn setting(&self) -> Setting {
         Setting {
-            fields: self.fields.serial,
+            fields: self.values.fields.serial,
             surroundings: self.surroundings,
-            vectors: self.vectors.any(),
+            vectors: self.values.vectors.any(),
             wireframe: self.wireframe,
         }
     }
@@ -498,7 +522,7 @@ impl Scene3dView {
     fn pins_seen(&mut self, shown: &Filter, places: &[Option<V3>]) -> Vec<bool> {
         // Wherever on the screen they are.
         let key = self.pick_key(Rect::ZERO, shown, Pos2::ZERO);
-        if let Some((last, pins, seen)) = &self.fields.pins
+        if let Some((last, pins, seen)) = &self.values.fields.pins
             && *last == key
             && pins.iter().eq(self.pins.iter().chain(&self.hotspots))
         {
@@ -512,7 +536,7 @@ impl Scene3dView {
             .map(|p| p.is_some_and(|p| self.sees(&surfaces, p, NEAR)))
             .collect();
         let pins = self.pins.iter().chain(&self.hotspots).cloned().collect();
-        self.fields.pins = Some((key, pins, seen.clone()));
+        self.values.fields.pins = Some((key, pins, seen.clone()));
         seen
     }
 
@@ -522,11 +546,11 @@ impl Scene3dView {
         let place = probe.place(&self.data)?;
         let is_there = if let Some(id) = probe.mesh {
             let mesh = self.data.mesh(id)?;
-            let clip = self.cuts.frame.of(mesh);
+            let clip = self.picture.cuts.frame.of(mesh);
             shown.has(mesh) && clip.is_none_or(|c| !c.removes(place))
         } else {
             // A plane made while the instances were elsewhere is not shown, and neither are its pins.
-            let planes = self.fields.planes.iter().map(|p| p.layer());
+            let planes = self.values.fields.planes.iter().map(|p| p.layer());
             let mut planes = planes.filter(|l| *l.info().name == *probe.name).peekable();
             planes.peek().is_none() || planes.any(|l| l.arrangement == self.data.arrangement())
         };
@@ -553,9 +577,10 @@ impl Scene3dView {
                 continue;
             };
             let field = pin.probe.field.as_ref();
-            let planes = self.fields.planes.iter().map(|p| p.layer());
-            let mut layers = self.fields.layers.iter().chain(planes);
+            let planes = self.values.fields.planes.iter().map(|p| p.layer());
+            let mut layers = self.values.fields.layers.iter().chain(planes);
             let layer = layers.find(|l| Some(l.info()) == field);
+            let pin = (pin, pins::text(pin, self.look.translate));
             pins::paint(painter, rect, at, pin, layer.map(|l| l.scale()), seen, look);
         }
     }
@@ -627,7 +652,7 @@ mod tests {
         let mut view = Scene3dView::new(Arc::clone(&data));
         let planes = [x, y, x].map(|p| values_on(&data, p));
         view.set_field_planes(planes.to_vec());
-        view.cuts.frame.clip = Some(Clip::new(x).and(y));
+        view.picture.cuts.frame.clip = Some(Clip::new(x).and(y));
         let (frame, shown) = (view.field_frame(1.0), view.filter());
         let first = |eye: [f32; 3]| {
             let draws = frame.draws(&data, &shown, eye);

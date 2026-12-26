@@ -3,9 +3,13 @@
 `ecad_egui::scene3d::Scene3dView` shows the scene of [SCENE.md](SCENE.md) in an egui application, with
 OpenGL natively and WebGL 2 on the web. Measuring in it is in [MEASURE.md](MEASURE.md).
 
-Sources: `crates/ecad-egui/src/scene3d.rs` and `crates/ecad-egui/src/scene3d/`. Tests:
-`crates/ecad-egui/tests/` (`progressive.rs`, `scene_layers.rs`, `model_stream.rs`, `scene_marks.rs`)
-and the test modules in those files.
+The scene, the camera, loading and picking of triangles are in `ecad-scene`, which knows of no user interface;
+`ecad-egui` has the same types under its own paths.
+
+Sources: `scene3d.rs` and `scene3d/` in `crates/ecad-scene/src/` and in `crates/ecad-egui/src/`. Tests:
+`crates/ecad-scene/tests/scene.rs`, `crates/ecad-egui/tests/` (`progressive.rs`, `scene_layers.rs`, `model_stream.rs`, `scene_marks.rs`,
+`instance_looks.rs`, `many_parts.rs`, `idle.rs`, `view_cube.rs`, `gestures.rs`, `random.rs`, `painter_calls.rs`,
+`scene_pictures.rs`) and the test modules in those files.
 
 ## PV-V3D-1 Set-up
 
@@ -13,10 +17,15 @@ and the test modules in those files.
   `depth_buffer: 24`.
 - **1.2** `unavailable()` is true when the shaders could not be built. The view then stays empty and the
   host can say so.
-- **1.3** Shaders need GLSL 1.30 or ES 3.00.
+- **1.3** Shaders need GLSL 1.40 or ES 3.00 (desktop GL 3.1, WebGL 2). Both give the same picture.
 - **1.4** A view that is dropped leaves its buffers to the next 2D or 3D view that is drawn, because only
   then the context is current. `ecad_egui::free_dropped_on_paint(ctx)`, called once after closing a
   view, frees them when no other view is shown, and `free_dropped(gl)` does so at once.
+- **1.5** Views of one GL context share the buffers of the meshes that both show: a second view of a scene
+  uploads nothing. A buffer is freed when the last view lets go of it.
+- **1.6** One frame uploads at most 64 MB of meshes, or one mesh that is larger, the largest first. While
+  some are missing the view draws what is there and asks for another frame.
+- **1.7** A view that nobody touches asks for no more frames, whatever is switched on in it.
 
 ## PV-V3D-2 Data
 
@@ -30,21 +39,16 @@ and the test modules in those files.
   finds the bytes for a decoder of the host, which can take the model from a `ModelCache`, and says why
   there is none.
 - **2.5** `CpuMesh::layer` is the layer of each mesh (PV-SCN-6), also after filtering, sorting and
-  loading. Never find a mesh by its place in the list: loading models moves them.
+  loading. Never find a mesh by its place in the list: loading models moves them. `CpuMesh::is_model` tells by
+  that layer whether a mesh is a model or a part of a board; its name and its component do not matter.
 - **2.6** `model_triangle_count` counts the triangles of the component models without the board.
   `triangles_text` writes such a number in short.
 - **2.7** `Scene3dView::set_not_fitted` takes the parts that an assembly variant leaves out. Their models
   are then on the layer of unfitted parts and all others on the layer of fitted ones, whatever the board
   says. Nothing is loaded or uploaded again. Build the scene with `show_dnp` so that they are there.
-- **2.8** `state` and `restore` carry the camera, the layers and the switches of a view over a reload of
-  its board. With the feature `serde` the state can be saved; what a file lacks has its default.
+- **2.8** `state` and `restore` carry the camera, the layers, the switches and the looks of the instances
+  (PV-V3D-7) over a reload of its board. With the feature `serde` the state can be saved; what a file lacks has its default.
 
-- **2.5** `CpuMesh::id` names a mesh: the instance, the component and the number within it. The same
-  scene built again, filtered or loaded in steps gives the same names.
-- **2.6** `Scene3dData::revision` changes with each build and stays through `filtered` and loading in
-  steps. A host that knows two builds to be alike says so with `with_revision`.
-- **2.7** `append` puts another scene beside this one, moved and turned, with its own instance number.
-- **2.8** Values on the surfaces of a scene are in [FIELDS.md](FIELDS.md).
 - **2.9** The instances that `append` adds can be moved, by the host and with handles
   ([ASSEMBLY.md](ASSEMBLY.md)).
 - **2.10** A move keeps `revision`, the names of the meshes and their buffers. `append` into an empty scene
@@ -56,7 +60,17 @@ and the test modules in those files.
 - **2.13** `Scene3dView::set_highlight` shows some meshes in colours of their own and fades the rest, over fields
   and materials alike. The scene keeps its buffers and its revision. `PairLook` uses it for a pair of
   bodies (PV-CONTACT-6.4).
-- **2.14** `from_meshes` makes a scene of bodies that are no board, each with its material.
+- **2.14** `from_meshes` makes a scene of bodies that are no board, each with its material. Its bodies are models
+  whatever they are named: `show_components`, `wireframe` and the layer of the models are for them, and they are
+  cut as closed bodies.
+- **2.15** `CpuMesh::id` names a mesh: the instance, the component and the number within it. The same
+  scene built again, filtered or loaded in steps gives the same names.
+- **2.16** `Scene3dData::revision` changes with each build and stays through `filtered` and loading in
+  steps. A host that knows two builds to be alike says so with `with_revision`.
+- **2.17** `append` puts another scene beside this one, moved and turned, with its own instance number.
+- **2.18** Values on the surfaces of a scene are in [FIELDS.md](FIELDS.md).
+- **2.19** `Scene3dData::instance_bounds` gives the box of an instance in the scene where it is now, and
+  `instance_own_bounds` the one in its own frame, which no move changes. An instance without a mesh has none.
 
 ## PV-V3D-3 Camera and input
 
@@ -68,9 +82,14 @@ and the test modules in those files.
   pitch within ±89.9°. A host can move the camera with `OrbitCamera::{orbit, pan, zoom_by}`.
 - **3.3** `ViewPreset` is `Top`, `Bottom`, `Front` or `Iso`. `focus_component` moves to a part
   and keeps its height in view; `focus_components` does so for several. When all of them are on the side
-  that is not seen, the camera turns to it. The first scene with something to show is framed by itself.
-- **3.4** `Scene3dEvents` reports the component that was clicked, double-clicked or hovered. A part
-  behind a shown part of the board is not picked; a fully transparent model never is.
+  that is not seen, the camera turns to it, as `turn_to` does: the angle to the board stays, but a camera less than
+  10 degrees from its edge looks upright from 45 degrees afterwards. The first scene with something to show is
+  framed by itself.
+- **3.4** `Scene3dEvents` reports what was clicked, double-clicked or hovered as a `Hit`: the mesh, its component
+  if it has one, the point in the scene and whether a cut face is there. A body without a component and the board
+  are hits too. `clicked` is `Some(None)` only for a click on empty space. A component within reach of the
+  pointer comes before the board under it. A part
+  behind a shown part of the board is not picked; a fully transparent mesh never is.
   Around a field a part is picked only when its surroundings let it be seen (PV-FIELD-4.3).
   Bare copper hides parts too when no laminate is shown. Of parts at the same place the last one,
   which is the one seen, is picked; the order of parts does not depend on how they were loaded.
@@ -81,22 +100,38 @@ and the test modules in those files.
   (PV-ASM-3.4). It is off by default, and then no input goes there.
 - **3.7** A pan ends where the target is about the size of the scene and half the view beside it. A camera
   that the host puts farther out stays there.
-- **3.8** `Scene3dView::view_cube` shows a cube in the upper right corner that turns with the view. A click
+- **3.8** `Scene3dView::view_cube` shows a cube in a corner that turns with the view. A click
   on one of its sides looks straight at that side, on an edge at 45 degrees over it, and on a corner
-  along the diagonal, as `OrbitCamera::look_from` does. The front is −Y. The view keeps its target and its
-  distance and gets nothing of the click. A view under 200 points wide or high has no cube. Off by default.
-- **3.9** Beside the cube are the axes X (red), Y (green) and Z (blue), each on the way to its name. They always
-  leave from the same corner, front left and below. One behind the cube goes on until its name comes out. While the
+  along the diagonal, as `OrbitCamera::look_from` does with a `CubePlace`. The front is −Y. The view keeps its
+  target and its distance and gets nothing of the click. A double click goes where the first of the two asked.
+  A view that is too small for it (`ViewCube::least_view`, 200 points at first) has no cube. Off by default.
+- **3.9** Beside the cube are the axes X (red), Y (green) and Z (blue), in the colours that the handles of an instance have too, each on the way to its name. They always
+  leave from the same corner, front left and below. One behind the cube goes on until its name comes out. Where
+  that would be too far from the cube the axis is left out: from the front and near it there is no Y. While the
   view is straight at a side, six arrows take their place. Four bring the side that lies above, below, left
   or right by a quarter turn, and two turn the picture by a quarter, as `OrbitCamera::turn_quarter` does.
   `OrbitCamera::roll` holds that turn. A drag then turns the scene the way of the pointer, and a click on the
   cube or a `ViewPreset` sets the view upright again.
 - **3.10** The cube, the zones of markers and the contact patches stay in their place on the screen when they are seen
   nearly from their edge: no corner of theirs is drawn out to a long line.
-- **3.11** A click on the cube or on an arrow turns the camera within half a second, slowly at first and at the end. It
-  goes the shortest way, with the horizon level between two upright views. Another click counts from where the
-  turn leads. A drag, or a program that turns the camera, ends it; panning and zooming go on beside it. With an
-  `animation_time` of 0 in the style the camera is there at once.
+- **3.11** A click on the cube or on an arrow turns the camera within `turn_seconds`, 0.45 by default, slowly at first
+  and at the end. It goes the shortest way, with the horizon level between two upright views. Another click on an
+  arrow counts from where the turn leads. A drag, or a program that turns the camera, ends it, but a picture that is
+  turning about the line of sight still turns to the end; panning and zooming go on beside it. It waits while a plane or a part is in the
+  hand. Nothing is found under the pointer meanwhile. With an `animation_time` of 0 in the style, or 0 seconds, the
+  camera is there at once. `state` has the camera that the turn ends with.
+- **3.12** `ViewCube` says in which corner the cube is, how far from the edges, how large, how small a view may be
+  that shows it (200 points by default), what the sides are called and whether there are arrows and axes. Without
+  arrows the axes stay in a view straight at a side. `view_cube_room` is its square, for a host that puts something beside it.
+- **3.13** The cube and its arrows lie over all else in the view: under them nothing is hovered or clicked and
+  no handle is taken. Beside its outline the view is free. The wheel and a drag that begins on the cube move the
+  view as elsewhere. Each of several views in one window has its own cube. The Tab key does not stop at it.
+- **3.14** `glide_to` turns and moves the camera to a view of the host in the same way. `settled_camera` is where a
+  turn ends and `is_turning` tells of one. Who pans or zooms meanwhile keeps that, and only the direction goes on.
+- **3.15** `OrbitCamera::{eye, direction, basis}` say where the camera is and which way it looks. `fit_aspect` and
+  `fit_points` frame a box or some points in a view of any shape, without a view. `Scene3dView::ray` is the ray under a
+  point of the screen, and `ray_box` tells where it enters and leaves a box. In a parallel projection the ray begins
+  behind the camera, so that nothing lies before its start.
 
 ## PV-V3D-4 Look
 
@@ -112,7 +147,7 @@ and the test modules in those files.
   thickness, without its copper, mask, print, holes and cut-outs. A highlighted net keeps its faces, to
   stand out. Parts are still picked by their faces. Off by default.
 - **4.6** Of a see-through mesh the far side is drawn before the near one, so that a clear lens has no
-  bands of the order of its triangles.
+  bands of the order of its triangles. This holds for a mesh that a transform mirrors too.
 - **4.7** `Scene3dView::layers` shows, hides and isolates layers of the scene. A hidden layer is neither
   drawn nor picked, and switching it uploads nothing. All are shown by default. A choice also holds for a
   layer whose meshes come later. `shown_meshes` lists the meshes that are left.
@@ -123,17 +158,35 @@ and the test modules in those files.
   keyboard and screen reader; a click on a name shows or hides its layer, and the menu has
   no `Copper` or `Defaults`. `scene_legend_within` scrolls
   the rows past a height.
-- **4.10** A mesh that is hidden or wholly outside the view costs no draw call.
+- **4.10** A mesh that is hidden, by a layer, a switch or the look of its instance, or wholly outside the view costs no draw call.
 - **4.11** The alpha of a mesh's colour makes a bare board see-through as it does a component model. The faces
   of a cut stay solid.
-- **4.12** `scene_controls` (feature `legend`) draws the buttons that all 3D views share: `Fit to view`,
+- **4.12** What is see-through is blended from far to near, whatever the order of the scene is. The layers
+  of a board are ordered by their height, from the side the eye is on. What is before, between and behind see-through
+  boards is ordered by their planes. Other meshes are ordered by a plane between them, or by the distance of their
+  middle where there is none or where more than 200 lie together. Meshes that pass through each other have no right
+  order.
+- **4.13** Opaque copies of one mesh that differ only in place, colour and finish are drawn by one draw call.
+- **4.14** Seen from outside, half of the way to the scene is not drawn, so that the depths tell print
+  from mask on a board of a metre too. Fields with planes or surfaces of their own, arrows and lines may lie there; with them only the
+  first hundredth of the way to the target is left out.
+- **4.15** `scene_controls` (feature `legend`) draws the buttons that all 3D views share: `Fit to view`,
   `Orthographic` and `Wireframe`. A switch acts on the view, and the call says when one changed.
+- **4.16** `Scene3dView::look` has the colours and sizes of what tools draw over the scene: the axes of the cube and of the
+  handles, the accent of what is selected and of a plane, source, target, hovered, picked and dimension, text and its
+  ground, and how large handles are. The default is for a dark background and `Scene3dLook::light` for a light one:
+  each colour has a contrast of 3 or more to that, and text one of 7 to its ground. The cube itself has the colours of the
+  style of egui. Markers, pins, profiles and the look of a contact pair have their own.
+- **4.17** Words that the view writes are English, and a host puts its own in their place: `Scene3dLook::translate` for
+  each `SceneWord`, `ViewCube::names` for the sides of the cube. What a tool waits for (`MeasurePrompt`, `AlignStep`) and why
+  it refused something is an enum with a `Display` in English.
 
 ## PV-V3D-5 Models in the background
 
 - **5.1** `ModelStream` loads the models of a board while the view is shown. `update` in each frame brings
   what is ready into the view, and `progress` tells how many components are complete until nothing more will
-  come. `wake` asks for a frame. It decodes on threads, or with 0 threads and on the web one new model
+  come. An `update` stops after a measure of work, by the triangles it placed, so many copies of small models come
+  in one frame and large ones over several. `wake` asks for a frame. It decodes on threads, or with 0 threads and on the web one new model
   per frame. The board is not copied.
 - **5.2** At the end the scene is the one that `Scene3dData::build` gives. An unfitted part stays on
   its layer whenever its model arrives.
@@ -153,11 +206,25 @@ and the test modules in those files.
 - **6.2** `show_with` draws markers (`Overlay3d`) over the scene, at a point or around a zone. A marker of
   one side is drawn and found only while that side is seen. `Scene3dEvents::overlay` is the one on
   top under the pointer, or under a finger that has tapped.
-- **6.3** `Scene3dEvents::context` reports a secondary click with its board point, component and marker, for
+- **6.3** `Scene3dEvents::context` reports a secondary click with its board point, `Hit` and marker, for
   a context menu. A secondary drag that pans is not one.
 - **6.4** `focus_board` frames an area of the board, for what has no model, straight from a side or in
   the direction the camera has. `focus_items` does so for parts and nets together, also for a net
   without pads and a part without a model (`Board::bbox_of`).
+
+## PV-V3D-7 What is shown of each instance
+
+- **7.1** `Scene3dView::set_instance_look` and `set_instance_looks` take an `InstanceLook` for each instance by
+  its number: `visible`, `opacity`, `pickable`, `board_visible` and `hidden_components`. An instance without one is
+  shown whole. A look uploads nothing and makes no other scene: the revision, the selection and a drag stay.
+  `Scene3dView::fit` frames what no look hides. Give `set_data` a scene only when the geometry is another one.
+- **7.2** An instance that is hidden keeps its selection and has neither handles nor a box until it is shown again.
+- **7.3** `opacity` from 0 to 1 multiplies that of the meshes, of the faces of their cuts and of the surroundings of
+  a field. At 0 nothing is drawn or picked. Values on a surface and the meshes that a highlight names keep
+  theirs. The copper of a highlighted net goes with its board, instance 0. An instance that is not `pickable` is drawn and lets the pointer through to what is behind it. An
+  instance is isolated by giving all others a low opacity and `pickable: false`.
+- **7.4** A part that a look hides is not cut, and a dimension to it is not drawn. The dimension keeps its value.
+- **7.5** Looks are kept by `state` and stay through `set_data`, also for an instance that comes later.
 
 ## Desktop checks
 
