@@ -5,7 +5,10 @@ mod fixture;
 use ecad_draw::LayerKind;
 use ecad_draw::board::{BoardOptions, board_drawing};
 use ecad_egui::legend::{LegendOptions, layer_legend_with};
-use ecad_egui::{DrawingView, NavigationScheme, ViewKind, navigation_legend};
+use ecad_egui::{
+    DrawingView, NavigationScheme, Projection, Scene3dView, ViewKind, navigation_legend,
+    scene_controls,
+};
 use ecad_model::layer::{Layer, Side};
 use egui::accesskit::Role;
 use egui::{Key, Modifiers, PointerButton};
@@ -221,4 +224,33 @@ fn the_navigation_legend_names_the_gestures_and_changes_the_scheme() {
     let kicad = host.centre(Role::MenuItemCheckBox, "KiCad");
     host.press(kicad, PointerButton::Primary, Modifiers::NONE);
     assert_eq!(settle(&mut host), NavigationScheme::KiCad);
+}
+
+/// PV-V3D-4.12: the shared buttons of a 3D view switch it back and forth and say so.
+#[test]
+fn the_controls_of_a_3d_view_switch_it() {
+    let mut host = Host::new();
+    let mut v = Scene3dView::new(std::sync::Arc::default());
+    let press = |host: &mut Host, v: &mut Scene3dView, name: &str| {
+        host.frame(|ui| {
+            ui.horizontal(|ui| scene_controls(ui, v));
+        });
+        let at = host.centre(Role::Button, name);
+        host.press(at, PointerButton::Primary, Modifiers::NONE);
+        let mut changed = false;
+        for _ in 0..3 {
+            host.frame(|ui| {
+                changed |= ui.horizontal(|ui| scene_controls(ui, v)).inner;
+            });
+        }
+        changed
+    };
+    assert_eq!(v.camera.projection, Projection::Perspective);
+    assert!(press(&mut host, &mut v, "Orthographic"));
+    assert_eq!(v.camera.projection, Projection::Parallel);
+    assert!(press(&mut host, &mut v, "Orthographic"));
+    assert_eq!(v.camera.projection, Projection::Perspective);
+    assert!(press(&mut host, &mut v, "Wireframe") && v.wireframe);
+    assert!(press(&mut host, &mut v, "Wireframe") && !v.wireframe);
+    assert!(!press(&mut host, &mut v, "Fit to view"), "no switch");
 }

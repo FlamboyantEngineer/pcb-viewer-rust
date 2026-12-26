@@ -443,6 +443,14 @@ pub(super) fn draws<'a>(frame: &Frame<'a>, boxes: &mut Boxes) -> Vec<Draw<'a>> {
     let cut_parts = CutParts::of(frame, boxes);
     let mut out = Vec::new();
     for (source, mesh) in frame.seen() {
+        let is_own = match source {
+            Source::Scene(_) => true,
+            Source::Cap(cap) => !cap.on_net,
+            Source::Net(_) => false,
+        };
+        if is_own && frame.fields.materials.is_none() && frame.look.leaves_out(mesh) {
+            continue;
+        }
         let pieces = match source {
             Source::Scene(i) => frame.fields.pieces(i, mesh, false, frame.look.fade[3]),
             Source::Cap(c) if !c.on_net => {
@@ -856,15 +864,19 @@ mod tests {
         };
         let data = scene(vec![board, film, part, lines]);
         let mut view = Scene3dView::new(Arc::new(data));
-        view.wireframe = true;
         view.set_highlight(Some(Arc::new(highlight)));
-        let seen = seen(&mut view);
-        let opacity: Vec<f32> = seen.iter().map(|s| s.1).collect();
-        assert_eq!(opacity, [0.25, 0.25, 0.75, 0.5]);
+        let faces = seen(&mut view);
+        let opacity: Vec<f32> = faces.iter().map(|s| s.1).collect();
+        assert_eq!(opacity, [0.25, 0.25, 0.75, 0.25]);
         // The film is no film when it is seen less than it is.
-        assert!(seen.iter().all(|s| s.0 == Pass::Translucent), "{seen:?}");
-        assert!(matches!(seen[2].2, Shading::Painted { .. }));
-        assert_eq!(seen[3].2, Shading::Lines);
+        assert!(faces.iter().all(|s| s.0 == Pass::Translucent), "{faces:?}");
+        assert!(matches!(faces[2].2, Shading::Painted { .. }));
+        // Lines do not take the alpha of the faces.
+        view.wireframe = true;
+        let wires = seen(&mut view);
+        let opacity: Vec<f32> = wires.iter().map(|s| s.1).collect();
+        assert_eq!(opacity, [0.5, 0.5, 0.75, 0.5]);
+        assert!(wires.iter().all(|w| w.2 == Shading::Lines), "{wires:?}");
     }
 
     /// PV-FIELD-24.4

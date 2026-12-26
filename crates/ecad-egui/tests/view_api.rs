@@ -9,8 +9,8 @@ use std::sync::Arc;
 use ecad_draw::board::{BoardOptions, board_drawing};
 use ecad_draw::{Bounds, Owner};
 use ecad_egui::{
-    Camera2d, DrawingView, Highlight, Overlay, OverlayKind, OverlayLook, OwnerKind, OwnerKinds,
-    ViewEvents, ViewPadLabels, ViewState,
+    Camera2d, DrawingView, FitArea, Highlight, Overlay, OverlayKind, OverlayLook, OwnerKind,
+    OwnerKinds, ViewEvents, ViewPadLabels, ViewState,
 };
 use ecad_model::Board;
 use ecad_model::layer::{Layer, Side};
@@ -422,4 +422,46 @@ fn saved_styles_and_states_are_read() {
     assert_eq!(serde_json::from_str::<ViewState>(&text).unwrap(), v.state());
     let empty: ViewState = serde_json::from_str("{}").unwrap();
     assert_eq!(empty, ViewState::default());
+}
+
+/// PV-V2D-1.2: with `FitArea::Visible` a hidden layer that reaches further than the rest does not count.
+#[test]
+fn a_fit_can_leave_out_what_the_hidden_layers_draw() {
+    use ecad_draw::{Item, Prim};
+    let mut drawing = board_drawing(&board(4, 3), &BoardOptions::default());
+    let copper = drawing.layer("top_copper").unwrap().bounds();
+    drawing.layers.retain(|l| l.key == "top_copper");
+    let mut wide = drawing.layers[0].clone();
+    wide.key = "wide".into();
+    wide.visible = false;
+    wide.items = vec![Item::new(Prim::Circle {
+        center: copper.center(),
+        radius: 500.0,
+        width: 0.0,
+    })];
+    drawing.layers.push(wide);
+    drawing.frame = drawing.layers[1].bounds();
+    let mut h = Harness::new();
+    let mut v = DrawingView::new(arc(drawing));
+    let share = |v: &DrawingView| {
+        let [width, height] = copper.size();
+        (width * v.camera.scale / WINDOW.width()).max(height * v.camera.scale / WINDOW.height())
+    };
+    show(&mut h, &mut v, &[]);
+    assert!(share(&v) < 0.1, "{}", share(&v));
+
+    v.fit_area = FitArea::Visible;
+    v.fit();
+    show(&mut h, &mut v, &[]);
+    assert!((0.7..0.9).contains(&share(&v)), "{}", share(&v));
+    assert!((v.zoom_factor() - 1.0).abs() < 1e-3);
+
+    // The layer counts once it is shown, and a view that shows nothing has the frame.
+    for shown in [true, false] {
+        v.visible.insert("wide".into(), shown);
+        v.visible.insert("top_copper".into(), shown);
+        v.fit();
+        show(&mut h, &mut v, &[]);
+        assert!(share(&v) < 0.1, "{shown}: {}", share(&v));
+    }
 }

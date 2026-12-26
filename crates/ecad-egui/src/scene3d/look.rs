@@ -6,10 +6,21 @@ use egui::Color32;
 
 use super::{CpuMesh, Surface, wire};
 
-/// Whether a mesh is drawn as the edges of its triangles. A fully transparent model has no faces to
-/// see, and gets no lines either.
+/// Whether a mesh is drawn as the edges of its triangles. A fully transparent one has no faces to see, and
+/// gets no lines either. Of a board only the laminate is drawn, as a box: see [`is_left_out`].
 pub(super) fn is_drawn_as_lines(wireframe: bool, m: &CpuMesh) -> bool {
-    wireframe && m.is_model() && m.has_pixels()
+    wireframe && m.has_pixels() && !is_left_out(wireframe, m)
+}
+
+/// Whether a wireframe leaves a mesh out: what lies on or in a board. The triangles of its copper, mask,
+/// print and holes would hide the shapes that a wireframe is for.
+fn is_left_out(wireframe: bool, m: &CpuMesh) -> bool {
+    wireframe && !m.is_model() && !is_laminate(m)
+}
+
+/// Whether a mesh is the body of a board, or of a rigid or flexible region of one.
+pub(super) fn is_laminate(m: &CpuMesh) -> bool {
+    !m.is_model() && matches!(m.surface, Surface::Laminate | Surface::FlexLaminate)
 }
 
 /// How far [`Scene3dView::dim`](super::Scene3dView::dim) fades the rest of the scene by default while nets are
@@ -26,7 +37,7 @@ pub(super) struct Look {
     pub(super) tint: [f32; 4],
     /// The background and how far the rest of the scene fades toward it.
     pub(super) fade: [f32; 4],
-    /// Component models are drawn as lines.
+    /// The scene is drawn as lines.
     pub(super) wireframe: bool,
     /// The instance that is selected in assembly editing.
     pub(super) instance: Option<u32>,
@@ -68,7 +79,7 @@ impl Look {
         }
     }
 
-    /// The colour of a component's lines, faded like the rest of the scene. `None` for a mesh
+    /// The colour of the lines of a mesh, faded like the rest of the scene. `None` for a mesh
     /// drawn as faces.
     pub(super) fn lines(&self, m: &CpuMesh, color: [f32; 4]) -> Option<[f32; 3]> {
         if !is_drawn_as_lines(self.wireframe, m) {
@@ -80,6 +91,11 @@ impl Look {
             *c += (back - *c) * amount;
         }
         Some(ink)
+    }
+
+    /// Whether a mesh of the scene is not drawn at all.
+    pub(super) fn leaves_out(&self, m: &CpuMesh) -> bool {
+        is_left_out(self.wireframe, m)
     }
 
     /// How a mesh is shaded: its own surface, except that a highlighted net's copper under
@@ -192,17 +208,32 @@ mod tests {
         assert_eq!(look.instance_tint(&part, false), [0.0; 4]);
     }
 
-    /// PV-V3D-4.5: only visible component models are drawn as lines, faded with the scene.
+    /// PV-V3D-4.5: the board's body and the visible models are drawn as lines, faded with the scene. What is on
+    /// and in the board is left out.
     #[test]
-    fn a_wireframe_is_of_the_components_only() {
+    fn a_wireframe_is_of_the_board_and_the_models() {
         let part = mesh(Some(1), 0.0);
         let mut view = Scene3dView::new(Arc::default());
         assert_eq!(view.look().lines(&part, part.color), None);
         view.wireframe = true;
         let lines = view.look().lines(&part, part.color);
         assert!(lines.is_some());
-        let board = mesh(None, 0.0);
-        assert_eq!(view.look().lines(&board, board.color), None);
+        let mut body = mesh(None, 0.0);
+        body.layer = super::super::SceneLayer::Models;
+        assert!(view.look().lines(&body, body.color).is_some());
+        for (surface, is_drawn) in [
+            (Surface::Laminate, true),
+            (Surface::FlexLaminate, true),
+            (Surface::Mask, false),
+            (Surface::Copper, false),
+            (Surface::Silkscreen, false),
+        ] {
+            let mut board = mesh(None, 0.0);
+            board.layer = super::super::SceneLayer::Board;
+            board.surface = surface;
+            assert_eq!(view.look().lines(&board, board.color).is_some(), is_drawn);
+            assert_eq!(view.look().leaves_out(&board), !is_drawn);
+        }
         let mut invisible = mesh(Some(1), 0.0);
         invisible.color[3] = 0.0;
         assert_eq!(view.look().lines(&invisible, invisible.color), None);

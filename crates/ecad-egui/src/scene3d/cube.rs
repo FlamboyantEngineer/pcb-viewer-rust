@@ -111,7 +111,7 @@ pub struct ViewCube {
     /// The side of the square that it turns in with its axes and arrows, in points: 140 at first. All of it
     /// grows with that.
     pub size: f32,
-    /// The least width and height of a view that shows it, in points: 280 at first. In a smaller one it would
+    /// The least width and height of a view that shows it, in points: 200 at first. In a smaller one it would
     /// cover what it turns.
     pub least_view: f32,
     /// The names of the sides. A long one is written smaller.
@@ -128,7 +128,7 @@ impl Default for ViewCube {
             corner: Align2::RIGHT_TOP,
             margin: Vec2::splat(6.0),
             size: SIZE,
-            least_view: 2.0 * SIZE,
+            least_view: 200.0,
             names: CubeNames::default(),
             arrows: true,
             axes: true,

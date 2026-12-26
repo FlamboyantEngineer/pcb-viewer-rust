@@ -2,12 +2,49 @@
 
 use std::collections::{BTreeSet, HashMap};
 
-use ecad_draw::{Bounds, Owner};
+use ecad_draw::{Bounds, LayerKind, Owner};
 use egui::Rect;
 
 use super::{DrawingView, Highlight, Pending};
 
+/// The room around [`FitArea::Visible`], as a share of its longer side. It keeps
+/// the drawing clear of the controls along the edges of the view.
+const ROOM: f32 = 0.1;
+
+/// What [`DrawingView::fit`] and the fit key show.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum FitArea {
+    /// The frame of the drawing: the paper, or the board with a margin.
+    #[default]
+    Frame,
+    /// What the visible layers draw, for a part whose hidden layers reach further than the rest. A
+    /// view that shows nothing has the frame.
+    Visible,
+}
+
 impl DrawingView {
+    /// What a fit shows.
+    pub(super) fn fit_frame(&self) -> Bounds {
+        if self.fit_area == FitArea::Frame {
+            return self.drawing.frame;
+        }
+        let mut shown = Bounds::EMPTY;
+        let layers = self.drawing.layers.iter().zip(&self.item_bounds.0);
+        for (layer, bounds) in layers {
+            // The ratsnest runs between copper that is drawn, so it adds nothing.
+            if self.is_visible(&layer.key) && layer.kind != LayerKind::Ratsnest {
+                for b in bounds {
+                    shown.union(b);
+                }
+            }
+        }
+        if shown.is_empty() {
+            return self.drawing.frame;
+        }
+        let [width, height] = shown.size();
+        shown.expand(width.max(height) * ROOM)
+    }
+
     /// Centres on `b` and zooms so it fills about a third of the view. Before the first frame
     /// the view does so when it is shown.
     pub fn focus(&mut self, b: &Bounds) {

@@ -180,7 +180,8 @@ pub struct Scene3dView {
     /// The layers shown and hidden, of the board and of a highlighted net alike. Changing them
     /// uploads nothing. [`Self::layer_rows`] lists the ones the scene has.
     pub layers: LayerVisibility,
-    /// Draw those models and bodies as the edges of their triangles, seen through.
+    /// Draw the models and other bodies as the edges of their triangles, seen through, and a board as
+    /// the edges of its outline. A highlighted net keeps its faces.
     pub wireframe: bool,
     pub(super) looks: Looks,
     /// Background colour.

@@ -183,7 +183,11 @@ impl Resident {
     /// No vertex array may be bound.
     pub fn make_lines(&self, gl: &glow::Context, mesh: &CpuMesh) {
         self.lines.get_or_init(|| {
-            let edges = super::wire::edges(&mesh.indices);
+            let edges = if super::look::is_laminate(mesh) {
+                super::wire::outline(&mesh.vertices, &mesh.indices)
+            } else {
+                super::wire::edges(&mesh.indices)
+            };
             let bytes = bytemuck::cast_slice(&edges);
             let buffer = filled(gl, glow::ELEMENT_ARRAY_BUFFER, bytes)?;
             Some((buffer, edges.len() as i32))

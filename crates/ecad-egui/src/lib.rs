@@ -71,8 +71,8 @@ pub mod section;
 
 pub use camera::Camera2d;
 pub use canvas::{
-    DrawingView, Highlight, LayerStyle, NET_DIM, Overlay, OverlayKind, OverlayLook, SelectionLook,
-    ViewEvents, ViewPadLabels, ViewState,
+    DrawingView, FitArea, Highlight, LayerStyle, NET_DIM, Overlay, OverlayKind, OverlayLook,
+    SelectionLook, ViewEvents, ViewPadLabels, ViewState,
 };
 /// What [`DrawingView::pickable`] is made of.
 pub use ecad_draw::{OwnerKind, OwnerKinds};
@@ -94,7 +94,7 @@ pub use scene3d::{
     PreparedModel, SceneContext, SceneLayer, SceneState, triangles_text,
 };
 #[cfg(feature = "legend")]
-pub use scene3d::{scene_legend, scene_legend_within};
+pub use scene3d::{scene_controls, scene_legend, scene_legend_within};
 pub use section::{Section, SectionEvents, SectionPlane, SectionView, section_controls};
 
 /// Whether a view takes the keys pressed: the one under the pointer and the one that has the

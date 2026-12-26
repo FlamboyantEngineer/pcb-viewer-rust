@@ -99,7 +99,7 @@ Sources: `crates/ecad-egui/src/scene3d.rs` and `crates/ecad-egui/src/scene3d/`. 
   on one of its sides looks straight at that side, on an edge at 45 degrees over it, and on a corner
   along the diagonal, as `OrbitCamera::look_from` does with a `CubePlace`. The front is −Y. The view keeps its
   target and its distance and gets nothing of the click. A double click goes where the first of the two asked.
-  Off by default.
+  A view that is too small for it (`ViewCube::least_view`, 200 points at first) has no cube. Off by default.
 - **3.9** Beside the cube are the axes X (red), Y (green) and Z (blue), each on the way to its name. They always
   leave from the same corner, front left and below. One behind the cube goes on until its name comes out. While the
   view is straight at a side, six arrows take their place. Four bring the side that lies above, below, left
@@ -132,9 +132,10 @@ Sources: `crates/ecad-egui/src/scene3d.rs` and `crates/ecad-egui/src/scene3d/`. 
   `update` every frame while it answers `Building`.
 - **4.4** Selected components are tinted and keep their transparency. `shown_selection` tells which are
   seen so: a part without a model or on a hidden layer is not.
-- **4.5** `wireframe` draws component models as the edges of their triangles, without faces, in a
-  colour that shows on the background. The board stays solid and hides what is behind it. Parts are
-  still picked by their faces. Off by default.
+- **4.5** `wireframe` draws the models and other bodies as the edges of their triangles, without faces, in a colour that
+  shows on the background, so that everything is seen through. A board is a box: the edges of its outline and its
+  thickness, without its copper, mask, print, holes and cut-outs. A highlighted net keeps its faces, to
+  stand out. Parts are still picked by their faces. Off by default.
 - **4.6** Of a see-through mesh the far side is drawn before the near one, so that a clear lens has no
   bands of the order of its triangles. This holds for a mesh that a transform mirrors too.
 - **4.7** `Scene3dView::layers` shows, hides and isolates layers of the scene. A hidden layer is neither
@@ -159,6 +160,8 @@ Sources: `crates/ecad-egui/src/scene3d.rs` and `crates/ecad-egui/src/scene3d/`. 
 - **4.14** Seen from outside, half of the way to the scene is not drawn, so that the depths tell print
   from mask on a board of a metre too. Fields with planes or surfaces of their own, arrows and lines may lie there; with them only the
   first hundredth of the way to the target is left out.
+- **4.15** `scene_controls` (feature `legend`) draws the buttons that all 3D views share: `Fit to view`,
+  `Orthographic` and `Wireframe`. A switch acts on the view, and the call says when one changed.
 
 ## PV-V3D-5 Models in the background
 

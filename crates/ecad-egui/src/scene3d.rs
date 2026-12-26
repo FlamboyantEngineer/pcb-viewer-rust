@@ -69,7 +69,7 @@ pub use handle::{PlaneEvent, PlaneGrip, PlaneHandle};
 pub use highlight::{HighlightedMesh, MeshHighlight};
 pub use layers::{InstanceLook, LayerRow, LayerVisibility, SceneState};
 #[cfg(feature = "legend")]
-pub use legend::{scene_legend, scene_legend_within};
+pub use legend::{scene_controls, scene_legend, scene_legend_within};
 pub use look::NET_FADE;
 pub use marks::{Overlay3d, SceneContext};
 pub use models::MemoryModels;

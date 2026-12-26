@@ -11,7 +11,7 @@ use ecad_model::{Board, SourceFormat};
 use egui::{Align, Label, Layout, Rect, RichText, Stroke, Ui, UiBuilder, vec2};
 use rusty_components::{Button, Size, Theme};
 
-use crate::canvas::{DrawingView, Highlight, SelectionLook, ViewEvents, ViewPadLabels};
+use crate::canvas::{DrawingView, FitArea, Highlight, SelectionLook, ViewEvents, ViewPadLabels};
 use crate::scene3d::{Scene3dData, Scene3dEvents, Scene3dView, ViewPreset, triangles_text};
 
 /// Shows the symbol, the footprint and the 3D model of a library part in panes beside each
@@ -142,6 +142,8 @@ impl ItemView {
     pub fn with_footprint(mut self, board: &Board) -> Self {
         let mut view = DrawingView::new(Arc::new(board_drawing(board, &BoardOptions::default())));
         view.pad_labels = Some(Arc::new(ViewPadLabels::of(board)));
+        // The value on the hidden fabrication layer is often much wider than the footprint.
+        view.fit_area = FitArea::Visible;
         let part = board.components.first();
         view.origin = part.map(|c| pt(c.position));
         let name = part.map(|c| c.footprint.trim()).filter(|n| !n.is_empty());
