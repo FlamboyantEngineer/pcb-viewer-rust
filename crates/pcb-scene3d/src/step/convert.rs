@@ -8,8 +8,9 @@
 //!
 //! Stands in place of `truck-stepio` 0.3.0 (Apache-2.0, see THIRD-PARTY.md) and does the same
 //! arithmetic, so that every model keeps its triangles. The comments name the lines of its
-//! `src/in/mod.rs`. Two things differ: a parabola was read as a hyperbola there, and the parts of
-//! a rational spline had to stand in alphabetical order.
+//! `src/in/mod.rs`. Three things differ: a parabola was read as a hyperbola there, the ends of an
+//! open conic came from a search that could miss, and the parts of a rational spline had to stand
+//! in alphabetical order.
 
 use std::f64::consts::TAU;
 
