@@ -3,7 +3,6 @@
 
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet, HashSet};
-use std::ops::ControlFlow;
 use std::sync::Arc;
 
 use ecad_field::V3;
@@ -11,7 +10,7 @@ use ecad_field::geometry::{add, scaled};
 use egui::{Align2, Color32, Painter, Pos2, Rect, Shape, Stroke, pos2, vec2};
 use pcb_scene3d::math::clip_convex;
 
-use super::flat::flat_polygon;
+use super::flat::{contains, flat_polygon};
 use super::highlight::share;
 use super::layers::Filter;
 use super::{
@@ -405,24 +404,6 @@ fn extent(shape: &[Pos2]) -> (Pos2, f32) {
         .map(|(a, b)| (*a - middle).x * (*b - middle).y - (*a - middle).y * (*b - middle).x)
         .sum();
     (middle, twice.abs() / 2.0)
-}
-
-fn contains(shape: &[Pos2], p: Pos2) -> bool {
-    let mut turns = shape
-        .iter()
-        .zip(shape.iter().cycle().skip(1))
-        .map(|(a, b)| {
-            let (edge, to) = (*b - *a, p - *a);
-            edge.x * to.y - edge.y * to.x
-        });
-    let first = turns.try_fold(0.0_f32, |sign, turn| {
-        if sign * turn < 0.0 {
-            ControlFlow::Break(())
-        } else {
-            ControlFlow::Continue(if turn == 0.0 { sign } else { turn })
-        }
-    });
-    matches!(first, ControlFlow::Continue(sign) if sign != 0.0)
 }
 
 /// How far around the middle of a small patch the pointer still finds it, in points.
