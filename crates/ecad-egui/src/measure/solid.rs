@@ -7,9 +7,11 @@ use ecad_field::Transform;
 use ecad_field::geometry::{V3, add, cross, dot, length, scaled, sub, unit};
 use pcb_scene3d::nearest::Soup;
 
-use super::{BodyId, MeasureError};
-use crate::assembly::{Feature, FeatureId, FeatureKind, FeaturePart, Features, Shape, Topology};
-use crate::scene3d::{BufferKey, CpuMesh, Scene3dData, Surface};
+use super::{BodyId, MeasureError, Subject};
+use crate::assembly::{
+    Feature, FeatureId, FeatureKind, FeaturePart, Features, Shape, SuppliedFeature, Topology,
+};
+use crate::scene3d::{BufferKey, CpuMesh, MeshId, Scene3dData, Surface};
 
 /// What `f64` leaves of a coordinate, millimetres.
 pub(super) const DIGITS: f64 = 1e-9;
@@ -35,6 +37,9 @@ pub(super) struct Solid {
     pub across: f64,
     /// A point of it.
     pub middle: V3,
+    /// How far a round wall goes along its axis, from the point of its shape on: the low end and the
+    /// high one, millimetres.
+    pub reach: (f64, f64),
 }
 
 /// How far a chord is from its circle, for a turn of `angle` radians between chords of this length.
@@ -188,6 +193,13 @@ fn average(points: impl Iterator<Item = V3>) -> V3 {
     scaled(sum, 1.0 / f64::max(n, 1.0))
 }
 
+/// The least and the most of some numbers.
+pub(super) fn range(all: impl Iterator<Item = f64>) -> (f64, f64) {
+    all.fold((f64::INFINITY, f64::NEG_INFINITY), |(low, high), v| {
+        (low.min(v), high.max(v))
+    })
+}
+
 /// The size of a flat set of points across its longest side.
 fn narrow(points: &[V3], normal: V3) -> f64 {
     let far = |from: V3| {
@@ -205,10 +217,7 @@ fn narrow(points: &[V3], normal: V3) -> f64 {
     };
     let one = far(*first);
     let side = unit(cross(normal, sub(far(one), one))).unwrap_or_default();
-    let places = points.iter().map(|p| dot(*p, side));
-    let (low, high) = places.fold((f64::INFINITY, f64::NEG_INFINITY), |(l, h), v| {
-        (l.min(v), h.max(v))
-    });
+    let (low, high) = range(points.iter().map(|p| dot(*p, side)));
     high - low
 }
 
@@ -303,6 +312,7 @@ impl Solid {
             .iter()
             .map(|p| length(sub(*p, points[0])))
             .fold(0.0, f64::max);
+        let mut reach = (0.0, 0.0);
         let (across, bend, fit) = match shape {
             Shape::Plane { normal, .. } => (narrow(&points, normal), 0.0, grain),
             Shape::Cylinder {
@@ -311,12 +321,9 @@ impl Solid {
                 radius,
             } => {
                 let span = span(&points, point, axis);
-                let heights = points.iter().map(|p| dot(*p, axis));
-                let (low, high) = heights.fold((f64::INFINITY, f64::NEG_INFINITY), |(l, h), v| {
-                    (l.min(v), h.max(v))
-                });
+                reach = range(points.iter().map(|p| dot(sub(*p, point), axis)));
                 // The normals of a short arc are nearly one, which leaves its axis the more open.
-                let across = (high - low) * (span / 2.0).min(1.0);
+                let across = (reach.1 - reach.0) * (span / 2.0).min(1.0);
                 (across, whole * inside / radius, fit(grain, span))
             }
             // A bent surface is larger than its triangles by the square of the angle.
@@ -335,6 +342,7 @@ impl Solid {
             area_slack: missing + bend + fine * around,
             across,
             middle: on(&soup, average(points.iter().copied())),
+            reach,
             soup,
         })
     }
@@ -402,6 +410,8 @@ type MeshKey = (BufferKey, [u32; 16]);
 enum Key {
     /// A part of the faces and edges that were found, by the address of those.
     Feature(usize, FeaturePart),
+    /// One of those that the host gave of an instance, by their address, its revision and its number.
+    Supplied(usize, u32, u64, u32),
     Body(Vec<MeshKey>),
 }
 
@@ -410,22 +420,40 @@ struct Known {
     /// Kept so that the addresses in the keys name nothing else.
     _source: Source,
     solid: Arc<Solid>,
+    /// [`Solids::now`] when it was last asked for.
+    used: u64,
 }
 
-type Source = (Vec<(Arc<[f32]>, Arc<[u32]>)>, Option<Arc<Topology>>);
+/// The vertices and the indices of a mesh.
+type Buffers = (Arc<[f32]>, Arc<[u32]>);
+
+/// What an address in a [`Key`] belongs to.
+enum Source {
+    Feature(#[expect(dead_code, reason = "kept alive, never read")] Arc<Topology>),
+    Supplied(#[expect(dead_code, reason = "kept alive, never read")] Arc<[SuppliedFeature]>),
+    Body(#[expect(dead_code, reason = "kept alive, never read")] Vec<Buffers>),
+}
+
+/// How many solids are kept beside those of picks and dimensions: some for each part that a pointer
+/// passes on its way.
+const MOST: usize = 256;
 
 /// How far a mesh may be from what was meant.
 struct Slack {
     grain: f64,
     chord: f64,
     /// Kept so that the address in the key names nothing else.
-    _source: (Arc<[f32]>, Arc<[u32]>),
+    _source: Buffers,
 }
 
 /// The geometry that was asked for before.
 #[derive(Default)]
 pub(super) struct Solids {
     known: HashMap<Key, Known>,
+    /// Counts the questions, to tell which solid was not asked for the longest.
+    now: u64,
+    /// How many subjects picks and dimensions had when [`Self::trim`] last looked.
+    held: usize,
     /// A board, its parts and the whole of an instance share what is known of a mesh.
     slacks: HashMap<MeshKey, Slack>,
 }
@@ -445,26 +473,126 @@ impl Solids {
     /// Forgets the geometry that `scene` no longer has.
     pub fn retain(&mut self, scene: &Scene3dData) {
         let used: std::collections::HashSet<_> = scene.meshes.iter().map(BufferKey::of).collect();
-        (self.known).retain(|_, known| known.meshes.iter().all(|b| used.contains(b)));
+        (self.known).retain(|key, known| match key {
+            Key::Supplied(_, instance, revision, _) => {
+                scene.instance_revision(*instance) == Some(*revision)
+            }
+            Key::Feature(..) | Key::Body(_) => known.meshes.iter().all(|b| used.contains(b)),
+        });
         self.slacks.retain(|(buffer, _), _| used.contains(buffer));
     }
 
-    fn keep(
+    /// Drops those that were not asked for the longest, down to `most`.
+    fn drop_oldest(&mut self, most: usize) {
+        let mut times: Vec<u64> = self.known.values().map(|k| k.used).collect();
+        let Some(spare) = times.len().checked_sub(most).filter(|n| *n > 0) else {
+            return;
+        };
+        times.sort_unstable();
+        if let Some(last) = times.get(spare - 1) {
+            self.known.retain(|_, known| known.used > *last);
+        }
+    }
+
+    /// Keeps the number of solids within bounds for a caller that never calls [`Self::trim`].
+    pub fn bound(&mut self) {
+        if self.known.len() > 2 * MOST + self.held {
+            self.drop_oldest(MOST + self.held);
+        }
+    }
+
+    /// Once there are many, drops half of those that do not belong to the subjects `held`.
+    pub fn trim<'a>(
         &mut self,
-        key: Key,
-        meshes: &[&CpuMesh],
-        topology: Option<Arc<Topology>>,
-        solid: Solid,
-    ) -> Arc<Solid> {
+        scene: &Scene3dData,
+        features: &mut Features,
+        held: impl Iterator<Item = &'a Subject> + Clone,
+    ) {
+        if self.known.len() <= MOST {
+            return;
+        }
+        self.held = held.clone().count();
+        if self.known.len() <= MOST + self.held {
+            return;
+        }
+        let before = self.now;
+        for subject in held {
+            let key = match subject {
+                Subject::Point(_) => continue,
+                Subject::Spot(id, _) | Subject::Feature(id) | Subject::Axis(id) => {
+                    Self::feature_key(scene, features, *id).map(|(key, _)| key)
+                }
+                Subject::Body(id) => Self::meshes(scene, *id)
+                    .ok()
+                    .map(|meshes| Self::body_key(scene, &meshes)),
+            };
+            if let Some(key) = key {
+                self.get(&key);
+            }
+        }
+        let needed = self.known.values().filter(|k| k.used > before).count();
+        self.drop_oldest(MOST / 2 + needed);
+    }
+
+    fn get(&mut self, key: &Key) -> Option<Arc<Solid>> {
+        let known = self.known.get_mut(key)?;
+        self.now += 1;
+        known.used = self.now;
+        Some(Arc::clone(&known.solid))
+    }
+
+    fn keep(&mut self, key: Key, meshes: &[&CpuMesh], source: Source, solid: Solid) -> Arc<Solid> {
         let solid = Arc::new(solid);
-        let source = |m: &&CpuMesh| (Arc::clone(&m.vertices), Arc::clone(&m.indices));
+        self.now += 1;
         let known = Known {
             meshes: meshes.iter().map(|m| BufferKey::of(m)).collect(),
-            _source: (meshes.iter().map(source).collect(), topology),
+            _source: source,
             solid: Arc::clone(&solid),
+            used: self.now,
         };
         self.known.insert(key, known);
         solid
+    }
+
+    /// What a feature is kept under, and what its address belongs to.
+    fn feature_key(
+        scene: &Scene3dData,
+        features: &mut Features,
+        id: FeatureId,
+    ) -> Option<(Key, Source)> {
+        let instance = id.mesh.instance;
+        if let FeaturePart::Supplied(number) = id.part {
+            let all = features.supply_of(scene, instance)?;
+            let key = Key::Supplied(Arc::as_ptr(&all).addr(), instance, id.revision, number);
+            return Some((key, Source::Supplied(all)));
+        }
+        let topology = features.topology(scene, scene.mesh(id.mesh)?);
+        let key = Key::Feature(Arc::as_ptr(&topology).addr(), id.part);
+        Some((key, Source::Feature(topology)))
+    }
+
+    fn body_key(scene: &Scene3dData, meshes: &[&CpuMesh]) -> Key {
+        Key::Body(meshes.iter().map(|m| mesh_key(scene, m)).collect())
+    }
+
+    /// Whether a feature that is there has triangles or lines, without looking at them all.
+    pub fn has_geometry(scene: &Scene3dData, features: &Features, feature: &Feature) -> bool {
+        let instance = feature.id.mesh.instance;
+        let FeaturePart::Supplied(number) = feature.id.part else {
+            return true;
+        };
+        if matches!(feature.shape, Shape::Line { .. }) {
+            return true;
+        }
+        let all = features.supply_of(scene, instance);
+        let given = (all.iter().flat_map(|all| all.iter())).find(|f| f.number == number);
+        given.is_some_and(|given| match given.kind {
+            FeatureKind::Edge => given.outline.iter().any(|line| !line.is_empty()),
+            FeatureKind::Face => given.triangles.iter().any(|(mesh, triangle)| {
+                let mesh = scene.mesh(MeshId { instance, ..*mesh });
+                mesh.is_some_and(|m| m.indices.as_chunks::<3>().0.len() > *triangle as usize)
+            }),
+        })
     }
 
     pub fn feature(
@@ -474,21 +602,14 @@ impl Solids {
         id: FeatureId,
     ) -> Result<(Feature, Arc<Solid>), MeasureError> {
         let feature = features.get(scene, id)?;
-        let mesh = scene.mesh(id.mesh);
-        // What the host gave can change while the meshes stay. It is small.
-        let (Some(mesh), false) = (mesh, matches!(id.part, FeaturePart::Supplied(_))) else {
-            return Ok((
-                feature,
-                Arc::new(Solid::feature(scene, features, &feature)?),
-            ));
-        };
-        let topology = features.topology(scene, mesh);
-        let key = Key::Feature(Arc::as_ptr(&topology).addr(), id.part);
-        if let Some(known) = self.known.get(&key) {
-            return Ok((feature, Arc::clone(&known.solid)));
+        let (key, source) =
+            Self::feature_key(scene, features, id).ok_or(MeasureError::UnknownFeature)?;
+        if let Some(solid) = self.get(&key) {
+            return Ok((feature, solid));
         }
         let solid = Solid::feature(scene, features, &feature)?;
-        Ok((feature, self.keep(key, &[mesh], Some(topology), solid)))
+        let mesh = scene.mesh(id.mesh);
+        Ok((feature, self.keep(key, mesh.as_slice(), source, solid)))
     }
 
     /// How far the corners of a mesh and the curves on it may be from the triangles, in the frame of its
@@ -535,9 +656,9 @@ impl Solids {
         id: BodyId,
     ) -> Result<Arc<Solid>, MeasureError> {
         let meshes = Self::meshes(scene, id)?;
-        let key = Key::Body(meshes.iter().map(|m| mesh_key(scene, m)).collect());
-        if let Some(known) = self.known.get(&key) {
-            return Ok(Arc::clone(&known.solid));
+        let key = Self::body_key(scene, &meshes);
+        if let Some(solid) = self.get(&key) {
+            return Ok(solid);
         }
         let slacks = meshes.iter().map(|m| self.slack(scene, features, m));
         let slack = slacks.fold((0.0, 0.0), |a: (f64, f64), b| (a.0.max(b.0), a.1.max(b.1)));
@@ -545,7 +666,9 @@ impl Solids {
         if solid.soup.is_empty() {
             return Err(MeasureError::NoGeometry);
         }
-        Ok(self.keep(key, &meshes, None, solid))
+        let source = |m: &&CpuMesh| (Arc::clone(&m.vertices), Arc::clone(&m.indices));
+        let source = Source::Body(meshes.iter().map(source).collect());
+        Ok(self.keep(key, &meshes, source, solid))
     }
 }
 
@@ -559,5 +682,72 @@ pub(crate) fn stretch(place: &Transform) -> f64 {
         1.0
     } else {
         most * 3f64.sqrt()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use pcb_scene3d::mesh::Mesh;
+
+    /// PV-MEAS-2.6
+    #[test]
+    fn what_picks_and_dimensions_need_is_never_dropped() {
+        let mut mesh = Mesh::new("block", 0);
+        mesh.prism(
+            &[vec![[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]]],
+            0.0,
+            1.0,
+        );
+        let built = pcb_scene3d::Scene {
+            materials: vec![pcb_scene3d::Material::from_srgb_f32(
+                "metal", [1.0; 4], 0.0, 0.5,
+            )],
+            meshes: vec![mesh],
+            ..Default::default()
+        };
+        let part = Scene3dData::from_scene(
+            &built,
+            &ecad_model::Board::default(),
+            &mut pcb_scene3d::loaders::NoModels,
+        );
+        let mut scene = Scene3dData::default();
+        let count = 3 * MOST as u32;
+        let (mut features, mut solids) = (Features::default(), Solids::default());
+        scene.append(&part, &Transform::IDENTITY, 1, 0).unwrap();
+        let mesh = scene.meshes[0].id;
+        let given = |number| SuppliedFeature {
+            number,
+            kind: FeatureKind::Face,
+            shape: Shape::Freeform,
+            triangles: vec![(mesh, number % 12)],
+            outline: Vec::new(),
+        };
+        (features.supply(&scene, 1, (0..count).map(given).collect())).unwrap();
+        let ids: Vec<FeatureId> = (features.all(&scene, 1).unwrap().iter())
+            .map(|f| f.id)
+            .take(count as usize)
+            .collect();
+        // More than the number that is kept of the others, and the oldest of all.
+        let held: Vec<Subject> = ids[..MOST + 44]
+            .iter()
+            .map(|id| Subject::Feature(*id))
+            .collect();
+        let mut first = Vec::new();
+        for (i, id) in ids.iter().enumerate() {
+            let (_, solid) = solids.feature(&scene, &mut features, *id).unwrap();
+            if i < held.len() {
+                first.push(solid);
+            }
+            solids.trim(&scene, &mut features, held.iter().take(i + 1));
+            assert!(solids.len() <= MOST + held.len().min(i + 1) + 1);
+        }
+        for (id, solid) in ids.iter().zip(&first) {
+            let (_, now) = solids.feature(&scene, &mut features, *id).unwrap();
+            assert!(Arc::ptr_eq(&now, solid));
+        }
+        // Without them the oldest go.
+        solids.trim(&scene, &mut features, std::iter::empty());
+        assert_eq!(solids.len(), MOST / 2);
     }
 }

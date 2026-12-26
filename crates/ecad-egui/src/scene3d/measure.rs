@@ -9,8 +9,8 @@ use super::instance::joined;
 use super::{Filter, MeshId, PickKey, Remembered, Scene3dView};
 use crate::assembly::{Feature, FeatureFilter, FeatureId, Shape};
 use crate::measure::{
-    Anchor, Annotation, BodyId, BodyPart, MeasureError, MeasureEvent, MeasureState, Measurement,
-    Measurer, PickFilter, Quantity, Query, Spot, Subject, stretch,
+    Anchor, Annotation, BodyId, BodyPart, Detail, MeasureError, MeasureEvent, MeasureState,
+    Measurement, Measurer, PickFilter, Quantity, Query, Spot, Subject, stretch,
 };
 
 /// How near to the end or the middle of an edge a pick takes that place, in points.
@@ -292,6 +292,11 @@ impl Scene3dView {
             }
             self.measuring.annotations = all;
         }
+        let measuring = &mut self.measuring;
+        let dimensions = measuring.annotations.iter().flat_map(|a| &a.query.subjects);
+        let picks = measuring.session.iter().flat_map(|s| &s.picks);
+        let held = dimensions.chain(picks);
+        (measuring.measurer).trim(&self.data, &mut self.finder.features, held);
         let Some(session) = &mut self.measuring.session else {
             return;
         };
@@ -671,47 +676,52 @@ impl Scene3dView {
     ) {
         let unit = self.measure.unit;
         let mut text = measurement.text(unit);
-        let points = &measurement.witnesses;
-        let at = match (measurement.query.quantity, points.as_slice()) {
-            (Quantity::Angle, [a, corner, b]) => {
-                self.paint_arc(painter, rect, [*a, *corner, *b], color)
+        let line = |a: V3, b: V3, width: f32| {
+            self.segment(painter, a, b, width, color);
+            self.dot(painter, a, color);
+            self.dot(painter, b, color);
+            Some(scaled(add(a, b), 0.5))
+        };
+        let at = match &measurement.detail {
+            Detail::Length {
+                from,
+                to,
+                touches,
+                round,
+            } => {
+                let at = line(*from, *to, 1.8);
+                // Along one direction the parts say nothing more.
+                let has_parts = !matches!(measurement.query.quantity, Quantity::Along(_));
+                if *touches {
+                    text += "\ntouching or crossing";
+                } else if let Some(parts) = measurement.components_text(unit).filter(|_| has_parts)
+                {
+                    text = format!("{text}\n{parts}");
+                }
+                if let Some(round) = round {
+                    text = format!("{text}\n{}", round.text(unit));
+                    line(round.from, round.to, 0.8);
+                }
+                at
             }
-            (Quantity::Area, [first, ..]) => {
-                for p in points {
+            Detail::Angle {
+                from,
+                corner: Some(corner),
+                to,
+            } => self.paint_arc(painter, rect, [*from, *corner, *to], color),
+            Detail::Angle {
+                from,
+                corner: None,
+                to,
+            } => line(*from, *to, 1.8),
+            Detail::Radius { center, rim } => line(*center, *rim, 1.8),
+            Detail::Area { places } => {
+                for p in places {
                     self.dot(painter, *p, color);
                 }
-                Some(*first)
+                places.first().copied()
             }
-            (_, [a, b]) => {
-                self.segment(painter, *a, *b, 1.8, color);
-                self.dot(painter, *a, color);
-                self.dot(painter, *b, color);
-                Some(scaled(add(*a, *b), 0.5))
-            }
-            _ => None,
         };
-        let has_parts = matches!(
-            measurement.query.quantity,
-            Quantity::Distance | Quantity::Clearance
-        );
-        if has_parts
-            && !measurement.is_touching()
-            && let Some(parts) = measurement.components_text(unit)
-        {
-            text = format!("{text}\n{parts}");
-        }
-        if measurement.is_touching() {
-            text += "\ntouching or crossing";
-        }
-        if let (Some(centers), Some(line)) = (&measurement.centers, measurement.centers_text(unit))
-        {
-            text = format!("{text}\n{line}");
-            if let [a, b] = centers.witnesses.as_slice() {
-                self.segment(painter, *a, *b, 0.8, color);
-                self.dot(painter, *a, color);
-                self.dot(painter, *b, color);
-            }
-        }
         if let Some(at) = at.and_then(|p| self.seen(p)) {
             write(painter, rect, at, &text, color, labels);
         }

@@ -5,6 +5,7 @@ use crate::assembly::LengthUnit;
 
 /// What the pointer finds in Measure mode.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Hash)]
+#[non_exhaustive]
 pub enum PickFilter {
     /// What suits the quantity: points for distances, faces for areas, corners, edges and faces for
     /// clearances, edges and faces else.
@@ -46,6 +47,7 @@ impl Default for MeasureSettings {
 
 /// What happened in Measure mode.
 #[derive(Debug, Clone, PartialEq)]
+#[non_exhaustive]
 pub enum MeasureEvent {
     /// A click picked this. Picks a host makes itself are not told back to it.
     Picked(Subject),
@@ -64,6 +66,7 @@ pub enum MeasureEvent {
 
 /// A dimension on the picture. It follows the instances it measures.
 #[derive(Debug, Clone, PartialEq)]
+#[non_exhaustive]
 pub struct Annotation {
     /// Names it in this view.
     pub id: u64,
@@ -75,6 +78,7 @@ pub struct Annotation {
 
 /// The measurement under way.
 #[derive(Debug, Clone, PartialEq)]
+#[non_exhaustive]
 pub struct MeasureState {
     /// What was picked, in order.
     pub picks: Vec<Subject>,

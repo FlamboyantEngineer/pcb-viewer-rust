@@ -1,17 +1,19 @@
 //! From subjects to values.
 
+mod round;
+
 use std::sync::Arc;
 
 use ecad_field::Transform;
 use ecad_field::geometry::{V3, add, cross, dot, length, scaled, sub, unit};
 use pcb_scene3d::nearest::{Soup, nearest};
 
-use super::solid::{DIGITS, Solid, Solids, rounding, stretch};
+use super::solid::{DIGITS, Solid, Solids, range, rounding, stretch};
 use super::{
-    Anchor, BodyId, BodyPart, Direction, MeasureError, Measurement, Method, Quantity, Query, Spot,
-    Subject,
+    Anchor, BodyId, BodyPart, Detail, Direction, MeasureError, Measurement, Method, Quantity,
+    Query, Subject,
 };
-use crate::assembly::{Certainty, Feature, FeatureId, Features, Shape};
+use crate::assembly::{Certainty, Feature, FeatureId, FeatureKind, Features, Shape};
 use crate::scene3d::{CpuMesh, Scene3dData};
 
 /// Sine below which two directions count as parallel, for a corner between them would be anywhere.
@@ -93,64 +95,48 @@ impl Measurer {
         let found = match (query.quantity, query.subjects.as_slice()) {
             (Quantity::Area, faces) => ask.area(faces),
             (Quantity::Radius, [one, ..]) => ask.radius(one),
-            (Quantity::Distance, [a, b, ..]) => ask.distance(a, b),
-            (Quantity::Along(direction), [a, b, ..]) => ask.along(direction, a, b),
-            (Quantity::Clearance, [a, b, ..]) => ask.clearance(a, b),
+            (Quantity::Distance, [a, b, ..]) => ask.distance(a, b).map(Found::from),
+            (Quantity::Along(direction), [a, b, ..]) => ask.along(direction, a, b).map(Found::from),
+            (Quantity::Clearance, [a, b, ..]) => ask.clearance(a, b).map(|gap| {
+                let mut found = Found::from(gap);
+                if let Detail::Length { touches, round, .. } = &mut found.detail {
+                    *touches = gap.touches;
+                    *round = ask.round(a, b);
+                }
+                found
+            }),
             (Quantity::Angle, [a, b, ..]) => ask.angle(a, b),
             (_, _) => Err(MeasureError::Count),
         }?;
-        let numbers = [found.value, found.tolerance];
-        let mut all = numbers.iter().chain(found.witnesses.iter().flatten());
-        if !all.all(|v| v.is_finite()) {
-            return Err(MeasureError::Range);
-        }
-        let centers = self.centers(scene, features, query).map(Box::new);
-        Ok(Measurement {
-            centers,
+        self.solids.bound();
+        let measurement = Measurement {
             query: query.clone(),
             value: found.value,
             unit: query.quantity.unit(),
             method: found.method,
             tolerance: found.tolerance,
-            witnesses: found.witnesses,
-            components: found.components,
-            touches: found.touches,
-        })
+            detail: found.detail,
+        };
+        let numbers = [measurement.value, measurement.tolerance];
+        let places = measurement.witnesses();
+        if !(numbers.iter().chain(places.iter().flatten())).all(|v| v.is_finite()) {
+            return Err(MeasureError::Range);
+        }
+        Ok(measurement)
     }
-}
 
-impl Measurer {
-    /// A clearance once more, from the middles and axes of what is round. `None` when nothing is, or
-    /// when that has no value.
-    fn centers(
+    /// Drops what was not asked for the longest once much is kept, but nothing of the subjects `held`.
+    pub(crate) fn trim<'a>(
         &mut self,
         scene: &Scene3dData,
         features: &mut Features,
-        query: &Query,
-    ) -> Option<Measurement> {
-        if query.quantity != Quantity::Clearance {
-            return None;
-        }
-        let mut middle = |subject: &Subject| {
-            let Subject::Feature(id) = subject else {
-                return *subject;
-            };
-            match features.get(scene, *id).map(|f| f.shape) {
-                Ok(Shape::Circle { .. }) => Subject::Spot(*id, Spot::Center),
-                Ok(Shape::Cylinder { .. }) => Subject::Axis(*id),
-                _ => *subject,
-            }
-        };
-        let subjects: Vec<Subject> = query.subjects.iter().map(&mut middle).collect();
-        if subjects == query.subjects {
-            return None;
-        }
-        self.measure(scene, features, &Query::new(Quantity::Clearance, subjects))
-            .ok()
+        held: impl Iterator<Item = &'a Subject> + Clone,
+    ) {
+        self.solids.trim(scene, features, held);
     }
 
     /// Whether a quantity can be measured of a subject, whatever the other one is. The triangles of a
-    /// body are put in order only for a value.
+    /// body or a face are put in order only for a value.
     ///
     /// # Errors
     /// Those of [`Self::measure`] that come from this subject.
@@ -166,21 +152,30 @@ impl Measurer {
             scene,
             features,
         };
-        match quantity {
+        let accepted = match quantity {
             Quantity::Distance => ask.point(subject).map(|_| ()),
             Quantity::Along(direction) => {
                 let (along, ..) = ask.direction(direction)?;
                 ask.level(subject, along).map(|_| ())
             }
             Quantity::Clearance => match subject {
-                Subject::Axis(id) => ask.axis(*id).map(|_| ()),
+                Subject::Axis(id) => ask.has_axis(*id),
                 Subject::Body(id) => Solids::meshes(scene, *id).map(|_| ()),
-                _ => ask.solid(subject).map(|_| ()),
+                Subject::Feature(id) => ask.extent(*id).map(|_| ()),
+                Subject::Point(_) | Subject::Spot(..) => ask.point(subject).map(|_| ()),
             },
-            Quantity::Angle => ask.side(subject).map(|_| ()),
-            Quantity::Radius => ask.radius(subject).map(|_| ()),
-            Quantity::Area => ask.area(std::slice::from_ref(subject)).map(|_| ()),
-        }
+            Quantity::Angle => match subject {
+                Subject::Axis(id) => ask.has_axis(*id),
+                Subject::Feature(id) => ask.known(*id).map(|_| ()),
+                Subject::Point(_) | Subject::Spot(..) | Subject::Body(_) => {
+                    Err(MeasureError::Unsupported)
+                }
+            },
+            Quantity::Radius => ask.circle(subject).map(|_| ()),
+            Quantity::Area => ask.face(subject).map(|_| ()),
+        };
+        self.solids.bound();
+        accepted
     }
 
     /// How far a surface may be from the triangles of a face, millimetres.
@@ -210,20 +205,54 @@ struct Found {
     value: f64,
     method: Method,
     tolerance: f64,
-    witnesses: Vec<V3>,
-    components: Option<V3>,
+    detail: Detail,
+}
+
+/// A length with its ends, the first one on the first subject.
+#[derive(Debug, Clone, Copy)]
+struct Gap {
+    value: f64,
+    from: V3,
+    to: V3,
+    method: Method,
+    tolerance: f64,
+    /// Whether it is none as far as is known.
     touches: bool,
 }
 
-impl Found {
-    fn between(value: f64, a: V3, b: V3, method: Method, tolerance: f64) -> Self {
+impl Gap {
+    fn new(value: f64, from: V3, to: V3, method: Method, tolerance: f64) -> Self {
         Self {
             value,
+            from,
+            to,
             method,
             tolerance,
-            witnesses: vec![a, b],
-            components: Some(sub(b, a)),
             touches: value <= tolerance,
+        }
+    }
+
+    fn turned(self) -> Self {
+        Self {
+            from: self.to,
+            to: self.from,
+            ..self
+        }
+    }
+}
+
+impl From<Gap> for Found {
+    fn from(gap: Gap) -> Self {
+        Self {
+            value: gap.value,
+            method: gap.method,
+            tolerance: gap.tolerance,
+            detail: Detail::Length {
+                from: gap.from,
+                to: gap.to,
+                touches: false,
+                round: None,
+            },
         }
     }
 }
@@ -242,6 +271,10 @@ fn overlap(a: &Subject, b: &Subject) -> bool {
         }
         (Subject::Body(body), Subject::Feature(f) | Subject::Spot(f, _))
         | (Subject::Feature(f) | Subject::Spot(f, _), Subject::Body(body)) => within(body, f),
+        // An edge has no distance from its own ends.
+        (Subject::Spot(a, _), Subject::Feature(b)) | (Subject::Feature(a), Subject::Spot(b, _)) => {
+            a == b
+        }
         _ => a == b,
     }
 }
@@ -259,6 +292,23 @@ fn between_lines((p, d): Line, (q, e): Line) -> (V3, V3) {
     (on, add(q, scaled(e, dot(sub(on, q), e))))
 }
 
+/// The reach of an axis that has no ends.
+const ENDLESS: (f64, f64) = (f64::NEG_INFINITY, f64::INFINITY);
+
+/// What a line within `reach` can be nearest to anything in a box with: the part beside the box. It is
+/// in pieces, so that the tree of the others need not be searched for the whole of it.
+fn stick((on, along): Line, reach: (f64, f64), (low, high): (V3, V3), at: &Transform) -> Soup {
+    const PIECES: u32 = 64;
+    let corner = |i: usize| [0, 1, 2].map(|k| if i >> k & 1 == 0 { low[k] } else { high[k] });
+    let (from, to) = range((0..8).map(|i| dot(sub(at.point(corner(i)), on), along)));
+    let [from, to] = [from, to].map(|far| far.max(reach.0).min(reach.1));
+    let place = |i: u32| {
+        let part = f64::from(i) / f64::from(PIECES);
+        add(on, scaled(along, from + (to - from) * part))
+    };
+    Soup::new((0..PIECES).map(|i| [place(i), place(i + 1), place(i + 1)]))
+}
+
 /// How far a line may be off at `p`, when its direction may be by `tilt` degrees.
 fn swing((on, along): Line, p: V3, tilt: f64) -> f64 {
     dot(sub(p, on), along).abs() * tilt.to_radians().tan()
@@ -273,6 +323,15 @@ fn acute(a: V3, b: V3) -> f64 {
 /// has this sine. `least` is below what no two can be told apart.
 fn is_parallel(sine: f64, tilt: f64, least: f64) -> bool {
     sine < least.max(tilt.to_radians().sin())
+}
+
+/// The sine from which on two directions that are known this way are told apart: what the host gave is
+/// as it says, however little it is off.
+fn told_apart(method: Method) -> f64 {
+    match method {
+        Method::Analytic => PARALLEL,
+        Method::Triangles | Method::Fitted => SQUARE,
+    }
 }
 
 /// `v` without its part along `normal`, with length 1.
@@ -292,18 +351,40 @@ impl Ask<'_> {
         self.scene.instance_transform(instance)
     }
 
-    /// How well the shape of a feature is known: how, how far it may be off, and by how many degrees
-    /// its direction.
-    fn shape(&mut self, id: FeatureId) -> Result<(Feature, Known<()>, f64), MeasureError> {
+    /// A feature of a known shape.
+    fn known(&mut self, id: FeatureId) -> Result<Feature, MeasureError> {
         let feature = self.features.get(self.scene, id)?;
         match feature.shape {
-            Shape::Ambiguous => return Err(MeasureError::Ambiguous),
-            Shape::Freeform => return Err(MeasureError::Unsupported),
+            Shape::Ambiguous => Err(MeasureError::Ambiguous),
+            Shape::Freeform => Err(MeasureError::Unsupported),
             Shape::Plane { .. }
             | Shape::Cylinder { .. }
             | Shape::Line { .. }
-            | Shape::Circle { .. } => {}
+            | Shape::Circle { .. } => Ok(feature),
         }
+    }
+
+    /// A feature that has triangles or lines.
+    fn extent(&mut self, id: FeatureId) -> Result<Feature, MeasureError> {
+        let feature = self.features.get(self.scene, id)?;
+        if Solids::has_geometry(self.scene, self.features, &feature) {
+            Ok(feature)
+        } else {
+            Err(MeasureError::NoGeometry)
+        }
+    }
+
+    fn has_axis(&mut self, id: FeatureId) -> Result<(), MeasureError> {
+        match self.known(id)?.shape {
+            Shape::Plane { .. } => Err(MeasureError::Unsupported),
+            _ => Ok(()),
+        }
+    }
+
+    /// How well the shape of a feature is known: how, how far it may be off, and by how many degrees
+    /// its direction.
+    fn shape(&mut self, id: FeatureId) -> Result<(Feature, Known<()>, f64), MeasureError> {
+        let feature = self.known(id)?;
         if feature.certainty == Certainty::Exact {
             let known = Known {
                 is: (),
@@ -424,12 +505,12 @@ impl Ask<'_> {
         }
     }
 
-    fn distance(&mut self, a: &Subject, b: &Subject) -> Result<Found, MeasureError> {
+    fn distance(&mut self, a: &Subject, b: &Subject) -> Result<Gap, MeasureError> {
         let (p, q) = (self.point(a)?, self.point(b)?);
         if overlap(a, b) {
             return Err(MeasureError::Same);
         }
-        Ok(Found::between(
+        Ok(Gap::new(
             length(sub(q.is, p.is)),
             p.is,
             q.is,
@@ -438,7 +519,7 @@ impl Ask<'_> {
         ))
     }
 
-    fn clearance(&mut self, a: &Subject, b: &Subject) -> Result<Found, MeasureError> {
+    fn clearance(&mut self, a: &Subject, b: &Subject) -> Result<Gap, MeasureError> {
         if overlap(a, b) {
             return Err(MeasureError::Same);
         }
@@ -446,10 +527,10 @@ impl Ask<'_> {
         let has_extent = |s: &Subject| matches!(s, Subject::Feature(_) | Subject::Body(_));
         match (a, b) {
             (Subject::Axis(id), other) if has_extent(other) => {
-                return self.axis_to_solid(*id, other, true);
+                return self.axis_to_solid(*id, other, ENDLESS);
             }
             (other, Subject::Axis(id)) if has_extent(other) => {
-                return self.axis_to_solid(*id, other, false);
+                return self.axis_to_solid(*id, other, ENDLESS).map(Gap::turned);
             }
             _ if is_axis(a) || is_axis(b) => return self.axis_clearance(a, b),
             _ => {}
@@ -462,7 +543,7 @@ impl Ask<'_> {
             at_b.is.matrix(),
         )
         .ok_or(MeasureError::NoGeometry)?;
-        let mut between = Found::between(
+        let mut between = Gap::new(
             found.distance,
             found.a,
             found.b,
@@ -475,51 +556,43 @@ impl Ask<'_> {
         Ok(between)
     }
 
-    /// From an endless line to a face, an edge or a body.
+    /// From an axis to a face, an edge or a body. The axis is used from its point on as far as `reach`
+    /// says to both sides.
     fn axis_to_solid(
         &mut self,
         id: FeatureId,
         other: &Subject,
-        is_first: bool,
-    ) -> Result<Found, MeasureError> {
-        /// Longer than any assembly, in millimetres, and short enough for the digits of `f64`.
-        const ENDLESS: f64 = 1e5;
+        reach: (f64, f64),
+    ) -> Result<Gap, MeasureError> {
         let (line, tilt) = self.axis(id)?;
         let (solid, at) = self.solid(other)?;
-        let (on, along) = line.is;
-        let [from, to] = [-ENDLESS, ENDLESS].map(|far| add(on, scaled(along, far)));
-        let still = Transform::IDENTITY;
+        let bounds = solid.soup.bounds().ok_or(MeasureError::NoGeometry)?;
         let found = nearest(
-            &Soup::new([[from, to, to]]),
-            still.matrix(),
+            &stick(line.is, reach, bounds, &at.is),
+            Transform::IDENTITY.matrix(),
             &solid.soup,
             at.is.matrix(),
         )
         .ok_or(MeasureError::NoGeometry)?;
         let tolerance = line.tolerance + at.tolerance + swing(line.is, found.a, tilt);
-        let (p, q) = if is_first {
-            (found.a, found.b)
-        } else {
-            (found.b, found.a)
-        };
         let method = line.method.max(at.method);
-        Ok(Found::between(found.distance, p, q, method, tolerance))
+        Ok(Gap::new(
+            found.distance,
+            found.a,
+            found.b,
+            method,
+            tolerance,
+        ))
     }
 
     /// From an endless line to a point or to another one.
-    fn axis_clearance(&mut self, a: &Subject, b: &Subject) -> Result<Found, MeasureError> {
+    fn axis_clearance(&mut self, a: &Subject, b: &Subject) -> Result<Gap, MeasureError> {
         let (p, q, method, tolerance) = match (a, b) {
             (Subject::Axis(a), Subject::Axis(b)) => {
                 let ((one, tilt), (two, other)) = (self.axis(*a)?, self.axis(*b)?);
                 let method = one.method.max(two.method);
-                // What the host gave is as it says, however little it is off.
-                let least = if method == Method::Analytic {
-                    PARALLEL
-                } else {
-                    SQUARE
-                };
                 let sine = length(cross(one.is.1, two.is.1));
-                let (p, q) = if is_parallel(sine, tilt + other, least) {
+                let (p, q) = if is_parallel(sine, tilt + other, told_apart(method)) {
                     // Where nearly parallel lines meet says nothing about the two holes.
                     let (on, along) = one.is;
                     (
@@ -551,7 +624,7 @@ impl Ask<'_> {
             }
             _ => return Err(MeasureError::Unsupported),
         };
-        Ok(Found::between(length(sub(q, p)), p, q, method, tolerance))
+        Ok(Gap::new(length(sub(q, p)), p, q, method, tolerance))
     }
 
     /// The one place that a subject has along a direction, if it has one.
@@ -603,7 +676,7 @@ impl Ask<'_> {
         direction: Direction,
         a: &Subject,
         b: &Subject,
-    ) -> Result<Found, MeasureError> {
+    ) -> Result<Gap, MeasureError> {
         if overlap(a, b) {
             return Err(MeasureError::Same);
         }
@@ -614,7 +687,7 @@ impl Ask<'_> {
         let end = add(p.is, scaled(along, far));
         let beside = length(sub(gap, scaled(along, far)));
         let swing = beside * tilt.to_radians().tan();
-        Ok(Found::between(
+        Ok(Gap::new(
             far.abs(),
             p.is,
             end,
@@ -702,31 +775,49 @@ impl Ask<'_> {
         let tolerance = tilt + other_tilt;
         // A corner that only the rounding of the two makes would be kilometres away.
         let is_parallel = is_parallel(value.to_radians().sin(), tolerance, PARALLEL);
-        let witnesses = if is_parallel || !corner.iter().all(|v| v.is_finite()) {
-            vec![first, second]
+        let detail = if is_parallel || !corner.iter().all(|v| v.is_finite()) {
+            Detail::Angle {
+                from: first,
+                corner: None,
+                to: second,
+            }
         } else {
             // As far from the corner as the picks are, so that the arc is where they are.
             let reach = [first, second].map(|p| length(sub(p, corner)));
             let reach = reach.into_iter().fold(f64::INFINITY, f64::min).max(1.0);
             let end = |way: V3| add(corner, scaled(way, reach));
-            vec![end(ends[0]), corner, end(ends[1])]
+            Detail::Angle {
+                from: end(ends[0]),
+                corner: Some(corner),
+                to: end(ends[1]),
+            }
         };
         Ok(Found {
             value,
             method: method.max(other_method),
             tolerance,
-            witnesses,
-            components: None,
-            touches: false,
+            detail,
         })
     }
 
-    fn radius(&mut self, subject: &Subject) -> Result<Found, MeasureError> {
+    /// A face, by a subject that is one.
+    fn face(&mut self, subject: &Subject) -> Result<FeatureId, MeasureError> {
         let Subject::Feature(id) = subject else {
             return Err(MeasureError::Unsupported);
         };
-        let (feature, known, _) = self.shape(*id)?;
-        let (center, axis, radius) = match feature.shape {
+        let feature = self.extent(*id)?;
+        match feature.kind {
+            FeatureKind::Face => Ok(*id),
+            FeatureKind::Edge => Err(MeasureError::Unsupported),
+        }
+    }
+
+    /// The middle, the axis and the radius of a round edge or wall.
+    fn circle(&mut self, subject: &Subject) -> Result<(FeatureId, Line, f64), MeasureError> {
+        let Subject::Feature(id) = subject else {
+            return Err(MeasureError::Unsupported);
+        };
+        match self.known(*id)?.shape {
             Shape::Circle {
                 center,
                 axis,
@@ -736,13 +827,18 @@ impl Ask<'_> {
                 point: center,
                 axis,
                 radius,
-            } => (center, axis, radius),
+            } => Ok((*id, (center, axis), radius)),
             Shape::Plane { .. } | Shape::Line { .. } | Shape::Freeform | Shape::Ambiguous => {
-                return Err(MeasureError::Unsupported);
+                Err(MeasureError::Unsupported)
             }
-        };
+        }
+    }
+
+    fn radius(&mut self, subject: &Subject) -> Result<Found, MeasureError> {
+        let (id, (center, axis), radius) = self.circle(subject)?;
+        let (_, known, _) = self.shape(id)?;
         // Toward a place that the rim has: an arc is not everywhere.
-        let solid = self.solids.feature(self.scene, self.features, *id);
+        let solid = self.solids.feature(self.scene, self.features, id);
         let toward = solid.ok().and_then(|(_, solid)| {
             let place = self.place(id.mesh.instance);
             flat(sub(place.point(solid.middle), center), axis)
@@ -755,38 +851,31 @@ impl Ask<'_> {
             value: radius,
             method: known.method,
             tolerance: known.tolerance,
-            witnesses: vec![center, add(center, scaled(way, radius))],
-            components: None,
-            touches: false,
+            detail: Detail::Radius {
+                center,
+                rim: add(center, scaled(way, radius)),
+            },
         })
     }
 
     fn area(&mut self, faces: &[Subject]) -> Result<Found, MeasureError> {
-        let mut found = Found {
-            value: 0.0,
-            method: Method::Triangles,
-            tolerance: 0.0,
-            witnesses: Vec::new(),
-            components: None,
-            touches: false,
-        };
+        let (mut value, mut tolerance, mut places) = (0.0, 0.0, Vec::new());
         for (i, subject) in faces.iter().enumerate() {
-            let Subject::Feature(id) = subject else {
-                return Err(MeasureError::Unsupported);
-            };
+            let id = self.face(subject)?;
             if faces[..i].contains(subject) {
                 return Err(MeasureError::Same);
             }
-            let (feature, solid) = self.solids.feature(self.scene, self.features, *id)?;
-            if feature.kind != crate::assembly::FeatureKind::Face {
-                return Err(MeasureError::Unsupported);
-            }
-            found.value += solid.area;
-            found.tolerance += solid.area_slack;
-            let place = self.place(id.mesh.instance);
-            found.witnesses.push(place.point(solid.middle));
+            let (_, solid) = self.solids.feature(self.scene, self.features, id)?;
+            value += solid.area;
+            tolerance += solid.area_slack;
+            places.push(self.place(id.mesh.instance).point(solid.middle));
         }
-        Ok(found)
+        Ok(Found {
+            value,
+            method: Method::Triangles,
+            tolerance,
+            detail: Detail::Area { places },
+        })
     }
 }
 

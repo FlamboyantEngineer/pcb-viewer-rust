@@ -122,6 +122,7 @@ impl Viewer {
                     format!("Measured {}", measurement.text(self.scene.measure.unit))
                 }
                 MeasureEvent::Cancelled => "Cancelled".to_owned(),
+                _ => continue,
             };
         }
     }
