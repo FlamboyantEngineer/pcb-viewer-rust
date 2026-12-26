@@ -9,7 +9,9 @@
 //! when the window loses the focus, when the view was not shown for a frame, and when what it moves is
 //! gone, locked or without handles. What the pointer does then until the button is up belongs to nobody.
 
-use egui::{CursorIcon, Event, Key, Modifiers, PointerButton, Pos2, Rect, Response, Ui};
+use egui::{
+    CursorIcon, Event, Key, Modifiers, PointerButton, PointerState, Pos2, Rect, Response, Ui,
+};
 
 use super::edit::Drag;
 use super::handle::Grab;
@@ -44,6 +46,12 @@ pub(super) struct Hand {
     had_focus: bool,
 }
 
+/// Where a button went down, in the frame in which one did. The pointer can be elsewhere at the end of it, and
+/// the button up again.
+pub(super) fn pressed_at(pointer: &PointerState) -> Option<Pos2> {
+    pointer.press_origin().or(pointer.interact_pos())
+}
+
 /// The primary button in this frame.
 struct Button {
     is_pressed: bool,
@@ -60,7 +68,7 @@ impl Button {
             let p = &i.pointer;
             let others = [PointerButton::Secondary, PointerButton::Middle];
             let is_alone = !others.into_iter().any(|b| p.button_down(b));
-            let pressed_at = p.press_origin().or(p.interact_pos());
+            let pressed_at = pressed_at(p);
             Self {
                 is_pressed: p.primary_pressed(),
                 is_down: p.primary_down(),
@@ -74,7 +82,7 @@ impl Button {
 
 impl Scene3dView {
     /// Whether a handle is in the hand.
-    fn is_holding(&self) -> bool {
+    pub(super) fn is_holding(&self) -> bool {
         matches!(self.hand.press, Press::Plane(_) | Press::Instance(_))
     }
 
@@ -142,25 +150,25 @@ impl Scene3dView {
         self.hand.hot = None;
         if matches!(self.hand.press, Press::Free) {
             // Of a widget over the view egui gives the click to that and the drag to the view.
-            let is_covered = self.cube_has_pointer() || {
-                let top = ui.ctx().viewport(|v| v.hits.click.map(|w| w.id));
-                top.is_some_and(|id| id != response.id)
-            };
+            let top = ui.ctx().viewport(|v| v.hits.click.map(|w| w.id));
+            let is_covered = top.is_some_and(|id| id != response.id);
             if is_covered {
                 return false;
             }
             let is_ours = response.is_pointer_button_down_on() || response.clicked();
             let taken = (button.pressed_at)
-                .filter(|_| is_ours)
+                .filter(|at| is_ours && !self.cube_has_pointer(rect, *at))
                 .and_then(|at| Some((self.grip_at(rect, at)?, at)));
             if let Some((grip, at)) = taken {
                 self.take(rect, grip, at);
                 if self.is_holding() {
-                    // The picture stays in the hand too.
-                    self.turn = None;
                     response.request_focus();
                 }
-            } else if response.hovered() && !response.dragged() && !button.is_down {
+            } else if response.hovered()
+                && !self.is_turning()
+                && !response.dragged()
+                && !button.is_down
+            {
                 self.hand.hot = button.at.and_then(|at| self.grip_at(rect, at));
             }
         }

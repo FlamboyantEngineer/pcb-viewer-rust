@@ -9,7 +9,9 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 use ecad_egui::assembly::Pose;
 use ecad_egui::field::{Pin, Probe, ResultSurface, SampleId, SurfaceSamples};
-use ecad_egui::scene3d::{Scene3dData, Scene3dEvents, Scene3dView, ViewPreset};
+use ecad_egui::scene3d::{
+    CubePlace, Scene3dData, Scene3dEvents, Scene3dView, ViewCube, ViewPreset,
+};
 use ecad_egui::section::{Facing, Section, SectionPlane, SectionView, layer_heights};
 use ecad_egui::{Clip, FieldPlane, MeshId, PlaneEvent, PlaneGrip, PlaneHandle};
 use ecad_egui::{Projection, Surroundings};
@@ -964,16 +966,19 @@ fn the_handle_moves_the_plane_and_not_the_camera() {
 #[test]
 fn a_click_on_the_cube_turns_the_view_and_does_nothing_else() {
     let mut shown = Shown::new(Arc::new(scene()));
-    shown.view.view_cube = true;
+    shown.view.view_cube = Some(ViewCube::default());
     shown.frame();
-    for (place, [yaw, pitch]) in [
+    for (place @ [x, y, z], [yaw, pitch]) in [
         ([1, -1, 1], [-45.0, 35.264_39]),
         ([0, -1, 1], [-90.0, 45.0]),
         ([0, 0, 1], [-90.0, 89.9]),
         ([0, -1, 1], [-90.0, 45.0]),
         ([0, -1, 0], [-90.0, 0.0]),
     ] {
-        let at = shown.view.view_cube_position(place).unwrap();
+        let at = shown
+            .view
+            .view_cube_position(CubePlace::new(x, y, z).unwrap())
+            .unwrap();
         let before = shown.view.camera;
         shown.harness.click(at.x, at.y);
         let events = shown.frame();
@@ -986,7 +991,7 @@ fn a_click_on_the_cube_turns_the_view_and_does_nothing_else() {
         shown.frame();
     }
     // Its back is not there to click.
-    assert_eq!(shown.view.view_cube_position([0, 1, 0]), None);
+    assert_eq!(shown.view.view_cube_position(CubePlace::BACK), None);
 }
 
 /// PV-V3D-3.9
@@ -994,10 +999,10 @@ fn a_click_on_the_cube_turns_the_view_and_does_nothing_else() {
 fn the_arrows_beside_the_cube_turn_by_a_quarter_and_are_there_only_square_on() {
     use ecad_egui::scene3d::CubeArrow;
     let mut shown = Shown::new(Arc::new(scene()));
-    shown.view.view_cube = true;
+    shown.view.view_cube = Some(ViewCube::default());
     shown.frame();
     assert_eq!(shown.view.view_cube_arrow_position(CubeArrow::Up), None);
-    shown.view.camera.look_from([0, -1, 0]);
+    shown.view.camera.look_from(CubePlace::FRONT);
     let start = shown.view.camera;
     shown.frame();
     for (arrow, [yaw, pitch, roll]) in [
@@ -1426,11 +1431,11 @@ fn a_probe_on_a_cut_face_is_read_again_only_while_the_face_is_there() {
 #[test]
 fn a_click_on_the_cube_turns_the_view_gently() {
     let mut shown = Shown::new(Arc::new(scene()));
-    shown.view.view_cube = true;
+    shown.view.view_cube = Some(ViewCube::default());
     shown.frame();
     let start = shown.view.camera;
     let click = |shown: &mut Shown| {
-        let at = shown.view.view_cube_position([0, -1, 0]).unwrap();
+        let at = shown.view.view_cube_position(CubePlace::FRONT).unwrap();
         shown.harness.click(at.x, at.y);
         shown.frame();
     };

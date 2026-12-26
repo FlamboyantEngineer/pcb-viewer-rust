@@ -10,9 +10,9 @@ use super::draw::{Eye, Frame};
 use super::layers::{Filter, Looks};
 use super::look::{Look, NET_COLOR};
 use super::{
-    AssemblyEvent, AssemblySettings, Clip, CpuMesh, CubeArrow, CubePlace, Hit, LayerVisibility,
-    MeasureEvent, MeasureSettings, MeshHighlight, NET_FADE, OrbitCamera, Overlay3d, PlaneEvent,
-    PlaneHandle, Projection, Scene3dData, SceneContext, cut, edit, fields, gl, handle, hover,
+    AssemblyEvent, AssemblySettings, Clip, CpuMesh, Hit, LayerVisibility, MeasureEvent,
+    MeasureSettings, MeshHighlight, NET_FADE, OrbitCamera, Overlay3d, PlaneEvent, PlaneHandle,
+    Projection, Scene3dData, SceneContext, ViewCube, cube, cut, edit, fields, gl, handle, hover,
     marks, materials, measure, press, turn, vectors,
 };
 use crate::field::vectors::VectorProbe;
@@ -200,13 +200,15 @@ pub struct Scene3dView {
     pub plane_handle: Option<PlaneHandle>,
     pub(super) plane_state: handle::PlaneState,
     pub(super) hand: press::Hand,
-    /// Shows a cube in the upper right corner that turns with the view. A click on a side, an edge or a
-    /// corner turns the camera there within half a second. The axes X, Y and Z are beside it, or arrows when the view is straight at a
-    /// side. Off at first.
-    pub view_cube: bool,
-    pub(super) cube_hot: Option<CubePlace>,
-    pub(super) cube_arrow_hot: Option<CubeArrow>,
-    pub(super) turn: Option<turn::Turn>,
+    /// The cube in a corner that turns with the view. A click on a side, an edge or a corner turns the camera
+    /// there. The axes X, Y and Z are beside it, or arrows when the view is straight at a side. `None` at
+    /// first.
+    pub view_cube: Option<ViewCube>,
+    pub(super) cube: cube::Pointing,
+    /// How long a turn of the camera takes, in seconds: by [`Self::view_cube`] and [`Self::glide_to`]. With 0,
+    /// or an `animation_time` of 0 in the style, the camera is there at once.
+    pub turn_seconds: f32,
+    pub(super) turn: turn::Turn,
     /// Units, steps and locks of assembly editing.
     pub assembly: AssemblySettings,
     pub(super) editing: Option<Box<edit::Editing>>,
@@ -284,10 +286,10 @@ impl Scene3dView {
             plane_handle: None,
             plane_state: handle::PlaneState::default(),
             hand: press::Hand::default(),
-            view_cube: false,
-            cube_hot: None,
-            cube_arrow_hot: None,
-            turn: None,
+            view_cube: None,
+            cube: cube::Pointing::default(),
+            turn_seconds: turn::SECONDS,
+            turn: turn::Turn::default(),
             assembly: AssemblySettings::default(),
             editing: None,
             measure: MeasureSettings::default(),
@@ -408,6 +410,7 @@ impl Scene3dView {
 
     /// Restore an existing camera without refitting on the next frame.
     pub fn restore_camera(&mut self, camera: OrbitCamera) {
+        self.turn = turn::Turn::default();
         self.camera = camera;
         self.fitted = true;
     }
@@ -568,28 +571,35 @@ impl Scene3dView {
         selected: &BTreeSet<usize>,
         overlays: &[Overlay3d],
     ) -> Scene3dEvents {
-        let (rect, response) = ui.allocate_exact_size(ui.available_size(), Sense::click_and_drag());
+        let (rect, whole) = ui.allocate_exact_size(ui.available_size(), Sense::click_and_drag());
         let mut ev = Scene3dEvents {
-            response: Some(response.clone()),
+            response: Some(whole.clone()),
             ..Scene3dEvents::default()
         };
         if rect.width() < 2.0 || rect.height() < 2.0 {
             return ev;
         }
-        self.follow_turn(ui);
-        self.click_cube(ui, rect);
+        let mut response = self.click_cube(rect, &whole);
         let aspect = rect.width() / rect.height();
         if !self.fitted {
             self.frame(aspect);
         }
-        if response.clicked() {
-            response.request_focus();
-        }
+        // Before the turn goes on: the handles are taken where the last picture had them.
         let is_captured = self.hand_input(ui, rect, &response);
         self.align_input(ui);
         ev.plane = std::mem::take(&mut self.plane_state.events);
+        self.follow_turn(ui);
+        if self.is_turning() {
+            // What passes under the pointer is not meant.
+            cube::leave(&mut response);
+        }
+        ev.response = Some(response.clone());
+        if response.clicked() {
+            response.request_focus();
+        }
         if !is_captured {
-            self.navigate(rect, &response);
+            // The wheel and a drag move the view also over the cube.
+            self.navigate(rect, &whole);
         }
         // Faces and edges are chosen then, and no components.
         let is_choosing = self.is_aligning() || self.is_measuring();
@@ -699,7 +709,6 @@ impl Scene3dView {
         ev.assembly = std::mem::take(&mut self.assembly_events);
         self.paint_measurements(&ui.painter_at(rect), rect);
         ev.measure = std::mem::take(&mut self.measuring.events);
-        self.paint_cube(ui, rect);
         let placed: Vec<_> = overlays.iter().map(|o| self.place_overlay(o)).collect();
         let top_at = |p: Pos2| {
             let hit = |o: &Option<marks::Placed>| o.as_ref().is_some_and(|o| o.is_hit(p));
@@ -730,6 +739,7 @@ impl Scene3dView {
                 placed.paint(&painter, overlay, ev.overlay == Some(i));
             }
         }
+        self.paint_cube(ui, rect);
         ev
     }
 }

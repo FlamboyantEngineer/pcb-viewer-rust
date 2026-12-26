@@ -9,7 +9,10 @@ use std::sync::Arc;
 use ecad_egui::assembly::{AssemblyError, AssemblyEvent, Axis, Handle, LengthStep, Pose, Snap};
 use ecad_egui::scene3d::{Scene3dData, Scene3dEvents, Scene3dView, ViewPreset};
 use ecad_egui::section::{Facing, SectionPlane};
-use ecad_egui::{NavigationScheme, OrbitCamera, PlaneEvent, PlaneGrip, PlaneHandle, Projection};
+use ecad_egui::{
+    CubePlace, NavigationScheme, OrbitCamera, PlaneEvent, PlaneGrip, PlaneHandle, Projection,
+    ViewCube,
+};
 use ecad_field::geometry::{V3, add, cross, dot, scaled, sub};
 use ecad_field::{Plane, Transform};
 use ecad_model::Board;
@@ -234,12 +237,12 @@ impl Dice {
         if k.is_multiple_of(4) {
             let side = self.between(0.0, 6.0) as usize % 6;
             let sides = [
-                [1, 0, 0],
-                [-1, 0, 0],
-                [0, 1, 0],
-                [0, -1, 0],
-                [0, 0, 1],
-                [0, 0, -1],
+                CubePlace::RIGHT,
+                CubePlace::LEFT,
+                CubePlace::BACK,
+                CubePlace::FRONT,
+                CubePlace::TOP,
+                CubePlace::BOTTOM,
             ];
             camera.look_from(sides[side]);
         }
@@ -773,9 +776,12 @@ fn the_rest_of_a_drag_is_nobodys_when_editing_is_turned_off() {
 #[test]
 fn what_lies_over_a_handle_has_the_press() {
     let mut shown = Shown::editing();
-    shown.view.view_cube = true;
+    shown.view.view_cube = Some(ViewCube::default());
     shown.frame();
-    let cube = shown.view.view_cube_position([1, -1, 1]).unwrap();
+    let cube = shown
+        .view
+        .view_cube_position(CubePlace::new(1, -1, 1).unwrap())
+        .unwrap();
     let mut under = None;
     'search: for x in -40..60 {
         for y in -20..60 {

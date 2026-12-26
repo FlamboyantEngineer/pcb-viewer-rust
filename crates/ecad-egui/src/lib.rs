@@ -87,6 +87,7 @@ pub use scene3d::{
     NET_FADE, NetHighlighter, NetOverlay, OrbitCamera, PlaneEvent, PlaneGrip, PlaneHandle,
     Projection, Scene3dData, Scene3dEvents, Scene3dView, Uploads, ViewPreset,
 };
+pub use scene3d::{CubeArrow, CubeNames, CubePlace, ViewCube};
 pub use scene3d::{
     Hit, InstanceLook, LayerRow, LayerVisibility, ModelCache, ModelStream, Overlay3d,
     PreparedModel, SceneContext, SceneLayer, SceneState, triangles_text,

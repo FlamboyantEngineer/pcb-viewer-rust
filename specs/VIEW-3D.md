@@ -5,7 +5,8 @@ OpenGL natively and WebGL 2 on the web. Measuring in it is in [MEASURE.md](MEASU
 
 Sources: `crates/ecad-egui/src/scene3d.rs` and `crates/ecad-egui/src/scene3d/`. Tests:
 `crates/ecad-egui/tests/` (`progressive.rs`, `scene_layers.rs`, `model_stream.rs`, `scene_marks.rs`,
-`instance_looks.rs`, `many_parts.rs`, `idle.rs`) and the test modules in those files.
+`instance_looks.rs`, `many_parts.rs`, `idle.rs`, `view_cube.rs`, `gestures.rs`, `painter_calls.rs`,
+`scene_pictures.rs`) and the test modules in those files.
 
 ## PV-V3D-1 Set-up
 
@@ -76,7 +77,9 @@ Sources: `crates/ecad-egui/src/scene3d.rs` and `crates/ecad-egui/src/scene3d/`. 
   pitch within ±89.9°. A host can move the camera with `OrbitCamera::{orbit, pan, zoom_by}`.
 - **3.3** `ViewPreset` is `Top`, `Bottom`, `Front` or `Iso`. `focus_component` moves to a part
   and keeps its height in view; `focus_components` does so for several. When all of them are on the side
-  that is not seen, the camera turns to it. The first scene with something to show is framed by itself.
+  that is not seen, the camera turns to it, as `turn_to` does: the angle to the board stays, but a camera less than
+  10 degrees from its edge looks upright from 45 degrees afterwards. The first scene with something to show is
+  framed by itself.
 - **3.4** `Scene3dEvents` reports what was clicked, double-clicked or hovered as a `Hit`: the mesh, its component
   if it has one, the point in the scene and whether a cut face is there. A body without a component and the board
   are hits too. `clicked` is `Some(None)` only for a click on empty space. A component within reach of the
@@ -92,10 +95,11 @@ Sources: `crates/ecad-egui/src/scene3d.rs` and `crates/ecad-egui/src/scene3d/`. 
   (PV-ASM-3.4). It is off by default, and then no input goes there.
 - **3.7** A pan ends where the target is about the size of the scene and half the view beside it. A camera
   that the host puts farther out stays there.
-- **3.8** `Scene3dView::view_cube` shows a cube in the upper right corner that turns with the view. A click
+- **3.8** `Scene3dView::view_cube` shows a cube in a corner that turns with the view. A click
   on one of its sides looks straight at that side, on an edge at 45 degrees over it, and on a corner
-  along the diagonal, as `OrbitCamera::look_from` does. The front is −Y. The view keeps its target and its
-  distance and gets nothing of the click. Off by default.
+  along the diagonal, as `OrbitCamera::look_from` does with a `CubePlace`. The front is −Y. The view keeps its
+  target and its distance and gets nothing of the click. A double click goes where the first of the two asked.
+  Off by default.
 - **3.9** Beside the cube are the axes X (red), Y (green) and Z (blue), each on the way to its name. They always
   leave from the same corner, front left and below. One behind the cube goes on until its name comes out. While the
   view is straight at a side, six arrows take their place. Four bring the side that lies above, below, left
@@ -104,10 +108,20 @@ Sources: `crates/ecad-egui/src/scene3d.rs` and `crates/ecad-egui/src/scene3d/`. 
   cube or a `ViewPreset` sets the view upright again.
 - **3.10** The cube, the zones of markers and the contact patches stay in their place on the screen when they are seen
   nearly from their edge: no corner of theirs is drawn out to a long line.
-- **3.11** A click on the cube or on an arrow turns the camera within half a second, slowly at first and at the end. It
-  goes the shortest way, with the horizon level between two upright views. Another click counts from where the
-  turn leads. A drag, or a program that turns the camera, ends it; panning and zooming go on beside it. With an
-  `animation_time` of 0 in the style the camera is there at once.
+- **3.11** A click on the cube or on an arrow turns the camera within `turn_seconds`, 0.45 by default, slowly at first
+  and at the end. It goes the shortest way, with the horizon level between two upright views. Another click on an
+  arrow counts from where the turn leads. A drag, or a program that turns the camera, ends it, but a picture that is
+  turning about the line of sight still turns to the end; panning and zooming go on beside it. It waits while a plane or a part is in the
+  hand. Nothing is found under the pointer meanwhile. With an `animation_time` of 0 in the style, or 0 seconds, the
+  camera is there at once. `state` has the camera that the turn ends with.
+- **3.12** `ViewCube` says in which corner the cube is, how far from the edges, how large, how small a view may be
+  that shows it (280 points by default), what the sides are called and whether there are arrows and axes. Without
+  arrows the axes stay in a view straight at a side. `view_cube_room` is its square, for a host that puts something beside it.
+- **3.13** The cube and its arrows lie over all else in the view: under them nothing is hovered or clicked and
+  no handle is taken. Beside its outline the view is free. The wheel and a drag that begins on the cube move the
+  view as elsewhere. Each of several views in one window has its own cube. The Tab key does not stop at it.
+- **3.14** `glide_to` turns and moves the camera to a view of the host in the same way. `settled_camera` is where a
+  turn ends and `is_turning` tells of one. Who pans or zooms meanwhile keeps that, and only the direction goes on.
 
 ## PV-V3D-4 Look
 

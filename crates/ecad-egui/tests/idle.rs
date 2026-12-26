@@ -10,8 +10,8 @@ use std::time::Duration;
 use ecad_egui::assembly::Pose;
 use ecad_egui::measure::{BodyId, Quantity, Query, Subject};
 use ecad_egui::{
-    Clip, DrawingView, Highlight, InstanceLook, NetHighlighter, NetOverlay, PlaneHandle,
-    Scene3dData, Scene3dView,
+    Clip, CubePlace, DrawingView, Highlight, InstanceLook, NetHighlighter, NetOverlay, PlaneHandle,
+    Scene3dData, Scene3dView, ViewCube,
 };
 use ecad_field::Plane;
 use fixture::{Harness, arc};
@@ -79,7 +79,7 @@ fn a_3d_view_with_everything_on_comes_to_rest() {
     let mut view = Scene3dView::new(Arc::new(scene));
     come_to_rest(&mut h, &mut view, "bare");
 
-    view.view_cube = true;
+    view.view_cube = Some(ViewCube::default());
     view.scale_bar = true;
     view.wireframe = true;
     view.set_assembly_editing(true);
@@ -101,7 +101,9 @@ fn a_3d_view_with_everything_on_comes_to_rest() {
     come_to_rest(&mut h, &mut view, "handles, cut and net");
 
     let before = view.camera;
-    let corner = view.view_cube_position([1, -1, 1]).unwrap();
+    let corner = view
+        .view_cube_position(CubePlace::new(1, -1, 1).unwrap())
+        .unwrap();
     h.click(corner.x, corner.y);
     come_to_rest(&mut h, &mut view, "a turn of the camera");
     assert_ne!(view.camera, before);

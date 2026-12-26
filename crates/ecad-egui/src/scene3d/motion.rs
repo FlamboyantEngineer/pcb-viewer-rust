@@ -26,7 +26,7 @@ impl Scene3dView {
     /// Moves the camera by this frame's drag, wheel, pinch and keys.
     pub(super) fn navigate(&mut self, rect: Rect, response: &Response) {
         match navigation::dragged(response, self.navigation, ViewKind::Scene) {
-            Some((Motion::Orbit, d)) => self.camera.orbit(d),
+            Some((Motion::Orbit, d)) => self.orbit(d),
             Some((Motion::Pan, d)) => self.pan(d, rect),
             Some((Motion::Zoom, d)) => self.camera.zoom_by(navigation::drag_zoom(d)),
             Some((Motion::Select, _)) | None => {}
