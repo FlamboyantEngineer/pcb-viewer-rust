@@ -30,13 +30,14 @@ pub use solve::Measurer;
 
 pub use crate::scene3d::{Annotation, MeasureEvent, MeasureSettings, MeasureState, PickFilter};
 
-use ecad_field::geometry::{V3, add, scaled};
+use ecad_field::geometry::{V3, add, scaled, sub};
 
 use crate::assembly::{AssemblyError, FeatureId, LengthUnit, Shape, trimmed};
 use crate::scene3d::{CpuMesh, MeshId, Scene3dData};
 
 /// What is measured.
 #[derive(Debug, Clone, Copy, PartialEq)]
+#[non_exhaustive]
 pub enum Quantity {
     /// From one point to another, with its parts along X, Y and Z.
     Distance,
@@ -94,6 +95,7 @@ impl Direction {
 
 /// A place that a feature has.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[non_exhaustive]
 pub enum Spot {
     /// One end of a straight edge.
     Start,
@@ -206,6 +208,7 @@ impl BodyId {
 
 /// What a measurement is taken of.
 #[derive(Debug, Clone, Copy, PartialEq)]
+#[non_exhaustive]
 pub enum Subject {
     /// A point fixed to an instance.
     Point(Anchor),
@@ -240,6 +243,7 @@ impl Query {
 
 /// The unit of a [`Measurement::value`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[non_exhaustive]
 pub enum Unit {
     /// Millimetres.
     Millimetre,
@@ -295,6 +299,7 @@ fn first_digit(number: f64, most: usize) -> usize {
 
 /// How a value was found.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+#[non_exhaustive]
 pub enum Method {
     /// From shapes and points that the host gave. Exact but for the last digits of `f64`.
     Analytic,
@@ -305,8 +310,118 @@ pub enum Method {
     Fitted,
 }
 
+/// Between which middles a [`RoundLength`] is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum RoundKind {
+    /// Between the axes of two holes or shafts. For parallel ones it is square to both, at whatever
+    /// heights they are.
+    AxisToAxis,
+    /// Between the middles of two round edges, straight from the one to the other.
+    CenterToCenter,
+    /// From the axis of a hole or shaft to the middle of a round edge.
+    AxisToCenter,
+    /// From the axis of a hole or shaft to something that is not round.
+    ToAxis,
+    /// From the middle of a round edge to something that is not round.
+    ToCenter,
+}
+
+impl RoundKind {
+    /// What is written before the value.
+    #[must_use]
+    pub fn text(self) -> &'static str {
+        match self {
+            Self::AxisToAxis => "Between axes",
+            Self::CenterToCenter => "Centre to centre",
+            Self::AxisToCenter => "Axis to centre",
+            Self::ToAxis => "To axis",
+            Self::ToCenter => "To centre",
+        }
+    }
+}
+
+/// What a clearance is from the middle of what is round, instead of from its surface.
+#[derive(Debug, Clone, Copy, PartialEq)]
+#[non_exhaustive]
+pub struct RoundLength {
+    /// Between which middles.
+    pub kind: RoundKind,
+    /// Millimetres.
+    pub value: f64,
+    /// How it was found.
+    pub method: Method,
+    /// How far the value may be off, millimetres.
+    pub tolerance: f64,
+    /// Where it was measured on the side of the first subject, in the scene.
+    pub from: V3,
+    /// The same on the side of the second.
+    pub to: V3,
+}
+
+impl RoundLength {
+    /// The kind and the value for a person, as [`Measurement::text`] writes them:
+    /// `Between axes ≈ 12 mm`.
+    #[must_use]
+    pub fn text(&self, unit: LengthUnit) -> String {
+        let number = Rounded {
+            unit: Unit::Millimetre,
+            value: self.value,
+            tolerance: self.tolerance,
+            method: self.method,
+        };
+        format!("{} {}", self.kind.text(), number.text("", unit))
+    }
+}
+
+/// Where a value was measured, in the scene, and what else belongs to its quantity.
+#[derive(Debug, Clone, PartialEq)]
+#[non_exhaustive]
+pub enum Detail {
+    /// A length between two subjects.
+    #[non_exhaustive]
+    Length {
+        /// The point on the first.
+        from: V3,
+        /// The point on the second.
+        to: V3,
+        /// Whether what a clearance was measured between comes together, as near as single precision
+        /// tells. How far a curve reaches past its triangles does not count here, only in
+        /// [`Measurement::tolerance`]. Other lengths never say so.
+        touches: bool,
+        /// With a clearance of a round edge or wall: the same from its middle or axis, where that says
+        /// something.
+        round: Option<RoundLength>,
+    },
+    /// An angle.
+    #[non_exhaustive]
+    Angle {
+        /// A point on the first side.
+        from: V3,
+        /// Where the sides meet. Parallel ones do not.
+        corner: Option<V3>,
+        /// A point on the second side.
+        to: V3,
+    },
+    /// A radius.
+    #[non_exhaustive]
+    Radius {
+        /// The middle.
+        center: V3,
+        /// A point on the rim.
+        rim: V3,
+    },
+    /// An area.
+    #[non_exhaustive]
+    Area {
+        /// A point of each face.
+        places: Vec<V3>,
+    },
+}
+
 /// What was measured.
 #[derive(Debug, Clone, PartialEq)]
+#[non_exhaustive]
 pub struct Measurement {
     /// What was asked, with the names of all that was measured.
     pub query: Query,
@@ -320,22 +435,35 @@ pub struct Measurement {
     /// curved surfaces that are known as triangles only it is an estimate from how far their chords
     /// are inside the curve.
     pub tolerance: f64,
-    /// Where it was measured, in the scene:
-    /// - lengths between two subjects: the point on the first and that on the second;
-    /// - angles: a point on the first, the corner, a point on the second. Parallel subjects have no
-    ///   corner and two points;
-    /// - radii: the middle and a point on the rim;
-    /// - areas: a point of each face.
-    pub witnesses: Vec<V3>,
-    /// From the first subject to the second along X, Y and Z of the scene. For lengths between two
-    /// subjects.
-    pub components: Option<V3>,
-    /// Whether what a clearance was measured between comes together, as near as single precision tells.
-    /// How far a curve reaches past its triangles does not count here, only in [`Self::tolerance`].
-    pub touches: bool,
-    /// With a clearance of a round edge or wall: the same from its middle or axis, and between two
-    /// round ones from the one middle to the other.
-    pub centers: Option<Box<Measurement>>,
+    /// Where it was measured, and what holds for its quantity only.
+    pub detail: Detail,
+}
+
+/// A number with what its digits depend on.
+struct Rounded {
+    unit: Unit,
+    value: f64,
+    tolerance: f64,
+    method: Method,
+}
+
+impl Rounded {
+    /// The decimals that the tolerance leaves meaning to.
+    fn decimals(&self, length: LengthUnit) -> usize {
+        let most = self.unit.decimals(length);
+        if self.method == Method::Analytic {
+            most
+        } else {
+            first_digit(self.unit.number(self.tolerance, length), most)
+        }
+    }
+
+    fn text(&self, before: &str, length: LengthUnit) -> String {
+        let is_exact = self.method == Method::Analytic;
+        let sign = if is_exact { "" } else { "≈ " };
+        let number = self.unit.written(self.value, length, self.decimals(length));
+        format!("{sign}{before}{number}")
+    }
 }
 
 impl Measurement {
@@ -348,27 +476,57 @@ impl Measurement {
     /// Whether a clearance is none: the surfaces touch or cross.
     #[must_use]
     pub fn is_touching(&self) -> bool {
-        self.query.quantity == Quantity::Clearance && self.touches
+        matches!(self.detail, Detail::Length { touches: true, .. })
     }
 
     /// Twice the radius that was measured.
     #[must_use]
     pub fn diameter(&self) -> Option<f64> {
-        (self.query.quantity == Quantity::Radius).then_some(self.value * 2.0)
+        matches!(self.detail, Detail::Radius { .. }).then_some(self.value * 2.0)
     }
 
-    /// The tolerance of what [`Self::text`] writes, which can be a diameter.
-    fn off(&self) -> f64 {
-        self.tolerance * if self.diameter().is_some() { 2.0 } else { 1.0 }
+    /// From the first subject to the second along X, Y and Z of the scene, for lengths between two
+    /// subjects.
+    #[must_use]
+    pub fn components(&self) -> Option<V3> {
+        match &self.detail {
+            Detail::Length { from, to, .. } => Some(sub(*to, *from)),
+            Detail::Angle { .. } | Detail::Radius { .. } | Detail::Area { .. } => None,
+        }
     }
 
-    /// The decimals that the tolerance leaves meaning to.
-    fn decimals(&self, unit: LengthUnit) -> usize {
-        let most = self.unit.decimals(unit);
-        if self.is_exact() {
-            most
-        } else {
-            first_digit(self.unit.number(self.off(), unit), most)
+    /// The same clearance from the middle or the axis of what is round, where that says something.
+    #[must_use]
+    pub fn round(&self) -> Option<&RoundLength> {
+        match &self.detail {
+            Detail::Length { round, .. } => round.as_ref(),
+            Detail::Angle { .. } | Detail::Radius { .. } | Detail::Area { .. } => None,
+        }
+    }
+
+    /// The points of [`Self::detail`] in order: the two ends of a length, a point on each side of an
+    /// angle with the corner between them, the middle and the rim of a radius, a place on each face.
+    #[must_use]
+    pub fn witnesses(&self) -> Vec<V3> {
+        match &self.detail {
+            Detail::Length { from, to, .. } => vec![*from, *to],
+            Detail::Angle { from, corner, to } => [Some(*from), *corner, Some(*to)]
+                .into_iter()
+                .flatten()
+                .collect(),
+            Detail::Radius { center, rim } => vec![*center, *rim],
+            Detail::Area { places } => places.clone(),
+        }
+    }
+
+    /// What [`Self::text`] writes, which can be a diameter.
+    fn rounded(&self) -> Rounded {
+        let times = if self.diameter().is_some() { 2.0 } else { 1.0 };
+        Rounded {
+            unit: self.unit,
+            value: self.value * times,
+            tolerance: self.tolerance * times,
+            method: self.method,
         }
     }
 
@@ -376,44 +534,23 @@ impl Measurement {
     /// tolerance makes meaningless: `≈ 10 mm`, `Ø 3.2 mm`.
     #[must_use]
     pub fn text(&self, unit: LengthUnit) -> String {
-        let sign = if self.is_exact() { "" } else { "≈ " };
-        let (round, value) = match self.diameter() {
-            Some(diameter) => ("Ø ", diameter),
-            None => ("", self.value),
-        };
-        let number = self.unit.written(value, unit, self.decimals(unit));
-        format!("{sign}{round}{number}")
+        let before = if self.diameter().is_some() { "Ø " } else { "" };
+        self.rounded().text(before, unit)
     }
 
     /// [`Self::components`] for a person, with as many digits as the value has: `X 10  Y 3  Z -4`.
     #[must_use]
     pub fn components_text(&self, unit: LengthUnit) -> Option<String> {
-        let decimals = self.decimals(unit);
-        let [x, y, z] = (self.components?).map(|v| trimmed(unit.from_mm(v), decimals));
+        let decimals = self.rounded().decimals(unit);
+        let [x, y, z] = (self.components()?).map(|v| trimmed(unit.from_mm(v), decimals));
         Some(format!("X {x}  Y {y}  Z {z}"))
-    }
-
-    /// [`Self::centers`] for a person: `Centre to centre ≈ 12 mm`, or `To centre ≈ 12 mm` when only one
-    /// of the two is round.
-    #[must_use]
-    pub fn centers_text(&self, unit: LengthUnit) -> Option<String> {
-        let centers = self.centers.as_deref()?;
-        let both = (self.query.subjects.iter())
-            .zip(&centers.query.subjects)
-            .all(|(own, middle)| own != middle);
-        let what = if both {
-            "Centre to centre"
-        } else {
-            "To centre"
-        };
-        Some(format!("{what} {}", centers.text(unit)))
     }
 
     /// The tolerance for a person, to one digit and rounded up: `± 0.02 mm`. With a diameter in
     /// [`Self::text`] it is that of the diameter.
     #[must_use]
     pub fn tolerance_text(&self, unit: LengthUnit) -> String {
-        let off = self.off();
+        let off = self.rounded().tolerance;
         let decimals = first_digit(self.unit.number(off, unit), 12);
         // Up by half of the last digit, which rounding to the nearest takes away again.
         let step = self.unit.number(1.0, unit);
@@ -424,6 +561,7 @@ impl Measurement {
 
 /// Why there is no value.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[non_exhaustive]
 pub enum MeasureError {
     /// Measure mode is off.
     Off,
@@ -435,7 +573,7 @@ pub enum MeasureError {
     Stale,
     /// It takes more or fewer subjects.
     Count,
-    /// The same thing twice, or a body and a part of it.
+    /// The same thing twice, a body and a part of it, or an edge and a place of it.
     Same,
     /// This quantity is not defined for such a subject.
     Unsupported,
@@ -490,3 +628,60 @@ impl std::fmt::Display for MeasureError {
 }
 
 impl std::error::Error for MeasureError {}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn plain(quantity: Quantity, value: f64, tolerance: f64) -> Measurement {
+        Measurement {
+            unit: quantity.unit(),
+            query: Query::new(quantity, []),
+            value,
+            method: Method::Triangles,
+            tolerance,
+            detail: match quantity {
+                Quantity::Radius => Detail::Radius {
+                    center: [0.0; 3],
+                    rim: [0.0; 3],
+                },
+                _ => Detail::Area { places: Vec::new() },
+            },
+        }
+    }
+
+    /// PV-MEAS-2.4
+    #[test]
+    fn a_coarse_value_keeps_the_zeros_before_its_point() {
+        let gap = plain(Quantity::Clearance, 12.7, 0.03);
+        assert_eq!(gap.text(LengthUnit::Mil), "≈ 500 mil");
+        let area = plain(Quantity::Area, 200.0, 9.6);
+        assert_eq!(area.text(LengthUnit::Mm), "≈ 200 mm²");
+        assert_eq!(area.tolerance_text(LengthUnit::Mm), "± 10 mm²");
+        let angle = plain(Quantity::Angle, 90.0, 1.2);
+        assert_eq!(angle.text(LengthUnit::Mm), "≈ 90°");
+        let none = plain(Quantity::Clearance, 0.0, 0.03);
+        assert_eq!(none.text(LengthUnit::Mil), "≈ 0 mil");
+    }
+
+    /// PV-MEAS-2.4
+    #[test]
+    fn a_diameter_and_the_parts_of_a_distance_have_no_more_digits_than_they_deserve() {
+        let hole = plain(Quantity::Radius, 1.607, 0.006);
+        assert_eq!(hole.text(LengthUnit::Mm), "≈ Ø 3.21 mm");
+        assert_eq!(hole.tolerance_text(LengthUnit::Mm), "± 0.02 mm");
+        let far = Measurement {
+            detail: Detail::Length {
+                from: [0.0; 3],
+                to: [0.123_45, -0.25, 0.0],
+                touches: false,
+                round: None,
+            },
+            ..plain(Quantity::Distance, 0.2788, 0.02)
+        };
+        assert_eq!(far.text(LengthUnit::Mm), "≈ 0.28 mm");
+        let parts = far.components_text(LengthUnit::Mm);
+        assert_eq!(parts.as_deref(), Some("X 0.12  Y -0.25  Z 0"));
+        assert_eq!(hole.components_text(LengthUnit::Mm), None);
+    }
+}

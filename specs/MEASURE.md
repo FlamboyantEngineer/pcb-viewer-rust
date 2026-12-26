@@ -25,11 +25,12 @@ Sources: `crates/pcb-scene3d/src/nearest.rs`, `crates/ecad-egui/src/measure.rs`,
 
 - **2.1** A `Query` has a `Quantity` and its subjects: points fixed to an instance, places of a feature,
   faces and edges, axes, or bodies. `Measurer::measure` answers it without a window. The answer has the
-  value in millimetres, degrees or square millimetres, the points it was measured at, how it was found
-  and how far it may be off.
+  value in millimetres, degrees or square millimetres, how it was found and how far it may be off.
+  Its `Detail` has the points it was measured at and what holds for one kind of quantity only.
 - **2.2** Each subject carries the revision of its instance. After the geometry was replaced the answer is
-  `Stale`, never the value of something else. An instance, component or feature that is not there, the same subject
-  twice and numbers that are not usable have errors of their own.
+  `Stale`, never the value of something else. An instance, component or feature that is not there and
+  numbers that are not usable have errors of their own. So has the same subject twice, which a body and
+  its part, or an edge and its own end, are too.
 - **2.3** Moving an instance keeps the names of its subjects. Values within it stay as they are, and
   those to other instances follow. After `supply_features` dimensions have the values of the new shapes.
 - **2.4** Values stay in millimetres and degrees. `Measurement::text` writes them in mm, inch or mil, with
@@ -37,6 +38,9 @@ Sources: `crates/pcb-scene3d/src/nearest.rs`, `crates/ecad-egui/src/measure.rs`,
   `tolerance_text` rounds up, and `components_text` writes X, Y and Z with the digits of the distance.
 - **2.5** `Method` keeps apart what comes from shapes and points that the host gave (`Analytic`), from
   the triangles themselves, and from a shape fitted to them. Only the first counts as exact.
+- **2.6** What a `Measurer` worked out is kept for the next question, also of a face that the host supplied.
+  The number is limited, and what was not asked for the longest goes first. In the 3D view what picks
+  and dimensions need stays.
 
 ## PV-MEAS-3 Lengths
 
@@ -49,13 +53,30 @@ Sources: `crates/pcb-scene3d/src/nearest.rs`, `crates/ecad-egui/src/measure.rs`,
   reach past their triangles. The latter is measured for a fitted shape, and an estimate from the angle
   between neighbouring triangles for a free one. The radius, middle and axis that a short arc was fitted
   to may be off by more than its corners, the more the shorter it is, and their tolerance says so.
-- **3.4** An axis counts as endless. Between the axes of two holes `Clearance` is their distance.
+- **3.4** An axis that is a subject itself counts as endless. Between the axes of two holes `Clearance` is their distance.
   The tolerance has how far their tilt may take them in between. Axes that the host gave are taken for
   parallel only when they are.
 - **3.5** Faces and edges of an instance that is scaled or mirrored give `NotRigid`. Its bodies can be measured.
   A point picked on it has the tolerance of the mesh it is on.
-- **3.6** With a round edge or wall among its subjects a clearance has `centers` too: the distance from the
-  middle of the edge or the axis of the wall, and between two of them from the one to the other.
+- **3.6** With a round edge or wall among its subjects a clearance has `round` too, the same distance from
+  the middle of what is round, with its `RoundKind` and its name:
+
+  | Pair | Measured | Written |
+  | --- | --- | --- |
+  | Two round edges | From middle to middle, also when they are at different heights | Centre to centre |
+  | Two holes or shafts with parallel axes | Square to both axes, at whatever heights the walls are | Between axes |
+  | Two whose axes are not parallel | Where the axes are nearest to each other, if that is at both walls | Between axes |
+  | A hole or shaft and a round edge | From the middle of the edge square to the axis, if the axes are parallel or that is at the wall | Axis to centre |
+  | A hole or shaft and a flat face or straight edge along its axis | From the axis to the face or edge as far as that goes, at any height | To axis |
+  | A hole or shaft and a flat face that is not along its axis | Nothing: the axis meets the plane of the face | |
+  | A hole or shaft and any other edge, point, face or body | The least distance from the axis, if that is at the wall | To axis |
+  | A round edge and what is not round | The least distance from its middle | To centre |
+
+  The axis is at the wall as far as the wall goes and its radius more at both ends, since a hole with a
+  chamfer ends below the edges around it. Past that there is no value: an endless axis is 0 from a lid
+  over the hole and from an axis that it crosses in empty air, and neither is a dimension of the parts.
+  An axis that goes through a face or a body has no distance from it. A subject that is an axis itself
+  (3.4) stays endless here too.
 
 ## PV-MEAS-4 Radii
 
@@ -83,7 +104,8 @@ Sources: `crates/pcb-scene3d/src/nearest.rs`, `crates/ecad-egui/src/measure.rs`,
   did. `Scene3dView::measure` has the quantity, what the pointer finds and the unit.
 - **7.2** What is under the pointer is marked and the value shown before the last click. A dimension then
   stays on the picture. It is the answer to the same query by a call, in both projections.
-  The triangles of a body are put in order when a value needs them, not when the pointer passes over it.
+  The triangles of a body or a face are put in order when a value needs them, not when the pointer passes
+  over it.
 - **7.3** Escape drops the picks and keeps the dimensions. With nothing picked the key is left to the host.
 - **7.4** For an area each click adds a face or takes it out again. Enter, or `finish_measuring`, ends it.
 - **7.5** A pick that cannot be measured is refused with its reason, and the picks before it stay.
@@ -93,7 +115,7 @@ Sources: `crates/pcb-scene3d/src/nearest.rs`, `crates/ecad-egui/src/measure.rs`,
   alignment of assembly editing comes first; the handles of the selected instance are away meanwhile. Two clicks
   in quick succession pick twice, unless they are at one place.
 - **7.8** For a clearance the pointer finds the ends of straight edges, edges and faces, and the picture has
-  the distance, its parts along X, Y and Z and that of the middles.
+  the distance, its parts along X, Y and Z and the one of 3.6 with its name.
 
 `Scene3dEvents::measure` tells the host of picks, refusals, dimensions and cancelling. A host that keeps
 dimensions saves `Annotation::query` in a form of its own and gives it back to `annotate`; revisions

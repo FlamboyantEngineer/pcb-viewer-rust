@@ -257,7 +257,8 @@ struct Known {
 
 struct Supplied {
     revision: u64,
-    features: Vec<SuppliedFeature>,
+    /// Shared, so that what is worked out from them can name them by their address.
+    features: Arc<[SuppliedFeature]>,
     /// The place in `features` of the face that a triangle of a mesh is seen as.
     faces: HashMap<(Option<usize>, u32, u32), usize>,
 }
@@ -362,7 +363,7 @@ impl Features {
         }
         let supplied = Supplied {
             revision,
-            features,
+            features: features.into(),
             faces,
         };
         self.supplied.insert(instance, supplied);
@@ -383,6 +384,16 @@ impl Features {
 
     fn given(&self, scene: &Scene3dData, instance: u32) -> &[SuppliedFeature] {
         self.supplied(scene, instance).map_or(&[], |s| &s.features)
+    }
+
+    /// All that the host gave of an instance, if that holds for its geometry.
+    pub(crate) fn supply_of(
+        &self,
+        scene: &Scene3dData,
+        instance: u32,
+    ) -> Option<Arc<[SuppliedFeature]>> {
+        self.supplied(scene, instance)
+            .map(|s| Arc::clone(&s.features))
     }
 
     /// The faces and edges of a mesh, found when they are first asked for.
