@@ -11,8 +11,8 @@ use super::look::{Look, NET_COLOR};
 use super::{
     AssemblyEvent, AssemblySettings, Clip, CpuMesh, CubeArrow, CubePlace, LayerVisibility,
     MeasureEvent, MeasureSettings, MeshHighlight, NET_FADE, OrbitCamera, Overlay3d, PlaneDrag,
-    Scene3dData, SceneContext, cut, edit, fields, gl, handle, hover, marks, materials, measure,
-    turn, vectors,
+    Projection, Scene3dData, SceneContext, cut, edit, fields, gl, handle, hover, marks, materials,
+    measure, turn, vectors,
 };
 use crate::field::vectors::VectorProbe;
 use crate::field::{MarkProbe, Pin, Probe, ProfileMark, Surroundings};
@@ -470,7 +470,29 @@ impl Scene3dView {
         let (low, high) = self.data.bounds;
         let size = (0..3).fold(1.0, |size: f32, i| size.max(high[i] - low[i]));
         let (near, far) = self.camera.depths(size);
-        self.camera.view_proj(aspect, near, far)
+        self.camera
+            .view_proj(aspect, self.nearest(near).min(far / 2.0), far)
+    }
+
+    /// The near depth of a picture whose camera asks for `near`. Seen from outside, half of the way to
+    /// the scene is left out: depths are finest close behind the near plane, and a large board needs them
+    /// to tell its print from its mask.
+    fn nearest(&self, near: f32) -> f32 {
+        let is_parallel = self.camera.projection == Projection::Parallel;
+        // Planes with values, arrows and lines may reach far beyond the scene.
+        if is_parallel || self.vectors.any() || self.fields.reach_beyond() {
+            return near;
+        }
+        let (eye, forward, _, _) = self.camera.basis();
+        let (low, high) = self.data.bounds;
+        let along = |k: usize| forward[k] * (if forward[k] > 0.0 { low } else { high }[k] - eye[k]);
+        let ahead = along(0) + along(1) + along(2);
+        // An empty scene has no box.
+        if ahead.is_finite() {
+            near.max(ahead / 2.0)
+        } else {
+            near
+        }
     }
 
     /// The visible component at a point of the view.
@@ -731,6 +753,40 @@ mod tests {
         assert!(view.fitted);
         assert!((view.camera.yaw - 72.0).abs() < f32::EPSILON);
         assert!((view.camera.distance - 5.0).abs() < f32::EPSILON);
+    }
+
+    /// PV-V3D-4.14
+    #[test]
+    fn print_is_seen_over_the_mask_on_a_board_of_any_size() {
+        // The place of a point in a depth buffer of 24 bits.
+        let depth = |m: &[f32; 16], p: [f32; 3]| {
+            let row = |r: usize| m[r] * p[0] + m[4 + r] * p[1] + m[8 + r] * p[2] + m[12 + r];
+            let z = f64::from(row(2) / row(3));
+            ((z * 0.5 + 0.5) * f64::from((1_u32 << 24) - 1)).round() as i64
+        };
+        for size in [100.0_f32, 600.0, 1000.0, 2000.0] {
+            let half = size / 2.0;
+            let mut view = Scene3dView::new(Arc::new(Scene3dData {
+                meshes: vec![mesh(None, 0.0)],
+                bounds: ([-half, -half, -0.85], [half, half, 0.85]),
+                ..Scene3dData::default()
+            }));
+            view.frame(1.0);
+            let m = view.view_proj(1.0);
+            let places = (0..2500).map(|i| {
+                let at = |v: i32| (v as f32 / 50.0 - 0.5) * size + 0.0137;
+                [at(i % 50), at(i / 50)]
+            });
+            let hidden =
+                places.filter(|[x, y]| depth(&m, [*x, *y, 0.841]) > depth(&m, [*x, *y, 0.835]));
+            assert_eq!(hidden.count(), 0, "{size} mm");
+            // Close to a part, or inside a housing, nothing is cut away.
+            let (near, _) = view.camera.depths(size);
+            view.camera.distance = 1.0;
+            view.camera.target = [0.0; 3];
+            let (closer, _) = view.camera.depths(size);
+            assert!(closer < near && view.nearest(closer) <= 1.0, "{size} mm");
+        }
     }
 
     #[test]

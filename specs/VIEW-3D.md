@@ -125,6 +125,9 @@ and the test modules in those files.
 - **4.10** A mesh that is hidden or wholly outside the view costs no draw call.
 - **4.11** The alpha of a mesh's colour makes a bare board see-through as it does a component model. The faces
   of a cut stay solid.
+- **4.14** Seen from outside, half of the way to the scene is not drawn, so that the depths tell print
+  from mask on a board of a metre too. Fields with planes or surfaces of their own, arrows and lines may lie there; with them only the
+  first hundredth of the way to the target is left out.
 
 ## PV-V3D-5 Models in the background
 
