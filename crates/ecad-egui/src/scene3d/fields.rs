@@ -9,6 +9,7 @@ use egui::{Painter, Pos2, Rect};
 use super::camera::PARALLEL_BACK;
 use super::clip::Clip;
 use super::cut::CutFrame;
+use super::layers::Looks;
 use super::materials::MaterialFrame;
 use super::{Filter, MeshHighlight, PickKey, Projection, Remembered, Scene3dData, Scene3dView};
 use crate::field::gpu::FieldDraw;
@@ -110,6 +111,8 @@ pub(super) struct FieldFrame {
     pub materials: Option<Arc<MaterialFrame>>,
     /// [`Scene3dView::set_highlight`].
     pub highlight: Option<Arc<MeshHighlight>>,
+    /// [`Scene3dView::set_instance_looks`].
+    pub looks: Looks,
 }
 
 impl FieldFrame {
@@ -123,6 +126,7 @@ impl FieldFrame {
             density: 1.0,
             materials: None,
             highlight: None,
+            looks: Looks::default(),
         }
     }
 
@@ -231,7 +235,10 @@ impl FieldFrame {
         }
         // Before the scene, whose own surfaces win where they lie in the plane.
         let faces = self.cut.caps.iter().filter(|c| !c.on_net);
-        let faces = faces.filter_map(|c| c.mesh().filter(|m| shown.has(m) && self.blocks(c.of, m)));
+        let faces = faces.filter_map(|c| {
+            c.mesh()
+                .filter(|m| shown.takes_pointer(m) && self.blocks(c.of, m))
+        });
         let faces = faces.map(|mesh| Candidate {
             mesh,
             clip: self.cut.of(mesh),
@@ -240,7 +247,9 @@ impl FieldFrame {
         });
         let scene = data.meshes.iter().zip(parts).enumerate();
         let scene = scene
-            .filter(|(i, (m, parts))| shown.has(m) && (!parts.is_empty() || self.blocks(*i, m)))
+            .filter(|(i, (m, parts))| {
+                shown.takes_pointer(m) && (!parts.is_empty() || self.blocks(*i, m))
+            })
             .map(|(_, (mesh, parts))| Candidate {
                 mesh,
                 clip: self.cut.of(mesh),
@@ -395,6 +404,7 @@ impl Scene3dView {
         let plain = FieldFrame {
             density,
             highlight: self.highlight.clone(),
+            looks: self.looks.clone(),
             ..FieldFrame::plain(self.cuts.frame.clone())
         };
         if let Some(materials) = self.material_frame() {
@@ -455,6 +465,7 @@ impl Scene3dView {
         FieldFrame {
             materials: self.material_frame(),
             highlight: self.highlight.clone(),
+            looks: self.looks.clone(),
             ..FieldFrame::plain(self.cuts.frame.clone())
         }
     }

@@ -139,7 +139,8 @@ impl Viewer {
                 AssemblyEvent::Selected(_)
                 | AssemblyEvent::Began { .. }
                 | AssemblyEvent::Cancelled { .. } => self.message = None,
-                AssemblyEvent::Previewed { .. } => {}
+                // What is shown on the way needs no word, nor does an event of a later version.
+                _ => {}
             }
         }
     }

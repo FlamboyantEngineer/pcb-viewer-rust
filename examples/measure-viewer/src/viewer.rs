@@ -6,7 +6,7 @@ use std::sync::Arc;
 use ecad_egui::Projection;
 use ecad_egui::assembly::{Features, LengthUnit, Pose};
 use ecad_egui::measure::{Direction, MeasureEvent, Measurer, PickFilter, Quantity};
-use ecad_egui::scene3d::{Scene3dData, Scene3dView, ViewPreset};
+use ecad_egui::scene3d::{InstanceLook, Scene3dView, ViewPreset};
 use eframe::egui::{self, Ui};
 
 use crate::parts::{BLOCKS, SIDE, bench, name};
@@ -37,9 +37,6 @@ const AXES: [(&str, Direction); 3] = [
 pub struct Viewer {
     /// The 3D view.
     pub scene: Scene3dView,
-    /// All parts. The view has the ones that are not hidden.
-    all: Scene3dData,
-    hidden: BTreeSet<u32>,
     /// How far block B was moved.
     shift: f64,
     /// Measures without the view, to compare.
@@ -55,52 +52,40 @@ impl Viewer {
     /// None with the parts of this example.
     pub fn new() -> Result<Self, String> {
         let all = bench().map_err(|e| e.to_string())?;
-        let mut scene = Scene3dView::new(Arc::new(all.clone()));
+        let mut scene = Scene3dView::new(Arc::new(all));
         scene.set_measuring(true);
         scene.camera.preset(ViewPreset::Iso);
         Ok(Self {
             scene,
-            all,
-            hidden: BTreeSet::new(),
             shift: 0.0,
             calls: (Measurer::default(), Features::default()),
             said: String::new(),
         })
     }
 
-    fn refresh(&mut self) {
-        // Gone from the scene of the view, so its dimensions there have no value until it is back.
-        // A call with the whole scene still gives one.
-        let shown = self.all.filtered(|m| !self.hidden.contains(&m.id.instance));
-        self.scene.set_data(Arc::new(shown));
-    }
-
-    /// Shows or hides a part.
+    /// Shows or hides a part. The dimensions of a hidden one leave the picture and keep their values.
     pub fn hide(&mut self, instance: u32, hidden: bool) {
-        let changed = if hidden {
-            self.hidden.insert(instance)
-        } else {
-            self.hidden.remove(&instance)
+        let look = InstanceLook {
+            visible: !hidden,
+            ..InstanceLook::default()
         };
-        if changed {
-            self.refresh();
-        }
+        self.scene.set_instance_look(instance, look);
     }
 
     /// Moves block B along X from where it was made.
     pub fn shift(&mut self, by: f64) {
         self.shift = by;
-        if let Err(e) = (self.all).set_instance_pose(BLOCKS[1], Pose::at([by, 0.0, 0.0])) {
+        let pose = Pose::at([by, 0.0, 0.0]);
+        if let Err(e) = self.scene.set_instance_pose(BLOCKS[1], pose) {
             self.said = e.to_string();
         }
-        self.refresh();
     }
 
     /// Loads all parts again, as a host does after a model was repaired. Dimensions of the old
     /// geometry then say that they are stale.
     pub fn replace(&mut self) {
         match bench() {
-            Ok(all) => self.all = all,
+            Ok(all) => self.scene.set_data(Arc::new(all)),
             Err(e) => self.said = e.to_string(),
         }
         self.shift(self.shift);
@@ -213,7 +198,7 @@ impl Viewer {
         for annotation in self.scene.annotations() {
             // As a program without a window would ask.
             let (measurer, features) = &mut self.calls;
-            let call = measurer.measure(&self.all, features, &annotation.query);
+            let call = measurer.measure(self.scene.data(), features, &annotation.query);
             ui.horizontal_wrapped(|ui| {
                 if ui.small_button("x").clicked() {
                     gone = Some(annotation.id);
@@ -239,8 +224,9 @@ impl Viewer {
 
     fn parts(&mut self, ui: &mut Ui) {
         ui.strong("Parts");
-        for instance in self.all.instances() {
-            let mut shown = !self.hidden.contains(&instance);
+        for instance in self.scene.data().instances() {
+            let look = self.scene.instance_looks().get(&instance);
+            let mut shown = look.is_none_or(|look| look.visible);
             if ui.checkbox(&mut shown, name(instance)).changed() {
                 self.hide(instance, !shown);
             }

@@ -8,7 +8,7 @@ use ecad_model::layer::Side;
 use egui::{Align2, Color32, FontId, Painter, Pos2, Stroke};
 
 use super::flat::flat_polygon;
-use super::{EMPTY_BOX, Scene3dView, ViewPreset, grow};
+use super::{EMPTY_BOX, Hit, Scene3dView, ViewPreset, grow};
 use crate::canvas::OverlayKind;
 
 /// Radius of a marker's head, in screen points.
@@ -57,11 +57,12 @@ impl Overlay3d {
 
 /// What a secondary click of the 3D view hit, for a context menu.
 #[derive(Debug, Clone, Copy, PartialEq)]
+#[non_exhaustive]
 pub struct SceneContext {
     /// The board point, see [`Scene3dView::board_point_at`].
     pub point: Option<(Pt, Side)>,
-    /// The component.
-    pub component: Option<usize>,
+    /// The surface there, as [`Scene3dEvents::clicked`](super::Scene3dEvents::clicked) tells it.
+    pub hit: Option<Hit>,
     /// The marker, by its index in the list given to [`Scene3dView::show_with`].
     pub overlay: Option<usize>,
 }

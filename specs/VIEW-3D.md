@@ -4,8 +4,8 @@
 OpenGL natively and WebGL 2 on the web. Measuring in it is in [MEASURE.md](MEASURE.md).
 
 Sources: `crates/ecad-egui/src/scene3d.rs` and `crates/ecad-egui/src/scene3d/`. Tests:
-`crates/ecad-egui/tests/` (`progressive.rs`, `scene_layers.rs`, `model_stream.rs`, `scene_marks.rs`)
-and the test modules in those files.
+`crates/ecad-egui/tests/` (`progressive.rs`, `scene_layers.rs`, `model_stream.rs`, `scene_marks.rs`,
+`instance_looks.rs`, `many_parts.rs`, `idle.rs`) and the test modules in those files.
 
 ## PV-V3D-1 Set-up
 
@@ -17,6 +17,7 @@ and the test modules in those files.
 - **1.4** A view that is dropped leaves its buffers to the next 2D or 3D view that is drawn, because only
   then the context is current. `ecad_egui::free_dropped_on_paint(ctx)`, called once after closing a
   view, frees them when no other view is shown, and `free_dropped(gl)` does so at once.
+- **1.5** A view that nobody touches asks for no more frames, whatever is switched on in it.
 
 ## PV-V3D-2 Data
 
@@ -30,14 +31,15 @@ and the test modules in those files.
   finds the bytes for a decoder of the host, which can take the model from a `ModelCache`, and says why
   there is none.
 - **2.5** `CpuMesh::layer` is the layer of each mesh (PV-SCN-6), also after filtering, sorting and
-  loading. Never find a mesh by its place in the list: loading models moves them.
+  loading. Never find a mesh by its place in the list: loading models moves them. `CpuMesh::is_model` tells by
+  that layer whether a mesh is a model or a part of a board; its name and its component do not matter.
 - **2.6** `model_triangle_count` counts the triangles of the component models without the board.
   `triangles_text` writes such a number in short.
 - **2.7** `Scene3dView::set_not_fitted` takes the parts that an assembly variant leaves out. Their models
   are then on the layer of unfitted parts and all others on the layer of fitted ones, whatever the board
   says. Nothing is loaded or uploaded again. Build the scene with `show_dnp` so that they are there.
-- **2.8** `state` and `restore` carry the camera, the layers and the switches of a view over a reload of
-  its board. With the feature `serde` the state can be saved; what a file lacks has its default.
+- **2.8** `state` and `restore` carry the camera, the layers, the switches and the looks of the instances
+  (PV-V3D-7) over a reload of its board. With the feature `serde` the state can be saved; what a file lacks has its default.
 
 - **2.5** `CpuMesh::id` names a mesh: the instance, the component and the number within it. The same
   scene built again, filtered or loaded in steps gives the same names.
@@ -56,7 +58,9 @@ and the test modules in those files.
 - **2.13** `Scene3dView::set_highlight` shows some meshes in colours of their own and fades the rest, over fields
   and materials alike. The scene keeps its buffers and its revision. `PairLook` uses it for a pair of
   bodies (PV-CONTACT-6.4).
-- **2.14** `from_meshes` makes a scene of bodies that are no board, each with its material.
+- **2.14** `from_meshes` makes a scene of bodies that are no board, each with its material. Its bodies are models
+  whatever they are named: `show_components`, `wireframe` and the layer of the models are for them, and they are
+  cut as closed bodies.
 
 ## PV-V3D-3 Camera and input
 
@@ -69,8 +73,11 @@ and the test modules in those files.
 - **3.3** `ViewPreset` is `Top`, `Bottom`, `Front` or `Iso`. `focus_component` moves to a part
   and keeps its height in view; `focus_components` does so for several. When all of them are on the side
   that is not seen, the camera turns to it. The first scene with something to show is framed by itself.
-- **3.4** `Scene3dEvents` reports the component that was clicked, double-clicked or hovered. A part
-  behind a shown part of the board is not picked; a fully transparent model never is.
+- **3.4** `Scene3dEvents` reports what was clicked, double-clicked or hovered as a `Hit`: the mesh, its component
+  if it has one, the point in the scene and whether a cut face is there. A body without a component and the board
+  are hits too. `clicked` is `Some(None)` only for a click on empty space. A component within reach of the
+  pointer comes before the board under it. A part
+  behind a shown part of the board is not picked; a fully transparent mesh never is.
   Around a field a part is picked only when its surroundings let it be seen (PV-FIELD-4.3).
   Bare copper hides parts too when no laminate is shown. Of parts at the same place the last one,
   which is the one seen, is picked; the order of parts does not depend on how they were loaded.
@@ -122,7 +129,7 @@ and the test modules in those files.
   keyboard and screen reader; a click on a name shows or hides its layer, and the menu has
   no `Copper` or `Defaults`. `scene_legend_within` scrolls
   the rows past a height.
-- **4.10** A mesh that is hidden or wholly outside the view costs no draw call.
+- **4.10** A mesh that is hidden, by a layer, a switch or the look of its instance, or wholly outside the view costs no draw call.
 - **4.11** The alpha of a mesh's colour makes a bare board see-through as it does a component model. The faces
   of a cut stay solid.
 
@@ -130,7 +137,8 @@ and the test modules in those files.
 
 - **5.1** `ModelStream` loads the models of a board while the view is shown. `update` in each frame brings
   what is ready into the view, and `progress` tells how many components are complete until nothing more will
-  come. `wake` asks for a frame. It decodes on threads, or with 0 threads and on the web one new model
+  come. An `update` stops after a measure of work, by the triangles it placed, so many copies of small models come
+  in one frame and large ones over several. `wake` asks for a frame. It decodes on threads, or with 0 threads and on the web one new model
   per frame. The board is not copied.
 - **5.2** At the end the scene is the one that `Scene3dData::build` gives. An unfitted part stays on
   its layer whenever its model arrives.
@@ -150,11 +158,25 @@ and the test modules in those files.
 - **6.2** `show_with` draws markers (`Overlay3d`) over the scene, at a point or around a zone. A marker of
   one side is drawn and found only while that side is seen. `Scene3dEvents::overlay` is the one on
   top under the pointer, or under a finger that has tapped.
-- **6.3** `Scene3dEvents::context` reports a secondary click with its board point, component and marker, for
+- **6.3** `Scene3dEvents::context` reports a secondary click with its board point, `Hit` and marker, for
   a context menu. A secondary drag that pans is not one.
 - **6.4** `focus_board` frames an area of the board, for what has no model, straight from a side or in
   the direction the camera has. `focus_items` does so for parts and nets together, also for a net
   without pads and a part without a model (`Board::bbox_of`).
+
+## PV-V3D-7 What is shown of each instance
+
+- **7.1** `Scene3dView::set_instance_look` and `set_instance_looks` take an `InstanceLook` for each instance by
+  its number: `visible`, `opacity`, `pickable`, `board_visible` and `hidden_components`. An instance without one is
+  shown whole. A look uploads nothing and makes no other scene: the revision, the selection and a drag stay.
+  `Scene3dView::fit` frames what no look hides. Give `set_data` a scene only when the geometry is another one.
+- **7.2** An instance that is hidden keeps its selection and has neither handles nor a box until it is shown again.
+- **7.3** `opacity` from 0 to 1 multiplies that of the meshes, of the faces of their cuts and of the surroundings of
+  a field. At 0 nothing is drawn or picked. Values on a surface and the meshes that a highlight names keep
+  theirs. An instance that is not `pickable` is drawn and lets the pointer through to what is behind it. An
+  instance is isolated by giving all others a low opacity and `pickable: false`.
+- **7.4** A part that a look hides is not cut, and a dimension to it is not drawn. The dimension keeps its value.
+- **7.5** Looks are kept by `state` and stay through `set_data`, also for an instance that comes later.
 
 ## Desktop checks
 

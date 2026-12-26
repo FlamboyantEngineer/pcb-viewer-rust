@@ -651,10 +651,10 @@ fn a_second_board_turned_over_has_values_of_its_own() {
     // Its parts are picked by their own numbers, and hidden by its own board.
     let part = shown.view.project([-4.0, 40.0, 3.9]).unwrap();
     shown.harness.hover(part.x, part.y);
-    assert_eq!(shown.frame().hovered, Some(101));
+    assert_eq!(shown.frame().hovered.unwrap().component, Some(101));
     let far = shown.view.project([5.0, 40.0, 2.0]).unwrap();
     shown.harness.hover(far.x, far.y);
-    assert_eq!(shown.frame().hovered, None);
+    assert_eq!(shown.frame().hovered.unwrap().component, None);
 }
 
 #[test]
@@ -905,7 +905,8 @@ fn a_field_under_a_part_drawn_as_lines_is_probed() {
     shown.view.wireframe = true;
     let events = shown.frame();
     is_linear(&events.probe.unwrap());
-    assert_eq!(events.hovered, Some(0), "parts are picked by their faces");
+    let hovered = events.hovered.unwrap().component;
+    assert_eq!(hovered, Some(0), "parts are picked by their faces");
     assert!(shown.view.is_visible(under_part.map(f64::from)));
     // A part with values of its own is seen by its faces.
     let on_parts = at_vertices(&data, |m| m.component.is_some(), linear);
@@ -925,7 +926,7 @@ fn a_part_is_hovered_only_when_the_surroundings_let_it_be_seen() {
         shown.view.surroundings = around;
         let at = shown.view.project(at).unwrap();
         shown.harness.hover(at.x, at.y);
-        shown.frame().hovered
+        shown.frame().hovered.and_then(|hit| hit.component)
     };
     let (top, bottom) = ([0.0, 0.0, 0.8], [-9.0, 0.0, -0.8]);
     for (around, on_top, below) in [

@@ -70,10 +70,12 @@ Sources: `crates/ecad-egui/src/assembly.rs`, `crates/ecad-egui/src/assembly/`, a
   it to the host. Other instances, copies of the same board too, stay where they are.
 - **3.8** `AssemblySettings::locked` holds instances in place. They can be selected and aligned with, have
   no handles, and refuse a pose. One that is locked during its gesture goes back to where it began.
-  An instance has no handles either while a plane shows its own ones to move and turn it.
-- **3.9** `set_data` with another scene ends a drag as cancelled and shows the instances where that scene has
-  them. One that was made from the scene shown, and has the dragged instance where the drag showed it, does
-  not decide where that instance is: it goes back to where the drag began. A selected instance that it lacks is no longer selected.
+  An instance has no handles either while a plane shows its own ones to move and turn it, or while
+  it is hidden (PV-V3D-7.2).
+- **3.9** A drag goes on through `set_data` when the new scene has its instance with the same revision, where the drag
+  began or where the drag showed it. Otherwise it ends as `Cancelled`, and the instances are shown where the new
+  scene has them. A selected instance that the scene lacks is no longer selected, which
+  `AssemblyEvent::SelectionGone` tells. `Selected(None)` comes only from a click.
 - **3.10** With editing off, which is the default, the view takes no input and draws nothing for it.
   While it is on, components are still hovered and clicked as before, except in align mode.
 

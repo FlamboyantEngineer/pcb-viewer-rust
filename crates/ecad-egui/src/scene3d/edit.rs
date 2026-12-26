@@ -34,6 +34,8 @@ struct Drag {
     travel: f64,
     /// Where the instance is shown.
     shown: Pose,
+    /// Which geometry it has.
+    revision: Option<u64>,
     /// It has ended while the button is still down. The rest of the way belongs to nobody.
     over: bool,
 }
@@ -210,6 +212,9 @@ impl Scene3dView {
         let editing = self.editing.as_ref().filter(|e| e.align.is_none())?;
         let instance = editing.selected?;
         self.free(instance).ok()?;
+        if !self.shows_instance(instance) {
+            return None;
+        }
         self.gizmo(rect, self.pivot(instance)?)
     }
 
@@ -294,15 +299,25 @@ impl Scene3dView {
         };
         editing.hovered = None;
         if let Some(drag) = editing.drag.as_mut().filter(|d| !d.over) {
-            drag.over = true;
             let (instance, start, shown) = (drag.instance, drag.start, drag.shown);
-            match self.data.instance_pose(instance).filter(|p| *p != shown) {
-                Some(pose) => {
-                    let event = AssemblyEvent::Cancelled { instance, pose };
-                    self.assembly_events.push(event);
+            let now = self.data.instance_pose(instance);
+            // A scene that was made from the one shown carries the preview along.
+            let is_carried = now == Some(shown);
+            if self.data.instance_revision(instance) == drag.revision
+                && (is_carried || now == Some(start.1))
+            {
+                if !is_carried {
+                    self.preview(instance, shown);
                 }
-                // A scene that was made from the one shown carries the preview along.
-                None => self.revert(instance, start),
+            } else {
+                drag.over = true;
+                match now.filter(|_| !is_carried) {
+                    Some(pose) => {
+                        let event = AssemblyEvent::Cancelled { instance, pose };
+                        self.assembly_events.push(event);
+                    }
+                    None => self.revert(instance, start),
+                }
             }
         }
         let data = &self.data;
@@ -325,12 +340,10 @@ impl Scene3dView {
                 self.assembly_events.push(event);
             }
         }
-        if editing
-            .selected
-            .is_some_and(|i| data.instance_revision(i).is_none())
-        {
-            editing.selected = None;
-            self.assembly_events.push(AssemblyEvent::Selected(None));
+        let is_gone = |i: &mut u32| data.instance_revision(*i).is_none();
+        if let Some(gone) = editing.selected.take_if(is_gone) {
+            self.assembly_events
+                .push(AssemblyEvent::SelectionGone(gone));
         }
         self.drop_gone();
         self.solve_again();
@@ -415,6 +428,7 @@ impl Scene3dView {
                 hold,
                 travel: 0.0,
                 shown: pose,
+                revision: self.data.instance_revision(instance),
                 over: false,
             });
             self.assembly_events
@@ -518,7 +532,7 @@ impl Scene3dView {
         } else {
             self.selected_instance()
         };
-        if let Some(instance) = boxed {
+        if let Some(instance) = boxed.filter(|i| self.shows_instance(*i)) {
             self.paint_box(painter, instance);
         }
         if let Some(state) = self.align_state() {

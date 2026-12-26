@@ -7,7 +7,8 @@ use super::instance::{exact, joined};
 use super::{CpuMesh, MeshId, Scene3dData, next_generation};
 
 fn is_same(a: &CpuMesh, b: &CpuMesh) -> bool {
-    a.vertices == b.vertices && a.indices == b.indices
+    let same_vertices = Arc::ptr_eq(&a.vertices, &b.vertices) || a.vertices == b.vertices;
+    same_vertices && (Arc::ptr_eq(&a.indices, &b.indices) || a.indices == b.indices)
 }
 
 /// `new` where `old` is, shown and hidden with it, and as clear as it was made.

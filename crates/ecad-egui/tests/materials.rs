@@ -580,7 +580,8 @@ fn clicks_select_regions_and_never_assign() {
 
     let (events, change) = shown.click(a, Modifiers::NONE);
     assert_eq!(events.region_clicked, Some(Some(first)));
-    assert_eq!(events.clicked, Some(Some(0)), "the component of it");
+    let hit = events.clicked.flatten().unwrap();
+    assert_eq!(hit.component, Some(0), "the component of it");
     assert_eq!(change, Some(MaterialEvent::Selected));
     let (_, change) = shown.click(b, Modifiers::COMMAND);
     assert_eq!(change, Some(MaterialEvent::Selected));

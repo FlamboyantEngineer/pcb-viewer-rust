@@ -54,7 +54,7 @@ impl MeshHighlight {
 impl FieldFrame {
     /// How much of a mesh of the scene, or of the cut face in it, is seen.
     pub fn presence(&self, mesh: usize, id: MeshId) -> f32 {
-        let own = self.surrounded(mesh);
+        let own = self.surrounded(mesh) * self.looks.seen(id);
         let highlight = self.highlight.as_ref();
         highlight.map_or(own, |h| h.presence(id, own))
     }
@@ -73,7 +73,7 @@ impl FieldFrame {
     /// Whether a mesh, or the cut face `drawn` in it, hides the fields behind it.
     pub fn blocks(&self, mesh: usize, drawn: &CpuMesh) -> bool {
         // A fully transparent model has no pixels to hide anything with.
-        if drawn.color[3] <= 0.0 {
+        if !drawn.has_pixels() {
             return false;
         }
         if let Some(materials) = &self.materials {
@@ -96,7 +96,7 @@ impl FieldFrame {
     ) -> Vec<Option<Piece>> {
         let highlight = self.highlight.as_ref();
         let named = highlight.and_then(|h| h.meshes.get(&drawn.id));
-        if let Some(named) = named.filter(|_| drawn.color[3] > 0.0) {
+        if let Some(named) = named.filter(|_| drawn.has_pixels()) {
             let look = Look::plain(named.color, share(named.presence), dim);
             return vec![Some(Piece {
                 look,
@@ -110,6 +110,7 @@ impl FieldFrame {
         };
         for piece in &mut pieces {
             let left = &mut piece.look.presence;
+            *left *= self.looks.seen(drawn.id);
             *left = highlight.map_or(*left, |h| h.presence(drawn.id, *left));
         }
         pieces.into_iter().map(Some).collect()

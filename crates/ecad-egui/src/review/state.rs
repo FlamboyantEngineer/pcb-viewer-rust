@@ -142,6 +142,7 @@ pub enum Seeds {
 /// camera target=0.0,0.0,0.0 yaw=-60.0 pitch=45.0 distance=40.0 fov=35.0 projection=perspective
 /// around ghost=0.15
 /// show others=on top_soldermask=off models=off show_copper=off wireframe=on
+/// part instance=2 pickable=off opacity=0.15 without=4,7
 /// clip plane=0.0,2.0,0.0,0.0,-1.0,0.0,1.0,0.0,0.0 only=0.-.12,0.4.0
 /// layer id=e-field visible=on scale=log,0.1,100.0,viridis,1.0,off unit=V/m
 /// plane id=e-field at=0.0,0.0,1.4,0.0,0.0,1.0,1.0,0.0,0.0 scale=linear,0.0,5.0,magma,1.0,0.5 unit=V/m
@@ -154,7 +155,9 @@ pub enum Seeds {
 /// (`linear`, `log`, `symmetric` or `cyclic`), its bounds, its palette, its opacity and its distance
 /// of isolines. A mesh is its instance, component and index. `around` is `solid=on`,
 /// `hidden=on`, `through=on` or `ghost` with an opacity. `show` has the layers, and those of the switches
-/// `show_components`, `show_board`, `show_copper` and `wireframe` that are not as in a new view; seeds are `points`, `line`, `plane` or `grid`.
+/// `show_components`, `show_board`, `show_copper` and `wireframe` that are not as in a new view. `part` has what
+/// is not as usual of the look of an instance: `visible`, `pickable`, `board`, `opacity`, and `without` its hidden
+/// components. Seeds are `points`, `line`, `plane` or `grid`.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct ReviewState {
     /// [`Scene3dData::revision`](crate::Scene3dData::revision). Pins and a clip of chosen meshes hold
@@ -163,7 +166,7 @@ pub struct ReviewState {
     pub scene: Option<u64>,
     /// The frame shown.
     pub frame: Option<FrameId>,
-    /// The camera, the layers and the switches ([`Scene3dView::state`]).
+    /// The camera, the layers, the switches and the looks of the instances ([`Scene3dView::state`]).
     pub view: SceneState,
     /// How bodies without a field are shown.
     pub around: Surroundings,
@@ -326,7 +329,7 @@ impl ReviewState {
         }
     }
 
-    /// Gives a view the camera, the switches, the cut, the surroundings, the layers shown and the pins, and
+    /// Gives a view the camera, the switches, the looks of the instances, the cut, the surroundings, the layers shown and the pins, and
     /// its fields, planes, arrows and lines their scales and visibility, by their identifiers. What it has beyond that stays as
     /// it is. Pins are read from the fields the view has now. Returns what was not found.
     ///
