@@ -88,6 +88,9 @@ Sources: `crates/pcb-scene3d/src/{loaders,kicad,step,vrml,gzip}.rs`. Tests:
 - **7.2** `read_from` takes at most the bytes it is allowed. It refuses another version, a cut message and
   a model that breaks a rule of `LoadedModel::validate`: materials and vertices that exist, one normal
   per position, whole triangles, finite numbers.
+- **7.3** `StepPart::write_all` and `read_all` do the same for the parts of a STEP file.
+- **7.4** After `step::set_reader`, `read_bytes`, the loaders and `step::parts` get every STEP file from that reader.
+  A file it refuses is refused with its reason. The first reader stays.
 
 ## PV-MOD-8 Files of a KiCad board
 
