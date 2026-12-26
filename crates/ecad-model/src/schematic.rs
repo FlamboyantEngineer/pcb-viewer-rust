@@ -1070,6 +1070,21 @@ impl SchSymbol {
         self.body_in(path).map_or(&self.pins, |b| &b.pins)
     }
 
+    /// The pads of the pin at index `pin` of [`pins_in`](Self::pins_in), as a list to read
+    /// (`1, 2, 5-6`), when it stands for more than one. Every pin of a stack gives the whole stack.
+    pub fn pads_label(&self, path: &str, pin: usize) -> Option<String> {
+        let pins = self.pins_in(path);
+        let own = pins.get(pin)?;
+        if own.pad_numbers.len() > 1 {
+            return Some(own.pad_numbers.join(", "));
+        }
+        let first = pins.get(..=pin)?.iter().rposition(|p| p.stack.is_some())?;
+        let start = &pins[first];
+        let stack = start.stack.as_deref()?;
+        let same = start.position == own.position && start.name == own.name;
+        (stack.count > 1 && pin - first < stack.count && same).then(|| stack.items.join(", "))
+    }
+
     /// The graphics of the unit shown in sheet instance `path`.
     pub fn graphics_in(&self, path: &str) -> &[SchGraphic] {
         self.body_in(path).map_or(&self.graphics, |b| &b.graphics)
@@ -1204,7 +1219,8 @@ pub enum PinDecoration {
 pub struct Pin {
     /// Logical pin number shown on the schematic.
     pub number: String,
-    /// Physical pads for this logical pin. An empty mapping uses its own number.
+    /// Physical pads for this logical pin. An empty mapping uses its own number. In the Altium
+    /// style a sheet shows them in place of the number.
     #[cfg_attr(
         feature = "serde",
         serde(default, skip_serializing_if = "Vec::is_empty")
@@ -1252,6 +1268,50 @@ pub struct Pin {
         serde(default, skip_serializing_if = "Option::is_none")
     )]
     pub decoration_width: Option<Coord>,
+    /// Set on the first pin of a KiCad stack, one drawn pin that stands for several: what the
+    /// sheet writes in place of the number. The other pins of the stack follow it in the list.
+    #[cfg_attr(
+        feature = "serde",
+        serde(default, skip_serializing_if = "Option::is_none")
+    )]
+    pub stack: Option<Box<PinStack>>,
+}
+
+/// The numbers of a KiCad stacked pin such as `[1,2,5-6]`, and how the sheet shows them.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
+pub struct PinStack {
+    /// The items of the list as written, without escapes. A range stays one item (`5-6`).
+    pub items: Vec<String>,
+    /// The lowest number, for the displays that show one.
+    pub lowest: String,
+    /// How many numbers the items stand for.
+    pub count: usize,
+    /// How much of the list is drawn.
+    pub display: StackDisplay,
+    /// Whether the stack icon is drawn beside the pin name as well.
+    pub icon_on_name: bool,
+    /// Whether the symbol is placed so that a list of several lines goes on the other side of the
+    /// pin: it stays on the side of the symbol where its author saw it.
+    pub flipped: bool,
+}
+
+/// How much of a stacked pin number a sheet shows (KiCad `number_display`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
+#[cfg_attr(feature = "serde", serde(rename_all = "snake_case"))]
+pub enum StackDisplay {
+    /// All numbers, on one line where they fit along the pin, else one below the other.
+    #[default]
+    All,
+    /// The lowest number only.
+    First,
+    /// The lowest number and the stack icon.
+    FirstAndIcon,
+    /// The lowest number, the stack icon and how many numbers there are.
+    FirstAndCount,
+    /// The stack icon only.
+    IconOnly,
 }
 
 impl Pin {
@@ -1960,6 +2020,37 @@ mod tests {
         );
     }
 
+    /// PV-SCH-4.8: every pin of a stack names all its pads, a mapped pin its own, others none.
+    #[test]
+    fn a_pin_with_several_pads_names_them() {
+        let pin = |number: &str, x| Pin {
+            number: number.into(),
+            position: Point::new(x, 0),
+            ..Pin::default()
+        };
+        let mut sym = SchSymbol {
+            pins: vec![
+                pin("1", 0),
+                pin("2", 0),
+                pin("9", 0),
+                pin("3", 5),
+                pin("4", 5),
+            ],
+            ..SchSymbol::default()
+        };
+        sym.pins[0].stack = Some(Box::new(PinStack {
+            items: vec!["1".into(), "2".into()],
+            lowest: "1".into(),
+            count: 2,
+            ..PinStack::default()
+        }));
+        sym.pins[3].pad_numbers = vec!["5".into(), "7".into()];
+        let labels: Vec<_> = (0..6).map(|i| sym.pads_label("/", i)).collect();
+        let labels: Vec<_> = labels.iter().map(Option::as_deref).collect();
+        let pads = Some("1, 2");
+        assert_eq!(labels, [pads, pads, None, Some("5, 7"), None, None]);
+    }
+
     #[test]
     #[cfg(feature = "serde")]
     fn older_sheets_keep_identity_mapping_and_no_harness_contacts() {
@@ -1972,7 +2063,11 @@ mod tests {
             ..SchSymbol::default()
         });
         let json = serde_json::to_string(&sheet).unwrap();
-        assert!(!json.contains("pad_numbers") && !json.contains("harness_connectors"));
+        assert!(
+            !json.contains("pad_numbers")
+                && !json.contains("stack")
+                && !json.contains("harness_connectors")
+        );
         let mut back: Sheet = serde_json::from_str(&json).unwrap();
         assert_eq!(back.symbols[0].pins[0].pad_numbers(), ["4"]);
         back.symbols[0].pins[0].pad_numbers = vec!["5".into(), "7".into()];

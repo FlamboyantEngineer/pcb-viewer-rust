@@ -23,6 +23,7 @@ use std::cell::OnceCell;
 use std::collections::hash_map::Entry;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::sync::OnceLock;
 
 use truck_meshalgo::prelude::*;
 use truck_stepio::r#in::Table;
@@ -44,6 +45,37 @@ const MAX_TRIANGLES: usize = 10_000_000;
 
 /// sRGB, like the colours the file carries.
 pub(crate) const DEFAULT_COLOR: [f32; 4] = [0.55, 0.55, 0.57, 1.0];
+
+/// What reads STEP files for this process: see [`set_reader`].
+#[derive(Debug, Clone, Copy)]
+pub struct Reader {
+    /// The model of a file, for [`read_bytes`](crate::loaders::read_bytes) and the loaders.
+    pub model: fn(&[u8]) -> Result<LoadedModel, ModelError>,
+    /// The parts of a file, for [`parts()`].
+    pub parts: fn(&str) -> Option<Vec<StepPart>>,
+}
+
+static READER: OnceLock<Reader> = OnceLock::new();
+
+/// Lets `reader` do all that [`read_bytes`](crate::loaders::read_bytes), the loaders and [`parts()`] do with STEP
+/// files in this process from now on. A program that opens files of others can so have them read in a
+/// process of its own, which it can stop: libraries that place or draw models need not know.
+/// [`parse`], [`source`] and [`crate::edit`] still read here.
+///
+/// # Errors
+///
+/// Gives `reader` back when there is one already.
+pub fn set_reader(reader: Reader) -> Result<(), Reader> {
+    READER.set(reader)
+}
+
+/// The model of a STEP file, from the reader of [`set_reader`] when there is one.
+pub(crate) fn read_model(bytes: &[u8]) -> Result<LoadedModel, ModelError> {
+    match READER.get() {
+        Some(reader) => (reader.model)(bytes),
+        None => read(&String::from_utf8_lossy(bytes), TOLERANCE_MM),
+    }
+}
 
 /// Reads a STEP file into meshes in millimetres, one mesh per colour.
 pub fn parse(text: &str) -> Option<LoadedModel> {

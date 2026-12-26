@@ -1,8 +1,8 @@
 //! The binary form of a [`LoadedModel`], for a decoder in another process or a file of models
-//! that were decoded before.
+//! that were decoded before, and that of the parts of a STEP file.
 //!
 //! Little-endian: [`MAGIC`], then the materials and the meshes, each list and each name behind
-//! its length as a `u32`.
+//! its length as a `u32`. The parts have `PARTS` in its place.
 
 use std::io::{self, Read, Write};
 
@@ -23,6 +23,29 @@ fn invalid(what: &'static str) -> io::Error {
 fn write_count(w: &mut impl Write, n: usize) -> io::Result<()> {
     let n = u32::try_from(n).map_err(|_| invalid("a list of the model is too long"))?;
     w.write_all(&n.to_le_bytes())
+}
+
+fn write_mesh(w: &mut impl Write, mesh: &Mesh) -> io::Result<()> {
+    // Without `..`, so that a new field does not compile until it is written.
+    let Mesh {
+        name,
+        material,
+        positions,
+        normals,
+        indices,
+    } = mesh;
+    write_name(w, name)?;
+    write_count(w, *material)?;
+    write_count(w, positions.len())?;
+    write_words(w, positions)?;
+    write_count(w, normals.len())?;
+    write_words(w, normals)?;
+    write_count(w, indices.len())?;
+    for part in indices.chunks(CHUNK) {
+        let bytes: Vec<u8> = part.iter().flat_map(|i| i.to_le_bytes()).collect();
+        w.write_all(&bytes)?;
+    }
+    Ok(())
 }
 
 fn write_name(w: &mut impl Write, name: &str) -> io::Result<()> {
@@ -88,6 +111,54 @@ fn read_name(r: &mut io::Take<impl Read>) -> io::Result<String> {
     String::from_utf8(bytes).map_err(|_| invalid("a name of the model is not UTF-8"))
 }
 
+fn read_mesh(r: &mut io::Take<impl Read>) -> io::Result<Mesh> {
+    let name = read_name(r)?;
+    let material = read_count(r)?;
+    let positions = read_points(r)?;
+    let normals = read_points(r)?;
+    let n = read_count(r)?;
+    let indices = read_words::<1>(r, n)?;
+    Ok(Mesh {
+        name,
+        material,
+        positions,
+        normals,
+        indices: indices
+            .into_iter()
+            .map(|[i]| u32::from_le_bytes(i))
+            .collect(),
+    })
+}
+
+fn read_magic(r: &mut impl Read, expected: [u8; 8]) -> io::Result<()> {
+    let mut magic = [0; 8];
+    r.read_exact(&mut magic)?;
+    (magic == expected)
+        .then_some(())
+        .ok_or_else(|| invalid("not a decoded model of this version"))
+}
+
+/// The rules of [`LoadedModel::validate`] for one mesh.
+fn validate_mesh(m: &Mesh, materials: usize) -> Result<(), &'static str> {
+    if m.material >= materials {
+        return Err("a mesh has a material that does not exist");
+    }
+    if m.positions.len() != m.normals.len() {
+        return Err("a mesh has not one normal for each position");
+    }
+    if !m.indices.len().is_multiple_of(3) {
+        return Err("a mesh has an incomplete triangle");
+    }
+    if m.indices.iter().any(|&i| i as usize >= m.positions.len()) {
+        return Err("a triangle has a vertex that does not exist");
+    }
+    let mut numbers = m.positions.iter().chain(&m.normals).flatten();
+    if !numbers.all(|v| v.is_finite()) {
+        return Err("a mesh has a number that is not finite");
+    }
+    Ok(())
+}
+
 impl LoadedModel {
     /// What is wrong with the model, if anything: each mesh has to name a material that exists,
     /// have a normal for each position and whole triangles of its own vertices, and every number
@@ -104,25 +175,10 @@ impl LoadedModel {
         if !self.materials.iter().all(finite) {
             return Err("a material has a number that is not finite");
         }
-        for m in &self.meshes {
-            if m.material >= self.materials.len() {
-                return Err("a mesh has a material that does not exist");
-            }
-            if m.positions.len() != m.normals.len() {
-                return Err("a mesh has not one normal for each position");
-            }
-            if !m.indices.len().is_multiple_of(3) {
-                return Err("a mesh has an incomplete triangle");
-            }
-            if m.indices.iter().any(|&i| i as usize >= m.positions.len()) {
-                return Err("a triangle has a vertex that does not exist");
-            }
-            let mut numbers = m.positions.iter().chain(&m.normals).flatten();
-            if !numbers.all(|v| v.is_finite()) {
-                return Err("a mesh has a number that is not finite");
-            }
-        }
-        Ok(())
+        let materials = self.materials.len();
+        self.meshes
+            .iter()
+            .try_for_each(|m| validate_mesh(m, materials))
     }
 
     /// Writes the model in the binary form that [`Self::read_from`] reads. The form carries a
@@ -148,27 +204,7 @@ impl LoadedModel {
             write_words(w, &[[*metallic, *roughness]])?;
         }
         write_count(w, meshes.len())?;
-        for mesh in meshes {
-            let Mesh {
-                name,
-                material,
-                positions,
-                normals,
-                indices,
-            } = mesh;
-            write_name(w, name)?;
-            write_count(w, *material)?;
-            write_count(w, positions.len())?;
-            write_words(w, positions)?;
-            write_count(w, normals.len())?;
-            write_words(w, normals)?;
-            write_count(w, indices.len())?;
-            for part in indices.chunks(CHUNK) {
-                let bytes: Vec<u8> = part.iter().flat_map(|i| i.to_le_bytes()).collect();
-                w.write_all(&bytes)?;
-            }
-        }
-        Ok(())
+        meshes.iter().try_for_each(|mesh| write_mesh(w, mesh))
     }
 
     /// Reads a model that [`Self::write_to`] wrote, from at most `limit` bytes, and checks it with
@@ -181,11 +217,7 @@ impl LoadedModel {
     /// larger than `limit` or it is not valid.
     pub fn read_from(r: impl Read, limit: u64) -> io::Result<Self> {
         let mut r = r.take(limit);
-        let mut magic = [0; MAGIC.len()];
-        r.read_exact(&mut magic)?;
-        if magic != MAGIC {
-            return Err(invalid("not a decoded model of this version"));
-        }
+        read_magic(&mut r, MAGIC)?;
         let mut model = Self::default();
         for _ in 0..read_count(&mut r)? {
             let name = read_name(&mut r)?;
@@ -201,25 +233,144 @@ impl LoadedModel {
             });
         }
         for _ in 0..read_count(&mut r)? {
-            let name = read_name(&mut r)?;
-            let material = read_count(&mut r)?;
-            let positions = read_points(&mut r)?;
-            let normals = read_points(&mut r)?;
-            let n = read_count(&mut r)?;
-            let indices = read_words::<1>(&mut r, n)?;
-            model.meshes.push(Mesh {
-                name,
-                material,
-                positions,
-                normals,
-                indices: indices
-                    .into_iter()
-                    .map(|[i]| u32::from_le_bytes(i))
-                    .collect(),
-            });
+            model.meshes.push(read_mesh(&mut r)?);
         }
         model.validate().map_err(invalid)?;
         Ok(model)
+    }
+}
+
+#[cfg(feature = "step")]
+pub(crate) mod parts {
+    use super::{
+        Read, Write, invalid, io, read_count, read_magic, read_mesh, read_name, read_words,
+        validate_mesh, write_count, write_mesh, write_name, write_words,
+    };
+    use crate::step::StepPart;
+
+    /// [`super::MAGIC`] for the parts of a STEP file.
+    const PARTS: [u8; 8] = *b"PSLPART\x01";
+
+    pub(crate) fn write(parts: &[StepPart], w: &mut impl Write) -> io::Result<()> {
+        w.write_all(&PARTS)?;
+        write_count(w, parts.len())?;
+        for part in parts {
+            let StepPart {
+                id,
+                name,
+                color,
+                mesh,
+                faces,
+            } = part;
+            write_name(w, id)?;
+            write_name(w, name)?;
+            write_count(w, usize::from(color.is_some()))?;
+            write_words(w, color.as_slice())?;
+            write_mesh(w, mesh)?;
+            write_count(w, faces.len())?;
+            for face in faces {
+                w.write_all(&face.to_le_bytes())?;
+            }
+        }
+        Ok(())
+    }
+
+    pub(crate) fn read(r: impl Read, limit: u64) -> io::Result<Vec<StepPart>> {
+        let mut r = r.take(limit);
+        read_magic(&mut r, PARTS)?;
+        let mut out = Vec::new();
+        for _ in 0..read_count(&mut r)? {
+            let id = read_name(&mut r)?;
+            let name = read_name(&mut r)?;
+            let colors = read_count(&mut r)?;
+            if colors > 1 {
+                return Err(invalid("a part has more than one colour"));
+            }
+            let color = read_words::<4>(&mut r, colors)?.pop();
+            let color = color.map(|c| c.map(f32::from_le_bytes));
+            if color.iter().flatten().any(|v| !v.is_finite()) {
+                return Err(invalid("a colour has a number that is not finite"));
+            }
+            let mesh = read_mesh(&mut r)?;
+            // A part has no list of materials: its mesh keeps the first place.
+            validate_mesh(&mesh, 1).map_err(invalid)?;
+            let n = read_count(&mut r)?;
+            let faces = read_words::<2>(&mut r, n)?;
+            let number = |[low, high]: [[u8; 4]; 2]| {
+                u64::from(u32::from_le_bytes(low)) | u64::from(u32::from_le_bytes(high)) << 32
+            };
+            out.push(StepPart {
+                id,
+                name,
+                color,
+                mesh,
+                faces: faces.into_iter().map(number).collect(),
+            });
+        }
+        Ok(out)
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+        use crate::mesh::Mesh;
+
+        fn sample() -> Vec<StepPart> {
+            let mut mesh = Mesh::new("", 0);
+            mesh.triangle([0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.25]);
+            let body = StepPart {
+                id: "1".into(),
+                name: "Gehäuse".into(),
+                color: None,
+                mesh,
+                faces: vec![7, u64::MAX - 1],
+            };
+            let pin = StepPart {
+                id: "1.1".into(),
+                color: Some([0.8, 0.7, 0.6, 1.0]),
+                faces: Vec::new(),
+                ..body.clone()
+            };
+            vec![body, pin]
+        }
+
+        fn packed(parts: &[StepPart]) -> Vec<u8> {
+            let mut bytes = Vec::new();
+            write(parts, &mut bytes).unwrap();
+            bytes
+        }
+
+        /// PV-MOD-7.3
+        #[test]
+        fn parts_are_read_back_as_they_were_written() {
+            let parts = sample();
+            let bytes = packed(&parts);
+            let limit = bytes.len() as u64;
+            assert_eq!(read(&bytes[..], limit).unwrap(), parts);
+            assert!(read(&bytes[..], limit - 1).is_err());
+            for end in 0..bytes.len() {
+                assert!(read(&bytes[..end], limit).is_err(), "cut at {end}");
+            }
+        }
+
+        /// PV-MOD-7.3
+        #[test]
+        fn parts_that_break_a_rule_are_refused() {
+            let broken: [fn(&mut StepPart); 4] = [
+                |p| p.color = Some([f32::NAN; 4]),
+                |p| p.mesh.indices[0] = 9,
+                |p| p.mesh.material = 1,
+                |p| p.mesh.positions[0][0] = f32::INFINITY,
+            ];
+            for (i, damage) in broken.iter().enumerate() {
+                let mut parts = sample();
+                damage(&mut parts[1]);
+                assert!(read(&packed(&parts)[..], 1 << 20).is_err(), "case {i}");
+            }
+            assert!(
+                crate::loaders::LoadedModel::read_from(&packed(&sample())[..], 1 << 20).is_err()
+            );
+        }
     }
 }
 

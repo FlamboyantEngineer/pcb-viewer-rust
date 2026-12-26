@@ -6,7 +6,7 @@
 //! both `.step` and `.wrl`. Other sources plug in by
 //! implementing [`ModelLoader`].
 
-mod packed;
+pub(crate) mod packed;
 
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -347,9 +347,7 @@ pub fn read_bytes(bytes: &[u8], format: ModelFormat) -> Result<LoadedModel, Mode
         ModelFormat::Wrl => crate::vrml::read(&String::from_utf8_lossy(bytes)),
         ModelFormat::Stl => parse_stl(bytes).ok_or(ModelError::Damaged),
         #[cfg(feature = "step")]
-        ModelFormat::Step => {
-            crate::step::read(&String::from_utf8_lossy(bytes), crate::step::TOLERANCE_MM)
-        }
+        ModelFormat::Step => crate::step::read_model(bytes),
         _ => Err(ModelError::Unsupported),
     }?;
     if model.is_empty() {

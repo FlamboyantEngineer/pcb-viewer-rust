@@ -12,6 +12,8 @@ use ecad_model::schematic::{
     unit_letters,
 };
 
+mod pin_pads;
+
 use crate::board::readable;
 use crate::font::{AUTOMATIC_THICKNESS, StrokeStyle};
 use crate::{
@@ -167,6 +169,9 @@ impl Default for SheetTheme {
         Self::kicad()
     }
 }
+
+/// Altium's grey for a logical name or number beside the physical one.
+const ALTIUM_SECONDARY: Rgba = Rgba::hex(0xb0_adab);
 
 struct B<'a> {
     theme: &'a SheetTheme,
@@ -827,8 +832,9 @@ impl B<'_> {
                 )
             };
             self.drawn_text(&t, th.pin_name, Some(owner), true);
+            self.name_stack_icon(p, &t, owner);
         }
-        if p.show_number && !p.number.is_empty() {
+        if p.show_number && !(p.number.is_empty() && p.pad_numbers.is_empty()) {
             let mid = along(p.position, p.length / 2);
             let (pos, h, v) = if altium {
                 // Altium aligns the body-facing edge of the number even when the pin
@@ -845,12 +851,14 @@ impl B<'_> {
             } else {
                 (side_offset(mid, -gap), HAlign::Center, VAlign::Top)
             };
-            self.drawn_text(
-                &mk(&p.number, pos, p.number_size, h, v),
-                th.pin_number,
-                Some(owner),
-                false,
-            );
+            let text = mk(&p.number, pos, p.number_size, h, v);
+            if altium {
+                self.altium_pin_number(p, text, owner);
+            } else if let Some(stack) = p.stack.as_deref().filter(|_| kicad) {
+                self.stack_number(p, stack, &text, gap, owner);
+            } else {
+                self.drawn_text(&text, th.pin_number, Some(owner), false);
+            }
         }
     }
 
@@ -1507,7 +1515,7 @@ pub fn sheet_drawing_in(sheet: &Sheet, path: &str, theme: &SheetTheme) -> Drawin
                     secondary.then(|| physical_reference(&prim, &format!("{designator}{suffix}")));
                 b.push(prim, col(t.style.color, c), owner);
                 if let Some(extra) = physical {
-                    b.push(extra, Rgba::hex(0xb0_adab), owner);
+                    b.push(extra, ALTIUM_SECONDARY, owner);
                 }
             }
         }
