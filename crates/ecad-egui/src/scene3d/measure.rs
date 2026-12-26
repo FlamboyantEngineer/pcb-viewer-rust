@@ -366,12 +366,16 @@ impl Scene3dView {
             let done = self.finish_measuring();
             self.tools.measuring.dimensions.tell(done.map(Some));
         }
-        let clicked = self.tools.measuring.clicks.take(response);
+        let clicks = &mut self.tools.measuring.clicks;
+        let clicked = (pass.clicked_at()).filter(|at| clicks.take(*at, response));
         let at = pass.resting_at();
         self.tools.measuring.pointer = at;
-        let found = at
-            .or(clicked)
+        let found = clicked
+            .or(at)
             .map_or(Ok(None), |p| self.subject_under(pass.rect, &pass.filter, p));
+        if clicked.is_some() && found == Err(MeasureError::Pending) {
+            self.tools.measuring.clicks.forget();
+        }
         let (Some(session), mut stage) = self.measure_stage() else {
             return;
         };

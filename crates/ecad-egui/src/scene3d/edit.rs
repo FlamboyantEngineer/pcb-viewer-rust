@@ -434,10 +434,12 @@ impl Scene3dView {
 
     /// What the pointer finds and picks in align mode.
     pub(super) fn align_pointer(&mut self, pass: &Pass<'_>) {
-        let editing = self.tools.editor.editing.as_mut();
-        let clicked = editing.and_then(|e| e.clicks.take(&pass.response));
+        let clicked = pass.clicked_at().filter(|at| {
+            let editing = self.tools.editor.editing.as_mut();
+            editing.is_some_and(|e| e.clicks.take(*at, &pass.response))
+        });
         let filter = self.assembly.filter;
-        let found = (pass.resting_at().or(clicked))
+        let found = (clicked.or(pass.resting_at()))
             .map(|at| self.feature_under(pass.rect, &pass.filter, at, filter));
         if let Ok(session) = self.session() {
             session.hovered = found.and_then(Result::ok).flatten();
@@ -449,9 +451,11 @@ impl Scene3dView {
             Some(Ok(Some(feature))) => self.align_pick(feature.id).map(|_| ()),
             Some(Err(problem)) => {
                 // What is pending is so for some frames only.
-                if problem != AssemblyError::Pending
-                    && let Ok(session) = self.session()
-                {
+                if problem == AssemblyError::Pending {
+                    if let Ok(editing) = self.edit() {
+                        editing.clicks.forget();
+                    }
+                } else if let Ok(session) = self.session() {
                     session.problem = Some(problem);
                 }
                 Err(problem)

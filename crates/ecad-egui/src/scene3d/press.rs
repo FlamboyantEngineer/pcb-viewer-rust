@@ -10,7 +10,8 @@
 //! gone, locked or without handles. What the pointer does then until the button is up belongs to nobody.
 
 use egui::{
-    CursorIcon, Event, Key, Modifiers, PointerButton, PointerState, Pos2, Rect, Response, Ui,
+    CursorIcon, Event, InputState, Key, Modifiers, PointerButton, PointerState, Pos2, Rect,
+    Response, Ui,
 };
 
 use super::edit::Drag;
@@ -52,12 +53,29 @@ pub(super) fn pressed_at(pointer: &PointerState) -> Option<Pos2> {
     pointer.press_origin().or(pointer.interact_pos())
 }
 
+/// Where a button was let go in this frame, each time that it was. The pointer can be elsewhere at the end of
+/// it: in a slow frame the hand is on its way to the next thing.
+pub(super) fn releases(input: &InputState, of: PointerButton) -> impl Iterator<Item = Pos2> {
+    input.events.iter().filter_map(move |event| match event {
+        Event::PointerButton {
+            pos,
+            button,
+            pressed: false,
+            ..
+        } if *button == of => Some(*pos),
+        _ => None,
+    })
+}
+
 /// The primary button in this frame.
 struct Button {
     is_pressed: bool,
     is_down: bool,
     is_released: bool,
+    /// Where the pointer is, or where the button was let go last.
     at: Option<Pos2>,
+    /// Where it was let go first.
+    released_at: Option<Pos2>,
     /// Where it went down, when it did in this frame and while no other button is down.
     pressed_at: Option<Pos2>,
 }
@@ -69,11 +87,13 @@ impl Button {
             let others = [PointerButton::Secondary, PointerButton::Middle];
             let is_alone = !others.into_iter().any(|b| p.button_down(b));
             let pressed_at = pressed_at(p);
+            let released_at = releases(i, PointerButton::Primary).last();
             Self {
                 is_pressed: p.primary_pressed(),
                 is_down: p.primary_down(),
                 is_released: p.primary_released(),
-                at: p.interact_pos(),
+                at: (released_at.filter(|_| !p.primary_down())).or(p.interact_pos()),
+                released_at: releases(i, PointerButton::Primary).next(),
                 pressed_at: pressed_at.filter(|_| is_alone && p.primary_pressed()),
             }
         })
@@ -112,7 +132,8 @@ impl Scene3dView {
             Press::Free | Press::Over => false,
             Press::Plane(_) => self.plane_knobs(rect).is_empty(),
             Press::Instance(drag) => {
-                self.is_choosing() || self.assembly.locked.contains(&drag.instance)
+                let is_locked = self.assembly.locked.contains(&drag.instance);
+                is_locked || self.is_choosing() || self.plane_handle.is_some_and(|p| p.turns)
             }
         }
     }
@@ -134,6 +155,13 @@ impl Scene3dView {
             if was_away || is_lost || self.is_interrupted(rect) || is_escaped() {
                 self.end_press(false);
             }
+        }
+        if self.is_holding()
+            && let Some(at) = button.released_at
+        {
+            // What the pointer does after it, also a further press, is something else.
+            self.drag_to(rect, at);
+            self.end_press(true);
         }
         if matches!(self.tools.hand.press, Press::Over)
             && (button.is_pressed || !button.is_down && !button.is_released)

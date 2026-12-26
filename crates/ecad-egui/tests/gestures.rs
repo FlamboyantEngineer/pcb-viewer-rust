@@ -754,6 +754,71 @@ fn a_drag_is_cancelled_when_the_view_is_away_or_the_window_loses_the_focus() {
 
 /// PV-ASM-3.6
 #[test]
+fn a_drag_ends_where_the_button_was_let_go() {
+    let hurry = |shown: &mut Shown, at: Pos2, then: Pos2, presses: bool| {
+        shown.harness.primary(at.x, at.y, false);
+        shown.harness.hover(then.x, then.y);
+        if presses {
+            shown.harness.primary(then.x, then.y, true);
+        }
+        shown.frame()
+    };
+    for presses in [false, true] {
+        let mut shown = Shown::editing();
+        let at = shown.view.handle_position(Handle::Move(Axis::X)).unwrap();
+        shown.press(at);
+        let to = at + vec2(40.0, 0.0);
+        shown.to(to);
+        let there = shown.view.data().instance_pose(1).unwrap();
+        let from = Pose::at([-30.0, 0.0, 0.0]);
+        let committed = AssemblyEvent::Committed {
+            instance: 1,
+            from,
+            to: there,
+        };
+        // The hand is on its way to something else before the frame is over.
+        let then = shown.view.handle_position(Handle::Move(Axis::Y)).unwrap();
+        let events = hurry(&mut shown, to, then, presses).assembly;
+        assert_eq!(events, [committed]);
+        shown.to(then + vec2(0.0, 50.0));
+        assert_eq!(shown.view.data().instance_pose(1), Some(there));
+
+        let start = across([0.0, 0.0, 1.0], [0.0, 0.0, 1.0]);
+        let mut shown = Shown::with_plane(block(50.0, 40.0, -1.0, 3.0), PlaneHandle::new(start));
+        let at = shown.grip(PlaneGrip::Move);
+        shown.press(at);
+        let to = at - vec2(0.0, 30.0);
+        shown.to(to);
+        let there = shown.plane();
+        assert_ne!(there, start);
+        let told = hurry(&mut shown, to, pos2(20.0, 20.0), presses).plane;
+        let (from, to) = (start, there);
+        assert_eq!(told, [PlaneEvent::Committed { from, to }]);
+    }
+}
+
+/// PV-ASM-3.6, PV-ASM-3.8
+#[test]
+fn a_part_in_the_hand_goes_back_when_a_plane_takes_the_place_of_its_handles() {
+    let mut shown = Shown::editing();
+    let pose = shown.view.data().instance_pose(1).unwrap();
+    let at = shown.view.handle_position(Handle::Move(Axis::X)).unwrap();
+    shown.press(at);
+    shown.to(at + vec2(40.0, 0.0));
+    // A plane with one handle leaves it in the hand.
+    let plane = across([0.0; 3], [1.0, 0.0, 0.0]);
+    shown.view.plane_handle = Some(PlaneHandle::new(plane));
+    assert_eq!(shown.frame().assembly, []);
+    assert!(shown.view.drag_state().is_some());
+    shown.view.plane_handle = Some(PlaneHandle::turning(plane));
+    let events = shown.to(at + vec2(60.0, 0.0)).assembly;
+    assert_eq!(events, [AssemblyEvent::Cancelled { instance: 1, pose }]);
+    assert_eq!(shown.view.data().instance_pose(1), Some(pose));
+    assert_eq!(shown.release(at).assembly, []);
+}
+
+/// PV-ASM-3.6
+#[test]
 fn the_rest_of_a_drag_is_nobodys_when_editing_is_turned_off() {
     let mut shown = Shown::editing();
     let at = shown.view.handle_position(Handle::Move(Axis::X)).unwrap();

@@ -338,6 +338,68 @@ fn quick_clicks_at_one_place_are_one_pick_and_taking_a_face_out_has_its_own_even
 
 /// PV-MEAS-7.7
 #[test]
+fn a_click_counts_where_it_was_made() {
+    let part = block([20.0, 20.0, 4.0]);
+    let parts = scene(&[(&part, [-15.0, 0.0, 0.0]), (&part, [15.0, 0.0, 0.0])]);
+    let mut shown = Shown::new(parts);
+    let [left, right] = [-15.0, 15.0].map(|x| shown.seen([x, 0.0, 2.0]));
+    let hurry = |shown: &mut Shown| {
+        shown.harness.click(left.x, left.y);
+        // In a slow frame the hand is on its way to the next thing.
+        shown.hover(right)
+    };
+    let hit = hurry(&mut shown).clicked.flatten().unwrap();
+    assert_eq!(hit.mesh.instance, 1);
+    shown.view.set_measuring(true);
+    shown.view.measure.quantity = Quantity::Area;
+    let told = hurry(&mut shown).measure;
+    let picked = |e: &MeasureEvent| match e {
+        MeasureEvent::Picked(Subject::Feature(id)) => Some(id.mesh.instance),
+        _ => None,
+    };
+    assert_eq!(told.iter().map(picked).collect::<Vec<_>>(), [Some(1)]);
+    shown.view.set_assembly_editing(true);
+    shown.view.set_aligning(true).unwrap();
+    hurry(&mut shown);
+    let moving = shown.view.align_state().unwrap().moving();
+    assert_eq!(moving.map(|m| m.instance), Some(1));
+}
+
+/// PV-ASM-7.8, PV-MEAS-7.7
+#[test]
+fn a_quick_click_after_one_that_came_too_early_picks() {
+    let part = large();
+    let pending = |shown: &mut Shown, at: Pos2| {
+        shown.harness.hover(at.x, at.y);
+        let events = shown.quick(at);
+        (events.measure, events.assembly)
+    };
+    for aligns in [false, true] {
+        let mut shown = Shown::measuring(scene(&[(&part, [0.0; 3])]), Quantity::Area);
+        if aligns {
+            shown.view.set_assembly_editing(true);
+            shown.view.set_aligning(true).unwrap();
+            shown.frame();
+        }
+        let at = shown.seen([1.0, 1.0, 2.0]);
+        let refused = if aligns {
+            (vec![], vec![AssemblyEvent::Refused(AssemblyError::Pending)])
+        } else {
+            (vec![MeasureEvent::Refused(MeasureError::Pending)], vec![])
+        };
+        assert_eq!(pending(&mut shown, at), refused);
+        let mut features = Features::default();
+        features.all(shown.view.data(), 1).unwrap();
+        shown.view.adopt_features(features);
+        shown.view.subject_at(at).unwrap();
+        let (measure, assembly) = pending(&mut shown, at);
+        assert_ne!((measure.clone(), assembly.clone()), refused);
+        assert!(!measure.is_empty() || !assembly.is_empty());
+    }
+}
+
+/// PV-MEAS-7.7
+#[test]
 fn no_handle_takes_the_clicks_of_measure_mode() {
     let mut shown = Shown::new(scene(&[(&block([20.0, 20.0, 4.0]), [0.0; 3])]));
     shown.view.set_assembly_editing(true);

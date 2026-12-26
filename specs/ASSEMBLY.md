@@ -74,14 +74,15 @@ window, and `edit.rs`, `align.rs`, `hover.rs` and `gizmo.rs` in `crates/ecad-egu
   in a scene without some of its meshes (`filtered`). So does a window that loses the focus, and a view that
   was not shown for a frame, which tells it when it is shown again. What the pointer does until the
   button is let go then means nothing, also when editing is turned off. A pointer that leaves the window with
-  the button down and comes back goes on.
+  the button down and comes back goes on. A drag ends where the button is let go and a click counts where it is
+  made, also when the pointer has moved on within the same frame, as it does in a slow one.
 - **3.7** The view writes how far a drag has gone beside its handle, in the unit chosen. `drag_state` tells
   it to the host. Other instances, copies of the same board too, stay where they are.
 - **3.8** `AssemblySettings::locked` holds instances in place. They can be selected and aligned with, have
   no handles, and refuse a pose of the user (`set_instance_pose`). The lock keeps hands off, not the document:
   `restore_instance_pose` moves a locked instance too, for undo, a loaded file or a program. One that is locked
   during its gesture goes back to where it began.
-  An instance has no handles either while a plane shows its own ones to move and turn it, or while
+  An instance has no handles either while a plane shows its own ones to move and turn it, which ends its drag, or while
   it is hidden (PV-V3D-7.2). `Scene3dView::why_no_handles` tells a host which of these it is, or that align or
   Measure mode is on.
 - **3.9** A drag goes on through `set_data` when the new scene has its instance with the same revision, where the
@@ -222,7 +223,8 @@ common afterwards is the `Relation` of the `Alignment`; `Auto` stands for the fi
 - **7.7** Hidden parts cannot be chosen, nor edges that something covers. The face that a cut leaves is no
   feature.
 - **7.8** The faces and edges of a mesh of many triangles are looked for on a thread, the part under the pointer
-  first. Until they are there the pointer finds `Pending` on it, and other parts as always. On the web they are
+  first. Until they are there the pointer finds `Pending` on it, and other parts as always. A click is refused
+  then, and the next one picks however soon it comes. On the web they are
   looked for in one frame, once the pointer was on the part for more than ten.
 - **7.9** The steps need no view: `assembly::AlignSession` has the picks, the options, the state and the pose
   that follows, for a scene, its features, the locked instances and what is shown (`AlignStage`). The view hands
