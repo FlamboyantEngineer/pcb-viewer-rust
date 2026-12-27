@@ -228,6 +228,10 @@ Sources: `scene3d.rs` and `scene3d/` in `crates/ecad-scene/src/` and in `crates/
   instance is isolated by giving all others a low opacity and `pickable: false`.
 - **7.4** A part that a look hides is not cut, and a dimension to it is not drawn. The dimension keeps its value.
 - **7.5** Looks are kept by `state` and stay through `set_data`, also for an instance that comes later.
+- **7.6** A look changes only what is drawn and what the pointer finds. The scene, its revisions, features, places,
+  clearances, measured values, alignments and material colors are those of the opaque one, and taking the look away gives
+  the same picture again. A board has several layers over each other, and each has the `opacity`: at 0.4 about an eighth of what is
+  behind is seen through a two-layer board without inner copper, and its laminate is seen through its mask. To see more of what is behind use a lower number.
 
 ## PV-V3D-8 Scenes without their files
 
