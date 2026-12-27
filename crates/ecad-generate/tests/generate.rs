@@ -1,7 +1,7 @@
 //! Parameters and values as a program and an agent use them.
 
 use ecad_generate::{
-    About, Figure, Generated, Generator, Parameter, Value, Values, labels, resolve, run,
+    About, Figure, Generated, Generator, Parameter, Value, Values, draft, labels, resolve, run,
 };
 use ecad_model::Diagnostic;
 use ecad_model::board::Board;
@@ -45,9 +45,20 @@ impl Generator for Windings {
             layer.read_count("turns", &mut turns);
             total += turns;
         }
+        if total > 30 {
+            let refused = Diagnostic::error("windings.crowded", "The turns touch.");
+            return Err(vec![refused.about("layers")]);
+        }
         let mut made = Generated::new(Board::default());
         made.figures = vec![Figure::new("turns", "Turns", f64::from(total), "")];
         Ok(made)
+    }
+
+    fn draft(&self, _: &Values) -> Option<Board> {
+        Some(Board {
+            thickness: 7,
+            ..Board::default()
+        })
     }
 }
 
@@ -93,6 +104,17 @@ fn each_value_that_does_not_fit_is_named_with_its_path() {
         refused[0].message,
         "Tap width is NaN mm. It has to be a finite number."
     );
+}
+
+/// PV-GEN-3.5
+#[test]
+fn refused_values_have_a_drawing_unless_they_do_not_fit() {
+    let turns = |turns: u32| Values::default().with("turns", turns);
+    let rows = |all: u32| Values::default().with("layers", vec![turns(all), turns(all)]);
+    assert!(run(&Windings, &rows(20)).is_err());
+    let drawn = draft(&Windings, &rows(20)).unwrap();
+    assert_eq!(drawn.thickness, 7);
+    assert!(draft(&Windings, &rows(21)).is_none());
 }
 
 /// PV-GEN-1.3

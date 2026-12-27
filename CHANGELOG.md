@@ -23,6 +23,7 @@ finds a file in the spelling that a design uses; and `Folder::paths`, the files 
 
 New: the crate `ecad-generate`, the interface of generators of parts drawn in copper. A program shows and runs all of them
 in the same way. `ecad_egui::form` (feature `generate`) shows the parameters of any generator as a form, and its figures.
+`draft` draws refused values, so that a program can show where the fault is.
 
 ### Types that can grow
 

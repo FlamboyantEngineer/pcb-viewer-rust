@@ -89,6 +89,13 @@ pub trait Generator: Send + Sync {
     ///
     /// The reasons why these values make no part. [`Diagnostic::items`] names the parameters to change.
     fn generate(&self, values: &Values) -> Result<Generated, Vec<Diagnostic>>;
+
+    /// What refused values look like as far as they can be drawn, to show where the fault is
+    /// ([`Diagnostic::at`]). It is no part to use. Call [`draft`] instead, which checks the values first.
+    fn draft(&self, values: &Values) -> Option<Board> {
+        let _ = values;
+        None
+    }
 }
 
 /// What a generator made.
@@ -182,6 +189,12 @@ impl Figure {
 pub fn run(generator: &dyn Generator, given: &Values) -> Result<Generated, Vec<Diagnostic>> {
     let values = resolve(&generator.parameters(), given)?;
     generator.generate(&values)
+}
+
+/// The drawing of values that [`run`] refused, `None` when there is nothing to draw.
+pub fn draft(generator: &dyn Generator, given: &Values) -> Option<Board> {
+    let values = resolve(&generator.parameters(), given).ok()?;
+    generator.draft(&values)
 }
 
 /// The values of all `parameters`: those `given`, and the defaults of the others.
