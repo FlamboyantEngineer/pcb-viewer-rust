@@ -7,6 +7,7 @@ use ecad_field::Validity;
 use egui::Color32;
 
 use super::Axis;
+use super::look::SELECTED;
 use crate::field::pins::reason;
 use crate::material::Link;
 use crate::measure::RoundKind;
@@ -29,6 +30,9 @@ pub struct Scene3dLook {
     pub axes: [Color32; 3],
     /// The frame and the handles of a plane, and the box and the tint of the selected instance.
     pub accent: Color32,
+    /// The components that the host has selected ([`Scene3dView::show`](super::Scene3dView::show)). They glow a
+    /// little in it, so they are seen in the shade too.
+    pub selected: Color32,
     /// The handle of an instance that is under the pointer or in the hand.
     pub hot: Color32,
     /// The source of an alignment.
@@ -79,6 +83,7 @@ impl Default for Scene3dLook {
                 Color32::from_rgb(0x3e, 0x7b, 0xfa),
             ],
             accent: Color32::from_rgb(0x4d, 0xc3, 0xff),
+            selected: SELECTED,
             hot: Color32::from_rgb(0xff, 0xe0, 0x4d),
             source: Color32::from_rgb(0x36, 0xd6, 0xe7),
             target: Color32::from_rgb(0xff, 0x9f, 0x43),
@@ -174,6 +179,8 @@ pub enum SceneWord {
     Isolated,
     /// [`Link::Unresolved`].
     Unresolved,
+    /// In place of the scene where it cannot be drawn ([`Scene3dView::unavailable`](super::Scene3dView::unavailable)).
+    NotDrawn,
 }
 
 impl SceneWord {
@@ -191,6 +198,7 @@ impl SceneWord {
             Self::Bonded => "bonded",
             Self::Isolated => "isolated",
             Self::Unresolved => "unresolved",
+            Self::NotDrawn => "3D is not drawn here: it needs OpenGL 3.1 or WebGL 2",
         }
     }
 }

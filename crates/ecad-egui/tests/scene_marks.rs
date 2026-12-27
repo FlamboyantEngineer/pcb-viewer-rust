@@ -314,6 +314,96 @@ fn a_part_and_a_net_are_framed_together() {
     assert_eq!(v.camera, before);
 }
 
+/// PV-V3D-6.4: a pane beside other content shows all of an area and of a part, too.
+#[test]
+fn an_area_and_a_part_are_framed_in_a_narrow_view() {
+    let long = Board {
+        thickness: mm(1.6),
+        outlines: vec![Contour::rect(
+            Point::from_mm(0.0, 0.0),
+            Point::from_mm(120.0, 120.0),
+        )],
+        ..board()
+    };
+    let data = Scene3dData::build(&long, &SceneOptions::default(), &mut NoModels);
+    let mut v = Scene3dView::new(Arc::new(data));
+    let mut h = Harness::new();
+    let pane = egui::Rect::from_min_size(egui::pos2(40.0, 0.0), egui::vec2(255.0, 595.0));
+    let mut show = |v: &mut Scene3dView| {
+        h.frame_only(|ui| {
+            let mut ui = ui.new_child(egui::UiBuilder::new().max_rect(pane));
+            v.show(&mut ui, &BTreeSet::new());
+        });
+    };
+    show(&mut v);
+    let area = Bounds {
+        min: [30.0, 50.0],
+        max: [90.0, 60.0],
+    };
+    for projection in [Projection::Perspective, Projection::Parallel] {
+        v.camera.projection = projection;
+        v.focus_board(&area, Some(Side::Top));
+        show(&mut v);
+        for corner in [area.min, area.max] {
+            assert!(pane.contains(seen(&v, corner)), "{projection:?} {corner:?}");
+        }
+        // From near, the camera goes back as far as the part needs.
+        v.camera.distance = 1.0;
+        assert!(v.focus_components([1]));
+        show(&mut v);
+        let (low, high) = v.data().components[&1];
+        for corner in 0..8 {
+            let at = [0, 1, 2].map(|k| {
+                if corner >> k & 1 == 0 {
+                    low[k]
+                } else {
+                    high[k]
+                }
+            });
+            assert!(
+                pane.contains(v.project(at).unwrap()),
+                "{projection:?} {at:?}"
+            );
+        }
+    }
+}
+
+/// PV-V3D-6.2
+#[test]
+fn the_label_of_a_marker_is_read_on_its_colour() {
+    let mut h = Harness::new();
+    let mut v = view();
+    frame(&mut h, &mut v, &[]);
+    let mut ink = |fill, given| {
+        let marker = Overlay3d {
+            fill: Some(fill),
+            label: Some("7".into()),
+            ink: given,
+            ..Overlay3d::new(OverlayKind::Point([120.0, 20.0]), Color32::GRAY)
+        };
+        let shapes = h.shapes(|ui| {
+            v.show_with(ui, &BTreeSet::new(), std::slice::from_ref(&marker));
+        });
+        let color = shapes.iter().find_map(|s| match &s.shape {
+            egui::Shape::Text(text) if text.galley.text() == "7" => {
+                Some(text.galley.job.sections[0].format.color)
+            }
+            _ => None,
+        });
+        color.unwrap()
+    };
+    assert_eq!(
+        ink(Color32::from_rgb(0xff, 0xd6, 0x0a), None),
+        Color32::BLACK
+    );
+    assert_eq!(
+        ink(Color32::from_rgb(0xd1, 0x34, 0x38), None),
+        Color32::WHITE
+    );
+    let own = Color32::from_rgb(1, 2, 3);
+    assert_eq!(ink(Color32::WHITE, Some(own)), own);
+}
+
 /// PV-V3D-6.5
 #[test]
 fn markers_and_points_belong_to_the_board_of_their_instance() {

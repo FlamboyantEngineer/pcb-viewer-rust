@@ -32,6 +32,17 @@ fn side_of(camera: &OrbitCamera) -> Side {
     }
 }
 
+/// White, or black where white has a contrast of less than 2.5 to the colour, as WCAG 2 defines it.
+fn read_on(fill: Color32) -> Color32 {
+    let [r, g, b, _] = egui::Rgba::from(fill.to_opaque()).to_array();
+    let light = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+    if 1.05 / (light + 0.05) < 2.5 {
+        Color32::BLACK
+    } else {
+        Color32::WHITE
+    }
+}
+
 /// A marker on a face of the board, such as a review finding.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Overlay3d {
@@ -51,6 +62,9 @@ pub struct Overlay3d {
     pub fill: Option<Color32>,
     /// Short label, such as a finding number.
     pub label: Option<String>,
+    /// Colour of the label and of the rim around the head. `None` for white, or black where white cannot be read on
+    /// the colour inside.
+    pub ink: Option<Color32>,
     /// Drawn emphasised.
     pub active: bool,
 }
@@ -66,6 +80,7 @@ impl Overlay3d {
             color,
             fill: None,
             label: None,
+            ink: None,
             active: false,
         }
     }
@@ -96,6 +111,7 @@ impl Placed {
 
     pub fn paint(&self, painter: &Painter, o: &Overlay3d, hovered: bool) {
         let fill = o.fill.unwrap_or(o.color);
+        let ink = o.ink.unwrap_or_else(|| read_on(fill));
         if let Some(corners) = self.zone {
             let (opacity, width) = if o.active { (0.3, 3.0) } else { (0.15, 1.5) };
             painter.add(flat_polygon(
@@ -107,7 +123,7 @@ impl Placed {
         if o.active || hovered {
             painter.circle_stroke(self.center, RING, Stroke::new(2.0, o.color));
         }
-        painter.circle(self.center, HEAD, fill, Stroke::new(2.0, Color32::WHITE));
+        painter.circle(self.center, HEAD, fill, Stroke::new(2.0, ink));
         if let Some(label) = &o.label {
             // A long number becomes smaller rather than leaving the head.
             let size = 27.0 / label.chars().count().max(1) as f32;
@@ -116,7 +132,7 @@ impl Placed {
                 Align2::CENTER_CENTER,
                 label,
                 FontId::proportional(size.min(10.0)),
-                Color32::WHITE,
+                ink,
             );
         }
     }
@@ -131,6 +147,17 @@ fn face(thickness: f32, side: Side) -> f32 {
 }
 
 impl Scene3dView {
+    /// The width of the view in the last frame for each point of its height, at most 1: what is as wide as it is
+    /// high is framed from farther away where the view is narrow.
+    fn narrowness(&self) -> f32 {
+        let rect = self.picture.last.0;
+        if rect.is_positive() {
+            rect.aspect_ratio().min(1.0)
+        } else {
+            1.0
+        }
+    }
+
     /// The side of the board the camera looks at.
     pub fn viewed_side(&self) -> Side {
         side_of(&self.camera)
@@ -275,7 +302,8 @@ impl Scene3dView {
         let size = [0, 1, 2]
             .map(|i| high[i] - low[i])
             .into_iter()
-            .fold(2.0, f32::max);
+            .fold(2.0, f32::max)
+            / self.narrowness();
         self.camera.distance = self.camera.distance.min(size * 8.0).max(size * 3.0);
         true
     }
@@ -308,7 +336,8 @@ impl Scene3dView {
             return;
         }
         let mut camera = self.camera;
-        camera.fit(self.data.bounds);
+        let narrowness = self.narrowness();
+        camera.fit_aspect(self.data.bounds, narrowness);
         match side {
             Some(Side::Top) => camera.preset(ViewPreset::Top),
             Some(Side::Bottom) => camera.preset(ViewPreset::Bottom),
@@ -318,7 +347,7 @@ impl Scene3dView {
         let [x, y] = area.center();
         camera.target = self.data.from_board([x, y, z]);
         let width = (area.max[0] - area.min[0]).max(area.max[1] - area.min[1]);
-        camera.distance = camera.distance.min((width + AROUND) * 2.5);
+        camera.distance = (camera.distance).min((width + AROUND) * 2.5 / narrowness);
         // A turn goes on beside it when the direction stays.
         (self.camera, self.picture.fitted) = (camera, true);
     }

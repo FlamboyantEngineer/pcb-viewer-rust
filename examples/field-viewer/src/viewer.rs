@@ -929,13 +929,6 @@ impl Viewer {
         }
         self.pin_probe(ui);
         self.state.orbit = camera_of(&self.scene);
-        if self.scene.unavailable() {
-            let at = ui.max_rect().center();
-            let text = "3D needs OpenGL 3 or WebGL 2";
-            let font = egui::FontId::proportional(14.0);
-            ui.painter()
-                .text(at, egui::Align2::CENTER_CENTER, text, font, Color32::WHITE);
-        }
     }
 
     /// Puts the second 3D view in the place of the first, for a check of its picture. The same again

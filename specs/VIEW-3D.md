@@ -15,8 +15,10 @@ Sources: `scene3d.rs` and `scene3d/` in `crates/ecad-scene/src/` and in `crates/
 
 - **1.1** The host must use egui's `glow` renderer with a depth buffer, in eframe
   `depth_buffer: 24`.
-- **1.2** `unavailable()` is true when the shaders could not be built. The view then stays empty and the
-  host can say so.
+- **1.2** `unavailable()` is true when the shaders could not be built, and in the third frame in sight when the renderer
+  of the host has run no callback of the view, as `wgpu` does not. The view asks for these frames itself. It has no scene then and says so
+  in its middle (`SceneWord::NotDrawn`). A view out of sight proves nothing, and the first callback that runs ends it.
+  A program that nobody paints, such as a test of a host, says so with `run_unpainted`.
 - **1.3** Shaders need GLSL 1.40 or ES 3.00 (desktop GL 3.1, WebGL 2). Both give the same picture.
 - **1.4** A view that is dropped leaves its buffers to the next 2D or 3D view that is drawn, because only
   then the context is current. `ecad_egui::free_dropped_on_paint(ctx)`, called once after closing a
@@ -155,8 +157,9 @@ Sources: `scene3d.rs` and `scene3d/` in `crates/ecad-scene/src/` and in `crates/
 - **4.2** `set_net_overlay` shows a net's copper over the board in `net_color`, orange by default, and
   fades the rest by `dim` (0.5), also when the net has no copper to show. Only `None` ends it.
 - **4.3** `NetHighlighter` builds that copper in steps between frames and keeps the last 8 nets. Call
-  `update` every frame while it answers `Building`.
-- **4.4** Selected components are tinted and keep their transparency. `shown_selection` tells which are
+  `update` every frame while it answers `Building`. `Scene3dView::show_nets` does that for a view and asks for the
+  frames that are missing.
+- **4.4** Selected components are tinted in `Scene3dLook::selected`, purple by default, and keep their transparency. `shown_selection` tells which are
   seen so: a part without a model or on a hidden layer is not.
 - **4.5** `wireframe` draws the models and other bodies as the edges of their triangles, without faces, in a colour that
   shows on the background, so that everything is seen through. A board is a box: the edges of its outline and its
@@ -222,12 +225,14 @@ Sources: `scene3d.rs` and `scene3d/` in `crates/ecad-scene/src/` and in `crates/
   seen, also where a part or nothing is drawn. `Scene3dEvents::pointer` is that point under the pointer.
 - **6.2** `show_with` draws markers (`Overlay3d`) over the scene, at a point or around a zone. A marker of
   one side is drawn and found only while that side is seen. `Scene3dEvents::overlay` is the one on
-  top under the pointer, or under a finger that has tapped.
+  top under the pointer, or under a finger that has tapped. Its number and the rim of its head are white, or black on
+  a light colour, unless `ink` says otherwise.
 - **6.3** `Scene3dEvents::context` reports a secondary click with its board point, `Hit` and marker, for
   a context menu. A secondary drag that pans is not one.
 - **6.4** `focus_board` frames an area of the board, for what has no model, straight from a side or in
   the direction the camera has. `focus_items` does so for parts and nets together, also for a net
-  without pads and a part without a model (`Board::bbox_of`).
+  without pads and a part without a model (`Board::bbox_of`). In a view that is narrower than high the camera stays as
+  much farther away, here and in `focus_components`, so that nothing is cut off at the sides.
 - **6.5** `Overlay3d::instance` puts a marker on the board of an instance, in the millimetres of that board: it lies
   on the face that is seen and goes along when the instance is moved. `board_point_of` gives the point of the board of
   an instance. `board_point_at`, `pointer` and the point of `context` are those of the scene's own board, instance 0, and
@@ -238,6 +243,7 @@ Sources: `scene3d.rs` and `scene3d/` in `crates/ecad-scene/src/` and in `crates/
 - **7.1** `Scene3dView::set_instance_look` and `set_instance_looks` take an `InstanceLook` for each instance by
   its number: `visible`, `opacity`, `pickable`, `board_visible` and `hidden_components`. An instance without one is
   shown whole. `InstanceLook::shows` answers without a view whether a component, or what belongs to none, is seen.
+  `set_instance_visible` changes that alone and keeps how far the instance is faded.
   A look uploads nothing and makes no other scene: the revision, the selection and a drag stay.
   `Scene3dView::fit` frames what no look hides, and what is not `pickable` only when nothing else is there. Give `set_data` a scene only when the geometry is another one.
 - **7.2** An instance that is hidden keeps its selection and has neither handles nor a box until it is shown again.
@@ -296,4 +302,4 @@ drawn with Mesa's software renderer on Linux only.
 ## Known gaps
 
 - No shadows.
-- The view cannot be used with egui's `wgpu` renderer.
+- The view draws nothing with egui's `wgpu` renderer, and says so (1.2).

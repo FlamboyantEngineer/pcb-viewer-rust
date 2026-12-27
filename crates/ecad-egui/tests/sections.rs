@@ -12,7 +12,7 @@ use ecad_egui::field::{Pin, Probe, ResultSurface, SampleId, SurfaceSamples};
 use ecad_egui::scene3d::{
     CubePlace, Scene3dData, Scene3dEvents, Scene3dView, ViewCube, ViewPreset,
 };
-use ecad_egui::section::{Facing, Section, SectionPlane, SectionView, layer_heights};
+use ecad_egui::section::{Facing, Section, SectionPlane, SectionTool, SectionView, layer_heights};
 use ecad_egui::{Clip, FieldPlane, MeshId, PlaneEvent, PlaneGrip, PlaneHandle};
 use ecad_egui::{Projection, Surroundings};
 use ecad_field::geometry::{length, sub};
@@ -882,6 +882,49 @@ fn a_pin_keeps_its_place_while_the_plane_moves_on() {
     let other = Arc::new(formula_on(&data, &across));
     click(&across, &other, &mut flat);
     assert_ne!(flat.camera, camera, "another direction is fitted");
+}
+
+/// PV-FIELD-26.10
+#[test]
+fn a_view_is_cut_by_the_switch_of_the_host() {
+    let mut shown = Shown::new(Arc::new(scene()));
+    let mut tool = SectionTool::default();
+    shown.view.set_section(&tool);
+    assert!(shown.view.clip.is_none() && shown.view.plane_handle.is_none());
+    tool.toggle(shown.view.data(), &shown.view.camera);
+    let first = tool.section().unwrap();
+    shown.view.set_section(&tool);
+    shown.frame();
+    let at = shown.view.plane_handle_position(PlaneGrip::Move).unwrap();
+    let normal = first.plane().unwrap().normal();
+    let from = shown.view.project([0.0; 3]).unwrap();
+    let to = shown.view.project(normal.map(|v| v as f32 * 3.0)).unwrap();
+    shown.harness.hover(at.x, at.y);
+    shown.frame();
+    shown.harness.primary(at.x, at.y, true);
+    shown.frame();
+    let to = at + (to - from);
+    shown.harness.hover(to.x, to.y);
+    let mut follow = |shown: &mut Shown| {
+        let is_other = tool.follow(&shown.frame().plane);
+        shown.view.set_section(&tool);
+        (is_other, tool)
+    };
+    let (is_other, tool_now) = follow(&mut shown);
+    assert!(!is_other, "a drag is one change, at its end");
+    assert_ne!(tool_now.shown(), Some(first));
+    let there = tool_now.shown().unwrap().plane().unwrap();
+    assert_eq!(
+        shown.view.clip,
+        Some(Clip::new(there)),
+        "the cut goes along"
+    );
+    shown.harness.primary(to.x, to.y, false);
+    let (is_other, mut tool) = follow(&mut shown);
+    assert!(is_other && tool.section() == tool_now.shown());
+    tool.set_handles(false);
+    shown.view.set_section(&tool);
+    assert!(shown.view.clip.is_some() && shown.view.plane_handle.is_none());
 }
 
 #[test]

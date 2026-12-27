@@ -288,17 +288,6 @@ impl Stage {
                 painter.text(at, Align2::CENTER_CENTER, word, font, ink);
             }
         }
-        if view.unavailable() {
-            let font = FontId::proportional(14.0);
-            let text = "3D needs OpenGL 3 or WebGL 2";
-            painter.text(
-                area.center(),
-                Align2::CENTER_CENTER,
-                text,
-                font,
-                Color32::WHITE,
-            );
-        }
         if let Some(read) = &self.read {
             let at = area.left_top() + vec2(12.0, 10.0);
             painter.text(

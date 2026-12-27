@@ -112,6 +112,21 @@ impl Scene3dView {
         self.set_instance_looks(looks);
     }
 
+    /// Shows or hides an instance and keeps the rest of its look, such as how far it is faded.
+    pub fn set_instance_visible(&mut self, instance: u32, visible: bool) {
+        let look = self.instance_looks().get(&instance).cloned();
+        let look = InstanceLook {
+            visible,
+            ..look.unwrap_or_default()
+        };
+        self.set_instance_look(instance, look);
+    }
+
+    /// Whether the look of an instance shows it, as [`Self::set_instance_visible`] left it.
+    pub fn is_instance_visible(&self, instance: u32) -> bool {
+        (self.instance_looks().get(&instance)).is_none_or(|look| look.visible)
+    }
+
     /// The looks that were set and are not the default.
     pub fn instance_looks(&self) -> &BTreeMap<u32, InstanceLook> {
         self.given.looks.all()
