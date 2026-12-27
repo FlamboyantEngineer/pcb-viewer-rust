@@ -2,6 +2,11 @@
 
 /// Optical treatment for a board surface. Values are shared with the fragment shader.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(
+    feature = "serde",
+    derive(serde::Serialize, serde::Deserialize),
+    serde(rename_all = "camelCase")
+)]
 #[repr(i32)]
 #[non_exhaustive]
 pub enum Surface {

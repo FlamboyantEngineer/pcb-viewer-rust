@@ -6,6 +6,7 @@ use std::collections::VecDeque;
 use std::path::PathBuf;
 use std::rc::Rc;
 
+use ecad_egui::InstanceLook;
 use ecad_egui::assembly::{AlignStep, Axis, FeatureFilter, Handle, LengthUnit, Pose, Shape};
 use ecad_egui::scene3d::Projection;
 use ecad_field::V3;
@@ -316,6 +317,22 @@ impl Script {
             v.view.set_aligning(false).map_err(|e| e.to_string())
         });
         s.shot("seated");
+        // A look changes neither the scene nor what is uploaded.
+        s.run(|v| {
+            v.view.select_instance(None).map_err(|e| e.to_string())?;
+            v.set_pose(BOARD_1, Pose::at([16.0, 12.0, 9.0]));
+            let faded = InstanceLook {
+                opacity: 0.4,
+                ..InstanceLook::default()
+            };
+            v.view.set_instance_look(BOARD_1, faded);
+            Ok(())
+        });
+        s.shot("see-through");
+        s.run(|v| {
+            v.view.set_instance_look(BOARD_1, InstanceLook::default());
+            Ok(())
+        });
         s.run(move |v| {
             let (before, now) = (uploaded.get(), v.view.uploads().geometry);
             expect(before > 0 && now == before, || {

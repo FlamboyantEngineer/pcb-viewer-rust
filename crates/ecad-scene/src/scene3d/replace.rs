@@ -24,6 +24,15 @@ fn placed_like(new: &CpuMesh, old: &CpuMesh, prepared: &CpuMesh) -> CpuMesh {
     mesh
 }
 
+impl PreparedModel {
+    /// Whether a mesh of a scene is one of this model, by its vertices and triangles and wherever it is
+    /// placed. It tells which file a mesh comes from when its component has several models, also after the
+    /// scene was saved and restored.
+    pub fn has(&self, mesh: &CpuMesh) -> bool {
+        self.0.iter().any(|own| is_same(own, mesh))
+    }
+}
+
 impl Scene3dData {
     /// Gives the meshes that are as they were in `before`, by name, corners and triangles, the buffers
     /// they had there. A host that builds its scene again after an edit calls this before

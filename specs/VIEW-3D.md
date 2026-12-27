@@ -228,6 +228,40 @@ Sources: `scene3d.rs` and `scene3d/` in `crates/ecad-scene/src/` and in `crates/
   instance is isolated by giving all others a low opacity and `pickable: false`.
 - **7.4** A part that a look hides is not cut, and a dimension to it is not drawn. The dimension keeps its value.
 - **7.5** Looks are kept by `state` and stay through `set_data`, also for an instance that comes later.
+- **7.6** A look changes only what is drawn and what the pointer finds. The scene, its revisions, features, places,
+  clearances, measured values, alignments and material colors are those of the opaque one, and taking the look away gives
+  the same picture again. A board has several layers over each other, and each has the `opacity`: at 0.4 about an eighth of what is
+  behind is seen through a two-layer board without inner copper, and its laminate is seen through its mask. To see more of what is behind use a lower number.
+
+## PV-V3D-8 Scenes without their files
+
+- **8.1** `Scene3dData::snapshot` gives a scene as plain data, a `SceneSnapshot`, and `SceneSnapshot::restore` the
+  scene again. It needs no board, model, window or graphics card, and holds no handle of one. The host chooses the
+  file; the feature `serde` of `ecad-scene` writes and reads the snapshot in any format that keeps every bit of a number.
+  Vertices are saved once for all meshes that share them, and are shared again after.
+- **8.2** `restore` checks before it makes anything: the number of the form (`SceneSnapshot::SCHEMA`), every index,
+  that all numbers are finite, that vertices and triangles are whole, that meshes and instances have names of their own,
+  and that the matrix of an instance is that of its pose. The first fault is the `SnapshotError`. `snapshot` makes the same
+  checks, so what was saved can be restored.
+- **8.3** A restored scene has the same mesh ids, components, colors, places, boxes, mounted sides, pivots and
+  revisions. Picks, features, their saved names, measured values and clearances are the same to the last bit.
+  Boxes of meshes, places in the scene and what speeds up picking are not saved but made again. The
+  scene has another `generation`, so a view uploads it.
+- **8.4** A scene from which `filtered` left meshes out comes back without them and with the bounds and the
+  coatings of the whole. An instance that is being dragged is saved where it was before.
+  What a view hides is not in the scene but in its `state` (2.8), which is saved beside it.
+- **8.5** Missing models are saved with their reason as text (`ModelError::code`).
+- **8.6** The snapshot does not have the model files, nor which file a mesh is from. A host that needs it keeps the
+  `Revision` of the bytes for each model of each component of a board. `MeshId::component` then leads from a mesh to its
+  files, and when there are several, `PreparedModel::has` tells which one has the mesh. `MemoryModels` gives a board
+  the models from such bytes without a file system. Its `try_load_with` hands the bytes that were chosen to the host.
+- **8.7** A saved `FeatureId` or a field belongs to a scene by its revision. Each process counts revisions from a random number below
+  2^52, and on from those of the scenes it restored, so no other scene has the same. In a web page the count always
+  starts at the same number: restore scenes there before building others, or set numbers with
+  `Scene3dData::with_revision`.
+- **8.8** Fields, given features (`Features::supply`), materials of solids and nets are the host's, who gives them
+  again to the restored scene. The solids of a board are saved with their analysis
+  ([ANALYSIS-GEOMETRY.md](ANALYSIS-GEOMETRY.md), PV-SOLID-8).
 
 ## Desktop checks
 

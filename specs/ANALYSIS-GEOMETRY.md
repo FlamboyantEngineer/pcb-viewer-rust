@@ -94,6 +94,15 @@ shows and prints them. What readers have to give: [plating-readers.md](../docs/p
   2 µm inside the solid, so that they do not flicker through the copper they touch.
 - **7.3** `Analysis::solid_scene(id)` is one solid in the same frame, for highlighting it over the others.
 
+## PV-SOLID-8 Analysis without the board
+
+- **8.1** `Analysis::snapshot` gives all of an analysis as plain data and `AnalysisSnapshot::restore` the same analysis
+  again: solids, ids, origins, contacts, conductors, findings and revision. The feature `serde` writes and reads it.
+  An index into the board stays that index, so a host that asks for more than names keeps the board too.
+- **8.2** `restore` refuses another `AnalysisSnapshot::SCHEMA`, a number that is not finite, a solid that encloses nothing,
+  solids that are not sorted by ids of their own, a contact of a solid that is not there, conductors that are not those of
+  the contacts, and solids that are not those of the revision. The `SnapshotError` says which.
+
 ## Known gaps
 
 - Solder mask, silkscreen, paste, surface finish and components are not built. A finding says so.

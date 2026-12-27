@@ -22,6 +22,7 @@ pub enum Severity {
 
 /// A thickness that the board does not give.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub enum Thickness {
     /// Of a copper layer.
     Foil(Layer),
@@ -37,6 +38,7 @@ pub enum Thickness {
 
 /// Why a plated edge, or a part of it, was not built.
 #[derive(Debug, Clone, Copy, PartialEq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub enum EdgeProblem {
     /// The board has no such contour, or it encloses nothing.
     NoContour,
@@ -61,6 +63,7 @@ pub enum EdgeProblem {
 
 /// One thing to know about the solids. Its text names objects by their index in the board.
 #[derive(Debug, Clone, PartialEq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub enum Finding {
     /// No outline: the box around everything was taken for it.
     NoOutline,

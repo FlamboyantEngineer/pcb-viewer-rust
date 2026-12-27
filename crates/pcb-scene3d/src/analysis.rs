@@ -39,6 +39,7 @@
 
 mod contacts;
 mod finding;
+mod snapshot;
 mod solids;
 mod view;
 
@@ -49,6 +50,7 @@ use ecad_model::geometry::Point;
 use ecad_model::layer::{Layer, Side};
 
 pub use finding::{EdgeProblem, Finding, Severity, Thickness};
+pub use snapshot::AnalysisSnapshot;
 pub use view::AnalysisView;
 
 use crate::feature::Revision;
@@ -86,6 +88,7 @@ impl Default for AnalysisOptions {
 
 /// A hole of the board, by what it was drilled for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub enum HoleRef {
     /// By index in [`Board::pads`].
     Pad(usize),
@@ -103,6 +106,7 @@ impl fmt::Display for HoleRef {
 
 /// The part of a board a solid is a piece of.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub enum Part {
     /// A layer of the stack that is no copper. `below` is the copper layer above it (`None` over
     /// the first one), `row` counts the layers from there down to the next copper.
@@ -133,6 +137,7 @@ pub enum Part {
 /// it are those of the board, so an edit that moves them, or that splits copper, changes ids;
 /// [`Analysis::revision`] tells one version from another.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct SolidId {
     /// The stack region, by index in [`Board::stack_regions`]. `None` for the board's own stack.
     pub region: Option<usize>,
@@ -171,6 +176,7 @@ impl fmt::Display for SolidId {
 
 /// What a solid is for. A host gives it a material by this, its layer and its stack row.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub enum Role {
     /// Laminate, prepreg, bonding film or stiffener, or resin between inner copper.
     Dielectric,
@@ -202,6 +208,7 @@ impl Role {
 
 /// An object of the board that a solid comes from, by its index there.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub enum Origin {
     /// In [`Board::pads`].
     Pad(usize),
@@ -261,6 +268,7 @@ fn holds<'a>(rings: impl Iterator<Item = &'a Vec<Xy>>, p: Xy) -> bool {
 
 /// One closed body of the board: a prism with vertical walls.
 #[derive(Debug, Clone, PartialEq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct Solid {
     /// Its name.
     pub id: SolidId,
@@ -313,6 +321,7 @@ impl Solid {
 
 /// Two solids that touch over an area.
 #[derive(Debug, Clone, Copy, PartialEq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct Contact {
     /// Indices in [`Analysis::solids`], the smaller first.
     pub solids: [usize; 2],
@@ -322,6 +331,7 @@ pub struct Contact {
 
 /// Solids that conduct and are joined by contacts.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct Conductor {
     /// Indices in [`Analysis::solids`], sorted.
     pub solids: Vec<usize>,
@@ -331,6 +341,7 @@ pub struct Conductor {
 
 /// The physical parts of one board.
 #[derive(Debug, Clone, PartialEq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct Analysis {
     /// The board point at the origin of the coordinates, as in [`crate::Scene::origin`].
     pub origin: Point,

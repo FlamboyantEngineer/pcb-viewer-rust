@@ -71,9 +71,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 A name of a face or an edge that was saved holds for the same triangles and the same `Features::VERSION`.
 Its [specification](../../specs/ASSEMBLY.md) says how a host checks both.
 
+[`examples/offline.rs`](examples/offline.rs) saves two boards and their analysis in one file with
+`Scene3dData::snapshot`, and measures between them where neither the board nor its models are.
+
 | Feature | What it adds |
 | --- | --- |
-| `serde` | Saves and reads cameras, layers, poses, sections, dimensions and names |
+| `serde` | Saves and reads cameras, layers, poses, sections, dimensions, names and whole scenes |
 | `step` | Loads STEP models |
 | `liberation-fonts` | Outline text of a board in Liberation Sans and Serif |
 

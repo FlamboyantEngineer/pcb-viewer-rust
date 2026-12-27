@@ -1262,7 +1262,7 @@ fn arrange(pieces: &mut [(Place, Solid)], key: usize) {
 }
 
 /// The revision of the bytes that say what the solids are.
-fn revision(solids: &[Solid]) -> Revision {
+pub(super) fn revision(solids: &[Solid]) -> Revision {
     let number = |v: f64| v.to_bits().to_le_bytes();
     Revision::over(solids.iter().flat_map(|solid| {
         let ends = [solid.bottom, solid.top].into_iter().flat_map(number);

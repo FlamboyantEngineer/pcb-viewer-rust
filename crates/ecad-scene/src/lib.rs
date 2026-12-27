@@ -9,6 +9,7 @@
 //! - [`measure`] measures distances, clearances, angles, radii and areas.
 //! - [`contact`] gives the bodies of a scene and the clearances between its instances.
 //! - [`material`] names the solids of a scene.
+//! - [`SceneSnapshot`] is a scene as plain data, to be saved and restored without its files.
 //!
 //! The [README](https://github.com/FlamboyantEngineer/pcb-viewer-rust/blob/main/crates/ecad-scene/README.md)
 //! aligns two parts and measures between them.
@@ -37,13 +38,21 @@ pub mod measure;
 mod name;
 mod scene3d;
 pub mod section;
+/// The parts of a [`SceneSnapshot`].
+pub mod snapshot {
+    pub use crate::scene3d::snapshot::{
+        SavedGeometry, SavedInstance, SavedMesh, SavedMissing, SavedPart, SavedRest, SceneSnapshot,
+    };
+    pub use pcb_scene3d::SnapshotError;
+}
 
 pub use name::ParseNameError;
 pub use pcb_scene3d::SceneLayer;
 pub use scene3d::{
     Clip, ComponentBatches, CpuMesh, CubeArrow, CubePlace, InstanceLook, LayerVisibility,
     MemoryModels, MeshId, ModelCache, NetHighlighter, NetOverlay, OrbitCamera, PreparedModel,
-    Projection, Scene3dData, SceneState, Surface, ViewPreset, ray_box, triangles_text,
+    Projection, Scene3dData, SceneSnapshot, SceneState, Surface, ViewPreset, ray_box,
+    triangles_text,
 };
 
 /// The example of the README.

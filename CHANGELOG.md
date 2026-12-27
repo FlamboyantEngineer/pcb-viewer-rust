@@ -127,6 +127,14 @@ fn set_up(view: &mut Scene3dView) {
 }
 ```
 
+### Scenes in a file
+
+New: `Scene3dData::snapshot` and `pcb_scene3d::analysis::Analysis::snapshot` give a scene and the solids of a board as
+plain data that can be saved and restored where the board and its models are not. The feature `serde` writes and reads both.
+
+`Scene3dData::revision` and `generation` begin at a random number in each process, where they began at 1. A program that has
+relied on small numbers can set its own with `with_revision`.
+
 ### Placing and aligning
 
 | Before | Now |

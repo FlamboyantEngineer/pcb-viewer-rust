@@ -18,17 +18,21 @@ use ecad_model::board::{
 use ecad_model::geometry::{Contour, Dash, Point, Polygon, Shape, Stroke, mm};
 use ecad_model::layer::{Layer, LayerSpan, Side, StackEntry, StackMaterial};
 use pcb_scene3d::analysis::{
-    Analysis, AnalysisOptions, AnalysisView, EdgeProblem, Finding, HoleRef, Origin, Part, Role,
-    Severity, Solid, SolidId, Thickness, build,
+    Analysis, AnalysisOptions, AnalysisSnapshot, AnalysisView, EdgeProblem, Finding, HoleRef,
+    Origin, Part, Role, Severity, Solid, SolidId, Thickness, build,
 };
 use pcb_scene3d::math::{cross, dot};
-use pcb_scene3d::{SceneOptions, build_scene};
+use pcb_scene3d::{SceneOptions, SnapshotError, build_scene};
 
 const TOP: Layer = Layer::TOP_COPPER;
 const BOTTOM: Layer = Layer::BOTTOM_COPPER;
 
+/// The solids of a board. Those of every board in these tests can be saved and restored (PV-SOLID-8.1).
 fn solids(board: &Board) -> Analysis {
-    build(board, &AnalysisOptions::default())
+    let analysis = build(board, &AnalysisOptions::default());
+    let saved = analysis.snapshot().and_then(AnalysisSnapshot::restore);
+    assert_eq!(saved.as_ref(), Ok(&analysis));
+    analysis
 }
 
 fn near(a: f64, b: f64, tolerance: f64) -> bool {
@@ -1211,5 +1215,52 @@ fn equal_islands_keep_their_ids_when_the_board_is_turned() {
     assert_eq!(plain.len(), 4);
     for degrees in [90.0, 180.0, 37.0, 211.0] {
         assert_eq!(order(degrees), plain, "{degrees}");
+    }
+}
+
+/// PV-SOLID-8.2
+#[test]
+fn a_damaged_analysis_is_refused_with_the_reason() {
+    let saved = solids(&board()).snapshot().unwrap();
+    let refused = |change: fn(&mut AnalysisSnapshot)| {
+        let mut changed = saved.clone();
+        change(&mut changed);
+        changed.restore().err()
+    };
+    assert_eq!(refused(|_| {}), None);
+    let schema = SnapshotError::Schema { found: 7, known: 1 };
+    assert_eq!(refused(|s| s.schema = 7), Some(schema));
+
+    let index = refused(|s| s.analysis.contacts[0].solids[1] = 9999);
+    assert_eq!(index, Some(SnapshotError::Index("a solid of a contact")));
+    let infinite: [fn(&mut AnalysisSnapshot); 4] = [
+        |s| s.analysis.thickness = f64::NAN,
+        |s| s.analysis.solids[2].top = f64::INFINITY,
+        |s| s.analysis.solids[2].rings[0][1][0] = f64::NAN,
+        |s| s.analysis.contacts[0].area = f64::NAN,
+    ];
+    for (i, change) in infinite.into_iter().enumerate() {
+        let found = refused(change);
+        assert!(
+            matches!(found, Some(SnapshotError::NotFinite(_))),
+            "{i}: {found:?}"
+        );
+    }
+    let wrong: [fn(&mut AnalysisSnapshot); 9] = [
+        |s| s.analysis.solids.swap(0, 1),
+        |s| s.analysis.solids[1].id = s.analysis.solids[0].id,
+        |s| s.analysis.solids[2].top = s.analysis.solids[2].bottom,
+        |s| s.analysis.solids[2].rings.clear(),
+        |s| s.analysis.solids[2].rings[0].truncate(2),
+        |s| s.analysis.contacts[0].solids.reverse(),
+        |s| s.analysis.contacts[1] = s.analysis.contacts[0],
+        // A conductor less, and copper that is not where it was.
+        |s| drop(s.analysis.conductors.pop()),
+        |s| s.analysis.solids[2].top += 0.01,
+    ];
+    for (i, change) in wrong.into_iter().enumerate() {
+        let found = refused(change);
+        let is_wrong = matches!(found, Some(SnapshotError::Contradiction(_)));
+        assert!(is_wrong, "{i}: {found:?}");
     }
 }

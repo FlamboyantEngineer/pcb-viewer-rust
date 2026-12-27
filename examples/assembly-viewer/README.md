@@ -20,6 +20,11 @@ python3 scripts/clean-build.py run --locked -p assembly-viewer
 
 ![The mounting hole of a board over the bore of the standoff](../../docs/images/assembly-align.png)
 
+![The first board at 40 % over the second one](../../docs/images/assembly-see-through.png)
+
+`view.set_instance_look(1, InstanceLook { opacity: 0.4, ..InstanceLook::default() })` makes one copy of the board
+see-through. The other copy, the scene and all that is measured in it stay as they are.
+
 ## What the host does
 
 `src/document.rs` is the assembly as an application keeps it, with undo. `src/viewer.rs` has the panel. The
@@ -61,7 +66,8 @@ python3 scripts/clean-build.py run --locked -p assembly-viewer -- --tour /tmp/to
 ```
 
 A pointer of its own selects a board, drags all six handles in both projections, once with Escape and once
-to the end, seats a board on the standoff and puts its hole over the bore. Each step is checked in numbers, and
+to the end, seats a board on the standoff and puts its hole over the bore,
+and makes one board see-through over the other. Each step is checked in numbers, and
 no geometry may be uploaded after the first frame. It saves pictures of the steps, two pixels for each point.
 On a machine without a screen it runs under Xvfb with Mesa's software renderer.
 

@@ -1,7 +1,9 @@
 //! The scene of a view: its meshes, their names and what follows from them. Nothing here needs a window.
 
 use std::collections::{BTreeMap, HashMap};
-use std::sync::{Arc, OnceLock};
+use std::hash::{BuildHasher as _, RandomState};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, LazyLock, OnceLock};
 
 use ecad_field::V3;
 use ecad_model::Board;
@@ -287,9 +289,24 @@ pub fn grow(b: &mut ([f32; 3], [f32; 3]), p: [f32; 3]) {
 #[doc(hidden)]
 pub const EMPTY_BOX: ([f32; 3], [f32; 3]) = ([f32::INFINITY; 3], [f32::NEG_INFINITY; 3]);
 
+/// The next number of a scene. Revisions are saved with what was made for them, so each process begins
+/// somewhere else: two of them do not give one number to two scenes. All stay below 2^53, up to which
+/// every number is exact in JavaScript. The web always begins at the same place.
+static GENERATION: LazyLock<AtomicU64> = LazyLock::new(|| {
+    let random = RandomState::new().hash_one(0_u8);
+    AtomicU64::new((random >> 12) + 1)
+});
+
 pub fn next_generation() -> u64 {
-    static GENERATION: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
-    GENERATION.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+    GENERATION.fetch_add(1, Ordering::Relaxed)
+}
+
+/// Keeps [`next_generation`] from giving a number that a restored scene has.
+pub(super) fn seen_revision(revision: u64) {
+    // Those of a host can be anything. Past the largest ones there would be none left.
+    if revision < 1 << 53 {
+        GENERATION.fetch_max(revision + 1, Ordering::Relaxed);
+    }
 }
 
 impl Scene3dData {
