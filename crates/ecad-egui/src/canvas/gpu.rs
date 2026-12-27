@@ -914,8 +914,7 @@ void main() {
 
                 let vp = info.viewport_in_pixels();
                 let size = (vp.width_px.max(1), vp.height_px.max(1));
-                // The window's, or that of a host that draws egui onto a texture.
-                let into = gl.get_parameter_framebuffer(glow::DRAW_FRAMEBUFFER_BINDING);
+                let into = host_framebuffer(gl);
                 let Some(t) = self.target(gl, &draw.failed, size) else {
                     gl.bind_framebuffer(glow::FRAMEBUFFER, into);
                     return false;
@@ -969,6 +968,19 @@ void main() {
             }
             true
         }
+    }
+
+    /// The framebuffer egui is painted into: the window's, or that of a host that draws egui onto a texture.
+    #[cfg(not(target_arch = "wasm32"))]
+    unsafe fn host_framebuffer(gl: &glow::Context) -> Option<glow::Framebuffer> {
+        // SAFETY: a query without side effects on the current context.
+        unsafe { gl.get_parameter_framebuffer(glow::DRAW_FRAMEBUFFER_BINDING) }
+    }
+
+    /// The canvas. Glow panics when it is asked on the web while no other framebuffer is bound.
+    #[cfg(target_arch = "wasm32")]
+    unsafe fn host_framebuffer(_: &glow::Context) -> Option<glow::Framebuffer> {
+        None
     }
 
     /// Draws a coat's runs in order. Stencil areas count their fans' coverage (even-odd),
