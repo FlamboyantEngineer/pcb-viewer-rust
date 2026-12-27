@@ -127,8 +127,8 @@ The same schemes in the 3D view (PV-V3D-3.2):
 - **5.1** The symbol, the footprint with its pad numbers and the 3D model are in panes beside each other, and
   a pane without content takes no space. The origins of symbol and footprint are marked.
 - **5.2** Every pane has a title that a screen reader says. A symbol of several units shows one of them, named
-  `Symbol, unit 1 of 2`, with the buttons `Previous unit` and `Next unit`. A model that could not be loaded is
-  named an outline; of any other the triangles are told.
+  `Symbol, unit 1 of 2`, with the buttons `Previous unit` and `Next unit`. A model whose file
+  could not be loaded is named `3D model (file not loaded)`; of any other the triangles are told.
 - **5.3** `ItemEvents::pin` is a click in the symbol: the number of the pin, or none beside the pins. The host
   decides what is selected.
 - **5.4** All pins with a selected number are highlighted. When the selection changes, a unit that has one of
