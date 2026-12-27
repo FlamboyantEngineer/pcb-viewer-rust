@@ -4,6 +4,8 @@
 //! `miniz_oxide`, never to more than a caller's limit. Concatenated members are joined, as
 //! `gunzip` does.
 
+use std::borrow::Cow;
+
 use crate::loaders::ModelError;
 use miniz_oxide::inflate::stream::{InflateState, inflate};
 use miniz_oxide::{DataFormat, MZError, MZFlush, MZStatus};
@@ -24,14 +26,26 @@ pub fn is_gzip(bytes: &[u8]) -> bool {
     bytes.starts_with(&[0x1f, 0x8b])
 }
 
-/// The contents of a gzip file, or `None` when it is not one, is damaged (bad header,
-/// truncated data, wrong length or CRC-32) or would inflate to more than `limit` bytes.
-pub fn gunzip(bytes: &[u8], limit: usize) -> Option<Vec<u8>> {
-    inflate_file(bytes, limit).ok()
+/// A model file as it is without its gzip container, or as given when it has none.
+pub(crate) fn unpacked(bytes: &[u8]) -> Result<Cow<'_, [u8]>, ModelError> {
+    if !is_gzip(bytes) {
+        return Ok(Cow::Borrowed(bytes));
+    }
+    let inner = gunzip(bytes, MAX_INFLATED)?;
+    // A gzip file inside a gzip file is not a model.
+    if is_gzip(&inner) {
+        return Err(ModelError::Unsupported);
+    }
+    Ok(Cow::Owned(inner))
 }
 
-/// [`gunzip`], with the reason when it fails.
-pub(crate) fn inflate_file(bytes: &[u8], limit: usize) -> Result<Vec<u8>, ModelError> {
+/// The contents of a gzip file.
+///
+/// # Errors
+///
+/// [`ModelError::Damaged`] when it is not one, is cut or has a wrong length or CRC-32, and
+/// [`ModelError::TooLarge`] when it would inflate to more than `limit` bytes.
+pub fn gunzip(bytes: &[u8], limit: usize) -> Result<Vec<u8>, ModelError> {
     // `out[..written]` holds the inflated data; the rest is room for more. The room is kept
     // across members, so each byte of it is cleared once however many members there are.
     let mut out = Vec::new();
@@ -193,7 +207,7 @@ pub(crate) mod tests {
     fn reads_members_with_header_fields_and_joins_them() {
         let text = b"#VRML V2.0 utf8\nShape {}\n".repeat(50);
         let mut file = gzip(&text, Some("box.wrl"));
-        assert_eq!(gunzip(&file, MAX_INFLATED).as_deref(), Some(&text[..]));
+        assert_eq!(gunzip(&file, MAX_INFLATED).as_deref(), Ok(&text[..]));
         // Extra field, comment and header CRC are skipped.
         let mut fancy = vec![0x1f, 0x8b, 8, FEXTRA | FCOMMENT | FHCRC, 0, 0, 0, 0, 0, 255];
         fancy.extend([3, 0, 1, 2, 3]);
@@ -203,7 +217,7 @@ pub(crate) mod tests {
         file.extend(&fancy);
         let mut joined = text;
         joined.extend(b"second");
-        assert_eq!(gunzip(&file, MAX_INFLATED), Some(joined));
+        assert_eq!(gunzip(&file, MAX_INFLATED), Ok(joined));
     }
 
     #[test]
@@ -211,22 +225,31 @@ pub(crate) mod tests {
         let data = vec![0u8; 1 << 20];
         let file = gzip(&data, None);
         assert!(file.len() < 4096);
-        assert_eq!(gunzip(&file, 1 << 20).map(|d| d.len()), Some(1 << 20));
-        assert_eq!(gunzip(&file, (1 << 20) - 1), None);
+        assert_eq!(gunzip(&file, 1 << 20).map(|d| d.len()), Ok(1 << 20));
+        assert_eq!(gunzip(&file, (1 << 20) - 1), Err(INFLATED));
         // Truncated data, a wrong CRC, a wrong length, reserved flags, not gzip at all.
-        assert_eq!(gunzip(&file[..file.len() - 9], MAX_INFLATED), None);
+        assert_eq!(
+            gunzip(&file[..file.len() - 9], MAX_INFLATED),
+            Err(ModelError::Damaged)
+        );
         let mut bad = file.clone();
         let n = bad.len();
         bad[n - 8] ^= 1;
-        assert_eq!(gunzip(&bad, MAX_INFLATED), None);
+        assert_eq!(gunzip(&bad, MAX_INFLATED), Err(ModelError::Damaged));
         let mut bad = file.clone();
         bad[n - 1] ^= 1;
-        assert_eq!(gunzip(&bad, MAX_INFLATED), None);
+        assert_eq!(gunzip(&bad, MAX_INFLATED), Err(ModelError::Damaged));
         let mut bad = file;
         bad[3] = 0x80;
-        assert_eq!(gunzip(&bad, MAX_INFLATED), None);
-        assert_eq!(gunzip(b"ISO-10303-21;", MAX_INFLATED), None);
-        assert_eq!(gunzip(&[0x1f, 0x8b], MAX_INFLATED), None);
+        assert_eq!(gunzip(&bad, MAX_INFLATED), Err(ModelError::Damaged));
+        assert_eq!(
+            gunzip(b"ISO-10303-21;", MAX_INFLATED),
+            Err(ModelError::Damaged)
+        );
+        assert_eq!(
+            gunzip(&[0x1f, 0x8b], MAX_INFLATED),
+            Err(ModelError::Damaged)
+        );
     }
 
     #[test]
@@ -236,7 +259,7 @@ pub(crate) mod tests {
         let one = |n: usize| {
             let file = empty.repeat(n);
             let t = std::time::Instant::now();
-            assert_eq!(gunzip(&file, MAX_INFLATED), Some(Vec::new()));
+            assert_eq!(gunzip(&file, MAX_INFLATED), Ok(Vec::new()));
             t.elapsed()
         };
         let small = one(2_000);
@@ -249,6 +272,6 @@ pub(crate) mod tests {
         // Members that each add data still join, across the growth of the buffer.
         let piece = b"0123456789abcdef".repeat(4096);
         let file = gzip(&piece, None).repeat(40);
-        assert_eq!(gunzip(&file, MAX_INFLATED), Some(piece.repeat(40)));
+        assert_eq!(gunzip(&file, MAX_INFLATED), Ok(piece.repeat(40)));
     }
 }

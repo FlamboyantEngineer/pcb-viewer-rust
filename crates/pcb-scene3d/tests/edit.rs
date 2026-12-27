@@ -407,7 +407,10 @@ fn a_patch_that_does_not_fit_is_refused_and_says_why() {
         assert!(matches!(other, Err(EditError::Units { .. })), "{other:?}");
     }
     let damaged = try_with("ISO-10303-21; nonsense".to_owned(), 1.0);
-    assert_eq!(damaged.err(), Some(EditError::Damaged(ModelError::Damaged)));
+    assert_eq!(
+        damaged.err(),
+        Some(EditError::Damaged(ModelError::DamagedAt { line: 1 }))
+    );
     assert!(Arc::ptr_eq(&before, editor.model()));
 }
 

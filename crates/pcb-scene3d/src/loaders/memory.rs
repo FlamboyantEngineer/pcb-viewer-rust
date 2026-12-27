@@ -5,9 +5,7 @@ use std::sync::Arc;
 
 use ecad_model::board::{Model3d, ModelFormat, ModelSource};
 
-use super::{
-    LoadedModel, ModelError, ModelLoader, load_bytes, model_format, read_bytes, spellings,
-};
+use super::{LoadedModel, ModelError, ModelLoader, model_format, read_bytes, spellings};
 
 /// A path with its `.` and `..` segments resolved, as a file system does. A `..` with nothing
 /// before it is dropped.
@@ -36,10 +34,6 @@ pub struct MemoryModels {
 }
 
 impl ModelLoader for MemoryModels {
-    fn load(&mut self, model: &Model3d) -> Option<LoadedModel> {
-        self.load_with(model, load_bytes)
-    }
-
     /// Of several files that could hold the model, the reason is the first one's.
     fn try_load(&mut self, model: &Model3d) -> Result<LoadedModel, ModelError> {
         self.try_load_with(model, read_bytes)
@@ -47,18 +41,9 @@ impl ModelLoader for MemoryModels {
 }
 
 impl MemoryModels {
-    /// Resolve an embedded model or a qualified path (including alternatives)
-    /// using the host's decoder, for example a sandboxed STEP process.
-    pub fn load_with(
-        &self,
-        model: &Model3d,
-        decode: impl Fn(&[u8], ModelFormat) -> Option<LoadedModel>,
-    ) -> Option<LoadedModel> {
-        self.find(model, decode)
-    }
-
-    /// [`Self::load_with`] for a decoder that says why there is no model and that can give another
-    /// form of it, such as the `PreparedModel` of a `ModelCache` of `ecad-scene`.
+    /// Finds the bytes of a model, embedded or by its path with the alternatives, and gives them to the
+    /// host's own decoder: one with other [`ReadOptions`](super::ReadOptions), one in a process of its own, or
+    /// one that gives another form of the model, such as the `PreparedModel` of a `ModelCache` of `ecad-scene`.
     ///
     /// # Errors
     ///

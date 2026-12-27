@@ -6,6 +6,7 @@
 //! the face instead, a pocket or a hole, stays with it. A pin that leaves over a slot or a step
 //! has no such loop, but it is slender and meets the rest in inside corners only.
 
+use std::borrow::Cow;
 use std::cell::RefCell;
 use std::cmp::Reverse;
 use std::collections::{BTreeMap, BinaryHeap, HashMap, HashSet};
@@ -20,7 +21,9 @@ use super::text::Draft;
 use super::{
     FaceMesh, Index, Parameter, Record, TOLERANCE_MM, add_polygon, all_refs, args, as_ref, refs,
 };
-use super::{Records, exchange, is_representation, mesh_shells};
+use super::{Records, decode, encode, exchange, is_representation, mesh_shells};
+use crate::gzip::unpacked;
+use crate::loaders::ModelError;
 use crate::loaders::packed::parts as packed;
 use crate::math::{dot, length, normalize};
 use crate::mesh::Mesh;
@@ -43,43 +46,52 @@ pub struct StepPart {
 }
 
 impl StepPart {
-    /// Writes the parts of a file in a binary form that [`Self::read_all`] reads, for a process that reads
-    /// STEP files for another one ([`set_reader`](super::set_reader)).
+    /// Writes the parts of a file, or why there are none, in a binary form that [`Self::read_answer`]
+    /// reads: the answer of a process that reads STEP files for another one
+    /// ([`set_reader`](super::set_reader)).
     ///
     /// # Errors
     ///
     /// When `w` fails, or a list has more than `u32::MAX` entries.
-    pub fn write_all(parts: &[Self], w: &mut impl Write) -> io::Result<()> {
-        packed::write(parts, w)
+    pub fn write_answer(
+        answer: &Result<Vec<Self>, ModelError>,
+        w: &mut impl Write,
+    ) -> io::Result<()> {
+        packed::write_answer(answer, w)
     }
 
-    /// Reads what [`Self::write_all`] wrote, from at most `limit` bytes, with the checks of
+    /// Reads what [`Self::write_answer`] wrote, from at most `limit` bytes, with the checks of
     /// [`LoadedModel::read_from`](crate::loaders::LoadedModel::read_from).
     ///
     /// # Errors
     ///
-    /// As there.
-    pub fn read_all(r: impl Read, limit: u64) -> io::Result<Vec<Self>> {
-        packed::read(r, limit)
+    /// As there. The refusal of a file is no error of this kind.
+    pub fn read_answer(r: impl Read, limit: u64) -> io::Result<Result<Vec<Self>, ModelError>> {
+        packed::read_answer(r, limit)
     }
 }
 
-/// Lists the parts of a STEP file, or `None` when it does not read. The reader of
+/// Lists the parts of a STEP file, or of a compressed one. The reader of
 /// [`set_reader`](super::set_reader) does it when there is one.
-pub fn parts(text: &str) -> Option<Vec<StepPart>> {
+///
+/// # Errors
+///
+/// Why the file cannot be read.
+pub fn parts(bytes: &[u8]) -> Result<Vec<StepPart>, ModelError> {
     match super::READER.get() {
-        Some(reader) => (reader.parts)(text),
-        None => list(text),
+        Some(reader) => (reader.parts)(&unpacked(bytes)?),
+        None => list(bytes),
     }
 }
 
-fn list(text: &str) -> Option<Vec<StepPart>> {
+/// [`parts`], read here in any case.
+pub(super) fn list(bytes: &[u8]) -> Result<Vec<StepPart>, ModelError> {
     let mut out: Vec<StepPart> = Vec::new();
     let mut solids = 0;
     // The place of each solid's body in `out`, and the walls of the voids in it.
     let mut bodies: HashMap<u64, usize> = HashMap::new();
     let mut voids: Vec<(u64, Mesh, Vec<u64>)> = Vec::new();
-    let records = Records::read(text).ok()?;
+    let records = Records::read(&decode(&unpacked(bytes)?))?;
     mesh_shells(&records, TOLERANCE_MM, |index, shell| {
         if shell.faces.is_empty() {
             return Ok(());
@@ -127,8 +139,7 @@ fn list(text: &str) -> Option<Vec<StepPart>> {
             });
         }
         Ok(())
-    })
-    .ok()?;
+    })?;
     for (solid, wall, faces) in voids {
         // Without its outer shell a solid has no body, and nothing to see of the void.
         let Some(body) = bodies.get(&solid).and_then(|&at| out.get_mut(at)) else {
@@ -141,19 +152,75 @@ fn list(text: &str) -> Option<Vec<StepPart>> {
         mesh.indices.extend(wall.indices.iter().map(|i| first + i));
         body.faces.extend(faces);
     }
-    (!out.is_empty()).then_some(out)
+    if out.is_empty() {
+        return Err(ModelError::Empty);
+    }
+    Ok(out)
 }
 
-/// Writes sRGB colours for parts of a STEP file (from [`parts`]) into its text, and leaves
-/// everything else in it as it was. `None` when the file does not read, gives two entities one
-/// number or has no representation to attach a colour to, or when a part has no faces or a
-/// colour is not finite. Colours are clamped to 0..=1.
-pub fn recolor(text: &str, colors: &[(&StepPart, [f32; 4])]) -> Option<String> {
-    let unusable = |(part, color): &(&StepPart, [f32; 4])| {
-        part.faces.is_empty() || !color.iter().all(|v| v.is_finite())
-    };
-    if colors.iter().any(unusable) {
-        return None;
+/// Why [`recolor`] gives no file.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum RecolorError {
+    /// The file cannot be read.
+    Model(ModelError),
+    /// Two entities of the file have the same number, so that no other text can name one of them.
+    SameNumber,
+    /// The file has no representation of a shape in space that a colour could belong to.
+    NoShape,
+    /// The part with this id has no faces.
+    NoFaces(String),
+    /// The colour for the part with this id has a number that is not finite.
+    NotFinite(String),
+}
+
+impl std::fmt::Display for RecolorError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Model(why) => write!(f, "{why}"),
+            Self::SameNumber => f.write_str("two entities of the file have the same number"),
+            Self::NoShape => f.write_str("the file has no shape that a colour could belong to"),
+            Self::NoFaces(part) => write!(f, "part {part} has no faces to colour"),
+            Self::NotFinite(part) => {
+                write!(
+                    f,
+                    "the colour of part {part} has a number that is not finite"
+                )
+            }
+        }
+    }
+}
+
+impl std::error::Error for RecolorError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::Model(why) => Some(why),
+            Self::SameNumber | Self::NoShape | Self::NoFaces(_) | Self::NotFinite(_) => None,
+        }
+    }
+}
+
+impl From<ModelError> for RecolorError {
+    fn from(why: ModelError) -> Self {
+        Self::Model(why)
+    }
+}
+
+/// Writes sRGB colours for parts of a STEP file (from [`parts`]) into it, and leaves everything
+/// else in it as it was, byte for byte. A compressed file comes back unpacked. Colours are clamped
+/// to 0..=1.
+///
+/// # Errors
+///
+/// Why the colours cannot be written. None of them is then.
+pub fn recolor(bytes: &[u8], colors: &[(&StepPart, [f32; 4])]) -> Result<Vec<u8>, RecolorError> {
+    for (part, color) in colors {
+        if part.faces.is_empty() {
+            return Err(RecolorError::NoFaces(part.id.clone()));
+        }
+        if !color.iter().all(|v| v.is_finite()) {
+            return Err(RecolorError::NotFinite(part.id.clone()));
+        }
     }
     // A STEP real has a decimal point and no lower case exponent.
     let colors: Vec<(&[u64], String, f32)> = (colors.iter())
@@ -163,14 +230,17 @@ pub fn recolor(text: &str, colors: &[(&StepPart, [f32; 4])]) -> Option<String> {
             (&part.faces[..], rgb, a)
         })
         .collect();
-    paint(text, &colors)
+    let bytes = unpacked(bytes)?;
+    let text = decode(&bytes);
+    let is_latin = matches!(text, Cow::Owned(_));
+    Ok(encode(&paint(&text, &colors)?, is_latin))
 }
 
-/// Gives faces a colour, written as a `COLOUR_RGB` and its opacity. `None` as for [`recolor`].
-pub(super) fn paint(text: &str, colors: &[(&[u64], String, f32)]) -> Option<String> {
+/// Gives faces a colour, written as a `COLOUR_RGB` and its opacity.
+pub(super) fn paint(text: &str, colors: &[(&[u64], String, f32)]) -> Result<String, RecolorError> {
     let entities = exchange::read(text)?;
     let index = Index::new(&entities);
-    let mut draft = Draft::new(text)?;
+    let mut draft = Draft::new(text).ok_or(RecolorError::SameNumber)?;
     let context = index.records.keys().find_map(|&id| {
         let r = index.records[&id].iter().find(|r| is_representation(r))?;
         let context = as_ref(args(r).get(2)?)?;
@@ -178,7 +248,8 @@ pub(super) fn paint(text: &str, colors: &[(&[u64], String, f32)]) -> Option<Stri
             .record(context, "GEOMETRIC_REPRESENTATION_CONTEXT")
             .is_some_and(|c| matches!(args(c).first(), Some(Parameter::Integer(3))))
             .then_some(context)
-    })?;
+    });
+    let context = context.ok_or(RecolorError::NoShape)?;
     // Items that carry a style already get the new one in place, as others may refer to them.
     let mut styled: HashMap<u64, Vec<u64>> = HashMap::new();
     for (&id, records) in &index.records {
@@ -227,7 +298,7 @@ pub(super) fn paint(text: &str, colors: &[(&[u64], String, f32)]) -> Option<Stri
             list.join(",\n")
         ));
     }
-    Some(draft.finish())
+    Ok(draft.finish())
 }
 
 /// Groups the faces of a shell into its body, first, and the features that stand on it.
@@ -479,7 +550,7 @@ fn area(mesh: &PolygonMesh) -> f64 {
 impl Index<'_> {
     /// The edges of each loop of a face, and whether it is an inner loop of a flat face.
     fn loops(&self, face: u64) -> Vec<(Vec<u64>, bool)> {
-        let Some(a) = self.record(face, "ADVANCED_FACE").map(args) else {
+        let Some(a) = self.face(face).map(args) else {
             return Vec::new();
         };
         let flat = (a.get(2).and_then(as_ref)).is_some_and(|s| self.record(s, "PLANE").is_some());
@@ -697,33 +768,43 @@ fn hex(digits: &str) -> Option<u32> {
     all.then(|| u32::from_str_radix(digits, 16).ok()).flatten()
 }
 
-/// Where the entities of the first data section stand in the text.
+/// Where the entities of the data sections stand in the text.
 pub(super) struct Statements {
     pub(super) spans: Vec<(u64, Range<usize>)>,
-    /// Where the section ends.
+    /// Where the last section ends.
     pub(super) end: usize,
 }
 
-/// Finds the statements of the first data section: from `#` to `;`, outside strings and
+/// Finds the statements of the data sections: from `#` to `;`, outside strings and
 /// comments.
 pub(super) fn statements(text: &str) -> Option<Statements> {
     let bytes = text.as_bytes();
     let mut spans = Vec::new();
+    // Where a data section ended, of which another one may follow at once.
+    let mut end = None;
     let mut in_data = false;
     let mut start = None;
     let mut i = 0;
     while let Some(&b) = bytes.get(i) {
         match b {
-            b'\'' => i += text[i + 1..].find('\'')? + 1,
-            b'/' if bytes.get(i + 1) == Some(&b'*') => i += text[i + 2..].find("*/")? + 3,
+            b'/' if bytes.get(i + 1) == Some(&b'*') => match text[i + 2..].find("*/") {
+                Some(at) => i += at + 3,
+                None => break,
+            },
+            b'\'' => match text[i + 1..].find('\'') {
+                Some(at) => i += at + 1,
+                None => break,
+            },
             b';' => {
                 let from = start.take().unwrap_or(i);
                 let statement = text[from..i].trim();
                 if statement == "ENDSEC" && in_data {
-                    return Some(Statements { spans, end: from });
-                }
-                if statement == "DATA" || statement.starts_with("DATA(") {
+                    in_data = false;
+                    end = Some(from);
+                } else if is_data(statement) {
                     in_data = true;
+                } else if end.is_some() && !in_data {
+                    break;
                 } else if let Some(rest) = statement.strip_prefix('#') {
                     let digits = rest
                         .find(|c: char| !c.is_ascii_digit())
@@ -738,7 +819,15 @@ pub(super) fn statements(text: &str) -> Option<Statements> {
         }
         i += 1;
     }
-    None
+    // One without an end is not a section.
+    end.filter(|_| !in_data)
+        .map(|end| Statements { spans, end })
+}
+
+/// Whether a statement begins a data section.
+fn is_data(statement: &str) -> bool {
+    let after = statement.strip_prefix("DATA").map(str::trim_start);
+    after.is_some_and(|rest| rest.is_empty() || rest.starts_with('('))
 }
 
 #[cfg(test)]

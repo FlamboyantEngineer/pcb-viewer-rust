@@ -2,11 +2,14 @@
 #![allow(missing_docs, reason = "a test file has no public items to document")]
 
 use ecad_model::Board;
-use ecad_model::board::{Component, Model3d, ModelFormat, ModelSource};
-use ecad_model::geometry::{Color, Contour, Point, mm};
+use ecad_model::board::{Component, Model3d, ModelFormat, ModelSource, Pad};
+use ecad_model::geometry::{Color, Contour, Point, Size, mm};
 use pcb_scene3d::loaders::{EmbeddedModels, LoadedModel, ModelError, ModelLoader};
 use pcb_scene3d::mesh::Mesh;
-use pcb_scene3d::picture::{MAX_SIZE, MAX_TRIANGLES, Picture, PictureError, View, render};
+use pcb_scene3d::picture::{
+    BACKGROUND as DEFAULT_BACKGROUND, Body, MAX_SIZE, MAX_TRIANGLES, Picture, PictureError,
+    PictureOptions, View, render, render_bodies, render_model,
+};
 
 const RED: Color = Color::rgb(220, 20, 20);
 const BLUE: Color = Color::rgb(20, 20, 220);
@@ -65,7 +68,14 @@ fn is_blue([r, g, b]: [u8; 3]) -> bool {
 fn a_model_fills_the_picture_and_the_board_is_drawn_around_it() {
     let b = board(vec![body(RED, 1.0, 0.0, 1.0)]);
     let views = [TOP, View { board: true, ..TOP }];
-    let picture = render(&b, &mut EmbeddedModels, &views, 100).unwrap();
+    let picture = render(
+        &b,
+        &mut EmbeddedModels,
+        &views,
+        100,
+        &PictureOptions::default(),
+    )
+    .unwrap();
     assert_eq!((picture.width, picture.height), (200, 100));
     assert_eq!(picture.rgba.len(), 200 * 100 * 4);
     for x in [8, 50, 92, 150] {
@@ -83,11 +93,25 @@ fn a_model_fills_the_picture_and_the_board_is_drawn_around_it() {
 #[test]
 fn the_nearer_body_hides_the_farther_one_from_each_side() {
     let b = board(vec![body(BLUE, 1.0, 2.0, 3.0), body(RED, 1.0, 0.0, 1.0)]);
-    let picture = render(&b, &mut EmbeddedModels, &[TOP, BOTTOM], 60).unwrap();
+    let picture = render(
+        &b,
+        &mut EmbeddedModels,
+        &[TOP, BOTTOM],
+        60,
+        &PictureOptions::default(),
+    )
+    .unwrap();
     assert!(is_blue(at(&picture, 30, 30)), "from above");
     assert!(is_red(at(&picture, 90, 30)), "from below");
     let front = View { tilt: -90.0, ..TOP };
-    let picture = render(&b, &mut EmbeddedModels, &[front], 60).unwrap();
+    let picture = render(
+        &b,
+        &mut EmbeddedModels,
+        &[front],
+        60,
+        &PictureOptions::default(),
+    )
+    .unwrap();
     assert!(is_blue(at(&picture, 30, 8)) && is_red(at(&picture, 30, 52)));
 }
 
@@ -100,7 +124,14 @@ fn a_clear_body_lets_the_one_behind_it_through_and_an_invisible_one_is_not_drawn
     };
     let red = body(RED, 1.0, 0.0, 1.0);
     let middle = |models| {
-        let picture = render(&board(models), &mut EmbeddedModels, &[TOP], 40).unwrap();
+        let picture = render(
+            &board(models),
+            &mut EmbeddedModels,
+            &[TOP],
+            40,
+            &PictureOptions::default(),
+        )
+        .unwrap();
         at(&picture, 20, 20)
     };
     let mixed = middle(vec![glass(0.5), red.clone()]);
@@ -121,9 +152,9 @@ fn a_clear_body_lets_the_one_behind_it_through_and_an_invisible_one_is_not_drawn
 fn a_file_is_loaded_once_and_a_refused_one_says_why() {
     struct Counting(usize);
     impl ModelLoader for Counting {
-        fn load(&mut self, model: &Model3d) -> Option<LoadedModel> {
+        fn try_load(&mut self, model: &Model3d) -> Result<LoadedModel, ModelError> {
             self.0 += 1;
-            EmbeddedModels.load(model)
+            EmbeddedModels.try_load(model)
         }
     }
     let stl = b"solid t\nfacet normal 0 0 1\nouter loop\nvertex -1 -1 0\nvertex 1 -1 0\n\
@@ -137,11 +168,20 @@ fn a_file_is_loaded_once_and_a_refused_one_says_why() {
     };
     let mut loader = Counting(0);
     let two = board(vec![file(stl), file(stl)]);
-    let picture = render(&two, &mut loader, &[TOP], 40).unwrap();
+    let picture = render(&two, &mut loader, &[TOP], 40, &PictureOptions::default()).unwrap();
     assert_eq!(loader.0, 1);
     assert_ne!(at(&picture, 20, 24), BACKGROUND);
 
-    let refused = |b: &Board| render(b, &mut EmbeddedModels, &[TOP], 40).unwrap_err();
+    let refused = |b: &Board| {
+        render(
+            b,
+            &mut EmbeddedModels,
+            &[TOP],
+            40,
+            &PictureOptions::default(),
+        )
+        .unwrap_err()
+    };
     let damaged = refused(&board(vec![file(b"solid nothing")]));
     assert_eq!(damaged, PictureError::NoModel(Some(ModelError::Damaged)));
     let elsewhere = refused(&board(vec![Model3d::from_path("/etc/part.stl")]));
@@ -156,14 +196,14 @@ struct Triangles {
 }
 
 impl ModelLoader for Triangles {
-    fn load(&mut self, _: &Model3d) -> Option<LoadedModel> {
+    fn try_load(&mut self, _: &Model3d) -> Result<LoadedModel, ModelError> {
         let mut mesh = Mesh::new("model", 0);
         for p in [[-1.0, -1.0, 1.0], [1.0, -1.0, 1.0], [0.0, self.far, 1.0]] {
             mesh.positions.push(p);
             mesh.normals.push([0.0, 0.0, 1.0]);
         }
         mesh.indices = [0, 1, 2].repeat(self.times);
-        Some(LoadedModel {
+        Ok(LoadedModel {
             meshes: vec![mesh],
             materials: Vec::new(),
         })
@@ -175,7 +215,13 @@ impl ModelLoader for Triangles {
 fn a_triangle_without_a_place_is_left_out() {
     let picture = |far, models: &[Model3d]| {
         let b = board(models.to_vec());
-        render(&b, &mut Triangles { far, times: 1 }, &[TOP], 40)
+        render(
+            &b,
+            &mut Triangles { far, times: 1 },
+            &[TOP],
+            40,
+            &PictureOptions::default(),
+        )
     };
     let file = Model3d::from_path("part.stl");
     assert!(picture(1.0, std::slice::from_ref(&file)).is_ok());
@@ -195,7 +241,7 @@ fn models_with_too_many_triangles_are_refused() {
         far: 1.0,
         times: MAX_TRIANGLES / 2,
     };
-    let refused = render(&b, &mut loader, &[TOP], 10);
+    let refused = render(&b, &mut loader, &[TOP], 10, &PictureOptions::default());
     assert_eq!(refused, Err(PictureError::Triangles));
 }
 
@@ -209,7 +255,124 @@ fn a_picture_that_would_be_too_large_is_refused() {
         (&[], 10),
         (&[TOP; 9], 10),
     ] {
-        let refused = render(&b, &mut EmbeddedModels, views, size);
+        let refused = render(
+            &b,
+            &mut EmbeddedModels,
+            views,
+            size,
+            &PictureOptions::default(),
+        );
         assert_eq!(refused, Err(PictureError::Size));
     }
+}
+
+/// PV-SCN-6.3
+#[test]
+fn a_picture_names_the_models_it_lacks() {
+    let lost = Model3d::from_path("lost.stl");
+    let b = board(vec![lost.clone(), body(RED, 1.0, 0.0, 1.0), lost.clone()]);
+    let options = PictureOptions::default();
+    let picture = render(&b, &mut EmbeddedModels, &[TOP], 10, &options).unwrap();
+    let failed: Vec<_> = picture
+        .failed
+        .iter()
+        .map(|f| (f.component, &*f.path, f.error))
+        .collect();
+    // One for each place.
+    assert_eq!(failed, [(0, "lost.stl", ModelError::NotFound); 2]);
+    // With the shape that stands for a part, one without a model is drawn too.
+    let mut options = PictureOptions::default();
+    options.scene.placeholders = true;
+    let mut b = board(vec![lost]);
+    b.components[0].designator = "R1".into();
+    b.pads.push(Pad {
+        component: Some(0),
+        size: Size::new(mm(1.0), mm(1.0)),
+        ..Pad::default()
+    });
+    let picture = render(&b, &mut EmbeddedModels, &[TOP], 10, &options).unwrap();
+    assert_eq!(picture.failed.len(), 1);
+    assert_ne!(at(&picture, 5, 5), BACKGROUND);
+}
+
+/// PV-SCN-6.5
+#[test]
+fn a_clear_background_is_clear_around_the_bodies() {
+    let b = board(vec![body(RED, 1.0, 0.0, 1.0)]);
+    let options = PictureOptions {
+        background: [0; 4],
+        ..PictureOptions::default()
+    };
+    let picture = render(&b, &mut EmbeddedModels, &[TOP], 40, &options).unwrap();
+    assert_eq!(picture.rgba[..4], [0; 4]);
+    let middle = (20 * 40 + 20) * 4;
+    assert_eq!(picture.rgba[middle + 3], 255);
+    let gray = render(
+        &b,
+        &mut EmbeddedModels,
+        &[TOP],
+        40,
+        &PictureOptions::default(),
+    )
+    .unwrap();
+    assert_eq!(
+        gray.rgba[middle..middle + 4],
+        picture.rgba[middle..middle + 4]
+    );
+    // Glass keeps its colour, and is as clear as it was.
+    let glass = board(vec![Model3d {
+        opacity: 0.5,
+        ..body(RED, 1.0, 0.0, 1.0)
+    }]);
+    let picture = render(
+        &glass,
+        &mut EmbeddedModels,
+        &[View { tilt: 0.0, ..TOP }],
+        40,
+        &options,
+    )
+    .unwrap();
+    let alpha = picture.rgba[middle + 3];
+    assert!(
+        (100..250).contains(&alpha) && is_red(at(&picture, 20, 20)),
+        "{alpha}"
+    );
+}
+
+/// PV-SCN-6.6
+#[test]
+fn one_model_and_bodies_from_anywhere_are_drawn_alone() {
+    let model = Triangles { far: 1.0, times: 1 }
+        .try_load(&Model3d::from_path(""))
+        .unwrap();
+    let picture = render_model(&model, &[TOP, BOTTOM], 40, DEFAULT_BACKGROUND).unwrap();
+    assert_eq!((picture.width, picture.height), (80, 40));
+    assert_ne!(at(&picture, 20, 20), BACKGROUND);
+    let none = render_model(&LoadedModel::default(), &[TOP], 40, DEFAULT_BACKGROUND);
+    assert_eq!(none, Err(PictureError::NoModel(None)));
+
+    let mesh = &model.meshes[0];
+    let place = pcb_scene3d::math::IDENTITY;
+    let body = Body {
+        color: [1.0, 0.0, 0.0, 1.0],
+        ..Body::of(mesh, &[], &place)
+    };
+    let under = Body {
+        is_around: true,
+        color: [0.0, 0.0, 1.0, 1.0],
+        ..body
+    };
+    let lower = pcb_scene3d::math::translate(0.9, 0.0, -1.0);
+    let under = Body {
+        place: &lower,
+        ..under
+    };
+    let with = View { board: true, ..TOP };
+    let views = [TOP, with];
+    let picture = render_bodies([body, under], &views, 40, DEFAULT_BACKGROUND).unwrap();
+    let blue = |from: u32| (from..from + 40).any(|x| (0..40).any(|y| is_blue(at(&picture, x, y))));
+    assert!(!blue(0) && blue(40));
+    // Alone it fills the picture itself.
+    let alone = render_bodies([under], &[TOP], 40, DEFAULT_BACKGROUND).unwrap();
+    assert!(is_blue(at(&alone, 20, 20)));
 }

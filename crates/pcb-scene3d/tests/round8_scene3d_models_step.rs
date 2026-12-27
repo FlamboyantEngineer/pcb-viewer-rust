@@ -8,7 +8,11 @@ use std::time::{Duration, Instant};
 use ecad_model::board::ModelFormat;
 use pcb_scene3d::loaders::{ModelError, read_bytes};
 use pcb_scene3d::mesh::Mesh;
-use pcb_scene3d::step::{parse, parse_with_tolerance, parts, recolor};
+
+#[allow(dead_code, reason = "each test file uses a part of it")]
+#[path = "support/text.rs"]
+mod text;
+use text::{parse, parts, recolor};
 
 type P = [f64; 3];
 const ORIGIN: P = [0.0; 3];
@@ -654,7 +658,7 @@ fn features_smaller_than_the_tolerance_keep_the_part() {
         assert!((got.area - 6.0).abs() < 0.02, "{r}: {got:?}");
         assert!((got.hi[2] - 5.0 - r).abs() < 0.6 * r, "{r}: {got:?}");
     }
-    let coarse = parse_with_tolerance(&cube_and_dome(0.05), 0.1).unwrap();
+    let coarse = pcb_scene3d::step::read(cube_and_dome(0.05).as_bytes(), 0.1).unwrap();
     assert!(seen(&coarse.meshes).triangles >= 16);
     // Without a size there is nothing to draw.
     let none = cube_and_dome(0.05).replace(",0.05);", ",0.);");

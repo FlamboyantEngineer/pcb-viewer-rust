@@ -1,13 +1,14 @@
-//! Pictures of a board with its models, drawn on the processor: for a program without a window
-//! or a graphics card.
+//! Pictures of a board with its models, of one model or of bodies from anywhere, drawn on the
+//! processor: for a program without a window or a graphics card.
 //!
-//! The picture is of the models: they fill it, and the board is drawn around them as far as it
-//! fits. For a picture of the board itself use `ecad-raster`.
+//! [`render`] draws the models of a board: they fill the picture, and the board is drawn around them as
+//! far as it fits. For a picture of the board itself use `ecad-raster`. [`render_model`] draws one model
+//! file, and [`render_bodies`] what a host has.
 
 use ecad_model::Board;
 
-use crate::loaders::{LoadedModel, ModelError, ModelKey, ModelLoader};
-use crate::math::{Mat4, apply, cross, dot, mul, normalize, rotate_x, rotate_z, sub};
+use crate::loaders::{FailedModel, LoadedModel, ModelError, ModelKey, ModelLoader};
+use crate::math::{IDENTITY, Mat4, apply, cross, dot, mul, normalize, rotate_x, rotate_z, sub};
 use crate::mesh::Mesh;
 use crate::{Material, SceneOptions, build_scene};
 
@@ -20,7 +21,30 @@ pub const MAX_TRIANGLES: usize = 10_000_000;
 
 /// The part of a view that the models fill along their longer side.
 const FILL: f64 = 0.88;
-const BACKGROUND: [u8; 3] = [236, 238, 241];
+/// The light gray that a picture has behind it unless told otherwise.
+pub const BACKGROUND: [u8; 4] = [236, 238, 241, 255];
+
+/// How [`render`] draws a board.
+#[derive(Debug, Clone)]
+pub struct PictureOptions {
+    /// Which parts and models are shown. By default without placeholders, so that a part without a model
+    /// is left out, as are those that are not fitted.
+    pub scene: SceneOptions,
+    /// What is behind all, sRGB with its opacity. [`BACKGROUND`] by default; `[0; 4]` leaves it clear.
+    pub background: [u8; 4],
+}
+
+impl Default for PictureOptions {
+    fn default() -> Self {
+        Self {
+            scene: SceneOptions {
+                placeholders: false,
+                ..SceneOptions::default()
+            },
+            background: BACKGROUND,
+        }
+    }
+}
 
 /// A direction to look from, without perspective.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -30,7 +54,8 @@ pub struct View {
     /// Degrees the board is then tilted back about the horizontal: 0 looks straight at the top,
     /// −90 at the front edge and ±180 at the bottom.
     pub tilt: f64,
-    /// Draw the board too. Without it the undersides of the parts can be seen.
+    /// Draw the board too. Without it the undersides of the parts can be seen. Of other bodies these are
+    /// the ones that are [`Body::is_around`].
     pub board: bool,
 }
 
@@ -41,16 +66,52 @@ pub struct Picture {
     pub width: u32,
     /// Pixels down.
     pub height: u32,
-    /// Red, green, blue and an opaque alpha for each pixel.
+    /// Red, green, blue and alpha for each pixel. The alpha is 255 on an opaque background; the colours are
+    /// not multiplied with it.
     pub rgba: Vec<u8>,
+    /// The models of the board that could not be drawn, each place of one.
+    pub failed: Vec<FailedModel>,
+}
+
+/// A body for [`render_bodies`].
+#[derive(Debug, Clone, Copy)]
+pub struct Body<'a> {
+    /// Vertices.
+    pub positions: &'a [[f32; 3]],
+    /// Three for each triangle. One with a vertex that is not there is left out.
+    pub indices: &'a [u32],
+    /// Where it stands.
+    pub place: &'a Mat4,
+    /// Linear RGBA colour.
+    pub color: [f32; 4],
+    /// Metalness in `[0, 1]`: above a half it shines as metal does.
+    pub metallic: f32,
+    /// Whether it is what the others stand on: it does not count for the scale, and only a [`View::board`]
+    /// shows it.
+    pub is_around: bool,
+}
+
+impl<'a> Body<'a> {
+    /// A mesh with its material; gray without one.
+    pub fn of(mesh: &'a Mesh, materials: &[Material], place: &'a Mat4) -> Self {
+        let material = materials.get(mesh.material);
+        Self {
+            positions: &mesh.positions,
+            indices: &mesh.indices,
+            place,
+            color: material.map_or([0.5, 0.5, 0.5, 1.0], |m| m.color),
+            metallic: material.map_or(0.0, |m| m.metallic),
+            is_around: false,
+        }
+    }
 }
 
 /// Why there is no picture.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum PictureError {
-    /// No model of the board could be drawn. Gives the first reason a model was refused for, if
-    /// the board has a visible model.
+    /// Nothing can be drawn: the board has no visible model, or the first of them was refused for this
+    /// reason, or the bodies have no triangle.
     NoModel(Option<ModelError>),
     /// No view, more than [`MAX_VIEWS`], or a size of 0 or above [`MAX_SIZE`].
     Size,
@@ -81,28 +142,20 @@ struct Triangle {
     is_metal: bool,
 }
 
-fn collect(
-    out: &mut Vec<Triangle>,
-    mesh: &Mesh,
-    materials: &[Material],
-    place: Option<&Mat4>,
-    opacity: f32,
-) -> Result<(), PictureError> {
-    let material = materials.get(mesh.material);
-    let mut color = material.map_or([0.5, 0.5, 0.5, 1.0], |m| m.color);
-    let is_metal = material.is_some_and(|m| m.metallic > 0.5);
-    color[3] *= opacity;
+fn collect(out: &mut Vec<Triangle>, body: &Body) -> Result<(), PictureError> {
+    let color = body.color;
+    let is_metal = body.metallic > 0.5;
     // A fully transparent model is not seen.
     if color[3].is_nan() || color[3] <= 0.0 {
         return Ok(());
     }
-    if out.len() + mesh.triangle_count() > MAX_TRIANGLES {
+    if out.len() + body.indices.len() / 3 > MAX_TRIANGLES {
         return Err(PictureError::Triangles);
     }
-    for face in mesh.indices.as_chunks::<3>().0 {
+    for face in body.indices.as_chunks::<3>().0 {
         let corner = |i: u32| {
-            let p = mesh.positions.get(i as usize)?.map(f64::from);
-            let p = place.map_or(p, |m| apply(m, p));
+            let p = body.positions.get(i as usize)?.map(f64::from);
+            let p = apply(body.place, p);
             p.iter().all(|v| v.is_finite()).then_some(p)
         };
         if let [Some(a), Some(b), Some(c)] = face.map(corner) {
@@ -119,7 +172,8 @@ fn collect(
 
 /// Draws the models of `board`, loaded once each, in every view beside each other from left to
 /// right. Each view is `size` pixels wide and high and has the same scale rule: the models fill
-/// it. Hidden models and parts that are not fitted are left out, as in [`build_scene`].
+/// it. Hidden models and parts that are not fitted are left out, unless the options show them, as in
+/// [`build_scene`]. [`Picture::failed`] names the models that are missing in the picture.
 ///
 /// To keep a board from naming files on this computer use [`crate::loaders::EmbeddedModels`].
 ///
@@ -131,24 +185,20 @@ pub fn render(
     loader: &mut dyn ModelLoader,
     views: &[View],
     size: u32,
+    options: &PictureOptions,
 ) -> Result<Picture, PictureError> {
-    if !(1..=MAX_SIZE).contains(&size) || !(1..=MAX_VIEWS).contains(&views.len()) {
-        return Err(PictureError::Size);
-    }
-    let options = SceneOptions {
-        placeholders: false,
-        ..SceneOptions::default()
-    };
-    let scene = build_scene(board, &options);
+    check_size(views, size)?;
+    let scene = build_scene(board, &options.scene);
     let mut models = Vec::new();
-    let mut refused = None;
+    let mut failed: Vec<FailedModel> = Vec::new();
     let mut loaded: std::collections::HashMap<ModelKey<'_>, Result<LoadedModel, ModelError>> =
         std::collections::HashMap::new();
     for node in &scene.components {
+        let before = models.len();
         for m in &node.models {
             let place = mul(&node.transform, &m.transform);
             if let Some(body) = &m.generated {
-                collect(&mut models, body, &scene.materials, Some(&place), 1.0)?;
+                collect(&mut models, &Body::of(body, &scene.materials, &place))?;
                 continue;
             }
             let part = board.components.get(node.component);
@@ -161,59 +211,145 @@ pub fn render(
             match loaded.entry(key).or_insert_with(|| loader.try_load(model)) {
                 Ok(file) => {
                     for mesh in &file.meshes {
-                        collect(&mut models, mesh, &file.materials, Some(&place), m.opacity)?;
+                        let mut body = Body::of(mesh, &file.materials, &place);
+                        body.color[3] *= m.opacity;
+                        collect(&mut models, &body)?;
                     }
                 }
-                Err(why) => refused = refused.or(Some(*why)),
+                Err(why) => failed.push(FailedModel {
+                    component: node.component,
+                    path: key.name().to_owned(),
+                    error: *why,
+                }),
             }
+        }
+        if models.len() == before
+            && let Some(shown) = &node.placeholder
+        {
+            let body = Body::of(shown, &scene.materials, &node.transform);
+            collect(&mut models, &body)?;
         }
     }
     if models.is_empty() {
-        return Err(PictureError::NoModel(refused));
+        return Err(PictureError::NoModel(failed.first().map(|f| f.error)));
     }
     let mut around = Vec::new();
     if views.iter().any(|v| v.board) {
         for mesh in &scene.meshes {
-            collect(&mut around, mesh, &scene.materials, None, 1.0)?;
+            collect(&mut around, &Body::of(mesh, &scene.materials, &IDENTITY))?;
         }
     }
+    let mut picture = draw(&models, &around, views, size, options.background);
+    picture.failed = failed;
+    Ok(picture)
+}
+
+/// Draws one model, such as a file that [`read_bytes`](crate::loaders::read_bytes) has read, as [`render`]
+/// draws those of a board.
+///
+/// # Errors
+///
+/// When there is nothing to draw, or the picture or the model would be too large.
+pub fn render_model(
+    model: &LoadedModel,
+    views: &[View],
+    size: u32,
+    background: [u8; 4],
+) -> Result<Picture, PictureError> {
+    let bodies = model.meshes.iter();
+    let bodies = bodies.map(|mesh| Body::of(mesh, &model.materials, &IDENTITY));
+    render_bodies(bodies, views, size, background)
+}
+
+/// Draws bodies from anywhere, in millimetres with Z up, as [`render`] draws those of a board. When all are
+/// [`Body::is_around`] they fill the picture themselves.
+///
+/// # Errors
+///
+/// When there is nothing to draw, or the picture or the bodies would be too large.
+pub fn render_bodies<'a>(
+    bodies: impl IntoIterator<Item = Body<'a>>,
+    views: &[View],
+    size: u32,
+    background: [u8; 4],
+) -> Result<Picture, PictureError> {
+    check_size(views, size)?;
+    let (mut models, mut around) = (Vec::new(), Vec::new());
+    for body in bodies {
+        let to = if body.is_around {
+            &mut around
+        } else {
+            &mut models
+        };
+        collect(to, &body)?;
+    }
+    if models.is_empty() {
+        // A board alone fills the picture.
+        std::mem::swap(&mut models, &mut around);
+    }
+    if models.is_empty() {
+        return Err(PictureError::NoModel(None));
+    }
+    Ok(draw(&models, &around, views, size, background))
+}
+
+fn check_size(views: &[View], size: u32) -> Result<(), PictureError> {
+    let fits = (1..=MAX_SIZE).contains(&size) && (1..=MAX_VIEWS).contains(&views.len());
+    fits.then_some(()).ok_or(PictureError::Size)
+}
+
+fn draw(
+    models: &[Triangle],
+    around: &[Triangle],
+    views: &[View],
+    size: u32,
+    background: [u8; 4],
+) -> Picture {
     let width = size * views.len() as u32;
     let mut canvas = Canvas {
         left: 0,
         size: size as usize,
         width: width as usize,
-        colors: vec![linear(BACKGROUND); (width * size) as usize],
+        colors: vec![linear(background); (width * size) as usize],
         depth: vec![f64::MIN; (width * size) as usize],
     };
     for (i, view) in views.iter().enumerate() {
         canvas.left = i * canvas.size;
-        let around: &[Triangle] = if view.board { &around } else { &[] };
-        canvas.draw(view, &models, around);
+        let around = if view.board { around } else { &[] };
+        canvas.draw(view, models, around);
     }
     let rgba = canvas.colors.iter().flat_map(|c| {
-        let [r, g, b] = c.map(|v| (v.clamp(0.0, 1.0).powf(1.0 / GAMMA) * 255.0).round() as u8);
-        [r, g, b, 255]
+        let [r, g, b, alpha] = *c;
+        let byte = |v: f64| (v.clamp(0.0, 1.0) * 255.0).round() as u8;
+        // Where nothing is there is no colour either.
+        let part = if alpha > 0.0 { alpha } else { 1.0 };
+        let [r, g, b] = [r, g, b].map(|v| byte((v / part).clamp(0.0, 1.0).powf(1.0 / GAMMA)));
+        [r, g, b, byte(alpha)]
     });
-    Ok(Picture {
+    Picture {
         width,
         height: size,
         rgba: rgba.collect(),
-    })
+        failed: Vec::new(),
+    }
 }
 
 const GAMMA: f64 = 2.2;
 
-fn linear(color: [u8; 3]) -> [f64; 3] {
-    color.map(|v| (f64::from(v) / 255.0).powf(GAMMA))
+/// In linear light, multiplied with the opacity.
+fn linear([r, g, b, alpha]: [u8; 4]) -> [f64; 4] {
+    let alpha = f64::from(alpha) / 255.0;
+    let [r, g, b] = [r, g, b].map(|v| (f64::from(v) / 255.0).powf(GAMMA) * alpha);
+    [r, g, b, alpha]
 }
 
-/// The picture while it is drawn: colours in linear light and the height nearest the eye.
+/// The picture while it is drawn: colours as [`linear`] gives them and the height nearest the eye.
 struct Canvas {
     /// Where the view being drawn starts.
     left: usize,
     size: usize,
     width: usize,
-    colors: Vec<[f64; 3]>,
+    colors: Vec<[f64; 4]>,
     depth: Vec<f64>,
 }
 
@@ -309,13 +445,15 @@ impl Canvas {
                 if z <= self.depth[at] {
                     continue;
                 }
+                let [r, g, b] = color;
+                let over = [r, g, b, 1.0];
                 if let Some(alpha) = alpha {
-                    for (under, over) in self.colors[at].iter_mut().zip(color) {
+                    for (under, over) in self.colors[at].iter_mut().zip(over) {
                         *under += (over - *under) * alpha;
                     }
                 } else {
                     self.depth[at] = z;
-                    self.colors[at] = color;
+                    self.colors[at] = over;
                 }
             }
         }

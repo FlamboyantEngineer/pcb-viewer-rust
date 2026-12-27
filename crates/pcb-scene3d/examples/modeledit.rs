@@ -160,11 +160,10 @@ fn split(dir: &Path) -> Result<(), Box<dyn Error>> {
     let accepted = editor.accept(candidate)?;
     println!("  {:?}", accepted.mapping.get(Feature::Body(fused.body)));
     list(editor.model())?;
-    let text = std::str::from_utf8(&accepted.bytes)?;
-    let parts = pcb_scene3d::step::parts(text).ok_or("parts")?;
+    let parts = pcb_scene3d::step::parts(&accepted.bytes)?;
     let seal = parts.iter().find(|p| p.name == "seal").ok_or("a seal")?;
     let black = [0.03, 0.03, 0.03, 1.0];
-    let colored = pcb_scene3d::step::recolor(text, &[(seal, black)]).ok_or("a colour")?;
+    let colored = pcb_scene3d::step::recolor(&accepted.bytes, &[(seal, black)])?;
     std::fs::write(dir.join("sealed-after.step"), colored)?;
     Ok(())
 }

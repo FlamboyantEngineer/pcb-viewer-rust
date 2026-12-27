@@ -2,16 +2,20 @@
 //! that were decoded before, and that of the parts of a STEP file.
 //!
 //! Little-endian: [`MAGIC`], then the materials and the meshes, each list and each name behind
-//! its length as a `u32`. The parts have `PARTS` in its place.
+//! its length as a `u32`. The parts have `PARTS` in its place. The answer of a decoder that refused
+//! the file is [`REFUSED`] and the code of its [`ModelError`].
 
 use std::io::{self, Read, Write};
 
-use super::LoadedModel;
+use super::{LoadedModel, ModelError};
 use crate::Material;
 use crate::mesh::Mesh;
 
 /// The first bytes, with the version of the form at the end.
 const MAGIC: [u8; 8] = *b"PSLMODL\x01";
+
+/// The first bytes when there is a reason instead of a model.
+const REFUSED: [u8; 8] = *b"PSLFAIL\x01";
 
 /// Values converted at a time.
 const CHUNK: usize = 4096;
@@ -134,11 +138,23 @@ fn read_mesh(r: &mut io::Take<impl Read>) -> io::Result<Mesh> {
     })
 }
 
-fn read_magic(r: &mut impl Read, expected: [u8; 8]) -> io::Result<()> {
+fn write_refusal(w: &mut impl Write, why: ModelError) -> io::Result<()> {
+    w.write_all(&REFUSED)?;
+    write_name(w, &why.code())
+}
+
+/// The first bytes: whether what is expected follows, or the reason that stands in its place.
+fn read_start(
+    r: &mut io::Take<impl Read>,
+    expected: [u8; 8],
+) -> io::Result<Result<(), ModelError>> {
     let mut magic = [0; 8];
     r.read_exact(&mut magic)?;
+    if magic == REFUSED {
+        return Ok(Err(ModelError::from_code(&read_name(r)?)));
+    }
     (magic == expected)
-        .then_some(())
+        .then_some(Ok(()))
         .ok_or_else(|| invalid("not a decoded model of this version"))
 }
 
@@ -220,8 +236,32 @@ impl LoadedModel {
     /// When `r` fails or ends early, the bytes are of another form or version, the model is
     /// larger than `limit` or it is not valid.
     pub fn read_from(r: impl Read, limit: u64) -> io::Result<Self> {
+        Self::read_answer(r, limit)?.map_err(|_| invalid("a refusal in place of a model"))
+    }
+
+    /// Writes what a decoder says of a file: the model as [`Self::write_to`] does, or why there is none.
+    /// [`Self::read_answer`] reads it. For a program that has its models decoded in another process.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::write_to`].
+    pub fn write_answer(answer: &Result<Self, ModelError>, w: &mut impl Write) -> io::Result<()> {
+        match answer {
+            Ok(model) => model.write_to(w),
+            Err(why) => write_refusal(w, *why),
+        }
+    }
+
+    /// Reads what [`Self::write_answer`] wrote, as [`Self::read_from`] reads a model.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::read_from`]. The refusal of a file is no error of this kind.
+    pub fn read_answer(r: impl Read, limit: u64) -> io::Result<Result<Self, ModelError>> {
         let mut r = r.take(limit);
-        read_magic(&mut r, MAGIC)?;
+        if let Err(why) = read_start(&mut r, MAGIC)? {
+            return Ok(Err(why));
+        }
         let mut model = Self::default();
         for _ in 0..read_count(&mut r)? {
             let name = read_name(&mut r)?;
@@ -240,22 +280,30 @@ impl LoadedModel {
             model.meshes.push(read_mesh(&mut r)?);
         }
         model.validate().map_err(invalid)?;
-        Ok(model)
+        Ok(Ok(model))
     }
 }
 
 #[cfg(feature = "step")]
 pub(crate) mod parts {
     use super::{
-        Read, Write, invalid, io, read_count, read_magic, read_mesh, read_name, read_words,
-        validate_mesh, write_count, write_mesh, write_name, write_words,
+        Read, Write, invalid, io, read_count, read_mesh, read_name, read_start, read_words,
+        validate_mesh, write_count, write_mesh, write_name, write_refusal, write_words,
     };
+    use crate::loaders::ModelError;
     use crate::step::StepPart;
 
     /// [`super::MAGIC`] for the parts of a STEP file.
     const PARTS: [u8; 8] = *b"PSLPART\x01";
 
-    pub(crate) fn write(parts: &[StepPart], w: &mut impl Write) -> io::Result<()> {
+    pub(crate) fn write_answer(
+        answer: &Result<Vec<StepPart>, ModelError>,
+        w: &mut impl Write,
+    ) -> io::Result<()> {
+        let parts = match answer {
+            Ok(parts) => parts,
+            Err(why) => return write_refusal(w, *why),
+        };
         w.write_all(&PARTS)?;
         write_count(w, parts.len())?;
         for part in parts {
@@ -279,9 +327,14 @@ pub(crate) mod parts {
         Ok(())
     }
 
-    pub(crate) fn read(r: impl Read, limit: u64) -> io::Result<Vec<StepPart>> {
+    pub(crate) fn read_answer(
+        r: impl Read,
+        limit: u64,
+    ) -> io::Result<Result<Vec<StepPart>, ModelError>> {
         let mut r = r.take(limit);
-        read_magic(&mut r, PARTS)?;
+        if let Err(why) = read_start(&mut r, PARTS)? {
+            return Ok(Err(why));
+        }
         let mut out = Vec::new();
         for _ in 0..read_count(&mut r)? {
             let id = read_name(&mut r)?;
@@ -311,7 +364,7 @@ pub(crate) mod parts {
                 faces: faces.into_iter().map(number).collect(),
             });
         }
-        Ok(out)
+        Ok(Ok(out))
     }
 
     #[cfg(test)]
@@ -340,8 +393,12 @@ pub(crate) mod parts {
 
         fn packed(parts: &[StepPart]) -> Vec<u8> {
             let mut bytes = Vec::new();
-            write(parts, &mut bytes).unwrap();
+            write_answer(&Ok(parts.to_vec()), &mut bytes).unwrap();
             bytes
+        }
+
+        fn read(bytes: &[u8], limit: u64) -> io::Result<Vec<StepPart>> {
+            read_answer(bytes, limit).map(Result::unwrap)
         }
 
         /// PV-MOD-7.3
@@ -374,6 +431,14 @@ pub(crate) mod parts {
             assert!(
                 crate::loaders::LoadedModel::read_from(&packed(&sample())[..], 1 << 20).is_err()
             );
+        }
+
+        /// PV-MOD-7.5
+        #[test]
+        fn a_refusal_stands_in_place_of_the_parts() {
+            let mut bytes = Vec::new();
+            write_answer(&Err(ModelError::Empty), &mut bytes).unwrap();
+            assert_eq!(read_answer(&bytes[..], 99).unwrap(), Err(ModelError::Empty));
         }
     }
 }
@@ -424,6 +489,37 @@ mod tests {
             assert_eq!(LoadedModel::read_from(&mut rest, 1 << 24).unwrap(), model);
             assert_eq!(rest, b"next", "what follows is left for the caller");
         }
+    }
+
+    /// PV-MOD-7.5
+    #[test]
+    fn an_answer_says_why_there_is_no_model() {
+        let mut bytes = Vec::new();
+        for why in [
+            ModelError::Unsupported,
+            ModelError::Damaged,
+            ModelError::DamagedAt { line: 12 },
+            ModelError::Empty,
+            ModelError::TooLarge("triangles"),
+            ModelError::TooLarge("bytes"),
+        ] {
+            bytes.clear();
+            LoadedModel::write_answer(&Err(why), &mut bytes).unwrap();
+            assert_eq!(LoadedModel::read_answer(&bytes[..], 99).unwrap(), Err(why));
+            for end in 0..bytes.len() {
+                assert!(LoadedModel::read_answer(&bytes[..end], 99).is_err());
+            }
+            // One that wants a model alone gets none.
+            assert!(read(&bytes).is_err());
+        }
+        let answer = Ok(sample());
+        bytes.clear();
+        LoadedModel::write_answer(&answer, &mut bytes).unwrap();
+        assert_eq!(bytes, packed(&sample()), "a model is written as before");
+        assert_eq!(
+            LoadedModel::read_answer(&bytes[..], 1 << 24).unwrap(),
+            answer
+        );
     }
 
     /// PV-MOD-7.2

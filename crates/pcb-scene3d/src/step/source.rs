@@ -1,7 +1,7 @@
 //! The exact geometry behind a STEP model: its bodies, faces, loops and edges with their ids in the
 //! file, what is open or missing in them, and where the bodies stand.
 //!
-//! Loading a model for display ([`super::parse`]) keeps triangles only. [`Source`] is for a host
+//! Loading a model for display ([`super::read`]) keeps triangles only. [`Source`] is for a host
 //! that measures, picks or edits. Reading it costs the parsing of the file; triangles are made the
 //! first time something asks for them.
 //!
@@ -454,9 +454,7 @@ impl Source {
             Some(a) => (as_ref(a.get(2)?)?, repair::is_false(a.get(3))),
             None => (named, false),
         };
-        let a = (index.record(id, "ADVANCED_FACE"))
-            .or_else(|| index.record(id, "FACE_SURFACE"))
-            .map(args)?;
+        let a = args(index.face(id)?);
         let turned = turned != index.turned_shells.contains(&shell);
         let mut bounds = Vec::new();
         refs(a.get(1)?, &mut bounds);

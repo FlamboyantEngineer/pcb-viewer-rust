@@ -10,6 +10,7 @@
 //! parameters, records and sections, and `src/ast/` for the records themselves.
 
 use super::{args, as_f64};
+use crate::loaders::ModelError;
 
 /// An entity of the data section.
 #[derive(Debug, Clone, PartialEq)]
@@ -56,17 +57,23 @@ thread_local! {
     pub(crate) static READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
-/// Reads the first data section of an exchange file. A byte order mark, white space and comments
-/// may stand before its first keyword; the header is stepped over unread. `None` where the text breaks the grammar, for parentheses
-/// that nest deeper than [`MAX_NESTING`], and for an integer over 64 bits.
-pub(super) fn read(text: &str) -> Option<Vec<EntityInstance>> {
+/// Reads the data sections of an exchange file. A byte order mark, white space and comments
+/// may stand before its first keyword; the header is stepped over unread.
+///
+/// Fails with [`ModelError::Damaged`] without that keyword, and with [`ModelError::DamagedAt`] where the
+/// text breaks the grammar, for parentheses that nest deeper than [`MAX_NESTING`], and for an integer
+/// over 64 bits.
+pub(super) fn read(text: &str) -> Result<Vec<EntityInstance>, ModelError> {
     #[cfg(test)]
     READS.with(|n| n.set(n.get() + 1));
     let mut reader = Reader {
         text: text.strip_prefix('\u{feff}').unwrap_or(text).as_bytes(),
         at: 0,
     };
-    reader.file()
+    reader.mark("ISO-10303-21;").ok_or(ModelError::Damaged)?;
+    reader.data().ok_or_else(|| ModelError::DamagedAt {
+        line: reader.line(),
+    })
 }
 
 /// Where the reading of a text stands.
@@ -76,19 +83,31 @@ struct Reader<'a> {
 }
 
 impl<'a> Reader<'a> {
-    fn file(&mut self) -> Option<Vec<EntityInstance>> {
-        self.mark("ISO-10303-21;")?;
+    /// The entities of all data sections, from behind the first keyword of the file.
+    fn data(&mut self) -> Option<Vec<EntityInstance>> {
         self.header()?;
-        if self.peek()? == b'(' {
-            self.list(MAX_NESTING)?;
-        }
-        self.need(b';')?;
         let mut out = Vec::new();
-        while self.eat(b'#') {
-            out.push(self.entity()?);
+        loop {
+            if self.peek()? == b'(' {
+                self.list(MAX_NESTING)?;
+            }
+            self.need(b';')?;
+            while self.eat(b'#') {
+                out.push(self.entity()?);
+            }
+            self.mark("ENDSEC;")?;
+            // What else may follow is not read, sound or not.
+            if self.mark("DATA").is_none() {
+                return Some(out);
+            }
         }
-        self.mark("ENDSEC;")?;
-        Some(out)
+    }
+
+    /// The line where the reading stands, from 1.
+    fn line(&self) -> u32 {
+        let read = self.text.get(..self.at).unwrap_or(self.text);
+        let ends = read.iter().filter(|b| **b == b'\n').count();
+        u32::try_from(ends).unwrap_or(u32::MAX).saturating_add(1)
     }
 
     /// Skips the header, anchor and reference sections, up to and with the keyword `DATA`.
@@ -233,7 +252,7 @@ impl<'a> Reader<'a> {
     }
 
     /// An integer, or a real, which has a point. Blanks around the sign of an exponent are read,
-    /// as `ruststep` does.
+    /// as `ruststep` does, and so is the small `e` that some programs write.
     fn number(&mut self) -> Option<Parameter> {
         let mut text = self.sign()?.to_owned();
         let whole = self.digits();
@@ -247,7 +266,7 @@ impl<'a> Reader<'a> {
         self.at += 1;
         text.push('.');
         text.push_str(self.digits());
-        if self.text.get(self.at) == Some(&b'E') {
+        if matches!(self.text.get(self.at), Some(b'E' | b'e')) {
             self.at += 1;
             self.peek()?;
             text.push('E');
@@ -415,7 +434,7 @@ mod tests {
 
     /// The records of `#1` as the reader gives them.
     fn one(record: &str) -> Option<EntityInstance> {
-        file(&format!("#1={record};"))?.pop()
+        file(&format!("#1={record};")).ok()?.pop()
     }
 
     fn args_of(record: &str) -> Option<Vec<Parameter>> {
@@ -476,6 +495,7 @@ mod tests {
                 ],
             ),
             ("!A(1. , 2.E - 1)", vec![Real(1.0), Real(0.2)]),
+            ("A(1.0e+0,1.5e-3)", vec![Real(1.0), Real(0.0015)]),
         ] {
             assert_eq!(args_of(record), Some(want), "{record}");
         }
@@ -526,18 +546,36 @@ mod tests {
         for text in [
             "\u{feff} \r\n/* it's */ ISO-10303-21;HEADER;A(' DATA; ');ENDSEC;DATA;#1=B();ENDSEC;",
             "ISO-10303-21;HEADER;A();ENDSEC;ANCHOR;<a>=#1;ENDSEC;DATA('x',(''));#1=B();ENDSEC;x'",
-            "ISO-10303-21;HEADER;MY_DATA();ENDSEC;DATA;#1=B();ENDSEC;DATA;#1=C();ENDSEC;",
+            "ISO-10303-21;HEADER;MY_DATA();ENDSEC;DATA;#1=B();ENDSEC;SIGNATURE;#1=C(",
         ] {
             let record = Record {
                 name: "B".to_owned(),
                 args: Vec::new(),
             };
             let want = vec![EntityInstance::Simple { id: 1, record }];
-            assert_eq!(read(text), Some(want), "{text}");
+            assert_eq!(read(text), Ok(want), "{text}");
         }
     }
 
-    fn file(data: &str) -> Option<Vec<EntityInstance>> {
+    /// PV-MOD-3.11
+    #[test]
+    fn every_data_section_is_read() {
+        let sections = "ISO-10303-21;HEADER;A();ENDSEC;DATA('a',(''));#1=B();ENDSEC;\n\
+                        /* more */ DATA('b',(''));#2=C();ENDSEC;END-ISO-10303-21;";
+        let read = read(sections).unwrap();
+        let names: Vec<_> = records(&read).map(|(r, _)| r.name.as_str()).collect();
+        assert_eq!(names, ["B", "C"]);
+    }
+
+    /// PV-MOD-6.3
+    #[test]
+    fn a_broken_file_says_in_which_line() {
+        let text = "ISO-10303-21;\nHEADER;\nENDSEC;\nDATA;\n#1=B();\n#2=C(1,,2);\nENDSEC;\n";
+        assert_eq!(read(text), Err(ModelError::DamagedAt { line: 6 }));
+        assert_eq!(read("a letter"), Err(ModelError::Damaged));
+    }
+
+    fn file(data: &str) -> Result<Vec<EntityInstance>, ModelError> {
         let text = format!(
             "ISO-10303-21;HEADER;FILE_DESCRIPTION((''),'2;1');\
              FILE_NAME('a','',(''),(''),'','','');FILE_SCHEMA(('A'));ENDSEC;\

@@ -75,3 +75,9 @@ required-features = ["kicad"]
 [[test]]
 name = "picture"
 required-features = ["picture"]
+
+[[test]]
+name = "step_worker"
+required-features = ["step"]
+# It starts itself as the process that reads.
+harness = false

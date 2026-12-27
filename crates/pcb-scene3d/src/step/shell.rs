@@ -96,10 +96,7 @@ struct Shell<'a> {
 impl Shell<'_> {
     fn face(&mut self, id: u64) -> Option<(u64, CompressedFace<StepSurface>)> {
         let (id, orientation) = self.oriented(id, "ORIENTED_FACE", 2)?;
-        let face = self
-            .index
-            .record(id, "ADVANCED_FACE")
-            .or_else(|| self.index.record(id, "FACE_SURFACE"))?;
+        let face = self.index.face(id)?;
         let a = args(face);
         let mut surface = guarded(|| surface(self.index, a.get(2).and_then(as_ref)?))?;
         if !flag(a.get(3))? {
