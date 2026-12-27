@@ -889,3 +889,40 @@ fn a_long_or_wide_track_among_many_is_found() {
         assert_eq!(net.floating_tracks.len(), 100, "{scale}");
     }
 }
+
+/// PV-LEN-1.1: one net can be measured alone, and gives what the whole board gives for it.
+#[test]
+fn some_nets_are_measured_alone() {
+    let mut b = base();
+    let other = net(&mut b, "OTHER");
+    for (net, y) in [(0, 0.0), (other, 5.0)] {
+        for x in [0.0, 9.0] {
+            let i = smd(&mut b, 0, "1", Point::from_mm(x, y), Layer::TOP_COPPER);
+            b.pads[i].net = Some(net);
+        }
+        line(
+            &mut b,
+            Layer::TOP_COPPER,
+            Point::from_mm(0.0, y),
+            Point::from_mm(9.0, y),
+        );
+        b.tracks.last_mut().unwrap().net = Some(net);
+    }
+    let all = compute(&b).nets;
+    assert_eq!(all.len(), 2);
+    assert_eq!(all[1].pairs.len(), 1);
+    let options = LengthOptions::default();
+    assert_eq!(compute_nets(&b, options, &[other]), all[1..]);
+    assert_eq!(compute_nets(&b, options, &[other, 0, 99, 0]), all);
+    assert_eq!(compute_nets(&b, options, &[]), []);
+
+    // Nothing is measured before a program asks for it.
+    b.length_rules = vec![crate::board::LengthRule::default()];
+    let count = |b: &Board, kind| rows(b, kind).count();
+    assert_eq!(
+        (count(&b, RowKind::Paths), count(&b, RowKind::Rules)),
+        (0, 1)
+    );
+    b.update_lengths();
+    assert_eq!(count(&b, RowKind::Paths), 2);
+}

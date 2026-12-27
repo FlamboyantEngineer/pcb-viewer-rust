@@ -264,9 +264,8 @@ pub struct Board {
         serde(default, skip_serializing_if = "NetDisplay::is_plain")
     )]
     pub net_display: NetDisplay,
-    /// Routed lengths and delays, from [`crate::length::compute`]. Readers fill it after
-    /// reading; call [`Board::update_lengths`] after changing the board or a pad's
-    /// [`Pad::die`].
+    /// Routed lengths and delays, from [`crate::length::compute`]. Empty until a program that needs them calls
+    /// [`Board::update_lengths`], which it does again after changing the board or a pad's [`Pad::die`].
     #[cfg_attr(
         feature = "serde",
         serde(default, skip_serializing_if = "crate::length::Lengths::is_empty")

@@ -45,7 +45,7 @@ pub enum Row<'a> {
 }
 
 /// The rows of one kind from [`Board::lengths`], in the order of the board's own lists. Nothing is measured here:
-/// call [`Board::update_lengths`] after a change of the board.
+/// call [`Board::update_lengths`] first, and again after a change of the board. Without it only the rules have rows.
 pub fn rows(board: &Board, kind: RowKind) -> Box<dyn Iterator<Item = Row<'_>> + '_> {
     let lengths = &board.lengths;
     match kind {

@@ -80,7 +80,7 @@ impl Default for LengthOptions {
     }
 }
 
-/// Everything [`compute`] finds, stored in [`Board::lengths`].
+/// Everything [`compute`] finds. [`Board::update_lengths`] stores it in [`Board::lengths`].
 #[derive(Debug, Clone, PartialEq, Default)]
 #[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
 #[cfg_attr(feature = "serde", serde(default))]
@@ -362,7 +362,7 @@ pub fn compute(board: &Board) -> Lengths {
 pub fn compute_with(board: &Board, options: LengthOptions) -> Lengths {
     let heights = copper_heights(board);
     let model = DelayModel::from_board(board);
-    let nets = net_lengths(board, &heights, &model, options);
+    let nets = net_lengths(board, &heights, &model, options, &|_| true);
     let diff_pairs = diff_pair_lengths(board, &nets);
     let xsignals = xsignal_lengths(board, &nets, &model);
     Lengths {
@@ -373,15 +373,24 @@ pub fn compute_with(board: &Board, options: LengthOptions) -> Lengths {
     }
 }
 
+/// Measures some nets only, such as the one that a program shows while its user routes it. The entries are those that
+/// [`compute_with`] gives for them, in net order; a net with less than two pads has none.
+pub fn compute_nets(board: &Board, options: LengthOptions, nets: &[NetId]) -> Vec<NetLengths> {
+    let nets: HashSet<NetId> = nets.iter().copied().collect();
+    let (heights, model) = (copper_heights(board), DelayModel::from_board(board));
+    net_lengths(board, &heights, &model, options, &|net| nets.contains(&net))
+}
+
 fn net_lengths(
     board: &Board,
     heights: &[(Layer, f64)],
     model: &DelayModel,
     options: LengthOptions,
+    wanted: &dyn Fn(NetId) -> bool,
 ) -> Vec<NetLengths> {
     let mut pads_by_net: BTreeMap<NetId, Vec<usize>> = BTreeMap::new();
     for (i, p) in board.pads.iter().enumerate() {
-        if let Some(net) = p.net
+        if let Some(net) = p.net.filter(|net| wanted(*net))
             && p.copper.is_some()
         {
             pads_by_net.entry(net).or_default().push(i);
@@ -389,7 +398,7 @@ fn net_lengths(
     }
     let mut tracks_by_net: HashMap<NetId, Vec<usize>> = HashMap::new();
     for (i, t) in board.tracks.iter().enumerate() {
-        if let Some(net) = t.net
+        if let Some(net) = t.net.filter(|net| wanted(*net))
             && t.layer.is_copper()
             && graph::routable(t)
         {
@@ -398,7 +407,7 @@ fn net_lengths(
     }
     let mut vias_by_net: HashMap<NetId, Vec<usize>> = HashMap::new();
     for (i, v) in board.vias.iter().enumerate() {
-        if let Some(net) = v.net {
+        if let Some(net) = v.net.filter(|net| wanted(*net)) {
             vias_by_net.entry(net).or_default().push(i);
         }
     }
