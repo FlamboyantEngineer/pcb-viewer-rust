@@ -9,18 +9,21 @@ use ecad_model::board::ModelFormat;
 
 use super::EditError;
 use super::overlap::reaches;
+use super::reason::Obstacle;
 use crate::feature::{Feature, FeatureRef, Revision};
-use crate::loaders::{LoadedModel, ModelError, read_bytes};
+use crate::gzip::unpacked;
+use crate::loaders::{LoadedModel, ModelError, ReadOptions, read_bytes_with, sniff_format};
 use crate::math::{IDENTITY, Mat4, apply, cross, dot, sub};
 use crate::mesh::Mesh;
 use crate::step::source::{
     Body, BodyKind, Bounds, Edge, Face, Finding, Group, OpenLoop, Product, Source, Vec3, bounds,
 };
-use crate::step::{decode, encode, surgery};
+use crate::step::{TOLERANCE_MM, decode, encode, surgery};
 use crate::{Material, linear_to_srgb};
 
 /// Sizes of a model or a body.
 #[derive(Debug, Clone, Copy, PartialEq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct Totals {
     /// Faces.
     pub faces: usize,
@@ -37,6 +40,7 @@ pub struct Totals {
 
 /// A body in an [`Inventory`].
 #[derive(Debug, Clone, PartialEq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct BodyEntry {
     /// Its id.
     pub id: u64,
@@ -58,6 +62,7 @@ pub struct BodyEntry {
 
 /// What a model holds, without its geometry.
 #[derive(Debug, Clone, PartialEq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct Inventory {
     /// The revision that all ids belong to.
     pub revision: Revision,
@@ -82,6 +87,7 @@ pub struct Inventory {
 
 /// A part of a model with what is around it.
 #[derive(Debug, Clone, PartialEq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct Fetched {
     /// The revision that all ids belong to.
     pub revision: Revision,
@@ -104,6 +110,7 @@ pub struct Model {
     bytes: Arc<Vec<u8>>,
     format: ModelFormat,
     revision: Revision,
+    pub(super) options: ReadOptions,
     /// Whether the text of a STEP file is in the Latin alphabet of old writers, not UTF-8.
     is_latin: bool,
     contents: Contents,
@@ -130,29 +137,47 @@ impl Model {
     ///
     /// # Errors
     ///
-    /// Why the file cannot be read, as [`read_bytes`] gives it.
+    /// Why the file cannot be read, as [`read_bytes_with`] gives it.
     pub fn read(bytes: impl Into<Arc<Vec<u8>>>, format: ModelFormat) -> Result<Self, ModelError> {
+        Self::read_with(bytes, format, ReadOptions::default())
+    }
+
+    /// [`Self::read`] for a file of triangles in another unit. The curves of a STEP file are always cut with the
+    /// usual tolerance, for the checks of an edit count on it.
+    ///
+    /// # Errors
+    ///
+    /// As there.
+    pub fn read_with(
+        bytes: impl Into<Arc<Vec<u8>>>,
+        format: ModelFormat,
+        options: ReadOptions,
+    ) -> Result<Self, ModelError> {
+        let options = ReadOptions {
+            step_tolerance_mm: TOLERANCE_MM,
+            ..options
+        };
         let bytes = bytes.into();
         let revision = Revision::of(&bytes);
         let mut is_latin = false;
+        let plain = unpacked(&bytes)?;
+        let format = match format {
+            ModelFormat::Unknown => sniff_format(&plain),
+            f => f,
+        };
         let contents = if format == ModelFormat::Step {
-            let unpacked;
-            let plain = if crate::gzip::is_gzip(&bytes) {
-                unpacked = crate::gzip::inflate_file(&bytes, crate::gzip::MAX_INFLATED)?;
-                &unpacked
-            } else {
-                &*bytes
-            };
-            let text = decode(plain);
+            let text = decode(&plain);
             is_latin = matches!(text, Cow::Owned(_));
             Contents::Exact(Box::new(Source::read(&text)?))
         } else {
-            Contents::Triangles(read_bytes(&bytes, format)?)
+            Contents::Triangles(read_bytes_with(&plain, format, &options)?)
         };
+        drop(plain);
         Ok(Self {
             bytes,
             format,
             revision,
+            options,
             is_latin,
             contents,
         })
@@ -168,7 +193,7 @@ impl Model {
         &self.bytes
     }
 
-    /// Its format.
+    /// Its format, told from the contents when it was given as unknown.
     pub fn format(&self) -> ModelFormat {
         self.format
     }
@@ -197,7 +222,10 @@ impl Model {
             Contents::Exact(source) => {
                 source.shape(&AtomicBool::new(false))?;
                 let shown = source.take_shown().filter(can_be_shown);
-                shown.map_or_else(|| read_bytes(&self.bytes, self.format), Ok)
+                shown.map_or_else(
+                    || read_bytes_with(&self.bytes, self.format, &self.options),
+                    Ok,
+                )
             }
             Contents::Triangles(model) => Ok(model.clone()),
         }
@@ -250,9 +278,11 @@ impl Model {
                 out.inferred_groups = source.inferred_groups()?;
             }
             Contents::Triangles(model) => {
-                if self.format == ModelFormat::Wrl {
-                    out.mm_per_unit = 2.54;
-                }
+                out.mm_per_unit = match self.format {
+                    ModelFormat::Wrl => self.options.vrml_unit_mm,
+                    ModelFormat::Stl => self.options.stl_unit_mm,
+                    _ => 1.0,
+                };
                 for (i, mesh) in model.meshes.iter().enumerate() {
                     let positions = mesh.positions.iter().map(|p| p.map(f64::from));
                     let material = model.materials.get(mesh.material);
@@ -475,9 +505,7 @@ impl Model {
         match (source, missing(source)) {
             (Some(source), missing) if missing.is_empty() => Ok(source),
             (Some(_), missing) => Err(EditError::NotFound(missing)),
-            (None, _) => Err(EditError::Unsupported(
-                "the model has triangles alone".to_owned(),
-            )),
+            (None, _) => Err(EditError::Unsupported(Obstacle::TrianglesAlone)),
         }
     }
 }
@@ -572,6 +600,7 @@ mod tests {
 
     use super::*;
     use crate::edit::{Edit, Editor, Operation};
+    use crate::loaders::read_bytes;
     use crate::step::READS;
 
     /// PV-REPAIR-2.6

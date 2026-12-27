@@ -17,13 +17,17 @@ pub mod source;
 pub(crate) mod surgery;
 mod tessellation;
 pub(crate) mod text;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod worker;
 
 #[cfg(test)]
 pub(crate) use exchange::READS;
 use exchange::{EntityInstance, Parameter, Record};
 use geometry::{ElementarySurface, StepSurface};
 use parts::Products;
-pub use parts::{StepPart, parts, recolor};
+#[cfg(not(target_arch = "wasm32"))]
+use parts::list;
+pub use parts::{RecolorError, StepPart, parts, recolor};
 pub(crate) use refine::{Removal, refined};
 
 use std::borrow::Cow;
@@ -37,7 +41,8 @@ use truck_meshalgo::prelude::*;
 use truck_topology::compress::{CompressedFace, CompressedShell};
 
 use crate::Material;
-use crate::loaders::{LoadedModel, ModelError, UNCOLORED};
+use crate::gzip::unpacked;
+use crate::loaders::{LoadedModel, ModelError, UNCOLORED, usable};
 use crate::math::{IDENTITY, Mat4, apply, cross, dot, length, mul, normalize, rigid_inverse};
 use crate::mesh::Mesh;
 
@@ -51,21 +56,32 @@ const MAX_TRIANGLES: usize = 10_000_000;
 /// sRGB, like the colours the file carries.
 pub(crate) const DEFAULT_COLOR: [f32; 4] = [0.55, 0.55, 0.57, 1.0];
 
+/// Gives the model of a STEP file, with a chord tolerance in millimetres.
+pub type ModelReader = Box<dyn Fn(&[u8], f64) -> Result<LoadedModel, ModelError> + Send + Sync>;
+
+/// Gives the parts of a STEP file.
+pub type PartsReader = Box<dyn Fn(&[u8]) -> Result<Vec<StepPart>, ModelError> + Send + Sync>;
+
 /// What reads STEP files for this process: see [`set_reader`].
-#[derive(Debug, Clone, Copy)]
 pub struct Reader {
     /// The model of a file, for [`read_bytes`](crate::loaders::read_bytes) and the loaders.
-    pub model: fn(&[u8]) -> Result<LoadedModel, ModelError>,
+    pub model: ModelReader,
     /// The parts of a file, for [`parts()`].
-    pub parts: fn(&str) -> Option<Vec<StepPart>>,
+    pub parts: PartsReader,
+}
+
+impl std::fmt::Debug for Reader {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Reader").finish_non_exhaustive()
+    }
 }
 
 static READER: OnceLock<Reader> = OnceLock::new();
 
 /// Lets `reader` do all that [`read_bytes`](crate::loaders::read_bytes), the loaders and [`parts()`] do with STEP
 /// files in this process from now on. A program that opens files of others can so have them read in a
-/// process of its own, which it can stop: libraries that place or draw models need not know.
-/// [`parse`], [`source`] and [`crate::edit`] still read here.
+/// process of its own, which it can stop (`step::worker`): libraries that place or draw models need not
+/// know. The reader gets files unpacked. [`read`], [`source`] and [`crate::edit`] still read here.
 ///
 /// # Errors
 ///
@@ -75,10 +91,10 @@ pub fn set_reader(reader: Reader) -> Result<(), Reader> {
 }
 
 /// The model of a STEP file, from the reader of [`set_reader`] when there is one.
-pub(crate) fn read_model(bytes: &[u8]) -> Result<LoadedModel, ModelError> {
+pub(crate) fn read_model(bytes: &[u8], tolerance_mm: f64) -> Result<LoadedModel, ModelError> {
     match READER.get() {
-        Some(reader) => (reader.model)(bytes),
-        None => read(&String::from_utf8_lossy(bytes), TOLERANCE_MM),
+        Some(reader) => (reader.model)(bytes, tolerance_mm),
+        None => read(bytes, tolerance_mm),
     }
 }
 
@@ -100,27 +116,21 @@ pub(crate) fn encode(text: &str, is_latin: bool) -> Vec<u8> {
     }
 }
 
-/// Reads a STEP file into meshes in millimetres, one mesh per colour.
-pub fn parse(text: &str) -> Option<LoadedModel> {
-    parse_with_tolerance(text, TOLERANCE_MM)
-}
-
-/// [`parse`] with a chosen chord tolerance in millimetres.
-pub fn parse_with_tolerance(text: &str, tolerance_mm: f64) -> Option<LoadedModel> {
-    read(text, tolerance_mm).ok()
-}
-
-/// [`parse_with_tolerance`], with the reason when the file is refused.
-pub(crate) fn read(text: &str, tolerance_mm: f64) -> Result<LoadedModel, ModelError> {
+/// Reads a STEP file, or a compressed one, into meshes in millimetres, one mesh per colour. Chords are off
+/// their curves by at most `tolerance_mm`; [`TOLERANCE_MM`] is what the loaders use. Never asks the
+/// reader of [`set_reader`].
+///
+/// # Errors
+///
+/// Why the file cannot be read.
+pub fn read(bytes: &[u8], tolerance_mm: f64) -> Result<LoadedModel, ModelError> {
     let mut out = Loading::default();
-    let records = Records::read(text)?;
+    let records = Records::read(&decode(&unpacked(bytes)?))?;
     mesh_shells(&records, tolerance_mm, |_, shell| {
         out.add(&shell);
         Ok(())
     })?;
-    (!out.model.is_empty())
-        .then_some(out.model)
-        .ok_or(ModelError::Empty)
+    usable(out.model)
 }
 
 /// A model under construction, with a mesh for each colour.
@@ -195,7 +205,7 @@ struct Records {
 
 impl Records {
     fn read(text: &str) -> Result<Self, ModelError> {
-        let mut entities = exchange::read(text).ok_or(ModelError::Damaged)?;
+        let mut entities = exchange::read(text)?;
         let trimmed = repair::simplify_curves(&mut entities);
         if !exchange::geometry_is_sound(&entities) {
             return Err(ModelError::Damaged);
@@ -597,6 +607,12 @@ impl<'a> Index<'a> {
             .iter()
             .find(|r| r.name == name)
             .copied()
+    }
+
+    /// The record of a face. Some programs write the more general name.
+    fn face(&self, id: u64) -> Option<&'a Record> {
+        self.record(id, "ADVANCED_FACE")
+            .or_else(|| self.record(id, "FACE_SURFACE"))
     }
 
     /// Millimetres per coordinate for a length unit. Angle and solid-angle

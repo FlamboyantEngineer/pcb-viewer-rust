@@ -282,6 +282,17 @@ Sources: `scene3d.rs` and `scene3d/` in `crates/ecad-scene/src/` and in `crates/
   again to the restored scene. The solids of a board are saved with their analysis
   ([ANALYSIS-GEOMETRY.md](ANALYSIS-GEOMETRY.md), PV-SOLID-8).
 
+## PV-V3D-9 Scenes for other programs
+
+- **9.1** `Scene3dData::to_glb` (feature `glb` of `ecad-scene`) writes a scene as glTF 2.0 binary, whatever it was put
+  together from: boards, models, moved parts and a restored snapshot. Each mesh is a node with its name at the place that its
+  instance has. Units and axes are those of PV-SCN-5.2. Vertices that several meshes share are in the file once.
+- **9.2** What the given `SceneState` hides is not in the file, and what it makes see-through is so there. Its camera and wireframe
+  do not count. Fields, cuts and the materials of the host are not in it.
+- **9.3** `Scene3dData::picture` (feature `picture`) draws the same without a graphics card, as PV-SCN-6 does a board. The models
+  fill a view and the layers of the boards are drawn around them where the view asks for it. With no model shown the boards
+  fill it.
+
 ## Desktop checks
 
 On Windows 11 24H2 (26100.9911), Intel UHD Graphics 770, driver 32.0.101.7088, OpenGL 3.3,

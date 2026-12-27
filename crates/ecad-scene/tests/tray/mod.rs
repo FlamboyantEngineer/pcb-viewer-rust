@@ -9,7 +9,7 @@ use ecad_scene::material::{
     MaterialMap, Part, Region, RegionId, RegionState,
 };
 use ecad_scene::{MeshId, Scene3dData};
-use pcb_scene3d::loaders::{LoadedModel, ModelLoader};
+use pcb_scene3d::loaders::{LoadedModel, ModelError, ModelLoader};
 use pcb_scene3d::mesh::Mesh;
 use pcb_scene3d::{SceneOptions, build_scene};
 
@@ -24,7 +24,7 @@ pub fn block(mesh: &mut Mesh, [x, y, z]: [f64; 3], [a, b, c]: [f64; 3]) {
 pub struct Chip;
 
 impl ModelLoader for Chip {
-    fn load(&mut self, _: &Model3d) -> Option<LoadedModel> {
+    fn try_load(&mut self, _: &Model3d) -> Result<LoadedModel, ModelError> {
         let mut mould = Mesh::new("mould", 0);
         block(&mut mould, [-3.0, -3.0, 0.2], [3.0, 3.0, 2.0]);
         let mut die = Mesh::new("die", 0);
@@ -32,7 +32,7 @@ impl ModelLoader for Chip {
         let mut leads = Mesh::new("leads", 0);
         block(&mut leads, [-6.0, -1.0, 0.0], [-3.0, 1.0, 0.3]);
         block(&mut leads, [3.0, -1.0, 0.0], [6.0, 1.0, 0.3]);
-        Some(LoadedModel {
+        Ok(LoadedModel {
             materials: vec![pcb_scene3d::Material::srgb(
                 "grey",
                 Color::rgb(90, 90, 90),

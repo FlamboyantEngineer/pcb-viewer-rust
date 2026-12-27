@@ -13,7 +13,7 @@ pub(crate) mod packed;
 pub use memory::MemoryModels;
 
 use std::collections::HashMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use ecad_model::Board;
 use ecad_model::board::{Model3d, ModelFormat, ModelSource};
@@ -51,6 +51,12 @@ pub enum ModelError {
     Unsupported,
     /// The file does not follow its format, or has a coordinate that is not finite.
     Damaged,
+    /// The file breaks the grammar of its format in this line, from 1. That is [`Self::Damaged`] with a
+    /// place, which readers of text give where they know it: see [`Self::is_damaged`].
+    DamagedAt {
+        /// The line, of the file unpacked.
+        line: u32,
+    },
     /// The file has no surface to draw.
     Empty,
     /// The file needs more than a limit allows; names what there is too much of.
@@ -65,6 +71,7 @@ impl std::fmt::Display for ModelError {
             Self::NotFound => f.write_str("the model file was not found"),
             Self::Unsupported => f.write_str("the model format is not supported"),
             Self::Damaged => f.write_str("the model file is damaged"),
+            Self::DamagedAt { line } => write!(f, "the model file is damaged at line {line}"),
             Self::Empty => f.write_str("the model has no surface"),
             Self::TooLarge(what) => write!(f, "the model is too large: {what}"),
             Self::Unknown => f.write_str("the model was not loaded"),
@@ -75,8 +82,10 @@ impl std::fmt::Display for ModelError {
 impl std::error::Error for ModelError {}
 
 /// What [`ModelError::TooLarge`] names in this crate.
-const LIMITED: [&str; 5] = [
+const LIMITED: [&str; 7] = [
     "assembly placements",
+    "bytes",
+    "decoded size",
     "nesting",
     "repeated shapes",
     "triangles",
@@ -84,12 +93,18 @@ const LIMITED: [&str; 5] = [
 ];
 
 impl ModelError {
-    /// A name to save it by, such as `damaged` or `too large: triangles`.
+    /// Whether the file is damaged, at a known place or not.
+    pub fn is_damaged(self) -> bool {
+        matches!(self, Self::Damaged | Self::DamagedAt { .. })
+    }
+
+    /// A name to save it by, such as `damaged`, `damaged at line 7` or `too large: triangles`.
     pub fn code(self) -> String {
         let name = match self {
             Self::NotFound => "not found",
             Self::Unsupported => "unsupported",
             Self::Damaged => "damaged",
+            Self::DamagedAt { line } => return format!("{DAMAGED_AT}{line}"),
             Self::Empty => "empty",
             Self::TooLarge(what) => return format!("too large: {what}"),
             Self::Unknown => "unknown",
@@ -100,6 +115,10 @@ impl ModelError {
     /// The error with a [`Self::code`]. A text that is none gives [`Self::Unknown`]. Of a limit that a
     /// loader outside this crate has named, only that there was one is left.
     pub fn from_code(code: &str) -> Self {
+        let line = code.strip_prefix(DAMAGED_AT).and_then(|l| l.parse().ok());
+        if let Some(line) = line {
+            return Self::DamagedAt { line };
+        }
         match code {
             "not found" => Self::NotFound,
             "unsupported" => Self::Unsupported,
@@ -112,6 +131,24 @@ impl ModelError {
                     Self::TooLarge(known.unwrap_or("over a limit of its loader"))
                 }),
         }
+    }
+}
+
+/// How the code of [`ModelError::DamagedAt`] begins.
+const DAMAGED_AT: &str = "damaged at line ";
+
+/// Saved as its [`ModelError::code`].
+#[cfg(feature = "serde")]
+impl serde::Serialize for ModelError {
+    fn serialize<S: serde::Serializer>(&self, to: S) -> Result<S::Ok, S::Error> {
+        to.serialize_str(&self.code())
+    }
+}
+
+#[cfg(feature = "serde")]
+impl<'de> serde::Deserialize<'de> for ModelError {
+    fn deserialize<D: serde::Deserializer<'de>>(from: D) -> Result<Self, D::Error> {
+        <String as serde::Deserialize>::deserialize(from).map(|code| Self::from_code(&code))
     }
 }
 
@@ -175,17 +212,17 @@ impl<'a> ModelKey<'a> {
 
 /// Turns a component model into meshes.
 pub trait ModelLoader {
-    /// Loads a model, or `None` when it cannot be found or read.
-    fn load(&mut self, model: &Model3d) -> Option<LoadedModel>;
-
-    /// [`Self::load`], with the reason when there is no model. A loader that does not
-    /// implement this gives [`ModelError::Unknown`].
+    /// Loads a model.
     ///
     /// # Errors
     ///
-    /// Why the model cannot be found or read.
-    fn try_load(&mut self, model: &Model3d) -> Result<LoadedModel, ModelError> {
-        self.load(model).ok_or(ModelError::Unknown)
+    /// Why the model cannot be found or read. A loader that does not know gives
+    /// [`ModelError::Unknown`].
+    fn try_load(&mut self, model: &Model3d) -> Result<LoadedModel, ModelError>;
+
+    /// [`Self::try_load`] for a caller that has no use for the reason.
+    fn load(&mut self, model: &Model3d) -> Option<LoadedModel> {
+        self.try_load(model).ok()
     }
 }
 
@@ -195,10 +232,6 @@ pub trait ModelLoader {
 pub struct EmbeddedModels;
 
 impl ModelLoader for EmbeddedModels {
-    fn load(&mut self, model: &Model3d) -> Option<LoadedModel> {
-        self.try_load(model).ok()
-    }
-
     fn try_load(&mut self, model: &Model3d) -> Result<LoadedModel, ModelError> {
         match &model.source {
             ModelSource::Path { .. } => Err(ModelError::NotFound),
@@ -214,8 +247,8 @@ impl ModelLoader for EmbeddedModels {
 pub struct NoModels;
 
 impl ModelLoader for NoModels {
-    fn load(&mut self, _model: &Model3d) -> Option<LoadedModel> {
-        None
+    fn try_load(&mut self, _model: &Model3d) -> Result<LoadedModel, ModelError> {
+        Err(ModelError::Unknown)
     }
 }
 
@@ -224,13 +257,35 @@ impl ModelLoader for NoModels {
 pub const MODEL_EXTENSIONS: [&str; 7] = ["step", "stp", "wrl", "vrml", "stl", "stpz", "wrz"];
 
 /// Loads models from disk and from embedded data: STEP, VRML (`.wrl`) and STL.
-#[derive(Debug, Clone, Default)]
+///
+/// By default a board can name any file that this program can read, as a person's own boards do. For the
+/// boards of others use [`Self::confined`].
+#[derive(Debug, Clone)]
 pub struct FileLoader {
     /// Directories to try relative paths against, in order.
     pub roots: Vec<PathBuf>,
     /// Values for `${NAME}` and `$(NAME)` in model paths, such as `KICAD9_3DMODEL_DIR`.
-    /// Environment variables are used for names not listed here.
     pub vars: HashMap<String, String>,
+    /// Whether the environment variables of this process are used for names that `vars` does not have.
+    pub environment: bool,
+    /// Whether only files that really lie in one of `roots` are read, links followed. A library that `vars`
+    /// names has to be a root too.
+    pub only_roots: bool,
+    /// Units and tolerance.
+    pub options: ReadOptions,
+}
+
+impl Default for FileLoader {
+    /// No roots and no variables of its own, with those of the environment and every file.
+    fn default() -> Self {
+        Self {
+            roots: Vec::new(),
+            vars: HashMap::new(),
+            environment: true,
+            only_roots: false,
+            options: ReadOptions::default(),
+        }
+    }
 }
 
 impl FileLoader {
@@ -238,7 +293,17 @@ impl FileLoader {
     pub fn new(root: impl Into<PathBuf>) -> Self {
         Self {
             roots: vec![root.into()],
-            vars: HashMap::new(),
+            ..Self::default()
+        }
+    }
+
+    /// A loader that reads files in `root` alone, whatever a board names, and gives the same models on
+    /// every computer: it does not look at the environment.
+    pub fn confined(root: impl Into<PathBuf>) -> Self {
+        Self {
+            environment: false,
+            only_roots: true,
+            ..Self::new(root)
         }
     }
 
@@ -246,7 +311,22 @@ impl FileLoader {
     /// file first, then the same name with the other [`MODEL_EXTENSIONS`], in lower and in
     /// upper case.
     pub fn candidates(&self, path: &str) -> Vec<PathBuf> {
-        let expanded = expand(path, |name| self.variable(name));
+        // `vars_os`: `std::env::vars` panics on a name or value that is not Unicode, which
+        // cannot name a model directory anyway and is left out.
+        let env =
+            (self.environment && path.contains('$')).then(|| unicode_pairs(std::env::vars_os()));
+        let env = env.unwrap_or_default();
+        let expanded = expand(path, |name| self.variable(name, &env));
+        let real = |root: &PathBuf| root.canonicalize().ok();
+        let roots: Vec<PathBuf> = if self.only_roots {
+            self.roots.iter().filter_map(real).collect()
+        } else {
+            Vec::new()
+        };
+        let is_there = |file: &Path| {
+            let inside = |file: PathBuf| roots.iter().any(|root| file.starts_with(root));
+            file.is_file() && (!self.only_roots || file.canonicalize().is_ok_and(inside))
+        };
         let mut out: Vec<PathBuf> = Vec::new();
         // Where the file system ignores case, both spellings are the same file.
         let mut add = |file: PathBuf| {
@@ -257,14 +337,14 @@ impl FileLoader {
         };
         for c in spellings(&expanded).into_iter().map(PathBuf::from) {
             if c.is_absolute() {
-                if c.is_file() {
+                if is_there(&c) {
                     add(c);
                 }
                 continue;
             }
             for root in &self.roots {
                 let full = root.join(&c);
-                if full.is_file() {
+                if is_there(&full) {
                     add(full);
                     break;
                 }
@@ -282,14 +362,11 @@ impl FileLoader {
         }
     }
 
-    /// The value of a path variable: `vars`, then the environment. Like KiCad, a missing
+    /// The value of a path variable: `vars`, then `env`. Like KiCad, a missing
     /// `KIPRJMOD` is the project directory (the first root), and `KISYS3DMOD` or any
     /// `KICAD<N>_3DMODEL_DIR` that is not set falls back to the newest
     /// `KICAD<N>_3DMODEL_DIR` that is.
-    fn variable(&self, name: &str) -> Option<String> {
-        // `vars_os`: `std::env::vars` panics on a name or value that is not Unicode, which
-        // cannot name a model directory anyway and is left out.
-        let env = unicode_pairs(std::env::vars_os());
+    fn variable(&self, name: &str, env: &[(String, String)]) -> Option<String> {
         let known = self
             .vars
             .iter()
@@ -307,10 +384,6 @@ impl FileLoader {
 }
 
 impl ModelLoader for FileLoader {
-    fn load(&mut self, model: &Model3d) -> Option<LoadedModel> {
-        self.try_load(model).ok()
-    }
-
     /// Of several files that could hold the model, the reason is the first one's.
     fn try_load(&mut self, model: &Model3d) -> Result<LoadedModel, ModelError> {
         match &model.source {
@@ -319,7 +392,10 @@ impl ModelLoader for FileLoader {
                 for file in self.candidates(path) {
                     let read = std::fs::read(&file)
                         .map_err(|_| ModelError::NotFound)
-                        .and_then(|b| read_bytes(&b, model_format(&file.to_string_lossy())));
+                        .and_then(|b| {
+                            let format = model_format(&file.to_string_lossy());
+                            read_bytes_with(&b, format, &self.options)
+                        });
                     match read {
                         Ok(model) => return Ok(model),
                         Err(e) => reason = reason.or(Some(e)),
@@ -332,7 +408,7 @@ impl ModelLoader for FileLoader {
                     ModelFormat::Unknown => model_format(name),
                     f => f,
                 };
-                read_bytes(data, format)
+                read_bytes_with(data, format, &self.options)
             }
             ModelSource::Extruded { .. } => Err(ModelError::Unsupported),
         }
@@ -347,6 +423,19 @@ pub struct MissingModel {
     pub component: usize,
     /// The path as the board gives it.
     pub path: String,
+}
+
+/// A model that a component shows and that was not loaded, from what draws or writes a board.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[non_exhaustive]
+pub struct FailedModel {
+    /// The component, by its place in [`Board::components`].
+    pub component: usize,
+    /// The path as the board gives it, or the name of the embedded file.
+    pub path: String,
+    /// Why it was not loaded.
+    pub error: ModelError,
 }
 
 /// The model files that a scene of `board` with these options needs and that are not there, for
@@ -409,7 +498,7 @@ pub fn spellings(path: &str) -> Vec<String> {
 }
 
 /// The pairs of `vars` whose name and value are both Unicode.
-pub(crate) fn unicode_pairs(
+fn unicode_pairs(
     vars: impl IntoIterator<Item = (std::ffi::OsString, std::ffi::OsString)>,
 ) -> Vec<(String, String)> {
     vars.into_iter()
@@ -418,44 +507,71 @@ pub(crate) fn unicode_pairs(
 }
 
 /// The format of a model file by its name: [`ModelFormat::from_path`], which also names the
-/// compressed `.stpz` (STEP) and `.wrz` (VRML) that [`load_bytes`] inflates.
+/// compressed `.stpz` (STEP) and `.wrz` (VRML) that [`read_bytes`] inflates.
 pub fn model_format(name: &str) -> ModelFormat {
     ModelFormat::from_path(name)
 }
 
-/// Reads model bytes of a known format. Gzip-compressed bytes (`.stpz`, `.wrz`) are inflated
-/// first, to at most [`crate::gzip::MAX_INFLATED`] bytes; their format is then taken from
-/// the contents when `format` is unknown.
-pub fn load_bytes(bytes: &[u8], format: ModelFormat) -> Option<LoadedModel> {
-    read_bytes(bytes, format).ok()
+/// What the bytes of a model file do not say, and how finely its curves are cut.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ReadOptions {
+    /// How far a chord may be off its curve in a STEP file, millimetres. 0.01 by default. A coarse value makes
+    /// light meshes, for a web page.
+    pub step_tolerance_mm: f64,
+    /// The length of a VRML unit, millimetres. 2.54 by default, as in the libraries of KiCad; files of
+    /// mechanical programs often have 1.
+    pub vrml_unit_mm: f64,
+    /// The length of an STL unit, millimetres. 1 by default.
+    pub stl_unit_mm: f64,
 }
 
-/// [`load_bytes`], with the reason when the file is refused.
+impl Default for ReadOptions {
+    fn default() -> Self {
+        Self {
+            step_tolerance_mm: 0.01,
+            vrml_unit_mm: crate::vrml::UNIT_MM,
+            stl_unit_mm: 1.0,
+        }
+    }
+}
+
+/// Reads the bytes of a model file. A gzip container (`.stpz`, `.wrz`) is taken off first, to at most
+/// [`crate::gzip::MAX_INFLATED`] bytes. An unknown format is told from the contents ([`sniff_format`]).
 ///
 /// # Errors
 ///
 /// Why the bytes give no model.
 pub fn read_bytes(bytes: &[u8], format: ModelFormat) -> Result<LoadedModel, ModelError> {
-    if crate::gzip::is_gzip(bytes) {
-        let inflated = crate::gzip::inflate_file(bytes, crate::gzip::MAX_INFLATED)?;
-        let format = match format {
-            ModelFormat::Unknown => sniff(&inflated),
-            f => f,
-        };
-        // A gzip file inside a gzip file is not a model.
-        return if crate::gzip::is_gzip(&inflated) {
-            Err(ModelError::Unsupported)
-        } else {
-            read_bytes(&inflated, format)
-        };
-    }
+    read_bytes_with(bytes, format, &ReadOptions::default())
+}
+
+/// [`read_bytes`] with other units or another tolerance.
+///
+/// # Errors
+///
+/// As there.
+pub fn read_bytes_with(
+    bytes: &[u8],
+    format: ModelFormat,
+    options: &ReadOptions,
+) -> Result<LoadedModel, ModelError> {
+    let bytes = crate::gzip::unpacked(bytes)?;
+    let format = match format {
+        ModelFormat::Unknown => sniff_format(&bytes),
+        f => f,
+    };
     let model = match format {
-        ModelFormat::Wrl => crate::vrml::read(&String::from_utf8_lossy(bytes)),
-        ModelFormat::Stl => parse_stl(bytes).ok_or(ModelError::Damaged),
+        ModelFormat::Wrl => crate::vrml::read(&bytes, options.vrml_unit_mm),
+        ModelFormat::Stl => parse_stl(&bytes, options.stl_unit_mm),
         #[cfg(feature = "step")]
-        ModelFormat::Step => crate::step::read_model(bytes),
+        ModelFormat::Step => crate::step::read_model(&bytes, options.step_tolerance_mm),
         _ => Err(ModelError::Unsupported),
     }?;
+    usable(model)
+}
+
+/// A model that can be drawn, or why it cannot.
+pub(crate) fn usable(model: LoadedModel) -> Result<LoadedModel, ModelError> {
     if model.is_empty() {
         return Err(ModelError::Empty);
     }
@@ -468,8 +584,14 @@ pub fn read_bytes(bytes: &[u8], format: ModelFormat) -> Result<LoadedModel, Mode
     finite.then_some(model).ok_or(ModelError::Damaged)
 }
 
-/// The format a model file's text announces: a VRML header or a STEP exchange header.
-fn sniff(bytes: &[u8]) -> ModelFormat {
+/// The format that the contents of a model file show, for a file without a name: the first words of STEP,
+/// VRML and ASCII STL, and a binary STL by its length. [`ModelFormat::Unknown`] for all else, also for
+/// a compressed file.
+pub fn sniff_format(bytes: &[u8]) -> ModelFormat {
+    // The header of a binary STL can say anything.
+    if binary_stl_parts(bytes).is_some_and(|(n, data)| n > 0 && is_exact(n, data)) {
+        return ModelFormat::Stl;
+    }
     let mut start = bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(bytes);
     // A STEP file may begin with comments.
     loop {
@@ -484,9 +606,30 @@ fn sniff(bytes: &[u8]) -> ModelFormat {
         ModelFormat::Wrl
     } else if start.starts_with(b"ISO-10303-21") {
         ModelFormat::Step
+    } else if is_solid(start) {
+        ModelFormat::Stl
     } else {
         ModelFormat::Unknown
     }
+}
+
+/// Whether a text begins as an ASCII STL does.
+fn is_solid(start: &[u8]) -> bool {
+    let word = start.get(..5);
+    word.is_some_and(|word| word.eq_ignore_ascii_case(b"solid"))
+}
+
+/// The number of triangles that a binary STL states, and its records.
+fn binary_stl_parts(bytes: &[u8]) -> Option<(usize, &[u8])> {
+    let (header, data) = bytes.split_at_checked(84)?;
+    let n = header.last_chunk::<4>()?;
+    Some((u32::from_le_bytes(*n) as usize, data))
+}
+
+/// Whether the records of a binary STL are as many as it states. The number is not multiplied, which can
+/// overflow on wasm32.
+fn is_exact(n: usize, data: &[u8]) -> bool {
+    data.len() / 50 == n && data.len().is_multiple_of(50)
 }
 
 /// The version number of a `KICAD<N>_3DMODEL_DIR` name (0 when there is none).
@@ -569,32 +712,32 @@ fn expand(path: &str, lookup: impl Fn(&str) -> Option<String>) -> String {
     out.replace('\\', "/")
 }
 
-/// Reads binary or ASCII STL, assumed to be in millimetres. ASCII keywords read in any case and
-/// with any white space between them.
-pub fn parse_stl(bytes: &[u8]) -> Option<LoadedModel> {
-    // Binary STL headers may also start with "solid". Compare the count
-    // against the available records without multiplying it on wasm32.
-    let binary = bytes.split_at_checked(84).map(|(header, data)| {
-        let n = u32::from_le_bytes([header[80], header[81], header[82], header[83]]) as usize;
-        (n, data)
-    });
-    let exact_binary =
-        binary.is_some_and(|(n, data)| data.len() / 50 == n && data.len().is_multiple_of(50));
+/// Reads binary or ASCII STL. `unit_mm` is the length of its unit in millimetres, which the file does not
+/// say; 1 is usual. ASCII keywords read in any case and with any white space between them.
+///
+/// # Errors
+///
+/// [`ModelError::Damaged`] for a file that is neither.
+pub fn parse_stl(bytes: &[u8], unit_mm: f64) -> Result<LoadedModel, ModelError> {
+    // The header of a binary one can also start with "solid".
+    let binary = binary_stl_parts(bytes);
+    let exact_binary = binary.is_some_and(|(n, data)| is_exact(n, data));
     let start = bytes
         .strip_prefix(b"\xef\xbb\xbf")
         .unwrap_or(bytes)
         .trim_ascii_start();
-    let ascii = !exact_binary
-        && start
-            .get(..5)
-            .is_some_and(|word| word.eq_ignore_ascii_case(b"solid"));
+    let ascii = !exact_binary && is_solid(start);
     // The first word alone does not make a file ASCII: without a triangle in its text it can
     // still be a binary one with bytes after the last record.
-    let mesh = ascii
+    let mut mesh = ascii
         .then(|| ascii_stl(&String::from_utf8_lossy(start)))
         .flatten()
-        .or_else(|| binary.and_then(|(n, data)| binary_stl(n, data)))?;
-    Some(LoadedModel {
+        .or_else(|| binary.and_then(|(n, data)| binary_stl(n, data)))
+        .ok_or(ModelError::Damaged)?;
+    for v in mesh.positions.iter_mut().flatten() {
+        *v = (f64::from(*v) * unit_mm) as f32;
+    }
+    Ok(LoadedModel {
         materials: vec![Material::from_srgb_f32(
             "stl",
             [0.3, 0.3, 0.32, 1.0],
@@ -740,7 +883,7 @@ mod tests {
         let cube = "#VRML V2.0 utf8\nShape { geometry IndexedFaceSet {\n\
             coord Coordinate { point [0 0 0, 1 0 0, 1 1 0, 0 1 0, 0 0 1, 1 0 1, 1 1 1, 0 1 1] }\n\
             coordIndex [0 3 2 1 -1, 4 5 6 7 -1, 0 1 5 4 -1, 1 2 6 5 -1, 2 3 7 6 -1, 3 0 4 7 -1] } }\n";
-        let plain = load_bytes(cube.as_bytes(), ModelFormat::Wrl).unwrap();
+        let plain = read_bytes(cube.as_bytes(), ModelFormat::Wrl).unwrap();
         let triangles = |m: &LoadedModel| m.meshes.iter().map(Mesh::triangle_count).sum::<usize>();
         assert_eq!(triangles(&plain), 12);
         let packed: Arc<[u8]> = crate::gzip::tests::gzip(cube.as_bytes(), Some("box.wrl")).into();
@@ -762,12 +905,12 @@ mod tests {
         }
         assert_eq!(model_format("box.wrz"), ModelFormat::Wrl);
         assert_eq!(model_format("part.STPZ"), ModelFormat::Step);
-        assert_eq!(sniff(b"\n ISO-10303-21;"), ModelFormat::Step);
+        assert_eq!(sniff_format(b"\n ISO-10303-21;"), ModelFormat::Step);
         let commented = b"\xef\xbb\xbf/* the maker's */ /**/\nISO-10303-21;";
-        assert_eq!(sniff(commented), ModelFormat::Step);
-        assert_eq!(sniff(b"/* ISO-10303-21;"), ModelFormat::Unknown);
+        assert_eq!(sniff_format(commented), ModelFormat::Step);
+        assert_eq!(sniff_format(b"/* ISO-10303-21;"), ModelFormat::Unknown);
         // Damaged compressed data loads nothing.
-        assert!(load_bytes(&packed[..packed.len() - 4], ModelFormat::Wrl).is_none());
+        assert!(read_bytes(&packed[..packed.len() - 4], ModelFormat::Wrl).is_err());
     }
 
     #[test]
@@ -783,7 +926,7 @@ mod tests {
         let cut = read_bytes(&packed[..packed.len() - 4], ModelFormat::Wrl);
         assert_eq!(cut, Err(ModelError::Damaged));
         assert_eq!(
-            crate::gzip::inflate_file(&packed, 4),
+            crate::gzip::gunzip(&packed, 4),
             Err(ModelError::TooLarge("uncompressed size"))
         );
         let far = "solid\nfacet\nouter loop\nvertex 0 0 0\nvertex 1e300 0 0\nvertex 0 1 0\n\
@@ -863,14 +1006,14 @@ mod tests {
     fn kicad_path_variables_of_other_versions_and_the_project_resolve() {
         // S3-9: only KICAD9_3DMODEL_DIR is set; older names and KIPRJMOD still resolve.
         let loader = FileLoader {
-            roots: vec![PathBuf::from("/board")],
             vars: [
                 ("KICAD9_3DMODEL_DIR".to_owned(), "/lib/9".to_owned()),
                 ("KICAD7_3DMODEL_DIR".to_owned(), "/lib/7".to_owned()),
             ]
             .into(),
+            ..FileLoader::confined("/board")
         };
-        let lookup = |name: &str| loader.variable(name);
+        let lookup = |name: &str| loader.variable(name, &[]);
         for (path, want) in [
             (
                 "${KICAD6_3DMODEL_DIR}/R.3dshapes/R.wrl",
@@ -897,15 +1040,15 @@ mod tests {
         bytes[108..112].copy_from_slice(&1f32.to_le_bytes());
         bytes[124..128].copy_from_slice(&1f32.to_le_bytes());
         assert_eq!(
-            parse_stl(&bytes).unwrap().meshes[0].normals[0],
+            parse_stl(&bytes, 1.0).unwrap().meshes[0].normals[0],
             [0.0, 0.0, 1.0]
         );
         bytes[80..84].copy_from_slice(&u32::MAX.to_le_bytes());
-        assert!(parse_stl(&bytes).is_none());
+        assert!(parse_stl(&bytes, 1.0).is_err());
         let short = b"\xef\xbb\xbf  solid t\nvertex 0 0 0\nvertex 1 0 0\nvertex 0 1 0\nendsolid t";
-        assert_eq!(parse_stl(short).unwrap().meshes[0].triangle_count(), 1);
+        assert_eq!(parse_stl(short, 1.0).unwrap().meshes[0].triangle_count(), 1);
         let broken = b"solid t\nfacet\nvertex 0 0 0\nvertex 1 0 0\nendfacet\nfacet\nvertex 0 1 0\nendfacet\nendsolid t";
-        assert!(parse_stl(broken).is_none());
+        assert!(parse_stl(broken, 1.0).is_err());
     }
 
     #[test]
@@ -913,7 +1056,7 @@ mod tests {
         let stl = b"solid t\nfacet normal 0 0 1\nouter loop\nvertex 0 0 0\nvertex 1 0 0\nvertex 0 1 0\nendloop\nendfacet\nendsolid t\n";
         let mut padded = stl.to_vec();
         padded.extend([b' '; 40]);
-        let m = parse_stl(&padded).unwrap();
+        let m = parse_stl(&padded, 1.0).unwrap();
         assert_eq!(m.meshes[0].triangle_count(), 1);
         assert_eq!(m.meshes[0].normals[0], [0.0, 0.0, 1.0]);
     }

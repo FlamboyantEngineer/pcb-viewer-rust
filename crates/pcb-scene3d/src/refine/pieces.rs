@@ -172,7 +172,7 @@ impl Found {
         use crate::math::IDENTITY;
         use crate::step::source::Surface;
 
-        let parts = crate::step::parts(source.text()).ok_or(ModelError::Unknown)?;
+        let parts = crate::step::parts(source.text().as_bytes())?;
         let shape = source.shape(&std::sync::atomic::AtomicBool::new(false))?;
         let mut out = Vec::new();
         for part in parts {

@@ -39,7 +39,8 @@ glb = ["dep:serde_json"]
 kicad = ["dep:serde_json"]
 ## Pictures of a board with its models, drawn without a GPU (`picture`).
 picture = []
-## Saves a `SceneLayer` by its name, the solids of `analysis`, and the results of `contact`.
+## Saves a `SceneLayer` by its name, the solids of `analysis`, the results of `contact`, what is in a STEP
+## file (`step::source`), and what an edit of a model finds and does (`edit`).
 serde = ["dep:serde", "ecad-model/serde"]
 
 [dev-dependencies]
@@ -79,3 +80,9 @@ required-features = ["kicad"]
 [[test]]
 name = "picture"
 required-features = ["picture"]
+
+[[test]]
+name = "step_worker"
+required-features = ["step"]
+# It starts itself as the process that reads.
+harness = false

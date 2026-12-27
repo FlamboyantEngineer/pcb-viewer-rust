@@ -18,15 +18,15 @@ use std::sync::Arc;
 struct Loader(Vec<String>);
 
 impl ModelLoader for Loader {
-    fn load(&mut self, model: &Model3d) -> Option<LoadedModel> {
-        let name = ModelKey::new(model)?.name();
+    fn try_load(&mut self, model: &Model3d) -> Result<LoadedModel, ModelError> {
+        let name = ModelKey::new(model).ok_or(ModelError::Unsupported)?.name();
         self.0.push(name.to_owned());
         if name == "missing.step" {
-            return None;
+            return Err(ModelError::NotFound);
         }
         let mut mesh = Mesh::new(name, 0);
         mesh.triangle([0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]);
-        Some(LoadedModel {
+        Ok(LoadedModel {
             meshes: vec![mesh],
             ..Default::default()
         })

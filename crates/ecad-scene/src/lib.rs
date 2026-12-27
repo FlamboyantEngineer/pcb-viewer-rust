@@ -13,6 +13,8 @@
 //! - [`field`] puts sampled fields on surfaces and planes and finds hot spots, gaps, profiles and
 //!   differences.
 //! - [`SceneSnapshot`] is a scene as plain data, to be saved and restored without its files.
+//! - `Scene3dData::to_glb` writes a scene for other programs and `Scene3dData::picture` draws it, with the
+//!   features `glb` and `picture`.
 //!
 //! The [README](https://github.com/FlamboyantEngineer/pcb-viewer-rust/blob/main/crates/ecad-scene/README.md)
 //! aligns two parts and measures between them.

@@ -6,7 +6,7 @@ use std::fmt::Write as _;
 use ecad_model::board::{Board, Component, Graphic, Model3d, ModelFormat, ModelSource, Track};
 use ecad_model::geometry::{Color, Contour, Point, Shape, Stroke, mm};
 use ecad_model::layer::Layer;
-use pcb_scene3d::loaders::load_bytes;
+use pcb_scene3d::loaders::read_bytes;
 use pcb_scene3d::{SceneOptions, build_scene};
 
 fn board() -> Board {
@@ -101,7 +101,7 @@ fn non_finite_and_overflowing_values_build_a_finite_scene() {
         #[cfg(feature = "glb")]
         {
             use pcb_scene3d::{glb::write_glb, loaders::NoModels};
-            let glb = write_glb(&scene, &b, &mut NoModels);
+            let glb = write_glb(&scene, &b, &mut NoModels).bytes;
             let json_len = u32::from_le_bytes(glb[12..16].try_into().unwrap()) as usize;
             let json = std::str::from_utf8(&glb[20..20 + json_len]).unwrap();
             assert!(!json.contains("null"), "{v}: {json}");
@@ -117,8 +117,8 @@ fn a_model_with_coordinates_beyond_f32_is_not_loaded() {
             "solid t\nfacet normal 0 0 1\nouter loop\nvertex 0 0 0\nvertex {x} 0 0\nvertex 0 1 0\nendloop\nendfacet\nendsolid t\n"
         )
     };
-    assert!(load_bytes(stl("1").as_bytes(), ModelFormat::Stl).is_some());
-    assert!(load_bytes(stl("1.0E300").as_bytes(), ModelFormat::Stl).is_none());
+    assert!(read_bytes(stl("1").as_bytes(), ModelFormat::Stl).is_ok());
+    assert!(read_bytes(stl("1.0E300").as_bytes(), ModelFormat::Stl).is_err());
 }
 
 fn vrml_shape() -> &'static str {
@@ -133,13 +133,13 @@ fn parse_on_thread(text: String) -> (Option<usize>, std::time::Duration) {
         .stack_size(2 << 20)
         .spawn(move || {
             let start = std::time::Instant::now();
-            let tris = pcb_scene3d::vrml::parse(&text).map(|m| {
+            let tris = pcb_scene3d::vrml::read(text.as_bytes(), 2.54).map(|m| {
                 m.meshes
                     .iter()
                     .map(pcb_scene3d::mesh::Mesh::triangle_count)
                     .sum()
             });
-            (tris, start.elapsed())
+            (tris.ok(), start.elapsed())
         })
         .unwrap()
         .join()
@@ -254,7 +254,10 @@ fn a_deeply_nested_step_record_is_refused_without_overflowing_the_stack() {
         .stack_size(2 << 20)
         .spawn(move || {
             let start = std::time::Instant::now();
-            (pcb_scene3d::step::parse(&text), start.elapsed())
+            (
+                pcb_scene3d::step::read(text.as_bytes(), 0.01).ok(),
+                start.elapsed(),
+            )
         })
         .unwrap()
         .join()

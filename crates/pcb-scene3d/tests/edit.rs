@@ -8,10 +8,11 @@ use std::sync::atomic::AtomicBool;
 
 use ecad_model::board::ModelFormat;
 use pcb_scene3d::edit::{
-    Candidate, CheckKind, Edit, EditError, Editor, Fate, Frame, Geometry, Model, Operation, State,
+    Candidate, CheckKind, Edit, EditError, Editor, Fate, Frame, Geometry, Inferred, Mismatch,
+    Missing, Model, Obstacle, Operation, State,
 };
 use pcb_scene3d::feature::{Feature, Revision};
-use pcb_scene3d::loaders::{ModelError, read_bytes};
+use pcb_scene3d::loaders::{ModelError, ReadOptions, read_bytes};
 use pcb_scene3d::step::source::{BodyKind, FindingKind, Surface};
 
 #[allow(dead_code, reason = "each test file uses a part of it")]
@@ -223,10 +224,28 @@ fn a_missing_side_is_closed_and_all_else_stays_as_it_was() {
             report.checks
         );
     }
-    assert_eq!(report.inferred.len(), 1);
     let [Feature::Face(new)] = *candidate.changed() else {
         panic!("{:?}", candidate.changed());
     };
+    let [
+        inferred @ Inferred::Plane {
+            face,
+            origin,
+            normal,
+            off_mm,
+        },
+    ] = &report.inferred[..]
+    else {
+        panic!("{:?}", report.inferred);
+    };
+    assert_eq!((*face, *normal), (new, [1.0, 0.0, 0.0]));
+    assert!((origin[0] - 20.0).abs() < 1e-12 && (0.0..1e-9).contains(off_mm));
+    let text = inferred.to_string();
+    assert!(text.starts_with("flat face through (20.0000, "), "{text}");
+    assert!(
+        text.ends_with(" mm facing (1.0000, 0.0000, 0.0000), fitted to the edges around it"),
+        "{text}"
+    );
     let source = candidate.model().source().expect("exact geometry");
     let face = &source.faces()[&new];
     let Surface::Plane(plane) = &face.surface else {
@@ -398,7 +417,13 @@ fn a_patch_that_does_not_fit_is_refused_and_says_why() {
     );
     let turned = try_with(flat_side(6.0, false, mm), 1.0);
     assert!(
-        matches!(&turned, Err(EditError::Boundary { message, .. }) if message.contains("turn")),
+        matches!(
+            &turned,
+            Err(EditError::Boundary {
+                reason: Mismatch::PatchTurned,
+                ..
+            })
+        ),
         "{turned:?}"
     );
     // A file in centimetres, declared rightly and wrongly.
@@ -407,7 +432,10 @@ fn a_patch_that_does_not_fit_is_refused_and_says_why() {
         assert!(matches!(other, Err(EditError::Units { .. })), "{other:?}");
     }
     let damaged = try_with("ISO-10303-21; nonsense".to_owned(), 1.0);
-    assert_eq!(damaged.err(), Some(EditError::Damaged(ModelError::Damaged)));
+    assert_eq!(
+        damaged.err(),
+        Some(EditError::Damaged(ModelError::DamagedAt { line: 1 }))
+    );
     assert!(Arc::ptr_eq(&before, editor.model()));
 }
 
@@ -503,7 +531,12 @@ fn a_surface_model_that_becomes_closed_is_a_solid() {
         "{:#?}",
         candidate.report().checks
     );
-    assert_eq!(candidate.report().inferred.len(), 2);
+    let [Inferred::Plane { .. }, Inferred::MadeSolid { body: solid }] =
+        candidate.report().inferred[..]
+    else {
+        panic!("{:?}", candidate.report().inferred);
+    };
+    assert_eq!((solid, &candidate.report().bodies[..]), (body, &[body][..]));
     let made = &candidate.model().inventory().expect("an inventory").bodies[0];
     assert_eq!(
         (made.id, made.kind, made.is_closed),
@@ -796,7 +829,10 @@ fn a_whole_model_is_replaced_in_any_format_that_reads() {
             edges: Vec::new(),
         },
     );
-    assert!(matches!(edit, Err(EditError::Unsupported(_))), "{edit:?}");
+    assert!(
+        matches!(edit, Err(EditError::Unsupported(Obstacle::TrianglesAlone))),
+        "{edit:?}"
+    );
 }
 
 /// PV-REPAIR-4.1, PV-REPAIR-4.3: geometry that is sound on paper and cannot be drawn does not pass, and
@@ -1450,7 +1486,7 @@ fn bodies_of_an_assembly_come_in_where_it_puts_them() {
     };
     let refused = stage(&editor, replace);
     assert!(
-        matches!(&refused, Err(EditError::Unsupported(why)) if why.contains(&kept)),
+        matches!(&refused, Err(EditError::Unsupported(why)) if why.to_string().contains(&kept)),
         "{refused:?}"
     );
     // One body in two places is not one body of the target.
@@ -1465,7 +1501,7 @@ fn bodies_of_an_assembly_come_in_where_it_puts_them() {
     };
     let refused = stage(&editor, replace);
     assert!(
-        matches!(&refused, Err(EditError::Unsupported(why)) if why.contains(&format!("#{twice}"))),
+        matches!(&refused, Err(EditError::Unsupported(Obstacle::SeveralPlaces { body })) if *body == twice),
         "{refused:?}"
     );
 }
@@ -1551,5 +1587,240 @@ fn a_sliver_is_drawn_as_nothing() {
             Some(State::Passed),
             "{kind:?}"
         );
+    }
+}
+
+/// PV-REPAIR-2.7
+#[test]
+fn a_file_of_triangles_in_another_unit_is_edited_in_it() {
+    let stl = |size: f64| {
+        format!(
+            "solid t\nfacet normal 0 0 1\nouter loop\nvertex 0 0 0\nvertex {size} 0 0\nvertex 0 1 0\nendloop\n\
+             endfacet\nendsolid t\n"
+        )
+    };
+    let options = ReadOptions {
+        stl_unit_mm: 25.4,
+        ..ReadOptions::default()
+    };
+    let model =
+        Model::read_with(stl(1.0).into_bytes(), ModelFormat::Unknown, options).expect("reads");
+    let width = |model: &Model| model.inventory().expect("an inventory").totals.bounds.1[0];
+    assert_eq!(model.format(), ModelFormat::Stl);
+    assert!((width(&model) - 25.4).abs() < 1e-5);
+    let editor = Editor::from(model);
+    let bytes = Arc::new(stl(2.0).into_bytes());
+    let replace = Operation::ReplaceModel {
+        bytes,
+        format: ModelFormat::Stl,
+    };
+    let other = stage(&editor, replace).expect("a candidate");
+    assert!((width(other.model()) - 50.8).abs() < 1e-5);
+}
+
+/// PV-REPAIR-3.9: the reasons that a person reads are those of before.
+#[test]
+fn a_reason_reads_as_a_sentence() {
+    let twice = Obstacle::StillUsed {
+        by: 7,
+        entity: "PRODUCT".into(),
+    };
+    for (reason, text) in [
+        (
+            EditError::Unsupported(twice),
+            "#7 PRODUCT still needs what would be removed",
+        ),
+        (
+            EditError::Boundary {
+                reason: Mismatch::PatchEdge { edge: 4 },
+                edges: vec![9],
+                gap_mm: Some(0.5),
+            },
+            "edge #4 of the patch meets no edge of the hole; the nearest one is named: #9 (0.5000 mm apart)",
+        ),
+        (
+            EditError::Ambiguous {
+                reason: Missing::Target,
+                candidates: vec![vec![1, 2]],
+            },
+            "name what to change; possible: #1, #2",
+        ),
+    ] {
+        assert_eq!(reason.to_string(), text);
+    }
+}
+
+#[cfg(feature = "serde")]
+mod saved {
+    use pcb_scene3d::edit::{Fetched, Inventory, Mapping, Report};
+    use pcb_scene3d::step::source::Curve;
+    use serde::Serialize;
+    use serde::de::DeserializeOwned;
+    use serde_json::{Value, json};
+
+    use super::*;
+
+    /// The JSON of a value, after it was read back from it.
+    fn json_of<T: Serialize + DeserializeOwned + PartialEq + std::fmt::Debug>(value: &T) -> Value {
+        let text = serde_json::to_string(value).expect("writes");
+        assert_eq!(&serde_json::from_str::<T>(&text).expect("reads"), value);
+        serde_json::from_str(&text).expect("JSON")
+    }
+
+    /// PV-REPAIR-2.8
+    #[test]
+    fn what_a_model_holds_has_stable_names() {
+        let step = include_bytes!("step-models/dimpled-tab.step");
+        let model = Model::read(step.to_vec(), ModelFormat::Step).expect("reads");
+        let inventory: Inventory = model.inventory().expect("an inventory");
+        let json = json_of(&inventory);
+        assert_eq!(json["bodies"][0]["kind"], "solid");
+        assert_eq!(json["revision"], model.revision().to_string());
+        let body = Feature::Body(inventory.bodies[0].id);
+        let fetched: Fetched = model.fetch(&[body], 0, usize::MAX).expect("fetches");
+        json_of(&fetched);
+
+        let broken = open(&housing(false, &[]).step);
+        let json = json_of(&broken.model().inventory().expect("an inventory"));
+        let finding = &json["findings"][0];
+        assert_eq!(finding["kind"], "missing_face");
+        assert_eq!(FindingKind::MissingFace.name(), "missing_face");
+        assert!(
+            finding["features"][0]
+                .as_str()
+                .expect("text")
+                .starts_with("edge #")
+        );
+
+        let frame = pcb_scene3d::step::source::Frame {
+            origin: [1.0, 2.0, 3.0],
+            axis: [0.0, 0.0, 1.0],
+            reference: [1.0, 0.0, 0.0],
+        };
+        let at = json!({"origin": [1.0, 2.0, 3.0], "axis": [0.0, 0.0, 1.0], "reference": [1.0, 0.0, 0.0]});
+        assert_eq!(
+            json_of(&Surface::Plane(frame)),
+            json!({"kind": "plane", "frame": at})
+        );
+        let round = Surface::Cylinder { frame, radius: 1.5 };
+        assert_eq!(
+            json_of(&round),
+            json!({"kind": "cylinder", "frame": at, "radius": 1.5})
+        );
+        let other = json!({"kind": "other", "name": "B_SPLINE_SURFACE"});
+        assert_eq!(json_of(&Surface::Other("B_SPLINE_SURFACE".into())), other);
+        assert_eq!(json_of(&Curve::Line), json!({"kind": "line"}));
+    }
+
+    /// PV-REPAIR-2.8
+    #[test]
+    fn the_name_of_a_kind_is_the_one_it_is_saved_by() {
+        fn same<T: Serialize>(kind: T, name: &str) {
+            assert_eq!(serde_json::to_value(kind).expect("writes"), name);
+        }
+        for kind in [BodyKind::Solid, BodyKind::Surface, BodyKind::Triangles] {
+            same(kind, kind.name());
+        }
+        for kind in [
+            FindingKind::MissingFace,
+            FindingKind::OpenBoundary,
+            FindingKind::Unsewn,
+            FindingKind::Opening,
+            FindingKind::NotDrawn,
+            FindingKind::Unresolved,
+            FindingKind::Turned,
+            FindingKind::Branching,
+        ] {
+            same(kind, kind.name());
+        }
+        for kind in [
+            CheckKind::Reimport,
+            CheckKind::Unrelated,
+            CheckKind::Closed,
+            CheckKind::Orientation,
+            CheckKind::Drawn,
+            CheckKind::Watertight,
+            CheckKind::Crossing,
+            CheckKind::Overlap,
+            CheckKind::Volume,
+            CheckKind::Size,
+            CheckKind::Remarks,
+        ] {
+            same(kind, kind.name());
+        }
+        for state in [
+            State::Passed,
+            State::Warning,
+            State::Failed,
+            State::NotChecked,
+        ] {
+            same(state, state.name());
+        }
+    }
+
+    /// PV-REPAIR-4.6
+    #[test]
+    fn what_an_edit_did_has_stable_names() {
+        let broken = housing(false, &[]);
+        let editor = open(&broken.step);
+        let close = Operation::Close {
+            faces: Vec::new(),
+            edges: hole(editor.model()),
+        };
+        let candidate = stage(&editor, close).expect("a candidate");
+        let json = json_of::<Report>(candidate.report());
+        assert_eq!(
+            (&json["checks"][0]["kind"], &json["checks"][0]["state"]),
+            (&json!("reimport"), &json!("passed"))
+        );
+        assert_eq!(json["inferred"][0]["kind"], "plane");
+        let mapping = candidate.mapping();
+        let json = json_of::<Mapping>(mapping);
+        let kept = mapping
+            .iter()
+            .find(|(_, fate)| **fate == Fate::Kept)
+            .expect("some are kept")
+            .0;
+        assert_eq!(json[kept.to_string()], json!({"kind": "kept"}));
+        let face = Feature::Face(3);
+        for (fate, features) in [
+            (Fate::Matched(face), json!(["face #3"])),
+            (
+                Fate::Replaced(vec![face, Feature::Edge(4)]),
+                json!(["face #3", "edge #4"]),
+            ),
+        ] {
+            assert_eq!(
+                json_of(&fate),
+                json!({"kind": fate.name(), "features": features})
+            );
+        }
+        let wrong = serde_json::from_value::<Fate>(json!({"kind": "matched"}));
+        assert!(wrong.is_err(), "{wrong:?}");
+    }
+
+    /// PV-REPAIR-3.9
+    #[test]
+    fn a_refused_edit_has_a_stable_reason() {
+        let nearest = EditError::Boundary {
+            reason: Mismatch::PatchEdge { edge: 4 },
+            edges: vec![9],
+            gap_mm: Some(0.5),
+        };
+        let json = json!({"kind": "boundary", "details":
+            {"reason": {"kind": "patch_edge", "edge": 4}, "edges": [9], "gap_mm": 0.5}});
+        assert_eq!(json_of(&nearest), json);
+        let json = json_of(&EditError::Unsupported(Obstacle::Voids));
+        assert_eq!(
+            json,
+            json!({"kind": "unsupported", "details": {"kind": "voids"}})
+        );
+        assert_eq!(json_of(&EditError::Cancelled), json!({"kind": "cancelled"}));
+        let damaged = EditError::Damaged(ModelError::DamagedAt { line: 7 });
+        assert_eq!(
+            json_of(&damaged),
+            json!({"kind": "damaged", "details": "damaged at line 7"})
+        );
+        json_of(&EditError::NotFound(vec![Feature::Body(1)]));
     }
 }

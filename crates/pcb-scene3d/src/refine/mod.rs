@@ -251,7 +251,7 @@ fn open(bytes: &[u8], format: ModelFormat) -> Result<Read, ModelError> {
 #[cfg(feature = "step")]
 fn plain(bytes: &[u8]) -> Result<Cow<'_, [u8]>, ModelError> {
     if crate::gzip::is_gzip(bytes) {
-        crate::gzip::inflate_file(bytes, crate::gzip::MAX_INFLATED).map(Cow::Owned)
+        crate::gzip::gunzip(bytes, crate::gzip::MAX_INFLATED).map(Cow::Owned)
     } else {
         Ok(Cow::Borrowed(bytes))
     }

@@ -49,7 +49,7 @@ Sources: `crates/ecad-model/src/serde_util.rs` and the types themselves. Tests: 
 | `ecad-draw` | off by default | drawings, to write only |
 | `ecad-field` | off by default | samples, grids, planes, colour scales and results, checked when read |
 | `ecad-raster` | off by default | capture requests, also with names, and reports, in camelCase, without pixels |
-| `pcb-scene3d` | off by default | scenes, solids for analysis with their findings, checks of contacts and their reports |
+| `pcb-scene3d` | off by default | scenes, solids for analysis with their findings, checks of contacts and their reports, what a model file holds and what an edit of it did |
 | `ecad-scene` | off by default | cameras, layers, poses, clips, sections, dimensions, features, alignments, materials, clearances and whole scenes, in camelCase |
 
 - **4.1** The readers and renderers use `ecad-model` with `default-features = false`.

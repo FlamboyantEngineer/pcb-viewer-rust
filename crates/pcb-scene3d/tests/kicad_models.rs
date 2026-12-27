@@ -9,9 +9,10 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use ecad_model::Board;
 use ecad_model::board::{Component, Model3d};
 use pcb_scene3d::kicad::{
-    ModelIndex, ModelLibrary, ModelPlace, ModelResolver, Places, System, board_version,
-    model_paths, read_file, read_models, text_variables,
+    KicadPlaces, ModelIndex, ModelLibrary, ModelPlace, ModelResolver, board_version, model_paths,
+    read_file, read_models, text_variables,
 };
+use pcb_scene3d::loaders::{FileLoader, ModelError, ModelLoader};
 
 /// A folder of its own that goes away with the test.
 struct Scratch(PathBuf, Option<fs::File>);
@@ -71,8 +72,8 @@ impl Scratch {
     }
 
     /// The programs, settings and environment of a computer with this folder as its disk.
-    fn places(&self, variables: &[(&str, &Path)]) -> Places {
-        Places {
+    fn places(&self, variables: &[(&str, &Path)]) -> KicadPlaces {
+        KicadPlaces {
             installs: vec![self.0.join("programs")],
             models: vec![self.0.join("shared")],
             settings: vec![self.0.join("settings")],
@@ -80,6 +81,7 @@ impl Scratch {
                 .iter()
                 .map(|(k, v)| ((*k).to_owned(), v.to_str().unwrap().to_owned()))
                 .collect(),
+            ..KicadPlaces::default()
         }
     }
 }
@@ -339,45 +341,6 @@ fn a_variable_of_the_project_never_names_a_folder_of_the_disk() {
     assert_eq!(resolver("${KISYS3DMOD}").resolve(path).len(), 1);
 }
 
-/// PV-MOD-8.6
-#[test]
-fn the_usual_places_follow_the_system_and_its_environment() {
-    let vars = |pairs: &[(&str, &str)]| {
-        let pairs = pairs.iter();
-        pairs
-            .map(|(k, v)| ((*k).to_owned(), (*v).to_owned()))
-            .collect::<Vec<_>>()
-    };
-    let windows = Places::of(
-        System::Windows,
-        vars(&[
-            ("PROGRAMFILES", "P"),
-            ("ProgramW6432", "P"),
-            ("LocalAppData", "L"),
-            ("APPDATA", "A"),
-        ]),
-    );
-    let join = |parts: &[&str]| parts.iter().collect::<PathBuf>();
-    assert_eq!(
-        windows.installs,
-        [join(&["P", "KiCad"]), join(&["L", "Programs", "KiCad"])]
-    );
-    assert_eq!(windows.settings, [join(&["A", "kicad"])]);
-    let home = [("HOME", "/home/a"), ("XDG_CONFIG_HOME", "")];
-    let unix = Places::of(System::Unix, vars(&home));
-    assert_eq!(unix.settings, [Path::new("/home/a/.config/kicad")]);
-    assert_eq!(unix.models[0], Path::new("/usr/share/kicad/3dmodels"));
-    let moved = [("HOME", "/home/a"), ("XDG_CONFIG_HOME", "/cfg")];
-    let unix = Places::of(System::Unix, vars(&moved));
-    assert_eq!(unix.settings, [Path::new("/cfg/kicad")]);
-    let mac = Places::of(System::Mac, vars(&home));
-    assert_eq!(
-        mac.settings,
-        [Path::new("/home/a/Library/Preferences/kicad")]
-    );
-    assert_eq!(mac.models.len(), 1);
-}
-
 /// PV-MOD-8.4
 #[test]
 fn the_version_of_a_board_is_the_newest_its_models_name() {
@@ -477,15 +440,68 @@ fn the_models_of_a_project_in_memory_reach_a_file_without_a_viewer() {
     assert_eq!(missing, [(2, "${KIPRJMOD}/lost.wrl")]);
 
     let bare = build_scene(&Board::default(), &options);
-    let bare = write_glb(&bare, &Board::default(), &mut loader).len();
+    let bare = write_glb(&bare, &Board::default(), &mut loader).bytes.len();
     let mut size = |components: &[Component]| {
         let board = Board {
             components: components.to_vec(),
             ..Board::default()
         };
-        write_glb(&build_scene(&board, &options), &board, &mut loader).len()
+        write_glb(&build_scene(&board, &options), &board, &mut loader)
+            .bytes
+            .len()
     };
     // The three corners of a triangle and their normals.
     assert!(size(&board.components[..1]) > bare + 72);
     assert!(size(&board.components[1..2]) > size(&board.components[2..]) + 72);
+}
+
+/// PV-MOD-2.6
+#[test]
+fn a_confined_loader_reads_its_root_alone() {
+    const STL: &str = "solid t\nfacet normal 0 0 1\nouter loop\nvertex 0 0 0\nvertex 1 0 0\nvertex 0 1 0\n\
+        endloop\nendfacet\nendsolid t\n";
+    let scratch = Scratch::new();
+    for file in ["secret.stl", "project/part.stl", "project/models/inner.stl"] {
+        scratch.write(file, STL);
+    }
+    let root = scratch.0.join("project");
+    let secret = scratch.0.join("secret.stl");
+    let mut open = FileLoader::new(&root);
+    let mut confined = FileLoader::confined(&root);
+    let mut load = |path: &str| {
+        let model = Model3d::from_path(path);
+        assert_eq!(
+            confined.has(&model),
+            confined.try_load(&model).is_ok(),
+            "{path}"
+        );
+        (
+            open.try_load(&model).is_ok(),
+            confined.try_load(&model).err(),
+        )
+    };
+    for inside in [
+        "part.stl",
+        "models/../part.stl",
+        "${KIPRJMOD}/models/inner.stl",
+    ] {
+        assert_eq!(load(inside), (true, None), "{inside}");
+    }
+    assert_eq!(load(&root.join("part.stl").to_string_lossy()), (true, None));
+    for outside in [
+        "../secret.stl",
+        "${KIPRJMOD}/../secret.stl",
+        &secret.to_string_lossy(),
+    ] {
+        assert_eq!(
+            load(outside),
+            (true, Some(ModelError::NotFound)),
+            "{outside}"
+        );
+    }
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink(&secret, root.join("link.stl")).unwrap();
+        assert_eq!(load("link.stl"), (true, Some(ModelError::NotFound)));
+    }
 }

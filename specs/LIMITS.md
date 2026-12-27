@@ -35,6 +35,7 @@ panics. Constants named here are in the code of the crate given.
 | STEP coordinates (`pcb-scene3d`) | 1 km from the origin | face left out |
 | STEP assemblies (`pcb-scene3d`) | 200 000 placement steps, nesting 32, 10 million triangles | model not loaded |
 | Checks of edited models (`pcb-scene3d`) | 50 million pairs of triangles per body or pair of bodies, 256 places in a body | the check is `NotChecked`; the largest triangles are tried |
+| STEP in a process of its own (`pcb-scene3d`) | 128 MiB in, 256 MiB out, 45 s, or as chosen | `TooLarge` or `TimedOut` |
 | Decoded models (`pcb-scene3d`) | the bytes the caller allows | error, model not read |
 | Pictures of models (`pcb-scene3d`) | 8 views, 4096 pixels per side, 10 million triangles | error `Size` or `Triangles` |
 | Overlap tests on sheets (`ecad-egui`) | 1024 boxes compared one by one | their common box decides: more meshes, same picture |

@@ -5,7 +5,8 @@
 //! turns this into files that exist, by KiCad's rules: the variables of the project, the
 //! variables that a person set in KiCad, and a library variable of any version standing for the
 //! newest library there is. [`ModelLibrary`] knows the folders outside the project and never
-//! gives a file outside them.
+//! gives a file outside them. Where a computer has these is for the host to say ([`KicadPlaces`]); the crate
+//! `kicad-tools` finds them (`install::Environment::model_places`).
 //!
 //! ```
 //! use pcb_scene3d::kicad::{ModelIndex, ModelPlace, ModelResolver};
@@ -26,6 +27,7 @@ use std::sync::Arc;
 
 use ecad_model::Board;
 use ecad_model::board::{Component, ModelSource};
+pub use ecad_model::kicad::KicadPlaces;
 
 use crate::loaders::{MODEL_EXTENSIONS, library_version, spellings};
 
@@ -33,109 +35,6 @@ use crate::loaders::{MODEL_EXTENSIONS, library_version, spellings};
 const MAX_SETTINGS: u64 = 4 << 20;
 /// How often a variable may stand for a path that starts with a variable again.
 const MAX_EXPANSIONS: usize = 8;
-
-/// The operating systems whose usual folders are known.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum System {
-    /// Windows.
-    Windows,
-    /// macOS.
-    Mac,
-    /// Linux and other Unix systems.
-    Unix,
-}
-
-impl System {
-    /// The one this program runs on.
-    pub fn current() -> Self {
-        if cfg!(windows) {
-            Self::Windows
-        } else if cfg!(target_os = "macos") {
-            Self::Mac
-        } else {
-            Self::Unix
-        }
-    }
-}
-
-/// Where a computer may have KiCad and its settings. [`Self::system`] gives the usual places;
-/// a host with others, or a test, fills in its own.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct Places {
-    /// Folders with one folder per installed version, such as `C:/Program Files/KiCad`. The
-    /// models are in `10.0/share/kicad/3dmodels` below them.
-    pub installs: Vec<PathBuf>,
-    /// Folders of models that belong to whichever version is installed.
-    pub models: Vec<PathBuf>,
-    /// Folders with one folder per version that holds that version's `kicad_common.json`.
-    pub settings: Vec<PathBuf>,
-    /// Environment variables.
-    pub variables: Vec<(String, String)>,
-}
-
-impl Places {
-    /// The usual places on this computer.
-    pub fn system() -> Self {
-        Self::of(
-            System::current(),
-            crate::loaders::unicode_pairs(std::env::vars_os()),
-        )
-    }
-
-    /// The usual places on a `system` with these environment variables.
-    pub fn of(system: System, variables: Vec<(String, String)>) -> Self {
-        let folder = |name: &str| {
-            let same = |k: &str| match system {
-                System::Windows => k.eq_ignore_ascii_case(name),
-                System::Mac | System::Unix => k == name,
-            };
-            let (_, value) = variables.iter().find(|(k, v)| same(k) && !v.is_empty())?;
-            Some(PathBuf::from(value))
-        };
-        let mut places = Self::default();
-        match system {
-            System::Windows => {
-                // KiCad can also be installed for one user only.
-                let programs = [
-                    folder("ProgramFiles"),
-                    folder("ProgramW6432"),
-                    folder("LOCALAPPDATA").map(|d| d.join("Programs")),
-                ];
-                for dir in programs.into_iter().flatten().map(|d| d.join("KiCad")) {
-                    if !places.installs.contains(&dir) {
-                        places.installs.push(dir);
-                    }
-                }
-                places.settings.extend(folder("APPDATA"));
-            }
-            System::Mac => {
-                let bundle = "/Applications/KiCad/KiCad.app/Contents/SharedSupport/3dmodels";
-                places.models.push(bundle.into());
-                let home = folder("HOME");
-                places
-                    .settings
-                    .extend(home.map(|h| h.join("Library/Preferences")));
-            }
-            System::Unix => {
-                places.models.extend(
-                    [
-                        "/usr/share/kicad/3dmodels",
-                        "/usr/local/share/kicad/3dmodels",
-                    ]
-                    .map(PathBuf::from),
-                );
-                let config = folder("XDG_CONFIG_HOME");
-                let config = config.or_else(|| folder("HOME").map(|h| h.join(".config")));
-                places.settings.extend(config);
-            }
-        }
-        for dir in &mut places.settings {
-            dir.push("kicad");
-        }
-        places.variables = variables;
-        places
-    }
-}
 
 /// The settings or the program folder of one KiCad version.
 #[derive(Debug, Clone)]
@@ -182,7 +81,7 @@ pub struct ModelLibrary {
 impl ModelLibrary {
     /// Looks for KiCad in `places`. Reads the names of the installed versions and their settings,
     /// not the libraries, so keep the result while a board is open.
-    pub fn find(places: &Places) -> Self {
+    pub fn find(places: &KicadPlaces) -> Self {
         let mut installs = Vec::new();
         for base in &places.installs {
             for v in versions(base) {
