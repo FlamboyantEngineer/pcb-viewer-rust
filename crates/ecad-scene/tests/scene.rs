@@ -1,11 +1,16 @@
 //! What a program without a window does with a scene (`specs/VIEW-3D.md`, `specs/ASSEMBLY.md`,
 //! `specs/MEASURE.md`, `specs/CONTACTS.md`).
 
+use std::sync::Arc;
+
 use ecad_model::Board;
 use ecad_scene::assembly::{Features, Pose};
 use ecad_scene::contact::clearances;
-use ecad_scene::measure::{BodyId, BodyPart};
-use ecad_scene::{InstanceLook, MemoryModels, OrbitCamera, Projection, Scene3dData, ray_box};
+use ecad_scene::measure::{
+    Annotations, BodyId, BodyPart, MeasureError, MeasureEvent, MeasureSession, MeasureSettings,
+    MeasureStage, Measurer, PickFilter, Quantity, Query, Subject,
+};
+use ecad_scene::{InstanceLook, MemoryModels, OrbitCamera, Projection, Scene3dData, Wake, ray_box};
 use pcb_scene3d::contact::{Class, Settings};
 use pcb_scene3d::loaders::LoadedModel;
 use pcb_scene3d::math::translate;
@@ -379,5 +384,87 @@ mod saved {
             SectionPlane::default()
         );
         Ok(())
+    }
+}
+
+/// A wavy sheet of `2 * n * n` triangles over the square from 0 to 60 mm.
+fn sheet(n: u32) -> Scene3dData {
+    let mut mesh = Mesh::new("sheet", 0);
+    let at = |i: u32, k: u32| {
+        let [x, y] = [i, k].map(|v| f64::from(v) * 60.0 / f64::from(n));
+        [x, y, (x * 0.7).sin() * (y * 0.5).cos()]
+    };
+    for i in 0..n {
+        for k in 0..n {
+            mesh.triangle(at(i, k), at(i + 1, k), at(i + 1, k + 1));
+            mesh.triangle(at(i, k), at(i + 1, k + 1), at(i, k + 1));
+        }
+    }
+    let metal = Material::from_srgb_f32("metal", [0.7; 4], 0.9, 0.3);
+    Scene3dData::from_meshes([(mesh, metal)])
+}
+
+/// PV-MEAS-7.12: a window of another kind measures large bodies without waiting for them.
+#[test]
+fn a_window_without_the_view_has_the_value_of_large_bodies_some_frames_later() -> Result<(), Failure>
+{
+    let mut scene = Scene3dData::default();
+    for (instance, z) in [(1, 0.0), (2, 5.0)] {
+        let place = Pose::at([0.0, 0.0, z]).transform()?;
+        scene.append(&sheet(40), &place, instance, 0)?;
+    }
+    let scene = Arc::new(scene);
+    let part = |i| BodyId::instance(&scene, i).map(Subject::Body);
+    let [Some(low), Some(high)] = [1, 2].map(part) else {
+        return Err("no bodies".into());
+    };
+    let (mut features, mut dimensions) = (Features::default(), Annotations::default());
+    let mut settings = MeasureSettings::default();
+    settings.quantity = Quantity::Clearance;
+    let mut session = MeasureSession::default();
+    let (say, woken) = std::sync::mpsc::channel();
+    let wake: Wake = Arc::new(move || {
+        // The test may be over when a thread that was told to stop ends.
+        let _ = say.send(());
+    });
+
+    let mut stage = MeasureStage::new(&scene, &mut features, &settings, &mut dimensions);
+    session.click(&mut stage, Ok(low));
+    session.hover(&mut stage, Ok(Some(high)));
+    let picture = session.picture(&[]);
+    assert_eq!((picture.picks, picture.hovered), (&[low][..], Some(high)));
+    let mut stage = MeasureStage::new(&scene, &mut features, &settings, &mut dimensions);
+    session.click(&mut stage, Ok(high));
+    assert_eq!(dimensions.all()[0].result, Err(MeasureError::Pending));
+    assert_eq!(
+        dimensions.take_events(),
+        [low, high].map(MeasureEvent::Picked)
+    );
+    let measured = loop {
+        if !dimensions.wants_frame() {
+            woken.recv()?;
+        }
+        dimensions.turn(&scene, &mut features, &wake);
+        let mut stage = MeasureStage::new(&scene, &mut features, &settings, &mut dimensions);
+        session.refresh(&mut stage);
+        if let Some(event) = dimensions.take_events().pop() {
+            break event;
+        }
+    };
+    let query = Query::new(Quantity::Clearance, [low, high]);
+    let measurement = Measurer::default().measure(&scene, &mut Features::default(), &query)?;
+    assert_eq!(measured, MeasureEvent::Measured { id: 1, measurement });
+    Ok(())
+}
+
+/// PV-MEAS-7.15
+#[test]
+fn what_can_be_measured_and_picked_is_listed_with_names() {
+    let quantities = Quantity::COMMON.map(|q| q.label());
+    let filters = PickFilter::ALL.map(PickFilter::label);
+    for names in [&quantities[..], &filters[..]] {
+        let different: std::collections::BTreeSet<_> = names.iter().collect();
+        assert_eq!(different.len(), names.len(), "{names:?}");
+        assert!(names.iter().all(|name| !name.is_empty()));
     }
 }

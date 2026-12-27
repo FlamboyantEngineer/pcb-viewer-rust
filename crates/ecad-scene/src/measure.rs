@@ -29,7 +29,7 @@ mod solve;
 pub(crate) mod tool;
 
 pub use solve::Measurer;
-pub use tool::{Annotations, MeasureSession, MeasureStage};
+pub use tool::{Annotations, MeasurePicture, MeasureSession, MeasureStage};
 
 pub use session::{
     Annotation, MeasureEvent, MeasurePrompt, MeasureSettings, MeasureState, PickFilter,
@@ -64,6 +64,35 @@ pub enum Quantity {
 }
 
 impl Quantity {
+    /// What a tool offers, each with a [`Self::label`] of its own. A distance can be measured along any other
+    /// [`Direction`] too.
+    pub const COMMON: [Self; 8] = [
+        Self::Distance,
+        Self::Along(Direction::X),
+        Self::Along(Direction::Y),
+        Self::Along(Direction::Z),
+        Self::Clearance,
+        Self::Angle,
+        Self::Radius,
+        Self::Area,
+    ];
+
+    /// Its name in English.
+    #[must_use]
+    pub fn label(&self) -> &'static str {
+        match self {
+            Self::Distance => "Distance",
+            Self::Along(Direction::X) => "Along X",
+            Self::Along(Direction::Y) => "Along Y",
+            Self::Along(Direction::Z) => "Along Z",
+            Self::Along(_) => "Along a direction",
+            Self::Clearance => "Clearance",
+            Self::Angle => "Angle",
+            Self::Radius => "Radius",
+            Self::Area => "Area",
+        }
+    }
+
     /// How many subjects it takes, at least and at most.
     #[must_use]
     pub fn subjects(&self) -> (usize, usize) {

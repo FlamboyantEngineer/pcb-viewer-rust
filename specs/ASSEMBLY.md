@@ -234,7 +234,8 @@ common afterwards is the `Relation` of the `Alignment`; `Auto` stands for the fi
   looked for in one frame, once the pointer was on the part for more than ten.
 - **7.9** The steps need no view: `assembly::AlignSession` has the picks, the options, the state and the pose
   that follows, for a scene, its features, the locked instances and what is shown (`AlignStage`). The view hands
-  its clicks to the same type, so a program gets the poses that a pointer gets.
+  its clicks to the same type, so a program gets the poses that a pointer gets. `place` says where to show the instance
+  that moves, and `scene_replaced` tells the session that another scene is shown.
 
 ## Known gaps
 

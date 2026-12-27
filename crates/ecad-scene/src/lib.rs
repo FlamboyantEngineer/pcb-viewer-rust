@@ -50,6 +50,7 @@ pub mod snapshot {
     pub use pcb_scene3d::SnapshotError;
 }
 
+pub use background::Wake;
 pub use name::ParseNameError;
 pub use pcb_scene3d::SceneLayer;
 pub use scene3d::{
