@@ -8,7 +8,8 @@ use ecad_model::board::ModelFormat::{self, Step, Wrl};
 use pcb_scene3d::loaders::read_bytes;
 use pcb_scene3d::mesh::Mesh;
 use pcb_scene3d::refine::{
-    Choices, FinishKind, Form, MarkKind, RefineError, Survey, finish, refine, survey,
+    Area, Choices, FaceShape, FinishKind, Form, MarkKind, Pieces, RefineError, Select, Spread,
+    Survey, finish, pieces, refine, survey,
 };
 
 type Ring = Vec<[f64; 2]>;
@@ -418,7 +419,352 @@ fn choose(finishes: &[(&str, &str)], remove: &[&str]) -> Choices {
             .map(|(k, v)| ((*k).to_owned(), (*v).to_owned()))
             .collect(),
         remove: remove.iter().map(|id| (*id).to_owned()).collect(),
+        areas: Vec::new(),
     }
+}
+
+/// Finishes for pieces, in this order.
+fn areas(of: &[(&str, &str)]) -> Choices {
+    let area = |(pieces, finish): &(&str, &str)| Area {
+        name: String::new(),
+        pieces: vec![(*pieces).to_owned()],
+        finish: (*finish).to_owned(),
+    };
+    Choices {
+        areas: of.iter().map(area).collect(),
+        ..Choices::default()
+    }
+}
+
+/// Two pins on the block, 0.4 mm by 1 mm and 3 mm high, all of one colour.
+fn pins() -> [(Vec<u8>, ModelFormat); 2] {
+    let pin = |x| Text {
+        letters: "I",
+        at: [x, 4.0],
+        up: 3.0,
+        ..Text::default()
+    };
+    both(&[pin(3.0), pin(12.0)])
+}
+
+/// The area in each material.
+fn looks(bytes: &[u8], format: ModelFormat) -> BTreeMap<String, i64> {
+    let model = read_bytes(bytes, format).unwrap();
+    let mut out = BTreeMap::new();
+    for mesh in &model.meshes {
+        let area: f64 = (mesh.indices.as_chunks::<3>().0.iter())
+            .map(|t| {
+                let [a, b, c] = t.map(|i| mesh.positions[i as usize].map(f64::from));
+                let [u, v] = [b, c].map(|p| [0, 1, 2].map(|k| p[k] - a[k]));
+                let n = [
+                    u[1] * v[2] - u[2] * v[1],
+                    u[2] * v[0] - u[0] * v[2],
+                    u[0] * v[1] - u[1] * v[0],
+                ];
+                n.iter().map(|v| v * v).sum::<f64>().sqrt() / 2.0
+            })
+            .sum();
+        let name = model.materials[mesh.material].name.clone();
+        *out.entry(name).or_insert(0.0) += area;
+    }
+    // Hundredths of a square millimetre.
+    (out.into_iter())
+        .map(|(k, v)| (k, (v * 100.0).round() as i64))
+        .collect()
+}
+
+fn ids(of: &Pieces) -> Vec<(&str, usize)> {
+    of.parts.iter().map(|p| (&*p.id, p.faces.len())).collect()
+}
+
+/// PV-REFINE-5.1: a pin that stands on a body is a volume of its own, and each side is a face.
+#[test]
+fn bodies_volumes_and_faces_are_listed() {
+    for (bytes, format) in pins() {
+        let found = pieces(&bytes, format).unwrap();
+        assert_eq!(
+            ids(&found),
+            [("1", 6), ("1.1", 5), ("1.2", 5)],
+            "{format:?}"
+        );
+        let pin = found.find(&["1.1"]).unwrap();
+        let [lo, hi] = found.bounds(&pin).unwrap();
+        let near = |a: [f64; 3], b: [f64; 3]| a.iter().zip(b).all(|(a, b)| (a - b).abs() < 1e-3);
+        assert!(
+            near(lo, [3.0, 4.0, 2.0]) && near(hi, [3.4, 5.0, 5.0]),
+            "{lo:?} {hi:?}"
+        );
+        let faces = pin.iter().map(|f| &found.faces[*f]);
+        let tips: Vec<_> = faces.filter(|f| f.normal.unwrap()[2] > 0.99).collect();
+        assert_eq!(tips.len(), 1, "{format:?}");
+        assert!((tips[0].area - 0.4).abs() < 1e-3, "{}", tips[0].area);
+        assert_eq!(
+            (tips[0].shape, &*tips[0].color),
+            (FaceShape::Flat, "#bfbfbf")
+        );
+    }
+}
+
+/// PV-REFINE-5.1: what is cut into a face is part of the body.
+#[test]
+fn what_goes_into_a_face_stays_with_its_body() {
+    let text = Text {
+        letters: "LTUL",
+        up: -0.5,
+        ..Text::default()
+    };
+    let faces = block(&[text]);
+    let bytes = wrl(&faces, &["0.75 0.75 0.75"]).into_bytes();
+    assert_eq!(pieces(&bytes, Wrl).unwrap().parts.len(), 1);
+}
+
+/// PV-REFINE-5.2
+#[test]
+fn pieces_have_short_names() {
+    for (bytes, format) in pins() {
+        let found = pieces(&bytes, format).unwrap();
+        let count = |names: &[&str]| found.find(names).unwrap().len();
+        assert_eq!(
+            [
+                count(&["1"]),
+                count(&["1.*"]),
+                count(&["*"]),
+                count(&["1.1, f1-f3"])
+            ],
+            [6, 10, 16, 8]
+        );
+        for names in [
+            &["*"][..],
+            &["1.1", "1.2"],
+            &["1"],
+            &["f2-f4", "f6", "1.2"],
+            &["f9"],
+        ] {
+            let faces = found.find(names).unwrap();
+            assert_eq!(found.names(&faces), names, "{format:?}");
+        }
+        for wrong in ["2", "1.3", "f17", "f0", "f5-f2", "f", "", "pin"] {
+            let error = found.find(&["1", wrong]).unwrap_err();
+            assert_eq!(error, RefineError::NoPiece(wrong.to_owned()));
+        }
+    }
+}
+
+/// PV-REFINE-5.3
+#[test]
+fn faces_are_chosen_by_what_they_are() {
+    for (bytes, format) in pins() {
+        let found = pieces(&bytes, format).unwrap();
+        let chosen = |by: Select| {
+            let faces = found.select(&by).unwrap();
+            (found.names(&faces), faces.len())
+        };
+        let above = [[-1.0, -1.0, 1.99], [30.0, 30.0, 9.0]];
+        assert_eq!(
+            chosen(Select {
+                inside: Some(above),
+                min_area: Some(1.0),
+                max_area: Some(50.0),
+                ..Select::default()
+            })
+            .1,
+            8,
+            "the sides of the pins"
+        );
+        let up = Some(([0.0, 0.0, 2.0], 10.0));
+        assert_eq!(
+            chosen(Select {
+                facing: up,
+                ..Select::default()
+            })
+            .1,
+            3
+        );
+        let on_pins = Select {
+            facing: up,
+            within: vec!["1.*".to_owned()],
+            ..Select::default()
+        };
+        assert_eq!(chosen(on_pins).1, 2);
+        // A box around one pin that only the block and this pin reach into.
+        let around = Some([[2.9, 3.9, 1.0], [3.5, 5.1, 6.0]]);
+        let reached = chosen(Select {
+            touching: around,
+            ..Select::default()
+        });
+        assert_eq!(reached.1, 6, "{:?}", reached.0);
+        assert_eq!(
+            chosen(Select {
+                inside: around,
+                ..Select::default()
+            })
+            .0,
+            ["1.1"]
+        );
+        let colored = |color: &str| Select {
+            color: Some(color.to_owned()),
+            ..Select::default()
+        };
+        assert_eq!(chosen(colored("#BFBFBF")).0, ["*"]);
+        assert_eq!(chosen(colored("#ff0000")).1, 0);
+        assert_eq!(
+            chosen(Select {
+                shape: Some(FaceShape::Curved),
+                ..Select::default()
+            })
+            .1,
+            0
+        );
+    }
+}
+
+/// PV-REFINE-5.4
+#[test]
+fn a_face_leads_to_the_piece_that_it_is_on() {
+    for (bytes, format) in pins() {
+        let found = pieces(&bytes, format).unwrap();
+        let pin = found.parts[2].faces.clone();
+        for start in pin {
+            let all = found.spread(&[start].into(), Spread::ToInsideCorners);
+            assert_eq!(found.names(&all), ["1.2"], "{format:?}");
+            assert_eq!(found.spread(&[start].into(), Spread::Smooth(30.0)).len(), 1);
+            assert_eq!(
+                found.spread(&[start].into(), Spread::Smooth(91.0)).len(),
+                16
+            );
+        }
+        // PV-REFINE-5.10: and one pin to all of them.
+        let one = found.find(&["1.1"]).unwrap();
+        assert_eq!(found.names(&found.alike(&one)), ["1.1", "1.2"]);
+    }
+}
+
+/// PV-REFINE-5.5, PV-REFINE-5.6: the later one goes over the earlier one, and over the colour.
+#[test]
+fn pieces_get_finishes_of_their_own() {
+    for (bytes, format) in pins() {
+        let found = pieces(&bytes, format).unwrap();
+        let tip = found.select(&Select {
+            facing: Some(([0.0, 0.0, 1.0], 5.0)),
+            within: vec!["1.1".to_owned()],
+            ..Select::default()
+        });
+        let tip = found.names(&tip.unwrap()).join(",");
+        let mut choices = areas(&[("1.*", "metal"), (&tip, "gold")]);
+        choices.finishes = choose(&[("#bfbfbf", "plastic-jet-black")], &[]).finishes;
+        let written = refine(&bytes, format, &choices).unwrap();
+        let expected = [
+            ("gold".to_owned(), 40),
+            ("metal".to_owned(), 1720),
+            ("plastic-jet-black".to_owned(), 51_920),
+        ];
+        assert_eq!(
+            looks(&written, format),
+            BTreeMap::from(expected),
+            "{format:?}"
+        );
+        let [volume, was] = [&written, &bytes].map(|b| measure(b, format)[0]);
+        assert!((volume - was).abs() < 0.001, "{volume} {was}");
+    }
+}
+
+/// PV-REFINE-5.6: a face keeps its finish where a mark goes from it.
+#[test]
+fn a_face_with_a_finish_is_closed_with_it() {
+    for (bytes, format) in both(&[Text::default()]) {
+        let mut choices = areas(&[("*", "gold")]);
+        choices.remove.insert("W1".to_owned());
+        let written = refine(&bytes, format, &choices).unwrap();
+        assert_plain_block(&written, format);
+        assert_eq!(
+            looks(&written, format),
+            BTreeMap::from([("gold".to_owned(), 52_000)])
+        );
+    }
+}
+
+/// PV-REFINE-5.7
+#[test]
+fn an_area_that_fits_nothing_is_refused() {
+    for (bytes, format) in pins() {
+        let refused = |of| refine(&bytes, format, &areas(of)).unwrap_err();
+        assert_eq!(
+            refused(&[("7", "gold")]),
+            RefineError::NoPiece("7".to_owned())
+        );
+        assert_eq!(
+            refused(&[("1", "wood")]),
+            RefineError::NoFinish("wood".to_owned())
+        );
+    }
+}
+
+/// PV-REFINE-5.8: moved pieces have the places and directions of the new frame.
+#[test]
+fn pieces_move_into_another_frame() {
+    for (bytes, format) in pins() {
+        let mut found = pieces(&bytes, format).unwrap();
+        // A quarter turn about x, so that up becomes -y, and 10 mm along x.
+        found.place(&[
+            1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, -1.0, 0.0, 0.0, 10.0, 0.0, 0.0, 1.0,
+        ]);
+        let to = Some(([0.0, -1.0, 0.0], 5.0));
+        let by = Select {
+            facing: to,
+            within: vec!["1.1".to_owned()],
+            ..Select::default()
+        };
+        let tip = found.select(&by).unwrap();
+        let [lo, hi] = found.bounds(&tip).unwrap();
+        assert!(
+            (lo[0] - 13.0).abs() < 1e-3 && (hi[1] + 5.0).abs() < 1e-3,
+            "{lo:?} {hi:?}"
+        );
+    }
+}
+
+/// PV-REFINE-5.9: the picture says which face is at a pixel.
+#[cfg(feature = "picture")]
+#[test]
+fn a_picture_names_the_face_at_a_pixel() {
+    use pcb_scene3d::picture::{PictureError, Shade, View, draw_pieces};
+    let above = View {
+        turn: 0.0,
+        tilt: 0.0,
+        board: false,
+    };
+    for (bytes, format) in pins() {
+        let found = pieces(&bytes, format).unwrap();
+        let mut shades = vec![
+            Shade {
+                color: [40, 40, 200],
+                is_metal: false
+            };
+            found.faces.len()
+        ];
+        let pin = found.find(&["1.1"]).unwrap();
+        for f in &pin {
+            shades[*f].color = [220, 30, 30];
+        }
+        let drawn = draw_pieces(&found, &shades, &above, 200, found.bounds(&pin)).unwrap();
+        let at = drawn.face_at(100, 100).unwrap();
+        assert!(
+            pin.contains(&at) && found.faces[at].area < 0.5,
+            "the tip: {at}"
+        );
+        let pixel = &drawn.picture.rgba[(100 * 200 + 100) * 4..][..3];
+        assert!(pixel[0] > 150 && pixel[2] < 100, "{pixel:?}");
+        // From far enough away the block is around the pins, and nothing around the block.
+        let whole = draw_pieces(&found, &shades, &above, 200, None).unwrap();
+        assert_eq!(whole.face_at(100, 2), None);
+        assert_eq!((whole.face_at(200, 0), whole.face_at(0, 200)), (None, None));
+        let top = whole.face_at(100, 100).unwrap();
+        assert_eq!(found.faces[top].part, 0);
+        let none = draw_pieces(&found, &shades, &above, 0, None);
+        assert_eq!(none.unwrap_err(), PictureError::Size);
+    }
+    let empty = draw_pieces(&Pieces::default(), &[], &above, 10, None);
+    assert_eq!(empty.unwrap_err(), PictureError::NoModel(None));
 }
 
 /// PV-REFINE-2.1, PV-REFINE-2.3

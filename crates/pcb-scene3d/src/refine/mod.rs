@@ -29,6 +29,7 @@
 
 mod finish;
 mod marks;
+mod pieces;
 mod skin;
 mod triangles;
 
@@ -41,6 +42,7 @@ use ecad_model::geometry::Color;
 
 pub use finish::{FINISHES, Finish, FinishKind, finish, suggest};
 use marks::Found;
+pub use pieces::{FaceShape, ModelFace, ModelPart, Pieces, Select, Spread, pieces};
 use skin::Skin;
 
 use crate::loaders::{LoadedModel, ModelError, UNCOLORED, read_bytes};
@@ -140,12 +142,26 @@ pub struct Choices {
     pub finishes: BTreeMap<String, String>,
     /// The [`Mark::id`]s to take off.
     pub remove: BTreeSet<String>,
+    /// Parts of the surface with a finish of their own, whatever their colour. A later one goes over
+    /// an earlier one.
+    pub areas: Vec<Area>,
+}
+
+/// Some pieces of a model and what they are made of.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Area {
+    /// What a person calls them, such as `Contacts`.
+    pub name: String,
+    /// The pieces, as [`Pieces::find`] reads them.
+    pub pieces: Vec<String>,
+    /// The [`Finish::id`].
+    pub finish: String,
 }
 
 impl Choices {
     /// Whether they leave a model as it is.
     pub fn is_empty(&self) -> bool {
-        self.finishes.is_empty() && self.remove.is_empty()
+        self.finishes.is_empty() && self.remove.is_empty() && self.areas.is_empty()
     }
 }
 
@@ -160,6 +176,7 @@ impl Survey {
                 .map(|c| (c.key(), c.suggested.id.to_owned()))
                 .collect(),
             remove: marks.map(|m| m.id.clone()).collect(),
+            areas: Vec::new(),
         }
     }
 }
@@ -178,6 +195,8 @@ pub enum RefineError {
     NoFinish(String),
     /// The model does not have this mark.
     NoMark(String),
+    /// The model has no body, volume or face of this name.
+    NoPiece(String),
     /// The mark cannot be taken off, and why.
     Fixed(String, String),
 }
@@ -190,6 +209,7 @@ impl std::fmt::Display for RefineError {
             Self::NoColor(key) => write!(f, "the model has no colour {key}"),
             Self::NoFinish(id) => write!(f, "there is no finish {id}"),
             Self::NoMark(id) => write!(f, "the model has no mark {id}"),
+            Self::NoPiece(name) => write!(f, "the model has no piece {name}"),
             Self::Fixed(id, why) => write!(f, "mark {id} cannot be removed: {why}"),
         }
     }
@@ -315,16 +335,36 @@ pub fn refine(
                     .map(|(id, found)| found.in_step(&skin, id))
                     .collect()
             };
-            let text = crate::step::refined(&source, &marks, &finishes)?;
+            let areas = if choices.areas.is_empty() {
+                Vec::new()
+            } else {
+                let found = pieces::Found::of_step(&source)?;
+                let painted = found.painted(&choices.areas)?;
+                painted
+                    .into_iter()
+                    .map(|(f, finish)| (found.ids[f], finish))
+                    .collect()
+            };
+            let text = crate::step::refined(&source, &marks, &finishes, &areas)?;
             crate::step::encode(&text, is_latin)
         }
         Read::Triangles(mut model) => {
             check_colors(&model, &finishes)?;
-            if !choices.remove.is_empty() {
+            let mut cover = triangles::Cover::default();
+            if !(choices.remove.is_empty() && choices.areas.is_empty()) {
                 let skin = Skin::of_meshes(&model);
-                triangles::remove(&mut model, &skin, &chosen(&skin, &choices.remove)?);
+                if !choices.areas.is_empty() {
+                    let found = pieces::Found::of_meshes(&model, &skin);
+                    let painted = found.painted(&choices.areas)?.into_iter();
+                    let own = painted
+                        .flat_map(|(f, finish)| found.own[f].iter().map(move |f| (*f, finish)));
+                    cover = triangles::Cover::new(&model, &skin, own.collect());
+                }
+                let marks = chosen(&skin, &choices.remove)?;
+                triangles::remove(&mut model, &skin, &marks, &mut cover);
             }
             triangles::paint(&mut model, &finishes);
+            cover.apply(&mut model);
             crate::vrml::write(&model).into_bytes()
         }
     };

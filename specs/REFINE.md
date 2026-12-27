@@ -5,13 +5,14 @@ numbers and watermarks on it. The caller first asks what is there, lets a person
 then has a new file written. Nothing here needs a view.
 
 Sources: `crates/pcb-scene3d/src/refine/` and `step/refine.rs`. Tests: `crates/pcb-scene3d/tests/refine.rs` and
-the test modules in the sources. A runnable example is `crates/pcb-scene3d/examples/modelrefine.rs`.
+the test modules in the sources. Runnable examples are `modelrefine.rs` and `modelpieces.rs`
+in `crates/pcb-scene3d/examples/`.
 
 | Format | Survey | Written as |
 | --- | --- | --- |
 | STEP, also compressed (feature `step`) | yes | the same text with other colours and without the marks, not compressed |
 | VRML 2, also compressed | yes | one shape for each material, with the same triangles, not compressed |
-| STL | yes | not written: it has no colours |
+| STL | yes, and its pieces | not written: it has no colours |
 
 ## PV-REFINE-1 Finishes
 
@@ -59,6 +60,31 @@ the test modules in the sources. A runnable example is `crates/pcb-scene3d/examp
 - **4.7** A colour, finish or mark that is not there is an error, and nothing is written. What was written is read
   back before it is given out.
 - **4.8** A STEP file keeps the characters it is written in.
+
+## PV-REFINE-5 Pieces
+
+For a model that has one colour, or the wrong ones: which body, volume or face is made of what.
+
+- **5.1** `pieces` lists the bodies (`1`, `2`, …), the volumes that stand out of a flat face of one, such as pins
+  (`1.1`, `1.2`, …), and the faces of each (`f1`, `f2`, … through the whole model). In a STEP file the parts are those
+  of `step::parts`. In a triangle model a body is what hangs together, and a face is what makes up one flat or
+  smooth surface. What is cut into a face belongs to its body.
+- **5.2** `Pieces::find` reads `1`, `1.*`, `*`, `f12`, `f12-f40` and several of them with commas. `Pieces::names` writes
+  a choice as short as that.
+- **5.3** `Pieces::select` finds faces by the piece they are in, a box, the way they face, their shape, area and colour.
+- **5.4** `Pieces::spread` goes on from some faces over smooth edges, or up to the inside corners, which gives a whole
+  pin where it is joined with the body. A bend is no corner, and a seam between two faces in one plane ends it too.
+- **5.5** `Choices::areas` gives pieces a finish. A later area goes over an earlier one, and all of them over the
+  finishes by colour.
+- **5.6** Nothing but the material changes: a STEP face gets a style of its own and is as clear as before, and
+  triangles move to a shape of that material. A face that a mark was on is closed with its finish.
+- **5.7** A piece or finish that is not there is an error, and nothing is written.
+- **5.8** `Pieces::place` moves all of it into another frame, such as that of a footprint.
+- **5.9** `picture::draw_pieces` (feature `picture`) draws the faces in given colours with a line between them, and
+  says which face is at each pixel.
+- **5.10** `Pieces::alike` adds the faces of the same form and size, also turned by quarters: all pins from one.
+
+The names belong to the bytes that they were read from. A file written with other materials can have others.
 
 ## Known gaps
 
