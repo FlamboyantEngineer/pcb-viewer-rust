@@ -383,10 +383,32 @@ fn looks_like(a: &Glyph, b: &Glyph) -> bool {
     let of = |g: &Glyph| {
         let (lo, hi) = super::bounds(g.line.iter().copied());
         let round: f64 = g.line.windows(2).map(|p| length(sub(p[1], p[0]))).sum();
-        [length(sub(hi, lo)), round, g.area.sqrt()]
+        [length(sub(hi, lo)), round, g.area.sqrt(), spread(&g.line)]
     };
     let (a, b) = (of(a), of(b));
-    (0..3).all(|k| (a[k] - b[k]).abs() <= 0.02 * a[k].max(b[k]))
+    (0..4).all(|k| (a[k] - b[k]).abs() <= 0.02 * a[k].max(b[k]))
+}
+
+/// How far a line is from its own middle, as the root of the mean square. It tells an L from a T, which
+/// can have the same size, length and area.
+fn spread(line: &[Vec3]) -> f64 {
+    let pieces = || {
+        line.windows(2).map(|p| {
+            let middle = [0, 1, 2].map(|k| f64::midpoint(p[0][k], p[1][k]));
+            (length(sub(p[1], p[0])), middle)
+        })
+    };
+    let total: f64 = pieces().map(|(long, _)| long).sum();
+    if total <= 0.0 {
+        return 0.0;
+    }
+    let sum = pieces().fold([0.0; 3], |s: Vec3, (long, at)| {
+        [0, 1, 2].map(|k| s[k] + long * at[k])
+    });
+    let middle = scaled(sum, 1.0 / total);
+    let square =
+        |(long, at): (f64, Vec3)| long * (length(sub(at, middle)).powi(2) + long.powi(2) / 12.0);
+    (pieces().map(square).sum::<f64>() / total).sqrt()
 }
 
 fn found(

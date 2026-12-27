@@ -32,6 +32,7 @@ mod marks;
 mod skin;
 mod triangles;
 
+#[cfg(feature = "step")]
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 

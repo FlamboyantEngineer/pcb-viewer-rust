@@ -520,6 +520,23 @@ fn writing_is_found_at_an_angle() {
     }
 }
 
+/// PV-REFINE-3.1: an L and a T can have the same size, outline length and area.
+#[test]
+fn letters_of_one_size_are_told_apart() {
+    let text = Text {
+        letters: "LTUL",
+        ..Text::default()
+    };
+    for (bytes, format) in both(&[text]) {
+        let found = survey(&bytes, format).unwrap();
+        assert_eq!(
+            marks(&found),
+            [("W1", MarkKind::Writing, Form::Raised, 4, true)],
+            "{format:?}"
+        );
+    }
+}
+
 /// PV-REFINE-3.3: ribs, pads, polarity marks, `ON` of a switch and pin numbers.
 #[test]
 fn what_has_a_purpose_is_not_recommended() {

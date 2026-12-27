@@ -20,7 +20,8 @@ pub(super) struct Ring {
 }
 
 pub(super) struct Face {
-    /// The `ADVANCED_FACE` in a STEP file, or a number of its own.
+    /// The `ADVANCED_FACE` in a STEP file.
+    #[cfg(feature = "step")]
     pub id: u64,
     pub rings: Vec<Ring>,
     /// Outward, for a flat face.
@@ -210,7 +211,7 @@ impl Skin {
             regions.push((region, normal));
         }
         let mut numbers: HashMap<(u32, u32), usize> = HashMap::new();
-        for (r, (region, normal)) in regions.iter().enumerate() {
+        for (region, normal) in &regions {
             // The border runs along the sides that no other triangle of the region has.
             let mut next: HashMap<u32, Vec<u32>> = HashMap::new();
             let all = || region.iter().flat_map(|t| sides[*t].iter().copied());
@@ -248,7 +249,8 @@ impl Skin {
             let triangles: Vec<_> = region.iter().map(|t| cells[*t].0.map(corner)).collect();
             find_inner(&mut rings, true, &triangles);
             out.faces.push(Face {
-                id: r as u64,
+                #[cfg(feature = "step")]
+                id: 0,
                 rings,
                 flat: Some(*normal),
                 area: area(&triangles),
