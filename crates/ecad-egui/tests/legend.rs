@@ -4,10 +4,12 @@ mod fixture;
 
 use ecad_draw::LayerKind;
 use ecad_draw::board::{BoardOptions, board_drawing};
-use ecad_egui::legend::{LegendOptions, layer_legend_with};
+use ecad_egui::legend::{
+    LegendOptions, OverlayLayer, layer_legend_with, layer_legend_with_overlays,
+};
 use ecad_egui::{
     DrawingView, NavigationScheme, Projection, Scene3dView, ViewKind, navigation_legend,
-    scene_controls,
+    scene_controls, scene_legend_with_overlays,
 };
 use ecad_model::layer::{Layer, Side};
 use egui::accesskit::Role;
@@ -200,6 +202,123 @@ fn the_physical_order_does_not_turn_with_the_board() {
             .collect();
         assert!(heights.is_sorted(), "{side:?}: {heights:?}");
     }
+}
+
+/// Presses a control of a list that starts with the host's rows, and says which of these are shown.
+fn press_with_overlays(
+    host: &mut Host,
+    list: &mut dyn FnMut(&mut egui::Ui, &mut [OverlayLayer]) -> bool,
+    overlays: &mut [OverlayLayer; 2],
+    (row, item): (&str, Option<&str>),
+) -> [bool; 2] {
+    let mut changed = false;
+    let mut settle = |host: &mut Host| {
+        for _ in 0..3 {
+            host.frame(|ui| changed |= list(ui, overlays));
+        }
+    };
+    settle(host);
+    let at = host.centre(Role::Button, row);
+    if let Some(item) = item {
+        host.press(at, PointerButton::Secondary, Modifiers::NONE);
+        settle(host);
+        let item = host.centre(Role::MenuItem, item);
+        host.press(item, PointerButton::Primary, Modifiers::NONE);
+    } else {
+        host.press(at, PointerButton::Primary, Modifiers::NONE);
+    }
+    settle(host);
+    assert!(changed, "{row} {item:?}");
+    [overlays[0].shown, overlays[1].shown]
+}
+
+fn notes() -> [OverlayLayer; 2] {
+    let color = egui::Color32::RED;
+    [
+        OverlayLayer::new("notes", "Notes", color, true),
+        OverlayLayer::new("old-notes", "Old notes", color, false),
+    ]
+}
+
+/// PV-V2D-4.4: the markers of the host are switched as layers are, above them.
+#[test]
+fn overlays_of_the_host_are_rows_of_the_layer_list() {
+    let mut b = board(4, 3);
+    b.copper_layer_count = 2;
+    for stack in [None, Some(&b)] {
+        let mut host = Host::new();
+        let mut v = view(Side::Top);
+        let mut overlays = notes();
+        let opened: Vec<String> = shown(&v).into_iter().map(str::to_owned).collect();
+        let top = Layer::TOP_COPPER.key();
+        let name = v.drawing().layer(&top).expect("top copper").name.clone();
+        let options = LegendOptions {
+            stack,
+            ..LegendOptions::default()
+        };
+        let mut press = |v: &mut DrawingView, row: &str, item| {
+            let mut list = |ui: &mut egui::Ui, overlays: &mut [OverlayLayer]| {
+                layer_legend_with_overlays(ui, v, options, overlays)
+            };
+            press_with_overlays(&mut host, &mut list, &mut overlays, (row, item))
+        };
+        assert_eq!(press(&mut v, "Show Old notes", None), [true, true]);
+        assert_eq!(press(&mut v, "Notes", None), [false, true]);
+        assert_eq!(shown(&v), opened, "the layers stay");
+
+        press(&mut v, &format!("Show {name}"), None);
+        assert!(!v.is_visible(&top), "the eye is that of its own row");
+        assert_eq!(press(&mut v, &name, None), [false, true]);
+        assert_eq!(v.active_layer.as_ref(), Some(&top));
+
+        assert_eq!(press(&mut v, &name, Some("Copper")), [false, true]);
+        assert_eq!(press(&mut v, &name, Some("Defaults")), [true, false]);
+        assert_eq!(shown(&v), opened);
+        let only = Some("Show only this layer");
+        assert_eq!(press(&mut v, &name, only), [false, false]);
+        assert_eq!(shown(&v), [top.as_str()]);
+        assert_eq!(press(&mut v, "Old notes", only), [false, true]);
+        assert_eq!(shown(&v), [""; 0]);
+        assert_eq!(press(&mut v, "Notes", Some("Show all")), [true, true]);
+        assert_eq!(shown(&v).len(), v.drawing().layers.len());
+        assert_eq!(press(&mut v, "Notes", Some("Hide all")), [false, false]);
+        assert_eq!(shown(&v), [""; 0]);
+    }
+}
+
+/// PV-V3D-4.9: the list of a 3D view has them too.
+#[test]
+fn overlays_of_the_host_are_rows_of_the_3d_layer_list() {
+    let b = board(4, 3);
+    let data = ecad_egui::Scene3dData::build(
+        &b,
+        &pcb_scene3d::SceneOptions::default(),
+        &mut pcb_scene3d::loaders::NoModels,
+    );
+    let mut v = Scene3dView::new(std::sync::Arc::new(data));
+    let mut host = Host::new();
+    let mut overlays = notes();
+    let name = v.layer_rows()[0].layer.label(&b);
+    let visible = |v: &Scene3dView| v.layer_rows().iter().filter(|r| r.visible).count();
+    let all = visible(&v);
+    let mut press = |v: &mut Scene3dView, row: &str, item| {
+        let mut list = |ui: &mut egui::Ui, overlays: &mut [OverlayLayer]| {
+            scene_legend_with_overlays(ui, v, &b, f32::INFINITY, overlays)
+        };
+        press_with_overlays(&mut host, &mut list, &mut overlays, (row, item))
+    };
+    assert_eq!(press(&mut v, "Show Notes", None), [false, false]);
+    assert_eq!(press(&mut v, "Old notes", None), [false, true]);
+    assert_eq!(visible(&v), all);
+    assert_eq!(press(&mut v, &name, None), [false, true]);
+    assert!(!v.layer_rows()[0].visible, "a name is that of its own row");
+    let only = Some("Show only this layer");
+    assert_eq!(press(&mut v, &name, only), [false, false]);
+    assert!(v.layer_rows()[0].visible && visible(&v) == 1);
+    assert_eq!(press(&mut v, "Notes", only), [true, false]);
+    assert_eq!(visible(&v), 0);
+    assert_eq!(press(&mut v, "Notes", Some("Show all")), [true, true]);
+    assert_eq!(visible(&v), all);
 }
 
 /// PV-V2D-2.6: the legend reads out its gestures, and a click offers the other schemes.

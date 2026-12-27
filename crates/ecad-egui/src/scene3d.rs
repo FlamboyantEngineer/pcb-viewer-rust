@@ -78,7 +78,7 @@ pub use handle::{PlaneGrip, PlaneHandle};
 pub use highlight::{HighlightedMesh, MeshHighlight};
 pub use layers::LayerRow;
 #[cfg(feature = "legend")]
-pub use legend::{scene_controls, scene_legend, scene_legend_within};
+pub use legend::{scene_controls, scene_legend, scene_legend_with_overlays, scene_legend_within};
 pub use look::NET_FADE;
 pub use marks::{Overlay3d, SceneContext};
 pub use picking::Hit;
