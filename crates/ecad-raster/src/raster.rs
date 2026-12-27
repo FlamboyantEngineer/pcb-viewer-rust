@@ -3,7 +3,7 @@
 use std::collections::BTreeSet;
 
 use ecad_draw::board::{BoardOptions, HOLES_KEY, board_area, board_drawing};
-use ecad_draw::{DrawLayer, Drawing, Item, Owner, Prim, Pt, TextFont, lettering};
+use ecad_draw::{DrawLayer, Drawing, Item, Owner, Prim, Pt};
 use ecad_model::layer::LayerSpan;
 use ecad_model::{Board, Layer, Side};
 use tiny_skia::{
@@ -11,10 +11,11 @@ use tiny_skia::{
     Stroke, Transform,
 };
 
-use crate::{Error, Frame, Result};
+use crate::lettering::{inked_text, is_outline_text};
+use crate::{BoardRenderer, Error, ErrorCode, Frame, Result};
 
 /// An RGBA image on a [`Frame`], straight (not premultiplied) alpha.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Default)]
 pub struct Image {
     /// Width in pixels.
     pub width: u32,
@@ -25,15 +26,6 @@ pub struct Image {
 }
 
 impl Image {
-    /// A picture without pixels.
-    pub(crate) fn none() -> Image {
-        Image {
-            width: 0,
-            height: 0,
-            rgba: Vec::new(),
-        }
-    }
-
     pub(crate) fn from_pixmap(p: &Pixmap) -> Image {
         let mut rgba = Vec::with_capacity(p.data().len());
         for c in p.pixels() {
@@ -55,7 +47,7 @@ impl Image {
     /// pixels.
     pub fn to_png(&self) -> Result<Vec<u8>> {
         crate::png::encode(self.width, self.height, &self.rgba)
-            .ok_or_else(|| Error::new("render_failed", "The image has no pixels"))
+            .ok_or_else(|| Error::new(ErrorCode::RenderFailed, "The image has no pixels"))
     }
 
     /// The colour of pixel `(x, y)`.
@@ -95,7 +87,7 @@ impl Mask {
         }
     }
 
-    fn empty() -> Mask {
+    pub(crate) fn empty() -> Mask {
         Mask {
             width: 0,
             height: 0,
@@ -252,6 +244,14 @@ impl NetMap {
         }
     }
 
+    pub(crate) fn empty() -> NetMap {
+        NetMap {
+            width: 0,
+            height: 0,
+            ids: Vec::new(),
+        }
+    }
+
     /// Pixels holding any copper.
     pub fn copper(&self) -> Mask {
         Mask {
@@ -299,6 +299,41 @@ impl ItemKind {
         ItemKind::Zone,
         ItemKind::Other,
     ];
+}
+
+/// Copper that leads from place to place: a track, or a line with a net that a file without
+/// tracks, such as a Gerber file, draws for one. Filled areas are none, nor the line around them.
+pub(crate) fn is_run(it: &Item) -> bool {
+    match ItemKind::of(it) {
+        ItemKind::Track => true,
+        ItemKind::Pad | ItemKind::Via | ItemKind::Zone => false,
+        ItemKind::Other => {
+            let line = match it.prim {
+                Prim::Stroke { .. } => true,
+                Prim::Circle { width, .. } => width > 0.0,
+                Prim::Fill { .. } | Prim::Text { .. } | Prim::Image { .. } => false,
+            };
+            line && it.net.is_some() && !it.rim && !it.lettering
+        }
+    }
+}
+
+/// The nets with a piece of copper in `frame` on one of `layers` that `counts`.
+pub(crate) fn nets_on(
+    d: &BoardDrawing,
+    frame: &Frame,
+    layers: &[Layer],
+    counts: impl Fn(&Item) -> bool,
+) -> BTreeSet<usize> {
+    let seen =
+        |b: ecad_draw::Bounds| (0..2).all(|i| b.min[i] <= frame.max[i] && b.max[i] >= frame.min[i]);
+    layers
+        .iter()
+        .filter_map(|&l| draw_layer(&d.drawing, l))
+        .flat_map(|l| &l.items)
+        .filter(|it| !it.clear && !not_copper(it) && counts(it) && seen(it.bounds()))
+        .filter_map(|it| it.net)
+        .collect()
 }
 
 /// Artwork on a copper layer that is not copper: the dashed outline the drawing gives a
@@ -499,7 +534,7 @@ thread_local! {
     pub(crate) static FLATTENED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
-/// Flattens `board`. [`BoardRenderer`](crate::BoardRenderer) keeps the result.
+/// Flattens `board`. [`BoardRenderer`] keeps the result.
 pub(crate) fn drawing(board: &Board, side: Side) -> BoardDrawing {
     #[cfg(test)]
     FLATTENED.with(|n| n.set(n.get() + 1));
@@ -511,6 +546,16 @@ pub(crate) fn drawing(board: &Board, side: Side) -> BoardDrawing {
         },
     );
     for l in &mut drawing.layers {
+        if l.key == HOLES_KEY {
+            // The display list gives a hole its owner alone. A drill mask is chosen by net.
+            for it in &mut l.items {
+                it.net = match it.owner {
+                    Some(Owner::Pad(i)) => board.pads.get(i).and_then(|p| p.net),
+                    Some(Owner::Via(i)) => board.vias.get(i).and_then(|v| v.net),
+                    _ => None,
+                };
+            }
+        }
         if l.items.iter().any(is_outline_text) {
             l.items = std::mem::take(&mut l.items)
                 .into_iter()
@@ -533,31 +578,6 @@ fn drill_span(board: &Board, owner: Option<Owner>) -> LayerSpan {
     .unwrap_or_default()
 }
 
-fn is_outline_text(it: &Item) -> bool {
-    matches!(it.prim, Prim::Text { font, .. } if font != TextFont::Stroke)
-}
-
-/// The filled shapes of an outline-font text, each with the item's owner, colour and
-/// polarity; any other item unchanged. Monospace text is set in `mono` when given.
-pub(crate) fn inked_text(it: Item, mono: Option<&lettering::Typeface<'_>>) -> Vec<Item> {
-    if !is_outline_text(&it) {
-        return vec![it];
-    }
-    let fonts = lettering::Fonts {
-        mono,
-        ..lettering::Fonts::default()
-    };
-    lettering::text_ink_with(&it.prim, &fonts)
-        .unwrap_or_default()
-        .into_iter()
-        .map(|rings| Item {
-            prim: Prim::Fill { rings },
-            lettering: true,
-            ..it.clone()
-        })
-        .collect()
-}
-
 /// The drawing layer of `layer`, if the board has anything on it.
 pub(crate) fn draw_layer(d: &Drawing, layer: Layer) -> Option<&DrawLayer> {
     d.layer_of(layer)
@@ -566,8 +586,9 @@ pub(crate) fn draw_layer(d: &Drawing, layer: Layer) -> Option<&DrawLayer> {
 /// Coverage of `layer` on `frame`. With `nets`, only copper of those nets counts (plus,
 /// with `kinds`, only those kinds of objects); removed copper, antipads and drill holes are
 /// always cut out of copper. Works on every layer: copper, silkscreen, mask, paste, courtyard, fabrication,
-/// outline and the drill holes (`Layer::Drill` draws every hole). The mask has no pixels when
-/// the frame is not valid ([`Frame::is_valid`]).
+/// outline and the drill holes: `Layer::Drill` has those of pads and vias, which `nets` and `kinds`
+/// choose from too, and free holes, which have no net and are [`ItemKind::Other`]. The mask has no pixels when
+/// the frame does not fit the default [`Limits`](crate::Limits); [`BoardRenderer::layer_mask`] has those of the host.
 pub fn layer_mask(
     board: &Board,
     frame: &Frame,
@@ -575,7 +596,7 @@ pub fn layer_mask(
     nets: Option<&BTreeSet<usize>>,
     kinds: Option<&[ItemKind]>,
 ) -> Mask {
-    layer_mask_in(&drawing(board, Side::Top), frame, layer, nets, kinds)
+    BoardRenderer::new(board).layer_mask(frame, layer, nets, kinds)
 }
 
 pub(crate) fn layer_mask_in(
@@ -627,13 +648,18 @@ fn layer_pixels(
             paint(&mut pm, &s, color, false);
         }
     };
+    let chosen = |it: &Item| {
+        kinds
+            .is_none_or(|k| k.contains(&ItemKind::of(it)))
+            .then(|| ink(it))
+            .flatten()
+    };
     if let Some(l) = draw_layer(&d.drawing, layer) {
         for it in &l.items {
             if it.clear {
                 draw(it, Color::TRANSPARENT);
             } else if !not_copper(it)
-                && kinds.is_none_or(|k| k.contains(&ItemKind::of(it)))
-                && let Some(color) = ink(it)
+                && let Some(color) = chosen(it)
             {
                 draw(it, color);
             }
@@ -644,7 +670,9 @@ fn layer_pixels(
     {
         for (it, span) in holes.items.iter().zip(&d.spans) {
             if layer == Layer::Drill {
-                draw(it, Color::WHITE);
+                if let Some(color) = chosen(it) {
+                    draw(it, color);
+                }
             } else if span.contains(layer) && cuts(it) {
                 draw(it, Color::TRANSPARENT);
             }
@@ -654,10 +682,10 @@ fn layer_pixels(
 }
 
 /// The net on each pixel of copper `layer`, with only `kinds` of objects (all by default).
-/// Drilled pixels have no copper. Without pixels when the frame is not valid
-/// ([`Frame::is_valid`]).
+/// Drilled pixels have no copper. Without pixels when the frame does not fit the
+/// default [`Limits`](crate::Limits); [`BoardRenderer::net_map`] has those of the host.
 pub fn net_map(board: &Board, frame: &Frame, layer: Layer, kinds: Option<&[ItemKind]>) -> NetMap {
-    net_map_in(&drawing(board, Side::Top), frame, layer, kinds)
+    BoardRenderer::new(board).net_map(frame, layer, kinds)
 }
 
 pub(crate) fn net_map_in(
@@ -686,11 +714,7 @@ pub(crate) fn net_map_of(
         keep(it).then(|| Color::from_rgba8((id >> 16) as u8, (id >> 8) as u8, id as u8, 255))
     };
     let Some(pm) = layer_pixels(d, frame, layer, kinds, ink, cuts) else {
-        return NetMap {
-            width: 0,
-            height: 0,
-            ids: Vec::new(),
-        };
+        return NetMap::empty();
     };
     NetMap {
         width: frame.width,
@@ -710,8 +734,13 @@ pub(crate) fn net_map_of(
 }
 
 /// The board itself: inside the outline, less cut-outs. Empty without an outline, and without
-/// pixels when the frame is not valid ([`Frame::is_valid`]).
+/// pixels when the frame does not fit the default [`Limits`](crate::Limits); [`BoardRenderer::board_mask`] has
+/// those of the host.
 pub fn board_mask(board: &Board, frame: &Frame) -> Mask {
+    BoardRenderer::new(board).board_mask(frame)
+}
+
+pub(crate) fn board_mask_in(board: &Board, frame: &Frame) -> Mask {
     let Some(mut pm) = new_pixmap(frame) else {
         return Mask::empty();
     };
@@ -727,12 +756,10 @@ pub fn board_mask(board: &Board, frame: &Frame) -> Mask {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
-    use crate::FrameSpec;
     use ecad_draw::Bounds;
-    use ecad_model::board::{BoardText, Net, TextFrame, TextRole, Track, ViaProtection, Zone};
+    use ecad_model::board::{BoardText, Net, TextRole, Track, ViaProtection, Zone};
     use ecad_model::geometry::{
-        Contour, HAlign, Point, Polygon, Shape as MShape, Size, Text, TextMetrics, TextStyle,
-        VAlign, mm,
+        Contour, HAlign, Point, Polygon, Shape as MShape, Text, TextMetrics, TextStyle, VAlign, mm,
     };
 
     /// A 40 × 20 mm two-layer board: GND plane on the bottom with a 2 mm slot across it at
@@ -956,10 +983,24 @@ pub(crate) mod tests {
         b
     }
 
+    /// PV-RAST-2.6: without the bundled faces outline text is there in strokes.
+    #[cfg(not(feature = "liberation-fonts"))]
+    #[test]
+    fn outline_text_without_faces_is_stroked() {
+        let f = frame_10();
+        let b = text_board(Some("Arial"), TextMetrics::KiCad);
+        let mask = layer_mask(&b, &f, Layer::TOP_COPPER, None, None);
+        assert!(mask.area_mm2(&f) > 1.0, "{}", mask.count());
+    }
+
     /// V7-2: TrueType text on copper is copper, whichever tool the board comes from.
+    #[cfg(feature = "liberation-fonts")]
     #[test]
     fn masks_include_kicad_outline_text() {
+        use crate::FrameSpec;
         use crate::checks::{EdgeRequest, edge};
+        use ecad_model::board::TextFrame;
+        use ecad_model::geometry::Size;
         let top = Layer::TOP_COPPER;
         let f = frame_10();
         let count = |b: &Board| layer_mask(b, &f, top, None, None).area_mm2(&f);
@@ -1005,7 +1046,7 @@ pub(crate) mod tests {
     /// V7-10: a frame a caller wrote or deserialised gives masks without pixels, not a panic.
     #[test]
     fn a_zero_sized_frame_does_not_panic() {
-        use crate::{ImageSpec, checks::compare, render_mask, render_styled};
+        use crate::{ImageSpec, Limits, checks::compare, render_mask, render_styled};
         let b = slot_board();
         let good = frame_10();
         assert!(good.is_valid());
@@ -1031,9 +1072,10 @@ pub(crate) mod tests {
                 ..good
             },
         ] {
-            assert!(!f.is_valid());
+            assert!(!f.fits(&Limits::default()));
             let mask = layer_mask(&b, &f, Layer::TOP_COPPER, None, None);
-            assert!(mask.bits.is_empty() && mask == Mask::new(&f), "{f:?}");
+            assert!(mask.bits.is_empty(), "{f:?}");
+            assert!(f.is_valid() || mask == Mask::new(&f), "{f:?}");
             assert_eq!(render_mask(&b, &f, &ImageSpec::default()), mask);
             assert_eq!(board_mask(&b, &f), mask);
             let map = net_map(&b, &f, Layer::TOP_COPPER, None);
@@ -1043,5 +1085,18 @@ pub(crate) mod tests {
             let image = compare(&f, &mask, &mask).image;
             assert_eq!((image.width, image.height), (0, 0));
         }
+        // A host with room for more pixels has them in every raster.
+        let large = good.sub(0, 0, 4096, 4097);
+        let on = BoardRenderer::new(&b).with_limits(Limits {
+            pixels: 4096 * 4097,
+            ..Limits::default()
+        });
+        assert_eq!(on.board_mask(&large).bits.len(), large.len());
+        let map = on.net_map(&large, Layer::TOP_COPPER, None);
+        assert_eq!(
+            map.copper(),
+            on.layer_mask(&large, Layer::TOP_COPPER, None, None)
+        );
+        assert!(map.copper().count() > 0);
     }
 }

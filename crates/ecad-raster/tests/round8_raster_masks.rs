@@ -9,8 +9,8 @@ use ecad_model::{Board, Layer, Side};
 use ecad_raster::checks::{
     CourtyardRequest, EdgeRequest, KeepoutRequest, courtyards, edge, keepouts,
 };
-use ecad_raster::{Frame, FrameSpec, ImageSpec, Mask, layer_mask, render_styled};
-use round8_raster_common::{base, courtyard, graphic, track, window, zone};
+use ecad_raster::{Frame, FrameSpec, ImageSpec, ItemKind, Mask, layer_mask, render_styled};
+use round8_raster_common::{base, courtyard, graphic, track, via, window, zone};
 
 const TOP: Layer = Layer::TOP_COPPER;
 
@@ -198,4 +198,30 @@ fn repeated_layers_and_points_that_are_not_numbers() {
     assert!(m.at(&f, f.pixel_center(0, 0)));
     assert!(!m.at(&f, [f32::NAN, f32::NAN]));
     assert!(!m.at(&f, [f.min[0] - 0.001, f.max[1]]));
+}
+
+/// PV-RAST-2.9: a drill mask has the holes of the chosen nets and kinds alone.
+#[test]
+fn a_drill_mask_keeps_the_chosen_holes() {
+    let mut b = base(&["A", "B"]);
+    b.vias.extend([via(10.0, 10.0, 0), via(30.0, 10.0, 1)]);
+    b.holes.push(ecad_model::board::Hole {
+        position: Point::from_mm(20.0, 10.0),
+        drill: ecad_model::board::Drill {
+            diameter: mm(1.0),
+            ..Default::default()
+        },
+        ..Default::default()
+    });
+    let f = Frame::for_board(&b, &FrameSpec::default()).unwrap();
+    let holes = |nets: Option<&[usize]>, kinds: Option<&[ItemKind]>| {
+        let nets = nets.map(|n| n.iter().copied().collect());
+        let m = layer_mask(&b, &f, Layer::Drill, nets.as_ref(), kinds);
+        [10.0, 20.0, 30.0].map(|x| m.at(&f, [x, 10.0]))
+    };
+    assert_eq!(holes(None, None), [true; 3]);
+    assert_eq!(holes(Some(&[0]), None), [true, false, false]);
+    assert_eq!(holes(None, Some(&[ItemKind::Via])), [true, false, true]);
+    assert_eq!(holes(None, Some(&[ItemKind::Other])), [false, true, false]);
+    assert_eq!(holes(None, Some(&[ItemKind::Pad])), [false; 3]);
 }

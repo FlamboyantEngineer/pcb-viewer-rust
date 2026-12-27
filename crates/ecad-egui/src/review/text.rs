@@ -150,7 +150,9 @@ impl Display for ScaleText<'_> {
             Mapping::Cyclic { period } => ("cyclic", period),
         };
         let palette = PALETTES.iter().find(|(p, _)| *p == scale.palette());
-        let palette = palette.map_or("", |(_, name)| name);
+        // The text does not hold colours of the host. A scale with this name is not understood when
+        // it is read, so the field keeps the one it has.
+        let palette = palette.map_or("custom", |(_, name)| name);
         write!(
             f,
             " scale={kind},{lo:?},{hi:?},{palette},{:?},",

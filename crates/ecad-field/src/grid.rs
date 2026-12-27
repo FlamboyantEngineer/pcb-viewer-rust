@@ -1,10 +1,13 @@
 //! Values on a flat grid that lies at a known place.
 
 use crate::geometry::{V3, add, cross, dot, length, scaled};
+use crate::volume::MAX_SAMPLES;
 use crate::{FieldError, Plane, Reading, Samples, Transform, Validity, Value, VolumeHit, blend};
 
 /// How values between samples are found.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[cfg_attr(feature = "serde", serde(rename_all = "snake_case"))]
 pub enum Interpolation {
     /// The value of the nearest sample, so each sample colours a cell around itself.
     Nearest,
@@ -16,6 +19,14 @@ pub enum Interpolation {
 /// Samples at `origin + i * step_u + j * step_v`, `i` running first. The steps need not be
 /// perpendicular or equal.
 #[derive(Debug, Clone)]
+#[cfg_attr(feature = "serde", derive(serde::Deserialize))]
+#[cfg_attr(
+    feature = "serde",
+    serde(
+        try_from = "crate::json::RawGrid<T, 2>",
+        bound(deserialize = "T: Value + serde::Deserialize<'de>")
+    )
+)]
 pub struct Grid2<T = f32> {
     size: [usize; 2],
     origin: V3,
@@ -27,9 +38,12 @@ pub struct Grid2<T = f32> {
     pub interpolation: Interpolation,
 }
 
-/// Most samples along one side: what every WebGL 2 and OpenGL 3 driver takes as a texture is
-/// 2048, and most take this.
-pub const MAX_SIDE: usize = 16_384;
+/// How many samples a grid of this size has. `None` without any or above [`MAX_SAMPLES`]. A side
+/// can be as long as that allows: a renderer that keeps grids as textures has its own limit.
+fn count(size: [usize; 2]) -> Option<usize> {
+    let count = size[0].checked_mul(size[1])?;
+    (1..=MAX_SAMPLES).contains(&count).then_some(count)
+}
 
 /// The samples around a point of a regular grid of any dimension.
 pub(crate) struct Cell<const N: usize> {
@@ -241,7 +255,7 @@ pub(crate) fn frame(
     if !finite || to[0] <= from[0] || to[1] <= from[1] {
         return Err(FieldError::Range);
     }
-    if size.iter().any(|n| *n < 2 || *n > MAX_SIDE) {
+    if size.iter().any(|n| *n < 2) || count(size).is_none() {
         return Err(FieldError::Size);
     }
     let step = [
@@ -267,18 +281,15 @@ impl<T: Value> Grid2<T> {
     /// A grid of `size[0]` by `size[1]` samples.
     ///
     /// # Errors
-    /// [`FieldError::Size`] for a side of 0 or above [`MAX_SIDE`], [`FieldError::Length`] when the
-    /// samples do not fill the grid, [`FieldError::Transform`] when the steps span no area.
+    /// [`FieldError::Size`] for a side of 0 or more than [`MAX_SAMPLES`] in all,
+    /// [`FieldError::Length`] when the samples do not fill the grid, [`FieldError::Transform`] when the steps span no area.
     pub fn new(
         size: [usize; 2],
         origin: V3,
         step: [V3; 2],
         samples: Samples<T>,
     ) -> Result<Self, FieldError> {
-        if size.iter().any(|n| *n == 0 || *n > MAX_SIDE) {
-            return Err(FieldError::Size);
-        }
-        let expected = size[0] * size[1];
+        let expected = count(size).ok_or(FieldError::Size)?;
         if samples.len() != expected {
             return Err(FieldError::Length {
                 expected,
@@ -587,6 +598,26 @@ mod tests {
             cells.read([-0.6, 0.0]).reading,
             Reading::None(Validity::Missing)
         );
+    }
+
+    /// PV-FIELD-1.8: a strip is as long as it is. Only the number of its samples is bounded.
+    #[test]
+    fn a_long_strip_is_a_grid_like_any_other() {
+        let plane = Plane::across([0.0; 3], [0.0, 0.0, 1.0]).unwrap();
+        let strip = Grid2::over(&plane, [0.0; 2], [20_000.0, 1.0], [20_001, 2], |p| {
+            Reading::Value(p[0] as f32)
+        })
+        .unwrap();
+        let levels = [0.5, 9999.5, 19_999.5];
+        let found = crate::contours(&strip, &plane, &levels, None, 100, &|| true);
+        assert_eq!(found.unwrap().unwrap().lines.len(), 3);
+        let seeds = crate::trace::grid_seeds(&strip, [10_000, 1]).unwrap();
+        assert_eq!(seeds.len(), 6);
+        assert_eq!(seeds[2], [20_000.0, 0.0, 0.0]);
+        let none = Samples::new(Vec::<f32>::new());
+        let steps = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0]];
+        let huge = Grid2::new([MAX_SAMPLES, 2], [0.0; 3], steps, none);
+        assert_eq!(huge.err(), Some(FieldError::Size));
     }
 
     #[test]

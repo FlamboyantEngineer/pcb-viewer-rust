@@ -1037,6 +1037,7 @@ fn fill_layer(
         for prim in board_graphic_prims(g) {
             let mut item = Item::new(prim).owner(Some(graphic_owner(i, g))).net(g.net);
             item.clear = g.clear;
+            item.rim = g.filled && matches!(item.prim, Prim::Stroke { .. });
             dl.items.push(item);
         }
     }

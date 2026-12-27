@@ -1,4 +1,5 @@
 //! The monospaced font of the process. In a file of its own, since it stays set.
+#![cfg(feature = "liberation-fonts")]
 
 use ecad_draw::lettering::{SANS, SERIF, mono, set_mono};
 use ecad_model::Board;

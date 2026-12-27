@@ -101,7 +101,8 @@ modules under `scene3d/`, and `field-viewer --verify` for the pixels.
 - **44.3** Its text gives the same state back. Numbers keep every digit; the directions of a plane are
   made one long again.
 - **44.4** Words and entries of the text that are not understood are given back, and the rest is used. No
-  text is an error.
+  text is an error. A scale with colours of the host (`Palette::Custom`) is written as `custom` and is not
+  understood, so the field keeps the scale it has.
 - **44.5** `apply` changes what the view has and returns what it does not have. It adds no field.
 - **44.6** The value of a pin is read again from the field shown now. A pin whose place has moved more
   than 0.001 mm in its mesh is not restored.

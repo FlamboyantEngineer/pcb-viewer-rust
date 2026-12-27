@@ -2,12 +2,111 @@
 //! the types: layers by their key, a frame in the axes of its request, and the size of a frame
 //! spec that names none.
 
+use std::collections::BTreeSet;
+
 use ecad_draw::Pt;
-use ecad_model::Layer;
+use ecad_model::{Board, Layer};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
+use serde_json::{Map, Value, from_value};
 
 use crate::frame::{DEFAULT_SIDE, DEFAULT_SIDE_FIXED_SCALE};
-use crate::{Frame, FrameSpec};
+use crate::{CaptureRequest, Error, ErrorCode, Frame, FrameSpec, checks};
+
+impl checks::Request {
+    /// The request `value` for `board`, with names in it: a net by its name, a part by its
+    /// designator in any case, a layer by its key, its name in the design or a common name
+    /// ([`Board::layer_named`]). Indices and keys are read as well, but an index points to
+    /// something else once the design has changed. A name that several nets or parts have
+    /// stands for all of them.
+    ///
+    /// # Errors
+    ///
+    /// `unknown_net`, `unknown_component` or `unknown_layer` with the name in
+    /// [`Error::given`], also for a layer without copper where the check wants copper, and
+    /// `invalid_request` for what is not such a request.
+    pub fn from_json(board: &Board, mut value: Value) -> crate::Result<Self> {
+        if let Value::Object(fields) = &mut value {
+            for side in ["a", "b"] {
+                if let Some(Value::Object(mask)) = fields.get_mut(side) {
+                    resolve(board, mask, false).map_err(|e| e.within(&format!("{side}.")))?;
+                }
+            }
+            resolve(board, fields, true)?;
+        }
+        from_value(value).map_err(unreadable)
+    }
+}
+
+impl CaptureRequest {
+    /// The request `value` for `board`, with names in it as in [`checks::Request::from_json`].
+    /// A layer can be any that the board has.
+    ///
+    /// # Errors
+    ///
+    /// As [`checks::Request::from_json`].
+    pub fn from_json(board: &Board, mut value: Value) -> crate::Result<Self> {
+        let images = value.get_mut("images").and_then(Value::as_array_mut);
+        for (i, image) in images.into_iter().flatten().enumerate() {
+            if let Value::Object(fields) = image {
+                resolve(board, fields, false).map_err(|e| e.within(&format!("images[{i}].")))?;
+            }
+        }
+        from_value(value).map_err(unreadable)
+    }
+}
+
+/// serde names the field in its text, and not where it is.
+#[expect(clippy::needless_pass_by_value, reason = "for `map_err`")]
+fn unreadable(e: serde_json::Error) -> Error {
+    Error::new(ErrorCode::InvalidRequest, e.to_string())
+}
+
+/// Puts the keys of layers and the indices of nets and parts in place of their names. What is
+/// no list of names is left for serde to refuse.
+fn resolve(board: &Board, fields: &mut Map<String, Value>, copper: bool) -> crate::Result<()> {
+    for (field, value) in fields {
+        let Value::Array(items) = value else { continue };
+        let (code, what) = match field.as_str() {
+            "layers" | "signalLayers" | "referenceLayers" if copper => {
+                (ErrorCode::UnknownLayer, "copper layer")
+            }
+            "layers" => (ErrorCode::UnknownLayer, "layer"),
+            "nets" | "referenceNets" => (ErrorCode::UnknownNet, "net"),
+            "components" => (ErrorCode::UnknownComponent, "part"),
+            _ => continue,
+        };
+        let mut found = Vec::with_capacity(items.len());
+        for item in std::mem::take(items) {
+            let Value::String(name) = item else {
+                found.push(item);
+                continue;
+            };
+            let before = found.len();
+            if code == ErrorCode::UnknownLayer {
+                let layer = if copper {
+                    board.copper_layer_named(&name)
+                } else {
+                    board.layer_named(&name)
+                };
+                found.extend(layer.map(|l| Value::from(l.key())));
+            } else if code == ErrorCode::UnknownNet {
+                let nets = board.nets.iter().enumerate();
+                found.extend(nets.filter(|(_, n)| n.name == name).map(|(i, _)| i.into()));
+            } else {
+                let parts = board.components.iter().enumerate();
+                let named = parts.filter(|(_, p)| p.designator.eq_ignore_ascii_case(&name));
+                found.extend(named.map(|(i, _)| i.into()));
+            }
+            if found.len() == before {
+                return Err(Error::unknown(code, what, field, name));
+            }
+        }
+        let mut seen = BTreeSet::new();
+        found.retain(|v| seen.insert(v.to_string()));
+        *items = found;
+    }
+    Ok(())
+}
 
 /// A layer written as its [`Layer::key`]. It is read from the key or from the form in which the
 /// model saves layers.

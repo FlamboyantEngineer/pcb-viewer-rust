@@ -15,6 +15,8 @@ const MAX_ISOLINES: f64 = 1000.0;
 
 /// How a value becomes a position.
 #[derive(Debug, Clone, Copy, PartialEq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[cfg_attr(feature = "serde", serde(rename_all = "snake_case"))]
 pub enum Mapping {
     /// In proportion.
     Linear,
@@ -100,6 +102,7 @@ pub struct Coefficients {
 
 /// A mark on a legend.
 #[derive(Debug, Clone, PartialEq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct Tick {
     /// The value, inside the bounds.
     pub value: f32,
@@ -112,6 +115,8 @@ pub struct Tick {
 /// Bounds, mapping and colours for the values of one quantity. The bounds do not follow the data,
 /// so fields that share a scale can be compared.
 #[derive(Debug, Clone, PartialEq)]
+#[cfg_attr(feature = "serde", derive(serde::Deserialize))]
+#[cfg_attr(feature = "serde", serde(try_from = "crate::json::RawScale"))]
 pub struct ColorScale {
     lo: f32,
     hi: f32,
@@ -609,6 +614,7 @@ pub fn number(value: f32) -> String {
 
 /// The value furthest from 0, and where it is.
 #[derive(Debug, Clone, Copy, PartialEq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct Peak {
     /// Which set of readings, in the order in which they were joined.
     pub set: usize,
@@ -620,6 +626,7 @@ pub struct Peak {
 
 /// What one or more sets of readings hold. Only values that count enter the bounds.
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct Stats {
     /// Sets of readings that went in.
     pub sets: usize,

@@ -12,14 +12,16 @@ use ecad_model::nets::is_ground;
 use ecad_model::{Board, Layer};
 
 use super::axes::Points;
-use super::{Canvas, NetRef, distinct, is_unconnected_name, palette};
+use super::{Canvas, NetRef, distinct, is_unconnected_name, not_checked};
 use crate::capture::{check_choice, check_length, check_net_choice, check_nets};
 use crate::color::heat_color;
 use crate::dist::{Regions, regions};
-use crate::frame::{board_bounds, check_count};
-use crate::raster::{BoardDrawing, ItemKind, draw_layer, lands_in, layer_mask_in, net_map_of};
+use crate::frame::board_bounds;
+use crate::raster::{
+    BoardDrawing, ItemKind, board_mask_in, draw_layer, lands_in, layer_mask_in, net_map_of,
+};
 use crate::renderer::BoardRenderer;
-use crate::{Error, Frame, FrameSpec, Image, Mask, Result, board_mask, reference_layers};
+use crate::{Error, ErrorCode, Frame, FrameSpec, Image, Mask, Result, reference_layers};
 
 /// What to check.
 #[derive(Debug, Clone, PartialEq, Default)]
@@ -81,6 +83,7 @@ pub struct SideStats {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[cfg_attr(feature = "serde", serde(rename_all = "camelCase"))]
+#[non_exhaustive]
 pub enum GapKind {
     /// The trace crosses from one plane piece to another that is not connected to it on
     /// the reference layer, also outside a window: the return current must detour.
@@ -229,8 +232,9 @@ pub struct Stitch {
 
 /// What [`return_path`] found.
 #[derive(Debug, Clone, PartialEq)]
-#[cfg_attr(feature = "serde", derive(serde::Serialize))]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[cfg_attr(feature = "serde", serde(rename_all = "camelCase"))]
+#[non_exhaustive]
 pub struct ReturnPathReport {
     /// Frame of the measurement and the pictures.
     pub frame: Frame,
@@ -240,6 +244,11 @@ pub struct ReturnPathReport {
     pub search_mm: f32,
     /// Heat scale: margin 0 is red, `heat_scale_mm` and more is blue.
     pub heat_scale_mm: f32,
+    /// The nets that were asked for and of which nothing was measured: no track of theirs lies on
+    /// a checked layer, off their own pads and in the frame. Traces that a file draws as graphics,
+    /// as Gerber files do, are no tracks.
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub not_checked: Vec<NetRef>,
     /// One entry per signal layer and reference layer.
     pub pairs: Vec<LayerPair>,
     /// Every via of the signal nets, layer changes first, farthest return first.
@@ -278,16 +287,10 @@ struct Routed {
 ///
 /// Fails without signal nets, on an unknown net, a value that cannot be used
 /// (`invalid_request`), a frame that cannot be made, or, before anything is drawn, on more layer
-/// pairs than one request may have pictures ([`MAX_IMAGES`](crate::MAX_IMAGES), not with
-/// `no_images`) or pixels ([`MAX_TOTAL_PIXELS`](crate::MAX_TOTAL_PIXELS)).
+/// pairs than the [`Limits`](crate::Limits) allow pictures (not with `no_images`) or pixels.
 pub fn return_path(board: &Board, request: &ReturnPathRequest) -> Result<ReturnPathReport> {
     return_path_in(&BoardRenderer::new(board), request)
 }
-
-/// What the colours of the pictures mean.
-pub(super) const LEGEND: &str = "Each half of a trace from red without margin to blue at \
-     heatScaleMm or more, uncovered trace magenta, splits ringed white, voids ringed yellow, \
-     layer changes and their return vias ringed cyan, reference plane grey";
 
 pub(super) fn return_path_in(
     on: &BoardRenderer<'_>,
@@ -295,7 +298,7 @@ pub(super) fn return_path_in(
 ) -> Result<ReturnPathReport> {
     let board = on.board;
     if request.nets.is_empty() {
-        return Err(Error::new("no_nets", "Name at least one signal net"));
+        return Err(Error::new(ErrorCode::NoNets, "Name at least one signal net").at("nets"));
     }
     check_nets(board, "nets", &request.nets)?;
     check_net_choice(board, "referenceNets", request.reference_nets.as_ref())?;
@@ -306,7 +309,7 @@ pub(super) fn return_path_in(
     let ground: BTreeSet<usize> = (0..board.nets.len())
         .filter(|&i| is_ground(&board.nets[i].name))
         .collect();
-    let frame = Frame::for_board(board, &request.frame)?;
+    let frame = on.frame(&request.frame)?;
     let widest = board
         .tracks
         .iter()
@@ -343,11 +346,7 @@ pub(super) fn return_path_in(
             let refs = if let Some(n) = &request.reference_nets {
                 References::given(n)
             } else {
-                let pours = board
-                    .zones
-                    .iter()
-                    .filter(|z| z.layer == rl && z.keepout.is_none())
-                    .filter_map(|z| z.net)
+                let pours = pours(board, rl)
                     .filter(|&n| !is_unconnected_name(&crate::net_name(board, n)))
                     .collect();
                 let mut routed: Vec<usize> = request
@@ -364,7 +363,7 @@ pub(super) fn return_path_in(
             plan.push((sl, rl, refs));
         }
     }
-    check_count(&frame, plan.len(), !request.no_images)?;
+    on.limits.check(&frame, plan.len(), !request.no_images)?;
     let d = on.layers();
     let ref_nets: BTreeSet<usize> = match &request.reference_nets {
         Some(n) => n.clone(),
@@ -388,7 +387,7 @@ pub(super) fn return_path_in(
     let whole_board = (!frame.shows(&board_bounds(board)))
         .then(|| Frame::for_board(board, &FrameSpec::default()).ok())
         .flatten();
-    let board_area = (!request.no_images).then(|| board_mask(board, &frame));
+    let board_area = (!request.no_images).then(|| board_mask_in(board, &frame));
     let mut pairs = Vec::new();
     let mut images = Vec::new();
     // The chains of each net on the signal layer at hand.
@@ -415,14 +414,14 @@ pub(super) fn return_path_in(
             let far: OnceCell<Option<Surface>> = OnceCell::new();
             let mut routes = Vec::new();
             let mut painter = board_area.as_ref().map(|area| {
-                let mut c = Canvas::new(&frame, palette::BACKGROUND);
-                c.mask(area, palette::BOARD);
+                let mut c = Canvas::new(&frame, on.colors.background);
+                c.mask(area, on.colors.board);
                 c.mask(
                     &layer_mask_in(d, &frame, rl, None, None),
-                    palette::OTHER_COPPER,
+                    on.colors.other_copper,
                 );
                 for p in near.planes.iter().flatten() {
-                    c.mask(&p.mask(&frame), palette::PLANE);
+                    c.mask(&p.mask(&frame), on.colors.plane);
                 }
                 c.mask(
                     &layer_mask_in(
@@ -432,7 +431,7 @@ pub(super) fn return_path_in(
                         Some(&request.nets),
                         Some(&[ItemKind::Pad, ItemKind::Via, ItemKind::Zone]),
                     ),
-                    palette::OWN_COPPER,
+                    on.colors.own_copper,
                 );
                 c
             });
@@ -452,7 +451,7 @@ pub(super) fn return_path_in(
                         chain,
                         search,
                         scale,
-                        painter.as_mut(),
+                        painter.as_mut().map(|c| (c, on.colors.uncovered)),
                     ));
                 }
             }
@@ -460,8 +459,8 @@ pub(super) fn return_path_in(
                 for r in &routes {
                     for g in &r.gaps {
                         let color = match g.kind {
-                            GapKind::Split => palette::SPLIT,
-                            GapKind::Void => palette::VOID,
+                            GapKind::Split => on.colors.split,
+                            GapKind::Void => on.colors.void,
                             _ => continue,
                         };
                         let gap_px = g.length_mm * frame.px_per_mm;
@@ -481,10 +480,10 @@ pub(super) fn return_path_in(
                     .iter()
                     .filter(|s| s.layer_change && s.layers.contains(&sl))
                 {
-                    c.ring(s.position, 7.0, palette::STITCH);
+                    c.ring(s.position, 7.0, on.colors.stitch);
                     if let Some(n) = &s.nearest_return {
-                        c.line(s.position, n.position, 1.5, palette::STITCH);
-                        c.ring(n.position, 4.0, palette::STITCH);
+                        c.line(s.position, n.position, 1.5, on.colors.stitch);
+                        c.ring(n.position, 4.0, on.colors.stitch);
                     }
                 }
                 images.push(c.finish());
@@ -507,8 +506,15 @@ pub(super) fn return_path_in(
             });
         }
     }
+    let looked = pairs
+        .iter()
+        .flat_map(|p: &LayerPair| &p.routes)
+        .filter(|r| r.covered_mm > 0.0 || !r.gaps.is_empty())
+        .map(|r| r.net.id)
+        .collect();
     Ok(ReturnPathReport {
         frame,
+        not_checked: not_checked(board, &request.nets, &looked),
         reference_nets: ref_nets.iter().map(|&n| NetRef::of(board, n)).collect(),
         search_mm: search,
         heat_scale_mm: scale,
@@ -517,6 +523,19 @@ pub(super) fn return_path_in(
         images,
     }
     .in_axes_of(&frame))
+}
+
+/// The nets of the areas of copper on `layer`: zones, and filled polygons that belong to no part,
+/// which is how some files hold a plane.
+fn pours(board: &Board, layer: Layer) -> impl Iterator<Item = usize> {
+    let zones = board.zones.iter();
+    let zones = zones.filter(move |z| z.layer == layer && z.keepout.is_none());
+    let areas = board.graphics.iter().filter(move |g| {
+        g.layer == layer && g.filled && !g.clear && g.keepout.is_none() && g.component.is_none()
+    });
+    zones
+        .filter_map(|z| z.net)
+        .chain(areas.filter_map(|g| g.net))
 }
 
 /// The nets that make the plane of one layer pair, for each measured net.
@@ -1167,7 +1186,7 @@ fn see_beyond(runs: &mut [Bare], samples: &[Sample], wide: &View<'_>, chain: &[P
 }
 
 /// Measures one route on `view`. `wide` gives the view of the whole board when that of the
-/// request shows less.
+/// request shows less. `canvas` comes with the colour of uncovered trace.
 #[expect(
     clippy::too_many_arguments,
     reason = "the route, its view and the limits it is held to"
@@ -1180,11 +1199,18 @@ fn measure<'a>(
     chain: &[Piece],
     search: f32,
     scale: f32,
-    canvas: Option<&mut Canvas<'_>>,
+    canvas: Option<(&mut Canvas<'_>, [u8; 3])>,
 ) -> Route {
     let (samples, total) = sample(view, chain, Some(search));
-    let covered: f64 = samples.iter().filter(|s| s.covered).map(|s| s.length).sum();
-    let skipped: f64 = samples.iter().filter(|s| s.pad).map(|s| s.length).sum();
+    // The sum of nothing is -0, which a report is not to show.
+    let sum = |of: fn(&Sample) -> bool| -> f64 {
+        0.0 + samples
+            .iter()
+            .filter(|s| of(s))
+            .map(|s| s.length)
+            .sum::<f64>()
+    };
+    let (covered, skipped) = (sum(|s| s.covered), sum(|s| s.pad));
     let side = |get: &dyn Fn(&Sample) -> (f32, bool)| -> SideStats {
         let mut st = SideStats::default();
         let mut sum = 0.0;
@@ -1228,8 +1254,8 @@ fn measure<'a>(
             }
         })
         .collect();
-    if let Some(c) = canvas {
-        paint_route(c, &samples, scale);
+    if let Some((c, uncovered)) = canvas {
+        paint_route(c, &samples, scale, uncovered);
     }
     let mut tracks: Vec<usize> = chain.iter().map(|p| p.track).collect();
     tracks.dedup();
@@ -1253,7 +1279,7 @@ fn measure<'a>(
 }
 
 /// Colours each half of the trace by the margin on its side.
-fn paint_route(c: &mut Canvas<'_>, samples: &[Sample], scale: f32) {
+fn paint_route(c: &mut Canvas<'_>, samples: &[Sample], scale: f32, uncovered: [u8; 3]) {
     let step = c.frame.mm_per_px();
     for s in samples {
         let half_step = step * 0.75;
@@ -1283,7 +1309,7 @@ fn paint_route(c: &mut Canvas<'_>, samples: &[Sample], scale: f32) {
             c.prim(&quad(0.0, h), heat_color(s.left, scale));
             c.prim(&quad(-h, 0.0), heat_color(s.right, scale));
         } else {
-            c.prim(&quad(-h, h), palette::UNCOVERED);
+            c.prim(&quad(-h, h), uncovered);
         }
     }
 }

@@ -77,8 +77,8 @@ Rust 1.95 or newer is needed.
 | Feature | Crates | Default | Cost |
 | --- | --- | --- | --- |
 | `serde` | `ecad-model`, `ecad-project`, `ecad-edit` | on | `serde` |
-| `serde` | `ecad-raster`, `ecad-egui`, `pcb-scene3d` | off | `serde` |
-| `liberation-fonts` | `ecad-draw`, `ecad-svg`, `ecad-egui`, `pcb-scene3d` | off | 0.8 MB of fonts; always on in `ecad-raster` |
+| `serde` | `ecad-draw`, `ecad-raster`, `ecad-field`, `ecad-egui`, `pcb-scene3d` | off | `serde`, and `serde_json` in `ecad-raster` |
+| `liberation-fonts` | `ecad-draw`, `ecad-svg`, `ecad-egui`, `pcb-scene3d` | off, on in `ecad-raster` | 0.8 MB of fonts |
 | `step` | `ecad-egui`, `pcb-scene3d` | off | the `truck` geometry crates, a longer build |
 | `glb`, `kicad` | `pcb-scene3d` | off | `serde_json` |
 | `picture` | `pcb-scene3d` | off | none |

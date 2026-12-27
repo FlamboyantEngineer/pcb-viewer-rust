@@ -2,6 +2,11 @@
 
 /// A row of colours. Equal steps in position look like equal steps in colour.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[cfg_attr(
+    feature = "serde",
+    serde(rename_all = "snake_case", try_from = "crate::json::NamedPalette")
+)]
 pub enum Palette {
     /// Sequential, from dark blue over green to yellow.
     #[default]
@@ -12,6 +17,10 @@ pub enum Palette {
     Diverging,
     /// Ends in the colour it starts with, for a phase.
     Cyclic,
+    /// Colours of the host, sRGB: the map of the program that the values came from, or that of
+    /// a company. They lie in equal steps from 0 to 1, linear in sRGB between them. One colour is
+    /// that colour everywhere, and none is black.
+    Custom(&'static [[u8; 3]]),
 }
 
 /// Equal steps through Viridis, linear in sRGB between them. Within 2/255 of the original table.
@@ -42,7 +51,7 @@ const TWILIGHT: [u32; 33] = [
 ];
 
 impl Palette {
-    /// Every palette, for a choice in a user interface.
+    /// Every built-in palette, for a choice in a user interface.
     pub const ALL: [Self; 4] = [Self::Viridis, Self::Magma, Self::Diverging, Self::Cyclic];
 
     /// The sRGB colour at a position. Below 0 and not a number count as 0, above 1 as 1.
@@ -50,10 +59,11 @@ impl Palette {
     pub fn color(self, t: f32) -> [u8; 3] {
         let t = if t.is_nan() { 0.0 } else { t.clamp(0.0, 1.0) };
         match self {
-            Self::Viridis => between(&VIRIDIS, t),
-            Self::Magma => between(&MAGMA, t),
+            Self::Viridis => between(VIRIDIS.len(), digits(&VIRIDIS), t),
+            Self::Magma => between(MAGMA.len(), digits(&MAGMA), t),
             Self::Diverging => diverging(t),
-            Self::Cyclic => between(&TWILIGHT, t),
+            Self::Cyclic => between(TWILIGHT.len(), digits(&TWILIGHT), t),
+            Self::Custom(colors) => between(colors.len(), |i| colors.get(i).copied(), t),
         }
     }
 
@@ -72,13 +82,24 @@ impl Palette {
     }
 }
 
-fn between(steps: &[u32; 33], t: f32) -> [u8; 3] {
-    let x = t * 32.0;
-    let i = (x as usize).min(31);
+/// The colours of a table by their place.
+fn digits(steps: &[u32]) -> impl Fn(usize) -> Option<[u8; 3]> {
+    |i| {
+        let [_, r, g, b] = steps.get(i)?.to_be_bytes();
+        Some([r, g, b])
+    }
+}
+
+/// The colour at `t` between `count` colours in equal steps.
+fn between(count: usize, color: impl Fn(usize) -> Option<[u8; 3]>, t: f32) -> [u8; 3] {
+    let last = count.saturating_sub(1);
+    let x = t * last as f32;
+    let i = (x as usize).min(last.saturating_sub(1));
     let part = x - i as f32;
-    let (a, b) = (steps[i].to_be_bytes(), steps[i + 1].to_be_bytes());
+    let a = color(i).unwrap_or_default();
+    let b = color(i + 1).unwrap_or(a);
     std::array::from_fn(|c| {
-        let (a, b) = (f32::from(a[c + 1]), f32::from(b[c + 1]));
+        let (a, b) = (f32::from(a[c]), f32::from(b[c]));
         (a + (b - a) * part).round() as u8
     })
 }
@@ -208,6 +229,26 @@ mod tests {
         (Palette::Magma, 100.0, [137, 40, 129]),
         (Palette::Magma, 200.0, [253, 152, 105]),
     ];
+
+    /// PV-FIELD-2.6: the colours of a host lie in equal steps, in the table of a renderer too.
+    #[test]
+    fn a_host_brings_its_own_colours() {
+        let gray = Palette::Custom(&[[0; 3], [255; 3]]);
+        assert_eq!(gray.color(0.5), [128; 3]);
+        assert_eq!(gray.table()[51], [51, 51, 51, 255]);
+        let scale = crate::ColorScale::linear(0.0, 10.0)
+            .unwrap()
+            .with_palette(gray);
+        assert_eq!(
+            scale.paint(crate::Reading::Value(5.0)),
+            crate::Ink::Color([128; 3])
+        );
+        let flag = Palette::Custom(&[[255, 0, 0], [0, 255, 0], [0, 0, 255]]);
+        let ends = [0.0, 0.5, 0.75, 1.0].map(|t| flag.color(t));
+        assert_eq!(ends, [[255, 0, 0], [0, 255, 0], [0, 128, 128], [0, 0, 255]]);
+        assert_eq!(Palette::Custom(&[[1, 2, 3]]).color(0.7), [1, 2, 3]);
+        assert_eq!(Palette::Custom(&[]).color(0.7), [0; 3]);
+    }
 
     #[test]
     fn a_position_outside_takes_the_nearest_end() {

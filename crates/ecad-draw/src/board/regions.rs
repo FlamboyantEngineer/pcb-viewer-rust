@@ -128,6 +128,7 @@ pub(super) fn clip(board: &Board, layer: Layer, dl: &mut DrawLayer) {
                     clear: item.clear,
                     lettering: item.lettering,
                     keepout: item.keepout,
+                    rim: item.rim,
                 });
             };
             let path = circle_path(&item.prim, item.owner);

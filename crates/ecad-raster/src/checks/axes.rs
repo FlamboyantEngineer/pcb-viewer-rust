@@ -83,6 +83,7 @@ impl Points for CrosstalkReport {
         let Self {
             frame: _,
             layer_pairs: _,
+            not_checked: _,
             pairs,
             total: _,
             images: _,
@@ -194,6 +195,7 @@ impl Points for ReturnPathReport {
     fn turn(&mut self, on: &Frame) {
         let Self {
             frame: _,
+            not_checked: _,
             reference_nets: _,
             search_mm: _,
             heat_scale_mm: _,

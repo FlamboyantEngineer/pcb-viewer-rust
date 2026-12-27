@@ -7,13 +7,13 @@ use ecad_draw::{Bounds, Pt};
 use ecad_model::{Board, Layer};
 
 use super::axes::Points;
-use super::{Canvas, NetRef, palette};
+use super::{Canvas, NetRef};
 use crate::capture::{check_choice, check_length, check_net_choice};
 use crate::color::heat_color;
 use crate::dist::distance_to;
-use crate::raster::{ItemKind, net_map_in};
+use crate::raster::{ItemKind, board_mask_in, net_map_in};
 use crate::renderer::BoardRenderer;
-use crate::{Error, Frame, FrameSpec, Image, Mask, NetMap, Result, board_mask};
+use crate::{Error, ErrorCode, Frame, FrameSpec, Image, Mask, NetMap, Result};
 
 /// What to check.
 #[derive(Debug, Clone, PartialEq, Default)]
@@ -66,8 +66,9 @@ pub struct EdgeNet {
 
 /// What [`edge`] found.
 #[derive(Debug, Clone, PartialEq)]
-#[cfg_attr(feature = "serde", derive(serde::Serialize))]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[cfg_attr(feature = "serde", serde(rename_all = "camelCase"))]
+#[non_exhaustive]
 pub struct EdgeReport {
     /// Frame.
     pub frame: Frame,
@@ -93,14 +94,10 @@ pub fn edge(board: &Board, request: &EdgeRequest) -> Result<EdgeReport> {
     edge_in(&BoardRenderer::new(board), request)
 }
 
-/// What the colours of the picture mean.
-pub(super) const LEGEND: &str = "Copper from red at the board edge to blue at heatScaleMm or more, \
-     the bare board dark green, outside black";
-
 pub(super) fn edge_in(on: &BoardRenderer<'_>, request: &EdgeRequest) -> Result<EdgeReport> {
     let board = on.board;
     if board.outlines.is_empty() {
-        return Err(Error::new("no_outline", "The board has no outline"));
+        return Err(Error::new(ErrorCode::NoOutline, "The board has no outline"));
     }
     let mut extent = Bounds::EMPTY;
     for p in board_area(board).iter().flatten().flatten() {
@@ -108,7 +105,7 @@ pub(super) fn edge_in(on: &BoardRenderer<'_>, request: &EdgeRequest) -> Result<E
     }
     if extent.is_empty() {
         return Err(Error::new(
-            "no_outline",
+            ErrorCode::NoOutline,
             "The board outline encloses no area",
         ));
     }
@@ -116,9 +113,9 @@ pub(super) fn edge_in(on: &BoardRenderer<'_>, request: &EdgeRequest) -> Result<E
     check_choice("layers", request.layers.as_deref())?;
     check_choice("kinds", request.kinds.as_deref())?;
     check_length("heatScaleMm", request.heat_scale_mm, false)?;
-    let frame = Frame::for_board(board, &request.frame)?;
+    let frame = on.frame(&request.frame)?;
     let d = on.layers();
-    let inside = board_mask(board, &frame);
+    let inside = board_mask_in(board, &frame);
     let outside = Mask {
         width: inside.width,
         height: inside.height,
@@ -191,8 +188,8 @@ pub(super) fn edge_in(on: &BoardRenderer<'_>, request: &EdgeRequest) -> Result<E
     });
     let mut images = Vec::new();
     if let Some(heat) = heat {
-        let mut c = Canvas::new(&frame, [0, 0, 0]);
-        c.mask(&inside, palette::BOARD);
+        let mut c = Canvas::new(&frame, on.colors.outside);
+        c.mask(&inside, on.colors.board);
         for (i, h) in heat.iter().enumerate() {
             if let Some(v) = h {
                 c.pixel(i, heat_color(*v, scale));

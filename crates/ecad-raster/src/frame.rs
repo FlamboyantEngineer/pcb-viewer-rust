@@ -4,7 +4,7 @@ use ecad_draw::{Bounds, Pt};
 use ecad_model::Board;
 use ecad_model::geometry::DesignFrame;
 
-use crate::{Error, Result};
+use crate::{Error, ErrorCode, Result};
 
 /// A window of the board, in millimetres with Y up, mapped onto a pixel grid with Y down.
 ///
@@ -98,12 +98,64 @@ impl Default for FrameSpec {
 /// Largest width or height of a frame, pixels.
 pub const MAX_SIDE: u32 = 16_384;
 
-/// Most pixels of a frame made by this crate: 16 megapixels. A check holds several planes of
-/// this size at once, and a 32-bit web build has to find room for them.
-pub const MAX_PIXELS: u64 = 4096 * 4096;
+/// What one request may use, checked before anything is drawn. The default is for programs in
+/// general, a 32-bit web page among them: 16 megapixels a picture, 64 megapixels a request and any
+/// number of pictures. A service that answers strangers, or that pays for each picture, sets less;
+/// a program that prints large boards more.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[cfg_attr(feature = "serde", serde(rename_all = "camelCase", default))]
+pub struct Limits {
+    /// Most pixels of one picture. A check holds several planes of this size at once.
+    pub pixels: u64,
+    /// Most pixels across the pictures and planes of one request together. The copper maps that a
+    /// check keeps and the layer pairs it goes through count, with and without pictures.
+    pub total_pixels: u64,
+    /// Most pictures of one request. `None`: as many as `total_pixels` allows.
+    pub images: Option<usize>,
+}
 
-/// Most pixels across the pictures and planes of one request.
-pub const MAX_TOTAL_PIXELS: u64 = 4 * MAX_PIXELS;
+impl Default for Limits {
+    fn default() -> Self {
+        let pixels = 4096 * 4096;
+        Self {
+            pixels,
+            total_pixels: 4 * pixels,
+            images: None,
+        }
+    }
+}
+
+impl Limits {
+    /// Checks that `count` planes of `frame` are within the limits. Only pictures count against
+    /// [`Limits::images`].
+    pub(crate) fn check(&self, frame: &Frame, count: usize, pictures: bool) -> Result<()> {
+        if let Some(most) = self.images.filter(|most| pictures && count > *most) {
+            return Err(Error::new(
+                ErrorCode::TooManyImages,
+                format!("{count} pictures are more than the {most} of one request"),
+            ));
+        }
+        if (frame.len() as u64).saturating_mul(count as u64) > self.total_pixels {
+            return Err(Error::new(
+                ErrorCode::ImageTooLarge,
+                format!(
+                    "{count} times {}×{} px is more than the {} megapixels of one request",
+                    frame.width,
+                    frame.height,
+                    megapixels(self.total_pixels)
+                ),
+            ));
+        }
+        Ok(())
+    }
+}
+
+/// `pixels` in units of 2^20, for a message.
+pub(crate) fn megapixels(pixels: u64) -> f64 {
+    let tenths = (pixels as f64 / f64::from(1 << 20) * 10.0).round();
+    tenths / 10.0
+}
 
 /// Largest fixed scale of [`FrameSpec::px_per_mm`].
 pub const MAX_PX_PER_MM: f32 = 4096.0;
@@ -117,35 +169,9 @@ pub const DEFAULT_SIDE_FIXED_SCALE: u32 = 4096;
 /// The error of a frame that cannot be drawn on.
 pub(crate) fn invalid_frame() -> Error {
     Error::new(
-        "invalid_frame",
+        ErrorCode::InvalidFrame,
         "The frame has invalid bounds, scale or pixel dimensions",
     )
-}
-
-/// Checks that `count` planes of `frame` stay within what one request may use, before any is
-/// made. Only pictures count against [`MAX_IMAGES`](crate::MAX_IMAGES).
-pub(crate) fn check_count(frame: &Frame, count: usize, pictures: bool) -> Result<()> {
-    if pictures && count > crate::MAX_IMAGES {
-        return Err(Error::new(
-            "too_many_images",
-            format!(
-                "{count} layer pairs need more than {} pictures; choose fewer layers or set noImages",
-                crate::MAX_IMAGES
-            ),
-        ));
-    }
-    if (frame.len() as u64).saturating_mul(count as u64) > MAX_TOTAL_PIXELS {
-        return Err(Error::new(
-            "image_too_large",
-            format!(
-                "{count} times {}×{} px is more than {} megapixels; lower maxWidth, maxHeight or pxPerMm, or ask for less at a time",
-                frame.width,
-                frame.height,
-                MAX_TOTAL_PIXELS >> 20
-            ),
-        ));
-    }
-    Ok(())
 }
 
 impl Frame {
@@ -154,15 +180,25 @@ impl Frame {
     ///
     /// # Errors
     ///
-    /// Fails on an empty area, or an image over [`MAX_PIXELS`].
+    /// Fails on an empty area, or an image over the default [`Limits::pixels`].
     pub fn fit(area: Bounds, max_width: u32, max_height: u32) -> Result<Frame> {
+        Self::fit_within(area, max_width, max_height, &Limits::default())
+    }
+
+    /// [`Frame::fit`] within `limits`.
+    pub(crate) fn fit_within(
+        area: Bounds,
+        max_width: u32,
+        max_height: u32,
+        limits: &Limits,
+    ) -> Result<Frame> {
         let [w, h] = area.size();
         if area.is_empty() || w <= 0.0 || h <= 0.0 {
-            return Err(Error::new("empty_window", "The window has no area"));
+            return Err(Error::new(ErrorCode::EmptyWindow, "The window has no area"));
         }
         let (mw, mh) = (max_width.clamp(1, MAX_SIDE), max_height.clamp(1, MAX_SIDE));
         let s = (mw as f32 / w).min(mh as f32 / h);
-        Self::with_scale(area, s)
+        Self::scaled_within(area, s, limits)
     }
 
     /// `area` at `px_per_mm`. The window grows right and down by less than a pixel so that
@@ -171,35 +207,40 @@ impl Frame {
     /// # Errors
     ///
     /// Fails on an empty area, a scale that is not positive, or an image over 16 384
-    /// pixels a side or [`MAX_PIXELS`] in all.
+    /// pixels a side or the default [`Limits::pixels`] in all.
     pub fn with_scale(area: Bounds, px_per_mm: f32) -> Result<Frame> {
+        Self::scaled_within(area, px_per_mm, &Limits::default())
+    }
+
+    fn scaled_within(area: Bounds, px_per_mm: f32, limits: &Limits) -> Result<Frame> {
         let [w, h] = area.size();
         if !(w.is_finite() && h.is_finite() && w > 0.0 && h > 0.0) {
             return Err(Error::new(
-                "empty_window",
+                ErrorCode::EmptyWindow,
                 "The window needs a finite, positive area",
             ));
         }
         if !(px_per_mm.is_finite() && px_per_mm > 0.0) {
-            return Err(Error::new("invalid_scale", "pxPerMm must be positive"));
+            return Err(Error::new(
+                ErrorCode::InvalidScale,
+                "The scale must be positive",
+            ));
         }
         // A hair of slack so a window that fits exactly does not round up a pixel.
         let width = ((w * px_per_mm) - 1e-3).ceil().max(1.0);
         let height = ((h * px_per_mm) - 1e-3).ceil().max(1.0);
         if width > MAX_SIDE as f32 || height > MAX_SIDE as f32 {
             return Err(Error::new(
-                "image_too_large",
-                format!(
-                    "{width}×{height} px is larger than {MAX_SIDE} px; lower pxPerMm or shrink the window"
-                ),
+                ErrorCode::ImageTooLarge,
+                format!("{width}×{height} px is larger than {MAX_SIDE} px a side"),
             ));
         }
-        if u64::from(width as u32) * u64::from(height as u32) > MAX_PIXELS {
+        if u64::from(width as u32) * u64::from(height as u32) > limits.pixels {
             return Err(Error::new(
-                "image_too_large",
+                ErrorCode::ImageTooLarge,
                 format!(
-                    "{width}×{height} px is more than {} megapixels; lower maxWidth, maxHeight or pxPerMm",
-                    MAX_PIXELS >> 20
+                    "{width}×{height} px is more than {} megapixels",
+                    megapixels(limits.pixels)
                 ),
             ));
         }
@@ -220,29 +261,42 @@ impl Frame {
         Ok(frame)
     }
 
-    /// The frame `spec` asks for on `board`.
+    /// The frame `spec` asks for on `board`, within the default [`Limits`].
+    ///
+    /// # Errors
+    ///
+    /// As [`Frame::for_board_within`].
+    pub fn for_board(board: &Board, spec: &FrameSpec) -> Result<Frame> {
+        Self::for_board_within(board, spec, &Limits::default())
+    }
+
+    /// The frame `spec` asks for on `board`, within `limits`.
     ///
     /// # Errors
     ///
     /// Fails with `invalid_request` on a margin that is negative or not finite or a side of no
     /// pixels, on an empty window, a bad scale, a fixed scale over [`MAX_PX_PER_MM`], an image over
-    /// [`MAX_PIXELS`], or a fixed scale whose image is larger than `max_width` × `max_height`.
-    pub fn for_board(board: &Board, spec: &FrameSpec) -> Result<Frame> {
+    /// [`Limits::pixels`], or a fixed scale whose image is larger than `max_width` × `max_height`.
+    pub fn for_board_within(board: &Board, spec: &FrameSpec, limits: &Limits) -> Result<Frame> {
         if !(spec.margin_mm.is_finite() && spec.margin_mm >= 0.0) {
-            return Err(Error::invalid("marginMm", "must be a length of 0 or more"));
+            return Err(Error::invalid(
+                "marginMm",
+                "The margin must be a length of 0 or more",
+            ));
         }
         for (field, side) in [("maxWidth", spec.max_width), ("maxHeight", spec.max_height)] {
             if side == 0 {
-                return Err(Error::invalid(field, "must be at least 1 pixel"));
+                return Err(Error::invalid(field, "A side must have at least 1 pixel"));
             }
         }
         let area = match spec.window {
             Some([x, y, w, h]) => {
                 if !(w > 0.0 && h > 0.0 && x.is_finite() && y.is_finite()) {
                     return Err(Error::new(
-                        "empty_window",
-                        "window is [x, y, width, height] in mm with a positive size",
-                    ));
+                        ErrorCode::EmptyWindow,
+                        "A window is x, y, width and height in mm with a positive size",
+                    )
+                    .at("window"));
                 }
                 let y = if spec.y_down { flip(true, y + h) } else { y };
                 Bounds {
@@ -255,24 +309,26 @@ impl Frame {
         let mut f = match spec.px_per_mm {
             Some(s) if s.is_finite() && s > MAX_PX_PER_MM => {
                 return Err(Error::new(
-                    "image_too_large",
-                    format!("{s} px/mm is finer than {MAX_PX_PER_MM}; lower pxPerMm"),
-                ));
+                    ErrorCode::ImageTooLarge,
+                    format!("{s} px/mm is finer than {MAX_PX_PER_MM}"),
+                )
+                .at("pxPerMm"));
             }
             Some(s) => {
-                let f = Self::with_scale(area, s)?;
+                let f = Self::scaled_within(area, s, limits).map_err(|e| e.at("pxPerMm"))?;
                 if f.width > spec.max_width || f.height > spec.max_height {
                     return Err(Error::new(
-                        "image_too_large",
+                        ErrorCode::ImageTooLarge,
                         format!(
-                            "At {s} px/mm the window needs {}×{} px, more than maxWidth × maxHeight {}×{}",
+                            "At {s} px/mm the window needs {}×{} px, more than the {}×{} px allowed",
                             f.width, f.height, spec.max_width, spec.max_height
                         ),
-                    ));
+                    )
+                    .at("pxPerMm"));
                 }
                 f
             }
-            None => Self::fit(area, spec.max_width, spec.max_height)?,
+            None => Self::fit_within(area, spec.max_width, spec.max_height, limits)?,
         };
         f.mirrored = spec.mirrored;
         f.y_down = spec.y_down;
@@ -367,14 +423,13 @@ impl Frame {
         }
     }
 
-    /// Whether the frame can be drawn on: finite bounds and positive scale, 1 to
-    /// [`MAX_SIDE`] pixels each way and at most [`MAX_PIXELS`] in all. Masks and net maps
-    /// on an invalid frame have no pixels.
+    /// Whether the frame can be drawn on: finite bounds and positive scale, and 1 to
+    /// [`MAX_SIDE`] pixels each way. Masks and net maps on an invalid frame have no pixels. How
+    /// many pixels a frame may have in all is a matter of the [`Limits`]: see [`Frame::fits`].
     pub fn is_valid(&self) -> bool {
         let side = 1..=MAX_SIDE;
         side.contains(&self.width)
             && side.contains(&self.height)
-            && u64::from(self.width) * u64::from(self.height) <= MAX_PIXELS
             && self.px_per_mm.is_finite()
             && self.px_per_mm > 0.0
             && self.mm_per_px().is_finite()
@@ -383,6 +438,12 @@ impl Frame {
                 .size()
                 .iter()
                 .all(|d| d.is_finite() && *d > 0.0)
+    }
+
+    /// Whether the frame can be drawn on and has at most [`Limits::pixels`]. A frame that a
+    /// caller wrote or read from JSON need not.
+    pub fn fits(&self, limits: &Limits) -> bool {
+        self.is_valid() && u64::from(self.width) * u64::from(self.height) <= limits.pixels
     }
 
     /// Number of pixels, saturating on a caller-supplied frame too large for this platform.
@@ -507,10 +568,11 @@ mod tests {
         let fitted = Frame::for_board(&b, &window(0.1, 1000, None)).unwrap();
         assert_eq!(fitted.width, 1000);
         let largest = Frame::for_board(&b, &window(10.0, 4096, None)).unwrap();
-        assert_eq!(largest.len() as u64, MAX_PIXELS);
-        assert!(largest.is_valid());
-        assert!(largest.sub(0, 0, MAX_SIDE, 1024).is_valid());
-        assert!(!largest.sub(0, 0, MAX_SIDE, 1025).is_valid());
+        assert_eq!(largest.len() as u64, Limits::default().pixels);
+        let within = |f: Frame| f.fits(&Limits::default());
+        assert!(within(largest));
+        assert!(within(largest.sub(0, 0, MAX_SIDE, 1024)));
+        assert!(!within(largest.sub(0, 0, MAX_SIDE, 1025)));
         // A long strip may use the whole length of a side.
         let strip = FrameSpec {
             window: Some([0.0, 0.0, 160.0, 5.0]),

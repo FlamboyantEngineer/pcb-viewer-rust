@@ -20,8 +20,8 @@ use ecad_egui::{Clip, FieldPlane, InstanceLook, Projection, SectionPlane, Surrou
 use ecad_field::arrows::at_points;
 use ecad_field::{
     ArrowLength, ArrowStyle, Basis, ColorScale, CompareError, Cycle, FieldError, FieldInfo,
-    FrameId, FrameMatch, Grid2, Interpolation, LoopMode, Mapping, Plane, Playback, Reading,
-    Samples, SnapshotKey, Stated, Stats, TimeSign, Transform, V3, Validity,
+    FrameId, FrameMatch, Grid2, Interpolation, LoopMode, Mapping, Palette, Plane, Playback,
+    Reading, Samples, SnapshotKey, Stated, Stats, TimeSign, Transform, V3, Validity,
 };
 use fixture::Harness;
 use pcb_scene3d::mesh::Mesh;
@@ -865,6 +865,18 @@ fn a_saved_view_comes_back_from_its_text() {
         again.show(ui, &BTreeSet::new());
     });
     assert_eq!(again.camera, view.camera);
+}
+
+/// PV-FIELD-44.4: the text cannot hold the colours of a host, so the field keeps its scale.
+#[test]
+fn a_scale_in_the_colours_of_the_host_is_reported_and_kept() {
+    let mut saved = ReviewState::of(&full(&scene(), false));
+    let own = Palette::Custom(&[[0; 3], [255; 3]]);
+    let scale = ColorScale::linear(0.0, 1.0).unwrap().with_palette(own);
+    saved.layers[0].scale = Some(scale);
+    let (state, unknown) = ReviewState::parse(&saved.to_string());
+    assert_eq!(unknown, ["layer scale=linear,0.0,1.0,custom,1.0,off"]);
+    assert_eq!(state.layers[0].scale, None);
 }
 
 #[test]

@@ -282,6 +282,32 @@ fn lines(events: &Scene3dEvents, unit: LengthUnit) -> Vec<String> {
 `length_text` and `StackEntry::kind_label` in `ecad_model::stackup` are what an editor or a report needs beside the picture. Lengths
 in mil have three decimals in the picture too.
 
+### Captures and checks
+
+| Before | Now |
+| --- | --- |
+| `MAX_IMAGES`, `MAX_PIXELS`, `MAX_TOTAL_PIXELS` | `Limits`, which a host sets with `BoardRenderer::with_limits`. By default there is no limit on the number of images |
+| `Frame::is_valid` also bounds the pixels in all | `Frame::fits(&limits)` does. `BoardRenderer::{layer_mask, net_map, board_mask}` take frames up to the limits of the host |
+| `Error::code` is a `String` | An `ErrorCode`, which compares with `"unknown_net"` and has `as_str()`. `Error::field` is the input at fault; the message no longer names it |
+| `Outcome::legend` is a sentence | A list of `LegendEntry`, a colour and its `Meaning`. Each can be written with `to_string()` |
+| The reports, `Outcome`, `Error`, `Report`, `Request` and `GapKind` can be matched in full | They are `#[non_exhaustive]` |
+| A part index outside the board finds nothing | The error `unknown_component` |
+| `crosstalk` compares tracks | Also lines with a net, which a Gerber file has for tracks |
+| A net without tracks is missing in a return path | It is in `not_checked`, in the crosstalk report too |
+
+`checks::Request::from_json` and `CaptureRequest::from_json` read nets, layers and parts by name.
+`render_drawing_on` draws any display list on a `Frame`. `CheckColors` are the colours of the check pictures.
+Without default features `ecad-raster` has no bundled fonts.
+
+### Fields
+
+| Before | Now |
+| --- | --- |
+| `grid::MAX_SIDE` | A `Grid2` has any side, and at most `volume::MAX_SAMPLES` samples in all |
+| Four palettes | `Palette::Custom` has the colours of the host, so a `match` needs an arm for it |
+
+With the feature `serde`, `ecad-field` writes and reads samples, grids, planes, colour scales and results.
+
 ### New
 
 - **Without a window** (`ecad-scene`): `assembly::{AlignSession, AlignStage}` and

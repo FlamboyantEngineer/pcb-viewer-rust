@@ -5,14 +5,18 @@ use std::hash::{Hash, Hasher};
 /// Names one frame exactly. Two are equal when every part has the same bits, so `0.0` and `-0.0`
 /// differ and a NaN equals itself: a value is never shown for a frame that is only close.
 #[derive(Debug, Clone, Copy, Default)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct FrameId {
     /// Position in the host's list of frames, from 0.
     pub index: usize,
     /// Time in seconds.
+    #[cfg_attr(feature = "serde", serde(default))]
     pub time: Option<f64>,
     /// Frequency in hertz.
+    #[cfg_attr(feature = "serde", serde(default))]
     pub frequency: Option<f64>,
     /// Phase in degrees.
+    #[cfg_attr(feature = "serde", serde(default))]
     pub phase: Option<f64>,
 }
 
@@ -89,6 +93,7 @@ fn with_prefix(v: f64, unit: &str) -> String {
 
 /// What a field is, beside its numbers.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Default)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct FieldInfo {
     /// The host's own identifier, given back in events.
     pub id: String,

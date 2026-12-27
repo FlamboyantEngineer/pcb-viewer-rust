@@ -8,6 +8,8 @@ pub const MAX_PLACES: usize = 1 << 20;
 
 /// Where along a path values are taken.
 #[derive(Debug, Clone, Copy, PartialEq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[cfg_attr(feature = "serde", serde(rename_all = "snake_case"))]
 pub enum Spacing {
     /// This many places at equal distances, the first at the start and the last at the end.
     Count(usize),
@@ -17,6 +19,7 @@ pub enum Spacing {
 
 /// One place of a profile.
 #[derive(Debug, Clone, Copy, PartialEq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct ProfilePoint<T = f32> {
     /// Millimetres along the path from its start.
     pub distance: f64,
