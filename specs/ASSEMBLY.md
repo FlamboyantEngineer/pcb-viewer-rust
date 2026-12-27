@@ -47,6 +47,9 @@ window, and `edit.rs`, `align.rs`, `hover.rs` and `gizmo.rs` in `crates/ecad-egu
   0.6 in or 600 mil.
 - **2.6** `Scene3dView::unit` is the one unit of the view: of drags and their steps, dimensions and the scale bar. The controls
   of a section take it too.
+- **2.7** `assembly::expression::length` and `angle` read what a person types: sums, products, brackets and units, such as
+  `2in + 3mm` or `90 / 4`. A length without a unit is in the one the caller gives, an angle in degrees. An error
+  has its kind and its place in the text, and a sentence for the person.
 
 ## PV-ASM-3 Selecting and dragging
 

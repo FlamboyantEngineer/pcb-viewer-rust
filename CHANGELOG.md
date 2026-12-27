@@ -64,7 +64,9 @@ New: `Board::new`, `Track::new`, `Via::new`, `Zone::new`, `Graphic::new`, `Board
 `Track`, `Via`, `Zone`, `Graphic`, `BoardText` and `Hole` have an `id` of the source; `Component::exclude_from_position`
 and `Pad::function`; `Board::footprint_of` takes a part off a board as a footprint, `Board::place_footprint` puts one on, and
 `Board::flipped_layer` with `Board::layer_pairs` gives the other side of a layer; `ecad_edit::file::replace` replaces a file of
-any kind safely; `nets::is_ground`; `files::Folder`, and a `Tracked` that borrows its source. `ecad_project::Project::not_fitted` gives
+any kind safely; `Shape::lines`; `Schematic::instance_titles` and `SchSymbol::stack_of`; `ecad_project::Named` with `DesignIndex::describe_board` and
+`describe_sheet` for what an object is called; `ecad_project::compare_footprints`; `ecad_scene::assembly::expression` for typed
+lengths and angles; `nets::is_ground`; `files::Folder`, and a `Tracked` that borrows its source. `ecad_project::Project::not_fitted` gives
 the parts that a variant leaves out. A design in JSON can leave out empty lists and most settings.
 
 The return path check no longer takes a signal such as `GND_SENSE` for a ground, and takes `EARTH` for one.
