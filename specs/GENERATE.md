@@ -32,6 +32,8 @@ makes stands in its own repository.
 - **3.2** The terminals are the ends to connect, with the number of the pad and the winding.
 - **3.3** Figures are numbers with an id, a label and a unit. A note says what one leaves out.
 - **3.4** Values that make no part give errors that name the parameters to change. Warnings come with the part.
+- **3.5** `draft` gives a drawing of refused values when the generator can make one, and `at` of an error is the place of
+  the fault in it. A generator without drafts gives none.
 
 ## PV-GEN-4 The form
 
