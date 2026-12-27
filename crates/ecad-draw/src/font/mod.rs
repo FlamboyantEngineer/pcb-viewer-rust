@@ -105,6 +105,11 @@ impl StrokeFont {
             .expect("the font has '?'")
     }
 
+    /// Whether the font has a glyph for `c`. Another character is drawn as a question mark.
+    pub fn has(&self, c: char) -> bool {
+        self.glyphs.contains_key(&c)
+    }
+
     /// Advance of `c` in cap heights, at a glyph width equal to the cap height.
     pub fn advance(&self, c: char) -> f32 {
         let g = self.glyph(c);
@@ -452,7 +457,7 @@ pub fn bounds(text: &str, position: Pt, style: &StrokeStyle) -> Bounds {
 }
 
 /// Line pitch and the first line's baseline offset from the anchor (Y up).
-fn baselines(style: &StrokeStyle, n: f32) -> (f32, f32) {
+pub(crate) fn baselines(style: &StrokeStyle, n: f32) -> (f32, f32) {
     let h = style.height;
     let pen = style.pen();
     let pitch = 1.61 * h * style.line_spacing;

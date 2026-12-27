@@ -4,7 +4,7 @@ use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 
 use ecad_model::Board;
-use ecad_model::board::{BoardText, Drill, Pad, PadCopper, ViaProtection};
+use ecad_model::board::{BoardText, Drill, Pad, PadCopper};
 use ecad_model::geometry::{BBox, Contour, Dash, HAlign, Point, VAlign, normalize_degrees};
 use ecad_model::layer::{Layer, LayerSpan, Side};
 use ecad_model::outline::{board_regions, point_in_polygon};
@@ -20,75 +20,18 @@ use crate::{
     text_prim,
 };
 
+mod colors;
 mod pad_labels;
 mod ratsnest;
 mod regions;
 mod turn;
 
+pub use colors::{BoardColors, hole_color, layer_color};
 pub use pad_labels::{PAD_LABELS_KEY, PadLabel, PadLabelLine, PadLabels, pad_labels};
 pub use ratsnest::{JUMPERS_KEY, RATSNEST_KEY, RatsnestLines};
 
 /// Key of the layer of drill holes.
 pub const HOLES_KEY: &str = "holes";
-
-/// Display colour of a layer: the values of KiCad's default theme, so that a board looks as it
-/// does there (recorded in `THIRD-PARTY.md`).
-pub fn layer_color(layer: Layer) -> Rgba {
-    Rgba::hex(match layer {
-        Layer::Copper(0) => 0xc8_3434,
-        Layer::Copper(u8::MAX) => 0x4d_7fc4,
-        Layer::Copper(n) => [
-            0x7f_c87f, 0xce_7d2c, 0x4f_cbcb, 0xdb_628b, 0xa7_a5c6, 0x28_cccc,
-        ][(n as usize - 1) % 6],
-        Layer::Silkscreen(Side::Top) => 0xf2_eda1,
-        Layer::Silkscreen(Side::Bottom) => 0xe8_b2a7,
-        Layer::SolderMask(Side::Top) => 0xd8_64ff,
-        Layer::SolderMask(Side::Bottom) => 0x02_ffee,
-        Layer::SolderPaste(_) => 0xb4_a0a0,
-        Layer::Adhesive(_) => 0x84_8484,
-        Layer::Courtyard(Side::Top) => 0xff_26e2,
-        Layer::Courtyard(Side::Bottom) => 0x26_e9ff,
-        Layer::Fabrication(Side::Top) => 0xaf_afaf,
-        Layer::Fabrication(Side::Bottom) => 0x58_5d84,
-        Layer::BoardOutline => 0xd0_d2cd,
-        Layer::Mechanical(_) => 0xc2_c200,
-        Layer::User(_) => 0xc2_c2c2,
-        Layer::KeepOut => 0xff_4040,
-        Layer::Drill => 0xe3_b72e,
-    })
-}
-
-/// Colour of an open plated hole, which its copper surrounds.
-const HOLE: u32 = 0x1a_1a1a;
-/// Colour of an open hole without plating, KiCad's: no copper has to set it off from the board.
-const NON_PLATED: u32 = 0x1a_c4d2;
-/// Colour of a hole filled with resin.
-const FILLED: u32 = 0xb9_b4a6;
-/// Colour of a filled hole with copper plated over it.
-const CAPPED: u32 = 0xd8_a657;
-/// Colour of a hole that only a plug closes.
-const PLUGGED: u32 = 0x6f_6b63;
-
-/// Display colour of a hole by what closes it, `None` for an open one: a drawing then has the
-/// colour of the layer, or a brighter one where the hole is not plated. Solder mask over a hole
-/// does not change it: the mask layers show that.
-pub fn hole_color(protection: &ViaProtection) -> Option<Rgba> {
-    if protection.capped {
-        Some(CAPPED)
-    } else if protection.filled {
-        Some(FILLED)
-    } else if protection.plugged != [false; 2] {
-        Some(PLUGGED)
-    } else {
-        None
-    }
-    .map(Rgba::hex)
-}
-
-/// The colour of a hole that differs from the one of its layer.
-fn own_hole_color(protection: ViaProtection, plated: bool) -> Option<Rgba> {
-    hole_color(&protection).or_else(|| (!plated).then(|| Rgba::hex(NON_PLATED)))
-}
 
 /// A readable default name for a layer.
 pub fn layer_name(layer: Layer) -> String {
@@ -129,10 +72,8 @@ fn kind_of(layer: Layer) -> LayerKind {
 pub struct BoardOptions {
     /// The side the board is seen from; the bottom view is mirrored.
     pub side: Side,
-    /// Colour behind the board.
-    pub background: Rgba,
-    /// Substrate colour inside the outline.
-    pub substrate: Rgba,
+    /// Colours.
+    pub colors: BoardColors,
     /// Margin around the board when framing, millimetres.
     pub margin: f32,
     /// Numbers and nets written on the pads of `side`, in a layer over all others.
@@ -146,8 +87,7 @@ impl Default for BoardOptions {
     fn default() -> Self {
         Self {
             side: Side::Top,
-            background: Rgba::hex(0x00_1023),
-            substrate: Rgba::hex(0x0b_2a1a),
+            colors: BoardColors::kicad(),
             margin: 2.0,
             pad_labels: PadLabels::None,
             ratsnest: None,
@@ -158,18 +98,95 @@ impl Default for BoardOptions {
 /// Every layer of `board`, stacked as seen from `options.side`, back to front, with drill
 /// holes last. Layers with nothing on them are left out, except copper.
 pub fn board_drawing(board: &Board, options: &BoardOptions) -> Drawing {
-    draw_board(board, options, |_| {})
-}
+    let front = options.side;
+    let look = Look::new(board, front);
+    let by_layer = ByLayer::new(board);
+    let area = board_area(board);
+    let mut layers = Vec::new();
+    for layer in stack_order(board, front) {
+        let name = board.source_layer_name(layer);
+        let name = name.map_or_else(|| layer_name(layer), str::to_owned);
+        let mut dl = DrawLayer::new(
+            layer.key(),
+            name,
+            kind_of(layer),
+            options.colors.layer(board, layer, front),
+            look.visible(layer),
+        );
+        dl.layer = Some(layer);
+        fill_layer(&mut dl, board, &by_layer, layer, &area);
+        regions::clip(board, layer, &mut dl);
+        if !dl.items.is_empty()
+            || layer.is_copper()
+            || board.stack_regions.iter().any(|r| r.contains_layer(layer))
+        {
+            layers.push(dl);
+        }
+    }
 
-/// Like [`board_drawing`], with the drilled copper span of each item in the
-/// `holes` layer, in drawing order. Pad drills pass through the whole board.
-pub fn board_drawing_with_drill_spans(
-    board: &Board,
-    options: &BoardOptions,
-) -> (Drawing, Vec<LayerSpan>) {
-    let mut spans = Vec::new();
-    let drawing = draw_board(board, options, |span| spans.push(span));
-    (drawing, spans)
+    let mut holes = DrawLayer::new(
+        HOLES_KEY,
+        "Drill holes",
+        LayerKind::Drill,
+        options.colors.hole,
+        true,
+    );
+    for (i, p) in board.pads.iter().enumerate() {
+        if let Some(d) = p.drill.filter(|d| d.diameter > 0) {
+            holes.items.push(
+                Item::new(Prim::Fill {
+                    rings: vec![contour_pts(
+                        &finite_drill(d).contour(p.position, finite(p.rotation)),
+                    )],
+                })
+                .owner(Some(Owner::Pad(i))),
+            );
+        }
+    }
+    for (i, v) in board.vias.iter().enumerate().filter(|(_, v)| v.drill > 0) {
+        holes.items.push(
+            Item::new(Prim::Circle {
+                center: pt(v.position),
+                radius: len(v.drill) / 2.0,
+                width: 0.0,
+            })
+            .owner(Some(Owner::Via(i))),
+        );
+    }
+    let free = board.holes.iter().enumerate();
+    for (i, h) in free.filter(|(_, h)| h.drill.diameter > 0) {
+        holes.items.push(
+            Item::new(Prim::Fill {
+                rings: vec![contour_pts(&finite_drill(h.drill).contour(h.position, 0.0))],
+            })
+            .owner(Some(Owner::Hole(i))),
+        );
+    }
+    color_holes(&mut holes, board, &options.colors);
+    if !holes.items.is_empty() {
+        layers.push(holes);
+    }
+
+    let substrate = (!area.is_empty()).then(|| {
+        (
+            area.iter().flatten().cloned().collect(),
+            options.colors.substrate,
+        )
+    });
+    let frame = board_frame(board, &layers, options.margin);
+    let targets = board_targets(board, &layers, front);
+    layers.extend(ratsnest::layers(board, options.ratsnest));
+    layers.extend(pad_labels::label_layer(board, options));
+    Drawing {
+        targets,
+        layers,
+        frame,
+        background: options.colors.background,
+        substrate,
+        substrate_regions: regions::laminates(board, &area, options.colors.flex),
+        mirrored: front == Side::Bottom,
+        images: Vec::new(),
+    }
 }
 
 /// The layers `board` can show, back to front as seen from `front`.
@@ -267,7 +284,7 @@ fn stack_order(board: &Board, front: Side) -> Vec<Layer> {
     order
 }
 
-/// The parts of a layer's look that depend on the side the board is seen from.
+/// What decides which layers are shown when a drawing opens.
 struct Look {
     front: Side,
     /// The board has silkscreen artwork on either side.
@@ -291,114 +308,15 @@ impl Look {
             || matches!(layer, Layer::Silkscreen(_) | Layer::BoardOutline)
             || (layer == Layer::Fabrication(self.front) && !self.silkscreen)
     }
-
-    /// The colour of `layer`: copper that is not in front lets what lies behind it through.
-    fn color(&self, board: &Board, layer: Layer) -> Rgba {
-        let color = board
-            .layers
-            .iter()
-            .find(|i| i.layer == layer)
-            .and_then(|i| i.color)
-            .map_or_else(|| layer_color(layer), Rgba::from);
-        if layer.is_copper() && layer.side() != Some(self.front) {
-            color.with_alpha(170)
-        } else {
-            color
-        }
-    }
 }
 
-fn draw_board(board: &Board, options: &BoardOptions, mut drill: impl FnMut(LayerSpan)) -> Drawing {
-    let front = options.side;
-    let look = Look::new(board, front);
-    let by_layer = ByLayer::new(board);
-    let area = board_area(board);
-    let mut layers = Vec::new();
-    for layer in stack_order(board, front) {
-        let name = board.source_layer_name(layer);
-        let name = name.map_or_else(|| layer_name(layer), str::to_owned);
-        let mut dl = DrawLayer::new(
-            layer.key(),
-            name,
-            kind_of(layer),
-            look.color(board, layer),
-            look.visible(layer),
-        );
-        dl.layer = Some(layer);
-        fill_layer(&mut dl, board, &by_layer, layer, &area);
-        regions::clip(board, layer, &mut dl);
-        if !dl.items.is_empty()
-            || layer.is_copper()
-            || board.stack_regions.iter().any(|r| r.contains_layer(layer))
-        {
-            layers.push(dl);
+/// Gives every hole that a pad, a via or the board owns its colour in `colors`.
+fn color_holes(holes: &mut DrawLayer, board: &Board, colors: &BoardColors) {
+    holes.color = colors.hole;
+    for item in &mut holes.items {
+        if let Some(owner) = item.owner {
+            item.color = colors.own_hole(board, owner);
         }
-    }
-
-    let mut holes = DrawLayer::new(
-        HOLES_KEY,
-        "Drill holes",
-        LayerKind::Drill,
-        Rgba::hex(HOLE),
-        true,
-    );
-    for (i, p) in board.pads.iter().enumerate() {
-        if let Some(d) = p.drill.filter(|d| d.diameter > 0) {
-            drill(LayerSpan::THROUGH);
-            holes.items.push(
-                Item::new(Prim::Fill {
-                    rings: vec![contour_pts(
-                        &finite_drill(d).contour(p.position, finite(p.rotation)),
-                    )],
-                })
-                .color(own_hole_color(
-                    ViaProtection::default(),
-                    p.has_plated_hole(),
-                ))
-                .owner(Some(Owner::Pad(i))),
-            );
-        }
-    }
-    for (i, v) in board.vias.iter().enumerate().filter(|(_, v)| v.drill > 0) {
-        drill(v.span);
-        holes.items.push(
-            Item::new(Prim::Circle {
-                center: pt(v.position),
-                radius: len(v.drill) / 2.0,
-                width: 0.0,
-            })
-            .color(hole_color(&v.protection))
-            .owner(Some(Owner::Via(i))),
-        );
-    }
-    for h in board.holes.iter().filter(|h| h.drill.diameter > 0) {
-        drill(h.span.unwrap_or_default());
-        holes.items.push(
-            Item::new(Prim::Fill {
-                rings: vec![contour_pts(&finite_drill(h.drill).contour(h.position, 0.0))],
-            })
-            .color(own_hole_color(h.protection, h.drill.plated)),
-        );
-    }
-    if !holes.items.is_empty() {
-        layers.push(holes);
-    }
-
-    let substrate =
-        (!area.is_empty()).then(|| (area.iter().flatten().cloned().collect(), options.substrate));
-    let frame = board_frame(board, &layers, options.margin);
-    let targets = board_targets(board, &layers, front);
-    layers.extend(ratsnest::layers(board, options.ratsnest));
-    layers.extend(pad_labels::label_layer(board, front, options.pad_labels));
-    Drawing {
-        targets,
-        layers,
-        frame,
-        background: options.background,
-        substrate,
-        substrate_regions: regions::laminates(board, &area),
-        mirrored: front == Side::Bottom,
-        images: Vec::new(),
     }
 }
 
@@ -632,8 +550,8 @@ fn on<'a, T>(
         .map(move |&i| (i, &items[i]))
 }
 
-/// Radial clearance of an antipad on a negative plane beyond the hole's edge: Altium's
-/// default power-plane clearance (20 mil). The model carries no per-design value.
+/// Radial clearance of an antipad on a negative plane beyond the hole's edge where
+/// [`Board::plane_clearance`] has none: Altium's default power-plane clearance (20 mil).
 pub const PLANE_CLEARANCE: i64 = 508_000;
 
 /// Whether `layer` is a negative plane layer (CONTRACT D6): any copper layer listed in
@@ -653,9 +571,10 @@ pub struct NegativePlane {
     pub zones: Vec<usize>,
     /// Areas removed from the plane, in board coordinates: around the drill of every
     /// drilled pad and every via whose span contains the layer and that is not connected to
-    /// the plane. Each is the hole grown radially by [`PLANE_CLEARANCE`] (slots grow both
-    /// ways). Free holes (`Board.holes`, which only the Gerber reader fills) get none: a
-    /// Gerber plane image already holds its own antipads and thermal reliefs.
+    /// the plane. Each is the hole grown radially by [`Board::plane_clearance`], or else by
+    /// [`PLANE_CLEARANCE`] (slots grow both ways). Free holes (`Board.holes`, which only the
+    /// Gerber reader fills) get none: a Gerber plane image already holds its own antipads and
+    /// thermal reliefs.
     pub antipads: Vec<Contour>,
 }
 
@@ -715,9 +634,11 @@ pub fn negative_plane(board: &Board, layer: Layer) -> Option<NegativePlane> {
             .and_then(|i| board.zones[i].net)
     };
     let mut connected = |net: Option<usize>, at: Point| net.is_some() && net == plane_net(at);
+    let clearance = board.plane_clearance.unwrap_or(PLANE_CLEARANCE).max(0);
+    let around = clearance.saturating_mul(2);
     let grown = |d: Drill| Drill {
-        diameter: d.diameter.saturating_add(2 * PLANE_CLEARANCE),
-        slot_length: d.slot_length.map(|l| l.saturating_add(2 * PLANE_CLEARANCE)),
+        diameter: d.diameter.saturating_add(around),
+        slot_length: d.slot_length.map(|l| l.saturating_add(around)),
         ..d
     };
     let mut antipads = Vec::new();
@@ -734,7 +655,7 @@ pub fn negative_plane(board: &Board, layer: Layer) -> Option<NegativePlane> {
     }
     for v in board.vias.iter().filter(|v| v.span.contains(layer)) {
         if !connected(v.net, v.position) {
-            let r = (v.drill / 2).saturating_add(PLANE_CLEARANCE);
+            let r = (v.drill / 2).saturating_add(clearance);
             antipads.push(Contour::circle(v.position, r));
         }
     }
@@ -956,11 +877,11 @@ fn draw_negative_plane(
         item.clear = true;
         dl.items.push(item);
     };
-    for (_, g) in on(&by_layer.graphics, &board.graphics, layer) {
+    for (i, g) in on(&by_layer.graphics, &board.graphics, layer) {
         if g.keepout.is_some() {
             continue;
         }
-        let owner = g.component.map(Owner::Component);
+        let owner = Some(graphic_owner(i, g));
         let prims = board_graphic_prims(g);
         if g.clear {
             // D4-2: in a negative image a clear object is copper again, but only on the plane.
@@ -990,10 +911,10 @@ fn draw_negative_plane(
             clear(dl, Item::new(prim).owner(Some(Owner::Track(i))).net(t.net));
         }
     }
-    for (_, t) in on(&by_layer.texts, &board.texts, layer).filter(|(_, t)| t.text.visible) {
+    for (i, t) in on(&by_layer.texts, &board.texts, layer).filter(|(_, t)| t.text.visible) {
         clear(
             dl,
-            Item::new(board_text_prim(t)).owner(t.component.map(Owner::Component)),
+            Item::new(board_text_prim(t)).owner(Some(text_owner(i, t))),
         );
     }
     for antipad in &plane.antipads {
@@ -1011,11 +932,21 @@ fn draw_negative_plane(
             keepout_style(dl, rings, Some(Owner::Zone(i)), z.net);
         }
     }
-    for (_, g) in on(&by_layer.graphics, &board.graphics, layer) {
+    for (i, g) in on(&by_layer.graphics, &board.graphics, layer) {
         if g.keepout.is_some() {
-            keepout_graphic(dl, g);
+            keepout_graphic(dl, i, g);
         }
     }
+}
+
+/// What a graphic is picked as: its footprint, or itself.
+fn graphic_owner(i: usize, g: &ecad_model::board::Graphic) -> Owner {
+    g.component.map_or(Owner::Graphic(i), Owner::Component)
+}
+
+/// What a text is picked as: its footprint, or itself.
+fn text_owner(i: usize, t: &BoardText) -> Owner {
+    t.component.map_or(Owner::Text(i), Owner::Component)
 }
 
 /// Draws closed rings in the keep-out style: dashed [`HAIRLINE`]s, so an area that holds
@@ -1045,12 +976,12 @@ fn keepout_style(
 
 /// A keep-out graphic (R4, AP16): the outline of the area its shape covers, as drawn with
 /// its stroke and fill, in the keep-out style. It never adds or removes copper.
-fn keepout_graphic(dl: &mut DrawLayer, g: &ecad_model::board::Graphic) {
+fn keepout_graphic(dl: &mut DrawLayer, i: usize, g: &ecad_model::board::Graphic) {
     let prims = shape_prims(&g.shape, stroke_width(g.stroke.width), g.filled);
     keepout_style(
         dl,
         crate::tess::area_outline(&prims),
-        g.component.map(Owner::Component),
+        Some(graphic_owner(i, g)),
         None,
     );
 }
@@ -1097,17 +1028,16 @@ fn fill_layer(
                 .push(Item::new(prim).owner(Some(Owner::Track(i))).net(t.net));
         }
     }
-    for (_, g) in on(&by_layer.graphics, &board.graphics, layer) {
+    for (i, g) in on(&by_layer.graphics, &board.graphics, layer) {
         if g.keepout.is_some() {
-            keepout_graphic(dl, g);
+            keepout_graphic(dl, i, g);
             continue;
         }
         // A zero width is a hairline, a negative one draws only the fill (R10, DR18).
         for prim in board_graphic_prims(g) {
-            let mut item = Item::new(prim)
-                .owner(g.component.map(Owner::Component))
-                .net(g.net);
+            let mut item = Item::new(prim).owner(Some(graphic_owner(i, g))).net(g.net);
             item.clear = g.clear;
+            item.rim = g.filled && matches!(item.prim, Prim::Stroke { .. });
             dl.items.push(item);
         }
     }
@@ -1180,20 +1110,17 @@ fn fill_layer(
             }
         }
     }
-    for (_, t) in on(&by_layer.texts, &board.texts, layer).filter(|(_, t)| t.text.visible) {
-        #[cfg(feature = "liberation-fonts")]
+    for (i, t) in on(&by_layer.texts, &board.texts, layer).filter(|(_, t)| t.text.visible) {
+        let owner = Some(text_owner(i, t));
+        let color = t.text.style.color.map(Rgba::from);
         if let Some(ink) = crate::lettering::ink(t) {
             dl.items.extend(ink.into_iter().map(|rings| {
-                let mut item = Item::new(Prim::Fill { rings })
-                    .owner(t.component.map(Owner::Component))
-                    .color(t.text.style.color.map(Rgba::from));
+                let mut item = Item::new(Prim::Fill { rings }).owner(owner).color(color);
                 item.lettering = true;
                 item
             }));
             continue;
         }
-        let owner = t.component.map(Owner::Component);
-        let color = t.text.style.color.map(Rgba::from);
         let prim = board_text_prim(t);
         let plate = if t.knockout {
             text_frame_ring(t)

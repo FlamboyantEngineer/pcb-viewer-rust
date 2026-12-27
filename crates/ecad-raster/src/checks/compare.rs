@@ -6,7 +6,7 @@ use ecad_model::{Board, Layer};
 use std::collections::BTreeSet;
 
 use super::axes::Points;
-use super::{Canvas, palette};
+use super::{Canvas, CheckColors};
 use crate::capture::{check_choice, check_net_choice};
 use crate::raster::ItemKind;
 use crate::renderer::BoardRenderer;
@@ -49,8 +49,9 @@ pub struct CompareRequest {
 
 /// Areas of two masks and of their overlap.
 #[derive(Debug, Clone, PartialEq)]
-#[cfg_attr(feature = "serde", derive(serde::Serialize))]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[cfg_attr(feature = "serde", serde(rename_all = "camelCase"))]
+#[non_exhaustive]
 pub struct CompareReport {
     /// Frame.
     pub frame: Frame,
@@ -75,13 +76,13 @@ pub struct CompareReport {
 }
 
 /// Compares masks `a` and `b` of `frame` pixel for pixel. The picture has no pixels when the
-/// frame is not valid ([`Frame::is_valid`]).
+/// frame is not valid ([`Frame::is_valid`]) or the masks have none.
 ///
 /// # Panics
 ///
 /// Panics when the masks have different sizes.
 pub fn compare(frame: &Frame, a: &Mask, b: &Mask) -> CompareReport {
-    compare_masks(frame, a, b, true)
+    compare_masks(frame, a, b, Some(&CheckColors::default()))
 }
 
 /// Compares two selections of a board's copper or artwork.
@@ -92,9 +93,6 @@ pub fn compare(frame: &Frame, a: &Mask, b: &Mask) -> CompareReport {
 pub fn compare_layers(board: &Board, request: &CompareRequest) -> Result<CompareReport> {
     compare_in(&BoardRenderer::new(board), request)
 }
-
-/// What the colours of the picture mean.
-pub(super) const LEGEND: &str = "Only A red, only B blue, both white";
 
 pub(super) fn compare_in(
     on: &BoardRenderer<'_>,
@@ -108,7 +106,7 @@ pub(super) fn compare_in(
         check_net_choice(on.board, nets, spec.nets.as_ref())?;
         check_choice(kinds, spec.kinds.as_deref())?;
     }
-    let frame = Frame::for_board(on.board, &request.frame)?;
+    let frame = on.frame(&request.frame)?;
     let mask = |spec: &MaskSpec| {
         on.mask(
             &frame,
@@ -124,11 +122,11 @@ pub(super) fn compare_in(
         &frame,
         &mask(&request.a),
         &mask(&request.b),
-        !request.no_images,
+        (!request.no_images).then_some(&on.colors),
     ))
 }
 
-fn compare_masks(frame: &Frame, a: &Mask, b: &Mask, picture: bool) -> CompareReport {
+fn compare_masks(frame: &Frame, a: &Mask, b: &Mask, colors: Option<&CheckColors>) -> CompareReport {
     let both = a.and(b);
     // Count in pixels so a small difference survives rounding to square millimetres.
     let in_a = a.count();
@@ -136,15 +134,15 @@ fn compare_masks(frame: &Frame, a: &Mask, b: &Mask, picture: bool) -> CompareRep
     let shared = both.count();
     let union = in_a - shared + in_b;
     let area = |pixels: usize| pixels as f32 * frame.pixel_area();
-    let image = if picture && frame.is_valid() {
-        let mut c = Canvas::new(frame, [0, 0, 0]);
-        c.mask(a, palette::A);
-        c.mask(b, palette::B);
-        c.mask(&both, palette::BOTH);
+    // Masks of a refused frame have no pixels to show.
+    let colors = colors.filter(|_| frame.is_valid() && a.bits.len() == frame.len());
+    let image = colors.map_or_else(Image::default, |colors| {
+        let mut c = Canvas::new(frame, colors.outside);
+        c.mask(a, colors.first);
+        c.mask(b, colors.second);
+        c.mask(&both, colors.both);
         c.finish()
-    } else {
-        Image::none()
-    };
+    });
     CompareReport {
         frame: *frame,
         a_mm2: area(in_a),
@@ -182,7 +180,8 @@ mod tests {
             assert_eq!(area.to_bits(), f.pixel_area().to_bits());
         }
         assert!((report.iou - 1.0 / 3.0).abs() < f32::EPSILON);
-        let colors = [[0; 3], palette::A, palette::B, palette::BOTH];
+        let c = CheckColors::default();
+        let colors = [c.outside, c.first, c.second, c.both];
         for (x, color) in colors.into_iter().enumerate() {
             assert_eq!(&report.image.pixel(x as u32, 0)[..3], &color);
         }

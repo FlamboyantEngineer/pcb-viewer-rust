@@ -15,6 +15,7 @@ const STARTS: usize = 8;
 
 /// Material that two bodies both claim.
 #[derive(Debug, Clone, PartialEq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct Overlap {
     /// Diameter of the largest ball found in both bodies, millimetres: how thick the overlap is.
     /// There may be a thicker place, not a thinner result.
@@ -30,6 +31,7 @@ pub struct Overlap {
 
 /// A volume measured along three directions.
 #[derive(Debug, Clone, Copy, PartialEq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct OverlapVolume {
     /// The mean of the three, each by how many of its columns met the overlap, mm³.
     pub value: f64,

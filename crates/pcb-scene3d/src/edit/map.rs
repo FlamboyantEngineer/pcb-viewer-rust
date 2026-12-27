@@ -11,6 +11,11 @@ use crate::step::surgery::Edited;
 
 /// What became of a feature.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(
+    feature = "serde",
+    derive(serde::Serialize, serde::Deserialize),
+    serde(into = "Saved", try_from = "Saved")
+)]
 pub enum Fate {
     /// It is there under the same id.
     Kept,
@@ -28,8 +33,73 @@ pub enum Fate {
     Unresolved(Vec<Feature>),
 }
 
+impl Fate {
+    /// A stable name, the `kind` in the serde form, such as `replaced`.
+    pub fn name(&self) -> &'static str {
+        match self {
+            Self::Kept => "kept",
+            Self::Split(_) => "split",
+            Self::Replaced(_) => "replaced",
+            Self::Deleted => "deleted",
+            Self::Matched(_) => "matched",
+            Self::Unresolved(_) => "unresolved",
+        }
+    }
+
+    /// The features of the edited model that it names: none when the feature was kept or deleted, and one
+    /// when it was matched.
+    pub fn features(&self) -> &[Feature] {
+        match self {
+            Self::Kept | Self::Deleted => &[],
+            Self::Matched(one) => std::slice::from_ref(one),
+            Self::Split(list) | Self::Replaced(list) | Self::Unresolved(list) => list,
+        }
+    }
+}
+
+/// How a [`Fate`] is saved: with a list of features whichever it is.
+#[cfg(feature = "serde")]
+#[derive(serde::Serialize, serde::Deserialize)]
+struct Saved {
+    kind: std::borrow::Cow<'static, str>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    features: Vec<Feature>,
+}
+
+#[cfg(feature = "serde")]
+impl From<Fate> for Saved {
+    fn from(fate: Fate) -> Self {
+        Self {
+            kind: fate.name().into(),
+            features: fate.features().to_vec(),
+        }
+    }
+}
+
+#[cfg(feature = "serde")]
+impl TryFrom<Saved> for Fate {
+    type Error = String;
+
+    fn try_from(saved: Saved) -> Result<Self, Self::Error> {
+        match (&*saved.kind, &saved.features[..]) {
+            ("kept", []) => Ok(Self::Kept),
+            ("deleted", []) => Ok(Self::Deleted),
+            ("matched", [one]) => Ok(Self::Matched(*one)),
+            ("split", _) => Ok(Self::Split(saved.features)),
+            ("replaced", _) => Ok(Self::Replaced(saved.features)),
+            ("unresolved", _) => Ok(Self::Unresolved(saved.features)),
+            (kind, features) => Err(format!("no fate `{kind}` with {} features", features.len())),
+        }
+    }
+}
+
 /// What became of every body, shell, face and edge of the active model.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
+#[cfg_attr(
+    feature = "serde",
+    derive(serde::Serialize, serde::Deserialize),
+    serde(transparent)
+)]
 pub struct Mapping(BTreeMap<Feature, Fate>);
 
 impl Mapping {

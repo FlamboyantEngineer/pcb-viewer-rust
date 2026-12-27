@@ -1,4 +1,4 @@
-//! Pixel captures of [`ecad_model`] boards for agents and automated review.
+//! Pixel captures of [`ecad_model`] boards for reports, automated review and agents.
 //!
 //! Every capture of one request shares a [`Frame`]: the same board window, scale and pixel
 //! grid. So pixel `(x, y)` of one image covers the same spot of the board as pixel `(x, y)`
@@ -16,7 +16,8 @@
 //!   ([`checks::courtyards`], [`checks::keepouts`]) and a generic mask comparison
 //!   ([`checks::compare`]).
 //!
-//! - [`BoardRenderer`] does all of this for one board and flattens it only once.
+//! - [`BoardRenderer`] does all of this for one board and flattens it only once. It also takes the
+//!   [`Limits`] of a request and the colours of the check pictures.
 //! - [`render_sheet`] and [`render_board`] draw one whole schematic sheet or board view at a
 //!   chosen size, for looking at.
 //!
@@ -63,9 +64,11 @@ mod color;
 mod direct;
 mod dist;
 mod embedded;
+mod error;
 mod frame;
 #[cfg(feature = "serde")]
 mod json;
+mod lettering;
 mod picture;
 mod png;
 mod raster;
@@ -75,52 +78,21 @@ mod stack;
 mod svg;
 
 pub use capture::{
-    CaptureRequest, Captured, ImageSpec, Look, MAX_IMAGES, Others, capture, render_mask,
-    render_styled,
+    CaptureRequest, Captured, ImageSpec, Look, Others, capture, render_mask, render_styled,
 };
 pub use color::{HEAT_LEGEND, heat_color};
+pub use error::{Error, ErrorCode};
 pub use frame::{
-    DEFAULT_SIDE, DEFAULT_SIDE_FIXED_SCALE, Frame, FrameSpec, MAX_PIXELS, MAX_PX_PER_MM, MAX_SIDE,
-    MAX_TOTAL_PIXELS,
+    DEFAULT_SIDE, DEFAULT_SIDE_FIXED_SCALE, Frame, FrameSpec, Limits, MAX_PX_PER_MM, MAX_SIDE,
 };
-pub use picture::{PictureSpec, render_board, render_board_with, render_drawing, render_sheet};
+pub use picture::{
+    PictureSpec, render_board, render_board_with, render_drawing, render_drawing_on, render_sheet,
+};
 pub use raster::{Image, ItemKind, Mask, NetMap, board_mask, layer_mask, net_map};
 pub use renderer::{BoardRenderer, FlatBoard};
 pub use stack::{copper_stack, reference_layers};
 #[cfg(feature = "svg")]
 pub use svg::{render_svg, svg_fonts};
-
-/// Why a capture or check could not be made.
-#[derive(Debug, Clone, PartialEq, Eq)]
-#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
-pub struct Error {
-    /// Stable code, such as `too_many_images`.
-    pub code: String,
-    /// What went wrong and what to do instead.
-    pub message: String,
-}
-
-impl Error {
-    pub(crate) fn new(code: &str, message: impl Into<String>) -> Self {
-        Self {
-            code: code.to_owned(),
-            message: message.into(),
-        }
-    }
-
-    /// A value of a request that cannot be used, by the name of its field.
-    pub(crate) fn invalid(field: &str, why: &str) -> Self {
-        Self::new("invalid_request", format!("{field} {why}"))
-    }
-}
-
-impl std::fmt::Display for Error {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "{}: {}", self.code, self.message)
-    }
-}
-
-impl std::error::Error for Error {}
 
 /// Result of this crate.
 pub type Result<T> = std::result::Result<T, Error>;

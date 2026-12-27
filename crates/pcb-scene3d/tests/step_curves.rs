@@ -2,7 +2,10 @@
 //! area.
 #![cfg(feature = "step")]
 
-use pcb_scene3d::step::parse;
+#[allow(dead_code, reason = "each test file uses a part of it")]
+#[path = "support/text.rs"]
+mod text;
+use text::parse;
 
 /// A file with one open shell of the face `#10`, in millimetres.
 fn file(records: &str) -> String {

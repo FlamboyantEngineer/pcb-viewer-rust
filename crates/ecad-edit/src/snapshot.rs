@@ -4,7 +4,7 @@ use std::collections::{BTreeMap, HashSet};
 use std::hash::{DefaultHasher, Hash, Hasher};
 
 use ecad_model::board::{Board, ModelSource, NetId};
-use ecad_model::geometry::Coord;
+use ecad_model::rules::Rules;
 #[cfg(feature = "serde")]
 use serde::{Deserialize, Serialize};
 
@@ -24,75 +24,9 @@ pub struct BoardIds {
     pub tracks: Vec<Option<ItemId>>,
     /// Ids of [`Board::vias`].
     pub vias: Vec<Option<ItemId>>,
-    /// The parts that [`Board::vias`] belong to, as indices into [`Board::components`]. Such a via moves with
-    /// its part.
-    pub via_parts: Vec<Option<usize>>,
     /// Whether ids of tracks and vias stay with their item when the source is saved again. When not,
     /// such as for a place in a file, items are found again by what they are.
     pub stable: bool,
-}
-
-/// Sizes of the copper of a net, in nanometres.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
-#[cfg_attr(feature = "serde", serde(default))]
-pub struct NetRule {
-    /// Least distance to other nets.
-    pub clearance: Coord,
-    /// Preferred track width.
-    pub track_width: Coord,
-    /// Preferred copper diameter of vias.
-    pub via_diameter: Coord,
-    /// Preferred hole diameter of vias.
-    pub via_drill: Coord,
-}
-
-impl Default for NetRule {
-    /// 0.2 mm tracks and clearance, 0.6 mm vias with a 0.3 mm hole.
-    fn default() -> Self {
-        Self {
-            clearance: 200_000,
-            track_width: 200_000,
-            via_diameter: 600_000,
-            via_drill: 300_000,
-        }
-    }
-}
-
-/// The rules of a board that new copper has to keep.
-#[derive(Debug, Clone, PartialEq, Eq)]
-#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
-#[cfg_attr(feature = "serde", serde(default))]
-pub struct Rules {
-    /// For nets whose class is not in `classes`.
-    pub default: NetRule,
-    /// By [`Net::class`](ecad_model::board::Net::class).
-    pub classes: BTreeMap<String, NetRule>,
-    /// Least distance of copper to the board edge.
-    pub edge_clearance: Coord,
-    /// Least distance between the walls of two holes.
-    pub hole_to_hole: Coord,
-}
-
-impl Default for Rules {
-    /// [`NetRule::default`], 0.3 mm to the edge and 0.25 mm between holes.
-    fn default() -> Self {
-        Self {
-            default: NetRule::default(),
-            classes: BTreeMap::new(),
-            edge_clearance: 300_000,
-            hole_to_hole: 250_000,
-        }
-    }
-}
-
-impl Rules {
-    /// The sizes for a net.
-    pub fn of(&self, board: &Board, net: Option<NetId>) -> &NetRule {
-        net.and_then(|n| board.nets.get(n)?.class.as_ref())
-            .and_then(|class| self.classes.get(class))
-            .unwrap_or(&self.default)
-    }
 }
 
 /// A board as it was read at one moment.
@@ -110,24 +44,103 @@ pub struct Snapshot {
     pub rules: Rules,
 }
 
+/// A part of the [`Content`] of a board.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
+#[cfg_attr(feature = "serde", serde(rename_all = "snake_case"))]
+#[non_exhaustive]
+pub enum Area {
+    /// Outline, stack-up, plating and finish. One item.
+    Board,
+    /// Parts.
+    Components,
+    /// Drawings.
+    Graphics,
+    /// Holes that belong to no pad or via.
+    Holes,
+    /// Nets and their classes.
+    Nets,
+    /// Pads.
+    Pads,
+    /// The rules. One item.
+    Rules,
+    /// Texts.
+    Texts,
+    /// Tracks.
+    Tracks,
+    /// Vias.
+    Vias,
+    /// Zones, without their fill.
+    Zones,
+}
+
+impl Area {
+    /// The name in the JSON form, such as `tracks`.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Board => "board",
+            Self::Components => "components",
+            Self::Graphics => "graphics",
+            Self::Holes => "holes",
+            Self::Nets => "nets",
+            Self::Pads => "pads",
+            Self::Rules => "rules",
+            Self::Texts => "texts",
+            Self::Tracks => "tracks",
+            Self::Vias => "vias",
+            Self::Zones => "zones",
+        }
+    }
+}
+
+impl std::fmt::Display for Area {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+/// An area in which two boards differ, see [`Content::differences`]. A changed item is both gone and new.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
+#[non_exhaustive]
+pub struct Difference {
+    /// The area.
+    pub area: Area,
+    /// How many items of the earlier board are not on this one.
+    pub gone: usize,
+    /// How many items of this board are not on the earlier one.
+    pub new: usize,
+}
+
 /// What a board is, without what does not matter to the design: the order of items, names of
 /// layers, zone fills and routed lengths, which follow from the rest.
 ///
 /// Two of the same program can be compared; do not store one.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Content(BTreeMap<&'static str, Vec<u64>>);
+pub struct Content(BTreeMap<Area, Vec<u64>>);
+
+/// How many of `items` are not in `others`. Both are sorted, and an item can be there more than once.
+fn missing(items: &[u64], others: &[u64]) -> usize {
+    let mut others = others.iter().peekable();
+    let found = items.iter().filter(|item| {
+        while others.next_if(|other| other < item).is_some() {}
+        others.next_if(|other| other == item).is_some()
+    });
+    items.len() - found.count()
+}
 
 impl Content {
-    /// What differs, such as `tracks`.
-    pub fn differences(&self, other: &Self) -> Vec<&'static str> {
-        let mut out: Vec<_> = self
-            .0
-            .iter()
-            .filter(|(area, items)| other.0.get(*area) != Some(items))
-            .map(|(area, _)| *area)
-            .collect();
-        out.sort_unstable();
-        out
+    /// The areas in which this board is not the earlier one, and how many items are gone and new in each.
+    pub fn differences(&self, earlier: &Self) -> Vec<Difference> {
+        let areas = self.0.iter().filter_map(|(&area, items)| {
+            let before = earlier.0.get(&area)?;
+            (before != items).then(|| Difference {
+                area,
+                gone: missing(before, items),
+                new: missing(items, before),
+            })
+        });
+        areas.collect()
     }
 }
 
@@ -170,11 +183,6 @@ impl Snapshot {
     /// A snapshot of its parts.
     pub fn new(board: Board, ids: BoardIds, rules: Rules) -> Self {
         Self { board, ids, rules }
-    }
-
-    /// The part a via belongs to.
-    pub(crate) fn via_part(&self, via: usize) -> Option<usize> {
-        self.ids.via_parts.get(via).copied().flatten()
     }
 
     /// The name of a net.
@@ -229,18 +237,19 @@ impl Snapshot {
         let shape = (&b.outlines, &b.cutouts, &b.stack_regions, b.thickness);
         let look = (&b.mask_color, &b.silkscreen_color, &b.finish);
         let build = (&b.finish_layers, &b.build, &b.via_spans);
-        let stack = (&b.stackup, b.copper_layer_count, &b.negative_planes, build);
+        let planes = (&b.negative_planes, b.plane_clearance);
+        let stack = (&b.stackup, b.copper_layer_count, planes, build);
         let edges = b.plated_edges.iter().map(|e| {
             let place = (e.contour, e.part, e.span, e.thickness);
             hashed(&(place, self.net(e.net)))
         });
         let plating = (sorted(edges), &b.plating);
-        add("board", vec![hashed(&(shape, look, stack, plating))]);
-        add("rules", vec![hashed(&(&self.rules, &b.length_rules))]);
+        add(Area::Board, vec![hashed(&(shape, look, stack, plating))]);
+        add(Area::Rules, vec![hashed(&(&self.rules, &b.length_rules))]);
         let nets = b.nets.iter().enumerate();
         let nets = nets.filter(|(i, _)| !except.nets.contains(i));
-        let nets = nets.map(|(_, n)| hashed(&(&n.name, &n.class)));
-        add("nets", sorted(nets));
+        let nets = nets.map(|(_, n)| hashed(&(&n.name, &n.class, &n.classes)));
+        add(Area::Nets, sorted(nets));
         let components = b.components.iter().enumerate();
         let components = components.filter(|(i, _)| !except.has(Some(*i)));
         let components = components.map(|(_, c)| {
@@ -260,40 +269,52 @@ impl Snapshot {
             let models: Vec<_> = models.collect();
             let name = (&c.designator, &c.value, &c.footprint, &c.library, &c.uid);
             let place = (c.position, c.rotation, c.side, c.height);
-            let flags = (c.exclude_from_bom, c.do_not_populate, c.board_only);
+            let left_out = (c.exclude_from_bom, c.exclude_from_position);
+            let flags = (left_out, c.do_not_populate, c.board_only);
             let shown = c.models.len();
             hashed(&(name, place, &c.properties, shown, models, flags))
         });
-        add("components", sorted(components));
+        add(Area::Components, sorted(components));
         let pads = b.pads.iter().enumerate();
         let pads = pads.filter(|(_, p)| !except.has(p.component));
         let pads = pads.map(|(i, p)| hashed(&(self.pad_key(i), &p.die)));
-        add("pads", sorted(pads));
+        add(Area::Pads, sorted(pads));
         let tracks = b.tracks.iter().enumerate();
         let tracks = tracks.filter(|(i, t)| !except.tracks.contains(i) && !except.has(t.component));
-        add("tracks", sorted(tracks.map(|(i, _)| self.track_key(i))));
+        add(Area::Tracks, sorted(tracks.map(|(i, _)| self.track_key(i))));
         let vias = (0..b.vias.len())
-            .filter(|i| !except.vias.contains(i) && !except.has(self.via_part(*i)));
-        add("vias", sorted(vias.map(|i| self.via_key(i))));
+            .filter(|i| !except.vias.contains(i) && !except.has(b.vias[*i].component));
+        add(Area::Vias, sorted(vias.map(|i| self.via_key(i))));
         let zones = b.zones.iter().filter(|z| !except.has(z.component));
         let zones = zones.map(|z| {
             let area = (z.layer, &z.outline, &z.holes, z.priority, z.keepout);
-            hashed(&(area, &z.name, self.net(z.net), self.owner(z.component)))
+            hashed(&(
+                area,
+                &z.settings,
+                &z.name,
+                self.net(z.net),
+                self.owner(z.component),
+            ))
         });
-        add("zones", sorted(zones));
+        add(Area::Zones, sorted(zones));
         let graphics = b.graphics.iter().filter(|g| !except.has(g.component));
         let graphics = graphics.map(|g| {
             let look = (g.layer, &g.shape, &g.stroke, g.filled, g.clear, g.keepout);
             hashed(&(look, self.net(g.net), self.owner(g.component)))
         });
-        add("graphics", sorted(graphics));
+        add(Area::Graphics, sorted(graphics));
         let texts = b.texts.iter().filter(|t| !except.has(t.component));
         let texts = texts.map(|t| {
             let look = (t.layer, &t.text, t.role, t.knockout, t.frame);
             hashed(&(look, self.owner(t.component)))
         });
-        add("texts", sorted(texts));
-        add("holes", sorted(b.holes.iter().map(hashed)));
+        add(Area::Texts, sorted(texts));
+        let holes = b.holes.iter().filter(|h| !except.has(h.component));
+        let holes = holes.map(|h| {
+            let look = (h.position, h.drill, h.span, h.protection);
+            hashed(&(look, self.owner(h.component)))
+        });
+        add(Area::Holes, sorted(holes));
         Content(out)
     }
 }

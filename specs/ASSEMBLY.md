@@ -47,6 +47,9 @@ window, and `edit.rs`, `align.rs`, `hover.rs` and `gizmo.rs` in `crates/ecad-egu
   0.6 in or 600 mil.
 - **2.6** `Scene3dView::unit` is the one unit of the view: of drags and their steps, dimensions and the scale bar. The controls
   of a section take it too.
+- **2.7** `assembly::expression::length` and `angle` read what a person types: sums, products, brackets and units, such as
+  `2in + 3mm` or `90 / 4`. A length without a unit is in the one the caller gives, an angle in degrees. An error
+  has its kind and its place in the text, and a sentence for the person.
 
 ## PV-ASM-3 Selecting and dragging
 
@@ -129,6 +132,10 @@ window, and `edit.rs`, `align.rs`, `hover.rs` and `gizmo.rs` in `crates/ecad-egu
   makes the revision from such a hash (`with_revision`) uses the names as they are. Otherwise
   `FeatureId::rebound` and `Query::rebound` put in the instance and the revision of now. Names of features that the
   host supplied hold as long as its own numbers do.
+- **4.9** With the feature `serde` a feature, its shape and the features that a host supplies are saved, and so are the
+  settings, the state and the events of assembly editing and the reason why it refused something. A shape is
+  read as `supply_features` takes it: directions get length 1, and a radius of 0 or less is refused.
+  `Shape::name` is the name of its kind in JSON.
 
 ## PV-ASM-5 Features that the host supplies
 
@@ -231,7 +238,8 @@ common afterwards is the `Relation` of the `Alignment`; `Auto` stands for the fi
   looked for in one frame, once the pointer was on the part for more than ten.
 - **7.9** The steps need no view: `assembly::AlignSession` has the picks, the options, the state and the pose
   that follows, for a scene, its features, the locked instances and what is shown (`AlignStage`). The view hands
-  its clicks to the same type, so a program gets the poses that a pointer gets.
+  its clicks to the same type, so a program gets the poses that a pointer gets. `place` says where to show the instance
+  that moves, and `scene_replaced` tells the session that another scene is shown.
 
 ## Known gaps
 

@@ -1,7 +1,19 @@
 //! The shortest lines that join pieces of copper.
 
+use crate::Owner;
 use crate::geometry::Point;
 use crate::length::Sets;
+
+/// Where a line may end. The order is that of the point and then of the object, so that a result does not depend on how
+/// pieces are numbered.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub(super) struct Place {
+    pub(super) at: Point,
+    /// What is there.
+    pub(super) owner: Owner,
+    /// The number of the piece of copper it is on.
+    pub(super) piece: usize,
+}
 
 /// Places in a leaf of the [`Tree`].
 const LEAF: usize = 8;
@@ -17,9 +29,9 @@ struct Node {
     piece: Option<usize>,
 }
 
-/// A k-d tree over places, each with the piece it is on.
+/// A k-d tree over places.
 struct Tree {
-    places: Vec<(Point, usize)>,
+    places: Vec<Place>,
     nodes: Vec<Node>,
 }
 
@@ -38,9 +50,11 @@ fn before(a: &Line, b: &Line) -> bool {
 }
 
 impl Tree {
-    fn new(mut places: Vec<(Point, usize)>) -> Self {
+    fn new(mut places: Vec<Place>) -> Self {
+        // One object is enough for each piece at a point.
+        places.sort_unstable_by_key(|p| (p.at, p.piece, p.owner));
+        places.dedup_by_key(|p| (p.at, p.piece));
         places.sort_unstable();
-        places.dedup();
         let mut tree = Self {
             nodes: Vec::new(),
             places,
@@ -51,8 +65,8 @@ impl Tree {
 
     fn split(&mut self, places: std::ops::Range<usize>) -> usize {
         let (mut min, mut max) = ([f64::INFINITY; 2], [f64::NEG_INFINITY; 2]);
-        for (p, _) in &self.places[places.clone()] {
-            for (axis, v) in at(*p).into_iter().enumerate() {
+        for p in &self.places[places.clone()] {
+            for (axis, v) in at(p.at).into_iter().enumerate() {
                 min[axis] = min[axis].min(v);
                 max[axis] = max[axis].max(v);
             }
@@ -69,9 +83,9 @@ impl Tree {
             let middle = places.len() / 2;
             let part = &mut self.places[places.clone()];
             if max[0] - min[0] >= max[1] - min[1] {
-                part.select_nth_unstable_by_key(middle, |(p, k)| (p.x, p.y, *k));
+                part.select_nth_unstable_by_key(middle, |p| *p);
             } else {
-                part.select_nth_unstable_by_key(middle, |(p, k)| (p.y, p.x, *k));
+                part.select_nth_unstable_by_key(middle, |p| (p.at.y, *p));
             }
             let middle = places.start + middle;
             let first = self.split(places.start..middle);
@@ -108,7 +122,7 @@ impl Tree {
 
     /// Shortens `best` to the shortest line from place `from` to another piece.
     fn search(&self, from: usize, pieces: &[usize], best: &mut Option<Line>) {
-        let p = at(self.places[from].0);
+        let p = at(self.places[from].at);
         let mut open = vec![(self.reach(0, p), 0)];
         while let Some((reach, index)) = open.pop() {
             let node = &self.nodes[index];
@@ -123,7 +137,7 @@ impl Tree {
                 continue;
             }
             for to in node.places.clone().filter(|&to| pieces[to] != pieces[from]) {
-                let q = at(self.places[to].0);
+                let q = at(self.places[to].at);
                 let length = (p[0] - q[0]).powi(2) + (p[1] - q[1]).powi(2);
                 let line = (length, from.min(to), from.max(to));
                 if best.as_ref().is_none_or(|b| before(&line, b)) {
@@ -134,21 +148,20 @@ impl Tree {
     }
 }
 
-/// The lines of least total length that join all pieces. A place is a point with the number of
-/// its piece. Every round joins each piece but the largest to the one nearest to it (Borůvka).
-pub(super) fn shortest(places: Vec<(Point, usize)>) -> Vec<(Point, Point)> {
+/// The lines of least total length that join all pieces. Every round joins each piece but the largest to the one nearest to it (Borůvka).
+pub(super) fn shortest(places: Vec<Place>) -> Vec<(Place, Place)> {
     let mut lines = Vec::new();
-    let Some(&(_, first)) = places.first() else {
+    let Some(first) = places.first() else {
         return lines;
     };
-    if places.iter().all(|(_, piece)| *piece == first) {
+    if places.iter().all(|p| p.piece == first.piece) {
         return lines;
     }
     let mut tree = Tree::new(places);
-    let count = tree.places.iter().map(|(_, k)| k + 1).max().unwrap_or(0);
+    let count = tree.places.iter().map(|p| p.piece + 1).max().unwrap_or(0);
     let mut sets = Sets::new(count);
     loop {
-        let pieces: Vec<usize> = tree.places.iter().map(|(_, k)| sets.find(*k)).collect();
+        let pieces: Vec<usize> = tree.places.iter().map(|p| sets.find(p.piece)).collect();
         let mut sizes = vec![0_usize; count];
         for &k in &pieces {
             sizes[k] += 1;
@@ -164,7 +177,7 @@ pub(super) fn shortest(places: Vec<(Point, usize)>) -> Vec<(Point, Point)> {
         let before = lines.len();
         for (_, a, b) in best.into_iter().flatten() {
             if sets.join(pieces[a], pieces[b]) {
-                lines.push((tree.places[a].0, tree.places[b].0));
+                lines.push((tree.places[a], tree.places[b]));
             }
         }
         if lines.len() == before {

@@ -155,6 +155,7 @@ impl<'a> Builder<'a> {
                     z,
                     face,
                     negative_plane: ecad_draw::board::is_negative_plane(self.board, layer),
+                    is_real: true,
                 });
             }
             height = bottom;
@@ -187,14 +188,9 @@ enum Job {
     Fills,
 }
 
-/// Most threads a board section is built on; more would only wait for its slowest part.
-const SECTION_THREADS: usize = 8;
-
-/// `make(0..count)`, in index order, on up to [`SECTION_THREADS`] threads, so a section takes
+/// `make(0..count)`, in index order, on up to [`crate::jobs::threads`] threads, so a section takes
 /// about as long as its slowest part (usually a plane layer) instead of the sum of its parts.
 pub(super) fn run_jobs<T: Send>(count: usize, make: impl Fn(usize) -> T + Sync) -> Vec<T> {
-    let threads = std::thread::available_parallelism()
-        .map_or(1, usize::from)
-        .min(SECTION_THREADS);
-    crate::jobs::run_indexed(&(0..count).collect::<Vec<_>>(), threads, make)
+    let order: Vec<_> = (0..count).collect();
+    crate::jobs::run_indexed(&order, crate::jobs::threads(), make)
 }

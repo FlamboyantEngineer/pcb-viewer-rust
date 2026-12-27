@@ -7,6 +7,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use super::EditError;
 use super::model::{Model, Totals, body_totals, is_closed, triangles_of, volume_from};
 use super::overlap::{Skin, open_sides};
+use super::reason::Inferred;
 use crate::feature::Feature;
 use crate::loaders::ModelError;
 use crate::math::{Mat4, apply};
@@ -16,6 +17,11 @@ use crate::step::surgery::{Edited, pieces};
 
 /// What a [`Check`] is about.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[cfg_attr(
+    feature = "serde",
+    derive(serde::Serialize, serde::Deserialize),
+    serde(rename_all = "snake_case")
+)]
 #[non_exhaustive]
 pub enum CheckKind {
     /// The bytes read back with the bodies the edit was to give.
@@ -42,8 +48,32 @@ pub enum CheckKind {
     Remarks,
 }
 
+impl CheckKind {
+    /// A stable name, the one in the serde form, such as `reimport`.
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Reimport => "reimport",
+            Self::Unrelated => "unrelated",
+            Self::Closed => "closed",
+            Self::Orientation => "orientation",
+            Self::Drawn => "drawn",
+            Self::Watertight => "watertight",
+            Self::Crossing => "crossing",
+            Self::Overlap => "overlap",
+            Self::Volume => "volume",
+            Self::Size => "size",
+            Self::Remarks => "remarks",
+        }
+    }
+}
+
 /// How a check ended.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[cfg_attr(
+    feature = "serde",
+    derive(serde::Serialize, serde::Deserialize),
+    serde(rename_all = "snake_case")
+)]
 pub enum State {
     /// Nothing wrong.
     Passed,
@@ -55,8 +85,21 @@ pub enum State {
     NotChecked,
 }
 
+impl State {
+    /// A stable name, the one in the serde form, such as `passed`.
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Passed => "passed",
+            Self::Warning => "warning",
+            Self::Failed => "failed",
+            Self::NotChecked => "not_checked",
+        }
+    }
+}
+
 /// One thing that was looked at.
 #[derive(Debug, Clone, PartialEq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct Check {
     /// What.
     pub kind: CheckKind,
@@ -72,6 +115,7 @@ pub struct Check {
 
 /// The outcome of an edit.
 #[derive(Debug, Clone, PartialEq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct Report {
     /// The checks.
     pub checks: Vec<Check>,
@@ -81,9 +125,8 @@ pub struct Report {
     pub after: Totals,
     /// The bodies of the edited model that the edit changed or added.
     pub bodies: Vec<u64>,
-    /// Dimensions and planes that were chosen by the edit. All other geometry is from the file or
-    /// from the caller.
-    pub inferred: Vec<String>,
+    /// What was chosen by the edit. All other geometry is from the file or from the caller.
+    pub inferred: Vec<Inferred>,
 }
 
 impl Report {

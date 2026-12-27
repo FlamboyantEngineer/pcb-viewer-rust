@@ -21,19 +21,17 @@ use crate::field::kept::{Kept, ROOM};
 use crate::glsl::{ContextId, Once, Program, filled, uniforms};
 use crate::scene3d::{Orphan, abandon};
 
-impl Part {
-    /// How many numbers each vertex attribute of an instance has.
-    fn attributes(self) -> &'static [i32] {
-        match self {
-            Self::Arrows | Self::Heads => &[3, 3, 2],
-            Self::Dots | Self::Pieces => &[3, 2, 3, 2],
-        }
+/// How many numbers each vertex attribute of an instance has.
+fn attributes(part: Part) -> &'static [i32] {
+    match part {
+        Part::Arrows | Part::Heads => &[3, 3, 2],
+        Part::Dots | Part::Pieces => &[3, 2, 3, 2],
     }
+}
 
-    /// How many bytes an instance has.
-    fn stride(self) -> i32 {
-        self.attributes().iter().sum::<i32>() * 4
-    }
+/// How many bytes an instance has.
+fn stride(part: Part) -> i32 {
+    attributes(part).iter().sum::<i32>() * 4
 }
 
 /// How a layer is drawn, one after the other.
@@ -239,9 +237,9 @@ fn has_instances(gl: &glow::Context) -> bool {
 /// Has the vertex array that is bound read its instances from `first` on, out of the buffer that is
 /// bound. A draw call cannot start at another instance in OpenGL 3.3 and WebGL 2.
 fn start_at(gl: &glow::Context, part: Part, first: usize) {
-    let stride = part.stride();
+    let stride = stride(part);
     let mut offset = first as i32 * stride;
-    for (at, count) in (1..).zip(part.attributes()) {
+    for (at, count) in (1..).zip(attributes(part)) {
         unsafe { gl.vertex_attrib_pointer_f32(at, *count, glow::FLOAT, false, stride, offset) };
         offset += count * 4;
     }
@@ -249,7 +247,7 @@ fn start_at(gl: &glow::Context, part: Part, first: usize) {
 
 /// The buffers that layers need.
 fn keys(layers: &[&VectorLayer]) -> impl Iterator<Item = (u64, Part)> {
-    let of = |l: &&VectorLayer| (l.version, l.shape().parts());
+    let of = |l: &&VectorLayer| (l.version(), l.shape().parts());
     let all = layers.iter().map(of);
     all.flat_map(|(version, parts)| parts.iter().map(move |part| (version, *part)))
 }
@@ -339,7 +337,7 @@ impl VectorGpu {
             gl.enable_vertex_attrib_array(0);
             gl.vertex_attrib_pointer_f32(0, size, glow::FLOAT, false, 0, 0);
             gl.bind_buffer(glow::ARRAY_BUFFER, Some(buffer));
-            for at in 1..=part.attributes().len() as u32 {
+            for at in 1..=attributes(part).len() as u32 {
                 gl.enable_vertex_attrib_array(at);
                 gl.vertex_attrib_divisor(at, 1);
             }
@@ -361,7 +359,7 @@ impl VectorGpu {
         let mut spare = self.instances.turn(&keys(layers).collect(), ROOM);
         for layer in layers {
             for &part in layer.shape().parts() {
-                let key = (layer.version, part);
+                let key = (layer.version(), part);
                 if self.instances.get(&key).is_some() {
                     continue;
                 }
@@ -375,7 +373,7 @@ impl VectorGpu {
                     continue;
                 };
                 let bytes: &[u8] = bytemuck::cast_slice(&list);
-                made.count = bytes.len() / part.stride() as usize;
+                made.count = bytes.len() / stride(part) as usize;
                 unsafe {
                     gl.bind_buffer(glow::ARRAY_BUFFER, Some(made.buffer));
                     gl.buffer_data_u8_slice(glow::ARRAY_BUFFER, bytes, glow::DYNAMIC_DRAW);
@@ -462,7 +460,7 @@ impl VectorGpu {
         };
         let ink = match layer.paint() {
             VectorPaint::Flat(c) => opaque(*c),
-            VectorPaint::Magnitude(_) => [0.0; 4],
+            _ => [0.0; 4],
         };
         let edge = opaque(outline(layer.kind()));
         let programs = self.programs.get()?;
@@ -489,7 +487,7 @@ impl VectorGpu {
             };
             unsafe { gl.depth_mask(pass == Pass::Solid) };
             for &part in layer.shape().parts() {
-                let Some(i) = self.instances.get(&(layer.version, part)) else {
+                let Some(i) = self.instances.get(&(layer.version(), part)) else {
                     continue;
                 };
                 if i.count == 0 {

@@ -3,9 +3,9 @@
 use super::*;
 use crate::scene3d::m32;
 use ecad_field::{Plane, Transform};
-use pcb_scene3d::Material;
 use pcb_scene3d::math::IDENTITY;
 use pcb_scene3d::mesh::Mesh;
+use pcb_scene3d::{Material, SceneLayer};
 
 /// Upright bodies on each other: 10 mm wide with a hole up to z = 1, then 6 mm wide.
 fn tower() -> Scene3dData {
@@ -104,18 +104,18 @@ fn the_bodies_of_a_scene_are_found_once_for_all_planes() {
 /// PV-FIELD-24.2
 #[test]
 fn a_highlighted_net_is_cut_with_the_layers_that_are() {
-    let named = |names: &[&str]| {
+    let of = |layers: &[SceneLayer]| {
         let mut data = Scene3dData::default();
-        for name in names {
-            let mut mesh = Mesh::new(*name, 0);
+        for layer in layers {
+            let mut mesh = Mesh::new(layer.id(), 0).on(*layer);
             mesh.prism(&[vec![[0.0, 0.0], [1.0, 0.0], [1.0, 1.0]]], 0.0, 1.0);
             data.push(&mesh, &[], m32(&IDENTITY), None);
         }
         data
     };
     let (board, net) = (
-        named(&["copper_top", "copper_bottom"]),
-        named(&["copper_bottom", "copper_top"]),
+        of(&[SceneLayer::TopCopper, SceneLayer::BottomCopper]),
+        of(&[SceneLayer::BottomCopper, SceneLayer::TopCopper]),
     );
     let mut all = board.clone();
     all.append(&board, &Transform::IDENTITY, 1, 0).unwrap();

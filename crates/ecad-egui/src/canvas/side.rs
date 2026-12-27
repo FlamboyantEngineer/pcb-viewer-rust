@@ -1,10 +1,10 @@
 //! The other side of a board in the same view.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
 
-use ecad_draw::board::BoardOptions;
-use ecad_draw::{Item, ItemBounds};
+use ecad_draw::board::{BoardOptions, HOLES_KEY};
+use ecad_draw::{DrawLayer, Drawing, Item, ItemBounds};
 use ecad_model::Board;
 
 use super::{DrawingView, no_drawing};
@@ -19,8 +19,19 @@ impl DrawingView {
         self.active_layer = None;
     }
 
+    /// The layers that are not at the default of this side, or were switched when the board was turned over
+    /// and are as they were left.
+    pub(super) fn switched_layers(&self) -> BTreeMap<String, bool> {
+        let shown = |layer: &DrawLayer| {
+            let &shown = self.visible.get(&layer.key)?;
+            let switched = shown != layer.visible || self.switched.get(&layer.key) == Some(&shown);
+            switched.then(|| (layer.key.clone(), shown))
+        };
+        self.drawing.layers.iter().filter_map(shown).collect()
+    }
+
     /// Shows `board`, of which this view has a drawing, from the side in `options`
-    /// ([`Drawing::seen_from`](ecad_draw::Drawing::seen_from)).
+    /// ([`Drawing::seen_from`]).
     ///
     /// The view keeps its place, its zoom, its active layer and the layers that were switched;
     /// a layer still at its default takes that of the new side. A switched layer comes back as
@@ -28,23 +39,30 @@ impl DrawingView {
     /// Layers that look the same from both sides are not prepared or uploaded again. The drawing
     /// is copied only when the host holds on to it.
     pub fn set_side(&mut self, board: &Board, options: &BoardOptions) {
+        let switched = self.switched_layers();
+        // A layer that only one side has is looked at again when it is back.
+        (self.switched).retain(|key, _| self.drawing.layer(key).is_none());
+        self.switched.extend(switched);
+        self.visible
+            .retain(|key, _| self.switched.contains_key(key) || self.drawing.layer(key).is_none());
         let drawing = std::mem::replace(&mut self.drawing, Arc::new(no_drawing()));
         let mut prepared = HashMap::new();
         let layers = drawing.layers.iter().zip(&mut self.meshes);
         for ((layer, mesh), bounds) in layers.zip(&mut self.item_bounds.0) {
             let made = (layer.color, mesh.take(), std::mem::take(bounds));
             prepared.insert(layer.key.clone(), made);
-            let Some(&shown) = self.visible.get(&layer.key) else {
-                continue;
-            };
-            if shown == layer.visible && self.switched.get(&layer.key) != Some(&shown) {
-                self.switched.remove(&layer.key);
-                self.visible.remove(&layer.key);
-            } else {
-                self.switched.insert(layer.key.clone(), shown);
-            }
         }
+        let hole_colors = |d: &Drawing| -> Vec<_> {
+            let holes = d.layer(HOLES_KEY).into_iter().flat_map(|l| &l.items);
+            holes.map(|it| it.color).collect()
+        };
+        let before = hole_colors(&drawing);
         let drawing = Arc::unwrap_or_clone(drawing).seen_from(board, options);
+        if hole_colors(&drawing) != before
+            && let Some((_, mesh, _)) = prepared.get_mut(HOLES_KEY)
+        {
+            *mesh = None;
+        }
         let mut meshes = Vec::with_capacity(drawing.layers.len());
         let mut bounds = ItemBounds::default();
         for layer in &drawing.layers {
@@ -68,8 +86,9 @@ mod tests {
     use super::super::fixture::{Harness, arc, board, digest, p};
     use super::*;
     use crate::Highlight;
+    use ecad_draw::Rgba;
     use ecad_draw::board::board_drawing;
-    use ecad_model::board::Graphic;
+    use ecad_model::board::{Drill, Graphic, Hole};
     use ecad_model::geometry::{Shape, Stroke, mm};
     use ecad_model::layer::{Layer, Side};
 
@@ -104,6 +123,7 @@ mod tests {
                 net: None,
                 clear: false,
                 keepout: None,
+                id: None,
             });
         }
         b
@@ -152,6 +172,29 @@ mod tests {
         assert_eq!(picture(&mut turned), picture(&mut new));
     }
 
+    /// PV-V2D-1.11: new colours reach what is prepared, also those of single holes.
+    #[test]
+    fn a_view_takes_the_colours_of_the_options() {
+        let mut b = fabricated();
+        b.holes.push(Hole {
+            position: p(5.0, 5.0),
+            drill: Drill {
+                diameter: mm(3.0),
+                ..Drill::default()
+            },
+            ..Hole::default()
+        });
+        let mut options = from(Side::Top);
+        let mut changed = DrawingView::new(arc(board_drawing(&b, &options)));
+        let before = picture(&mut changed);
+        options.colors.hole_unplated = Rgba::hex(0xff_00ff);
+        changed.set_side(&b, &options);
+        let after = picture(&mut changed);
+        assert_ne!(after, before);
+        let mut new = DrawingView::new(arc(board_drawing(&b, &options)));
+        assert_eq!(after, picture(&mut new));
+    }
+
     /// PV-V2D-1.11: what a person switched stays, and the rest follows the side.
     #[test]
     fn switched_layers_stay_and_the_others_follow_the_side() {
@@ -187,6 +230,32 @@ mod tests {
         view.visible.insert(front.clone(), true);
         view.set_side(&b, &from(Side::Bottom));
         assert!(!view.is_visible(&front), "back at its default");
+    }
+
+    /// PV-V2D-1.10 and 1.11: a saved state knows what was switched, on whichever side it is restored.
+    #[test]
+    fn a_switched_layer_comes_back_after_a_reload_of_either_side() {
+        let b = fabricated();
+        let view = |side| DrawingView::new(arc(board_drawing(&b, &from(side))));
+        let front = Layer::Fabrication(Side::Top).key();
+        for saved in [Side::Top, Side::Bottom] {
+            let mut first = view(Side::Top);
+            first.visible.insert(front.clone(), false);
+            first.set_side(&b, &from(saved));
+            let mut again = view(Side::Bottom);
+            again.restore(&first.state());
+            if saved == Side::Bottom {
+                assert_eq!(again.state(), first.state());
+            }
+            again.set_side(&b, &from(Side::Top));
+            assert!(!again.is_visible(&front), "saved from {saved:?}");
+            // Switched back to the default, it follows the side again.
+            again.visible.insert(front.clone(), true);
+            let mut last = view(Side::Top);
+            last.restore(&again.state());
+            last.set_side(&b, &from(Side::Bottom));
+            assert!(!last.is_visible(&front));
+        }
     }
 
     /// PV-V2D-4.4: after `Defaults` no layer counts as switched.

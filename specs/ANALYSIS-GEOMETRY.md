@@ -17,6 +17,8 @@ shows and prints them. What readers have to give: [plating-readers.md](../docs/p
   The round ends and joints of tracks and strokes keep it too.
 - **1.3** The caller owns materials, what conducts, boundary conditions and meshing. The triangles of
   `Solid::mesh` are a closed surface to show and to measure. Their quality is not checked for a solver.
+- **1.4** `analysis::build_while` reports its `Progress` and stops when the answer is no; it then gives `None`. What it
+  gives otherwise is the same as from `build`. The copper of a net is cut only by the clear artwork that meets it.
 
 ## PV-SOLID-2 Bodies
 
@@ -26,6 +28,8 @@ shows and prints them. What readers have to give: [plating-readers.md](../docs/p
   What changes with depth is several solids that touch. A cross-section holds, from the first that claims
   it: open holes, copper on hole walls, copper on edges, foil, then dielectric.
 - **2.3** `Solid::mesh` is closed, its normals point outwards, and it encloses `Solid::volume()`.
+- **2.4** `Solid::area` is the area of the cross-section in mm², and `Solid::area_in` the part of it within a box, such as
+  the copper of one foil under a part.
 
 ## PV-SOLID-3 Constructions
 
@@ -49,6 +53,7 @@ shows and prints them. What readers have to give: [plating-readers.md](../docs/p
 - **3.7** An unplated hole has no wall.
 - **3.8** A stack region has solids of its own, at its own heights. Copper that goes on across the border
   touches over the height the two share.
+- **3.9** A side that has no copper (PV-SCN-2.5) gets no foil and no finding about one.
 
 ## PV-SOLID-4 Names
 
@@ -83,8 +88,12 @@ shows and prints them. What readers have to give: [plating-readers.md](../docs/p
 - **6.2** Data that is missing, ambiguous or not usable is named with its index and the reason, and what
   depends on it is left out: a plated edge that is not on its contour, whose end the contour passes twice, or
   whose layers do not exist; a via without a drill; a zone without a fill; a track or a line without a width.
-- **6.3** `Finding::severity()` tells what was assumed, is missing, is not built, or contradicts itself.
+- **6.3** `Finding::severity()` tells what was assumed, is missing, is not built, or contradicts itself. `Finding`,
+  `Severity` and `Role` have a `name()`, which is the name in the JSON form and stays the same. `Severity` and `Role`
+  are written as words for people. `Finding::origins` and `Finding::layer` say what it is about.
 - **6.4** An empty or damaged board gives fewer solids and more findings. It does not panic.
+- **6.5** An outline that encloses no area is named by its index. When none encloses anything, the board is the box around
+  its content (PV-SCN-3.19).
 
 ## PV-SOLID-7 Views
 
@@ -93,15 +102,20 @@ shows and prints them. What readers have to give: [plating-readers.md](../docs/p
 - **7.2** It has the origin and thickness of the scene for pictures. The faces of dielectrics are drawn
   2 µm inside the solid, so that they do not flicker through the copper they touch.
 - **7.3** `Analysis::solid_scene(id)` is one solid in the same frame, for highlighting it over the others.
+- **7.4** `Analysis::scene_with` takes a colour for each solid from the host. The mesh of a solid is on the `SceneLayer`
+  of its part, so a layer list switches it.
 
 ## PV-SOLID-8 Analysis without the board
 
 - **8.1** `Analysis::snapshot` gives all of an analysis as plain data and `AnalysisSnapshot::restore` the same analysis
   again: solids, ids, origins, contacts, conductors, findings and revision. The feature `serde` writes and reads it.
   An index into the board stays that index, so a host that asks for more than names keeps the board too.
-- **8.2** `restore` refuses another `AnalysisSnapshot::SCHEMA`, a number that is not finite, a solid that encloses nothing,
+- **8.2** `restore` refuses another `AnalysisSnapshot::SCHEMA`, which is 2, a number that is not finite, a solid that encloses nothing,
   solids that are not sorted by ids of their own, a contact of a solid that is not there, conductors that are not those of
   the contacts, and solids that are not those of the revision. The `SnapshotError` says which.
+  `SnapshotError::Revision` is also what a reader gets that rounds numbers: JSON has to be read with
+  `float_roundtrip` (PV-JSON-1.6).
+- **8.3** Parts, roles, origins and findings are objects with their name in `kind` and named fields, and names are snake case.
 
 ## Known gaps
 

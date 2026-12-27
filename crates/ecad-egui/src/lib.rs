@@ -78,6 +78,7 @@ mod plate;
 pub mod review;
 pub mod scene3d;
 pub mod section;
+mod words;
 
 /// The scene, the camera, alignment and measuring without a window. Its types are here under their old paths
 /// too.
@@ -85,8 +86,8 @@ pub use ecad_scene;
 
 pub use camera::Camera2d;
 pub use canvas::{
-    DrawingView, FitArea, Highlight, LayerStyle, NET_DIM, Overlay, OverlayKind, OverlayLook,
-    SelectionLook, ViewEvents, ViewPadLabels, ViewState,
+    BoxArea, DrawingLook, DrawingView, FitArea, GpuLayers, Highlight, LayerStyle, NET_DIM, Overlay,
+    OverlayKind, OverlayLook, SelectionLook, ViewEvents, ViewPadLabels, ViewState,
 };
 /// What [`DrawingView::pickable`] is made of.
 pub use ecad_draw::{OwnerKind, OwnerKinds};
@@ -94,9 +95,9 @@ pub use field::{FieldLayer, FieldPlane, Pin, Probe, SurfaceMesh, Surroundings, c
 #[cfg(feature = "legend")]
 pub use item::{FootprintControls, ItemEvents, ItemModel, ItemPanes, ItemView};
 #[cfg(feature = "legend")]
-pub use legend::{layer_legend, navigation_legend};
-pub use material::{MaterialMap, MaterialView, material_legend};
-pub use navigation::{NavigationScheme, ViewKind};
+pub use legend::{NavigationLegend, drawing_controls, layer_legend, navigation_legend};
+pub use material::{MaterialMap, MaterialView, material_legend, material_sign};
+pub use navigation::{Gesture, GestureInput, Gestures, NavigationScheme, ViewKind};
 pub use scene3d::{
     Clip, ComponentBatches, GpuMemory, HighlightedMesh, MemoryModels, MeshHighlight, MeshId,
     NET_FADE, NetHighlighter, NetOverlay, OrbitCamera, PlaneEvent, PlaneGrip, PlaneHandle,
@@ -106,12 +107,15 @@ pub use scene3d::{
 pub use scene3d::{CubeArrow, CubeNames, CubePlace, ViewCube};
 pub use scene3d::{
     HandlesOf, Hit, InstanceLook, LayerRow, LayerVisibility, ModelCache, ModelStream, NoHandles,
-    Overlay3d, PreparedModel, SceneContext, SceneLayer, SceneState, triangles_text,
+    Overlay3d, PreparedModel, SceneContext, SceneLayer, SceneState, run_unpainted, triangles_text,
 };
 #[cfg(feature = "legend")]
 pub use scene3d::{scene_controls, scene_legend, scene_legend_with_overlays, scene_legend_within};
 pub use section::{
     AxisSection, Section, SectionEvents, SectionPlane, SectionView, section_controls,
+};
+pub use words::{
+    ContactWord, FieldWord, MaterialWord, PlayWord, SectionWord, Translation, ViewWord, translate,
 };
 
 /// Whether a view takes the keys pressed: the one under the pointer and the one that has the
@@ -147,14 +151,17 @@ fn gpu_default_id() -> egui::Id {
 }
 
 /// Whether 2D views shown in `ctx` keep their layers on the GPU when their host does not say
-/// otherwise with [`DrawingView::set_gpu`]. Off until this is called. Call it with `true` once
-/// the application paints with egui's `glow` renderer; the views draw nothing on another one.
-pub fn use_gpu(ctx: &egui::Context, on: bool) {
-    ctx.data_mut(|d| d.insert_temp(gpu_default_id(), on));
+/// otherwise with [`DrawingView::set_gpu`]. Off until this is called. Call it with `true`
+/// ([`GpuLayers::On`]) once the application paints with egui's `glow` renderer; the views draw
+/// nothing on another one.
+pub fn use_gpu(ctx: &egui::Context, layers: impl Into<GpuLayers>) {
+    let layers = layers.into();
+    ctx.data_mut(|d| d.insert_temp(gpu_default_id(), layers));
 }
 
-fn gpu_default(ctx: &egui::Context) -> bool {
-    ctx.data(|d| d.get_temp(gpu_default_id())).unwrap_or(false)
+fn gpu_default(ctx: &egui::Context) -> GpuLayers {
+    ctx.data(|d| d.get_temp(gpu_default_id()))
+        .unwrap_or_default()
 }
 
 /// Frees the buffers and textures that dropped 2D and 3D views left in `gl`. A paint of any of

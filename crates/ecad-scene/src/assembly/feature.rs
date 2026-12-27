@@ -15,6 +15,11 @@ use crate::scene3d::{BufferKey, CpuMesh, MeshId, Scene3dData, Surface};
 /// What a feature is, in millimetres. Which frame it is in depends on where it comes from: a
 /// [`Feature`] has it in the scene, a [`SuppliedFeature`] in the frame of its instance.
 #[derive(Debug, Clone, Copy, PartialEq)]
+#[cfg_attr(
+    feature = "serde",
+    derive(serde::Serialize),
+    serde(rename_all = "camelCase")
+)]
 #[non_exhaustive]
 pub enum Shape {
     /// A flat face.
@@ -57,6 +62,19 @@ pub enum Shape {
 }
 
 impl Shape {
+    /// The name of its kind, which it has in JSON too.
+    #[must_use]
+    pub fn name(&self) -> &'static str {
+        match self {
+            Self::Plane { .. } => "plane",
+            Self::Cylinder { .. } => "cylinder",
+            Self::Line { .. } => "line",
+            Self::Circle { .. } => "circle",
+            Self::Freeform => "freeform",
+            Self::Ambiguous => "ambiguous",
+        }
+    }
+
     /// The shape after a rigid transform.
     #[must_use]
     pub fn placed(&self, by: &Transform) -> Self {
@@ -201,8 +219,35 @@ impl Shape {
     }
 }
 
+/// A [`Shape`] as it is read, before its numbers are looked at.
+#[cfg(feature = "serde")]
+#[derive(serde::Deserialize)]
+#[serde(remote = "Shape", rename_all = "camelCase")]
+enum Unchecked {
+    Plane { point: V3, normal: V3 },
+    Cylinder { point: V3, axis: V3, radius: f64 },
+    Line { from: V3, to: V3 },
+    Circle { center: V3, axis: V3, radius: f64 },
+    Freeform,
+    Ambiguous,
+}
+
+#[cfg(feature = "serde")]
+impl<'de> serde::Deserialize<'de> for Shape {
+    /// Refuses numbers that mean nothing, as [`Features::supply`] does.
+    fn deserialize<D: serde::Deserializer<'de>>(from: D) -> Result<Self, D::Error> {
+        let shape = Unchecked::deserialize(from)?;
+        shape.checked().map_err(serde::de::Error::custom)
+    }
+}
+
 /// Whether a feature is a surface or a line.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[cfg_attr(
+    feature = "serde",
+    derive(serde::Serialize, serde::Deserialize),
+    serde(rename_all = "camelCase")
+)]
 #[non_exhaustive]
 pub enum FeatureKind {
     /// A surface.
@@ -213,6 +258,11 @@ pub enum FeatureKind {
 
 /// Which feature of a mesh.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+#[cfg_attr(
+    feature = "serde",
+    derive(serde::Serialize, serde::Deserialize),
+    serde(rename_all = "camelCase")
+)]
 #[non_exhaustive]
 pub enum FeaturePart {
     /// A face found in the mesh, by its number.
@@ -301,6 +351,11 @@ crate::name::as_text!(FeatureId);
 
 /// Where the numbers of a feature come from.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[cfg_attr(
+    feature = "serde",
+    derive(serde::Serialize, serde::Deserialize),
+    serde(rename_all = "camelCase")
+)]
 #[non_exhaustive]
 pub enum Certainty {
     /// The host gave them.
@@ -312,6 +367,11 @@ pub enum Certainty {
 
 /// A face or an edge of an instance where it is in the scene now.
 #[derive(Debug, Clone, Copy, PartialEq)]
+#[cfg_attr(
+    feature = "serde",
+    derive(serde::Serialize, serde::Deserialize),
+    serde(rename_all = "camelCase")
+)]
 #[non_exhaustive]
 pub struct Feature {
     /// Its name.
@@ -327,6 +387,11 @@ pub struct Feature {
 /// A feature that the host knows, from the file a model came from for instance. It is used in place
 /// of what the triangles tell.
 #[derive(Debug, Clone, PartialEq)]
+#[cfg_attr(
+    feature = "serde",
+    derive(serde::Serialize, serde::Deserialize),
+    serde(rename_all = "camelCase")
+)]
 pub struct SuppliedFeature {
     /// The host's number for it, unique within the instance.
     pub number: u32,
@@ -790,9 +855,12 @@ impl Features {
             .ok_or(AssemblyError::UnknownFeature)
     }
 
-    /// The face that a triangle of the scene belongs to. On a coating of a board it is the face of the
-    /// board under it.
-    #[doc(hidden)]
+    /// The face that a triangle of a mesh belongs to, `world` being the place on it, both as in a
+    /// [`Hit`](crate::Hit). On a coating of a board it is the face of the board under it.
+    ///
+    /// # Errors
+    /// [`AssemblyError::UnknownInstance`], [`AssemblyError::NotRigid`], and
+    /// [`AssemblyError::UnknownFeature`] when there is no such triangle or no face under a coating.
     pub fn face_at(
         &mut self,
         scene: &Scene3dData,

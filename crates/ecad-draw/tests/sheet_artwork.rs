@@ -185,7 +185,7 @@ fn sheet_pin_keeps_its_own_artwork_and_right_aligned_name() {
     };
     let drawing = sheet_drawing(&sheet, &SheetTheme::altium());
     let layer = drawing.layer("sheet").unwrap();
-    assert!((layer.grid_pitch.unwrap() - 2.54).abs() < 0.001);
+    assert!((layer.grid.unwrap().pitch - 2.54).abs() < 0.001);
     let owner = Some(Owner::SheetPin { sheet: 0, pin: 0 });
     let entries = layer
         .items
@@ -231,7 +231,7 @@ fn harness_draws_a_rail_with_diagonal_marks_on_each_segment() {
     };
     let drawing = sheet_drawing(&sheet, &SheetTheme::altium());
     let layer = drawing.layer("sheet").unwrap();
-    assert_eq!(layer.grid_pitch, None);
+    assert_eq!(layer.grid, None);
     // A translucent 50 mil band over the 20 mil line, then the marks.
     let band = Rgba::hex(0xcd_dafe).with_alpha(128);
     let ink = Rgba::hex(0xae_bbe7).with_alpha(128);

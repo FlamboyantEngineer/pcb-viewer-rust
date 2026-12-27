@@ -631,7 +631,7 @@ impl<'s> Contour<'s> {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "liberation-fonts"))]
 mod tests {
     use super::*;
     use crate::lettering::{SANS, SERIF};

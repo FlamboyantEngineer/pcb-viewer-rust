@@ -34,6 +34,7 @@ fn line(board: &mut Board, layer: Layer, a: Point, b: Point) {
         shape: Shape::Line { start: a, end: b },
         net: Some(0),
         component: None,
+        id: None,
     });
 }
 
@@ -41,10 +42,7 @@ fn base() -> Board {
     let mut b = Board {
         thickness: mm(1.6),
         copper_layer_count: 2,
-        nets: vec![Net {
-            name: "SIG".into(),
-            class: None,
-        }],
+        nets: vec![Net::new("SIG")],
         ..Default::default()
     };
     for d in ["U1", "U2", "U3"] {
@@ -77,6 +75,8 @@ fn stacked_microvias_share_only_their_common_copper_layer() {
         mask: [ViaMask::Covered; 2],
         layer_diameters: Vec::new(),
         protection: ViaProtection::default(),
+        component: None,
+        id: None,
     };
     b.vias = vec![via(top, Layer::Copper(1)), via(Layer::Copper(2), bottom)];
     assert_eq!(compute(&b).nets[0].unrouted.len(), 1);
@@ -128,6 +128,8 @@ fn a_via_overlapping_the_side_of_a_trace_connects() {
         mask: [ViaMask::Covered; 2],
         layer_diameters: Vec::new(),
         protection: ViaProtection::default(),
+        component: None,
+        id: None,
     });
     assert_eq!(compute(&b).nets[0].pairs.len(), 1);
     b.vias[0].layer_diameters.push((top, mm(0.4)));
@@ -182,6 +184,7 @@ fn invalid_arcs_do_not_create_graph_edges() {
             start_angle: 0.0,
             sweep: 90.0,
         },
+        id: None,
     });
     assert_eq!(track_length(&b.tracks[0]).to_bits(), 0.0_f64.to_bits());
     assert_eq!(compute(&b).nets[0].unrouted.len(), 1);
@@ -258,6 +261,8 @@ fn via_adds_vertical_travel_and_stub_is_reported() {
         mask: [ViaMask::Covered; 2],
         layer_diameters: Vec::new(),
         protection: ViaProtection::default(),
+        component: None,
+        id: None,
     });
     line(
         &mut b,
@@ -327,6 +332,8 @@ fn unused_via_barrel_is_a_stub_and_die_length_counts() {
             mask: [ViaMask::Covered; 2],
             layer_diameters: Vec::new(),
             protection: ViaProtection::default(),
+            component: None,
+            id: None,
         });
     }
     let nets = compute(&b).nets;
@@ -384,6 +391,7 @@ fn arc_length_and_skip() {
         },
         net: Some(0),
         component: None,
+        id: None,
     });
     let nets = compute(&b).nets;
     assert_eq!(
@@ -405,10 +413,7 @@ fn arc_length_and_skip() {
 }
 
 fn net(b: &mut Board, name: &str) -> usize {
-    b.nets.push(Net {
-        name: name.into(),
-        class: None,
-    });
+    b.nets.push(Net::new(name));
     b.nets.len() - 1
 }
 
@@ -822,6 +827,8 @@ fn vias_meet_only_the_track_ends_around_them() {
             mask: [ViaMask::Covered; 2],
             layer_diameters: Vec::new(),
             protection: ViaProtection::default(),
+            component: None,
+            id: None,
         });
     }
     near::TESTED.with(|n| n.set(0));
@@ -894,4 +901,41 @@ fn a_long_or_wide_track_among_many_is_found() {
         assert_eq!(net.pairs[0].length, mm(9.0), "{scale}");
         assert_eq!(net.floating_tracks.len(), 100, "{scale}");
     }
+}
+
+/// PV-LEN-1.1: one net can be measured alone, and gives what the whole board gives for it.
+#[test]
+fn some_nets_are_measured_alone() {
+    let mut b = base();
+    let other = net(&mut b, "OTHER");
+    for (net, y) in [(0, 0.0), (other, 5.0)] {
+        for x in [0.0, 9.0] {
+            let i = smd(&mut b, 0, "1", Point::from_mm(x, y), Layer::TOP_COPPER);
+            b.pads[i].net = Some(net);
+        }
+        line(
+            &mut b,
+            Layer::TOP_COPPER,
+            Point::from_mm(0.0, y),
+            Point::from_mm(9.0, y),
+        );
+        b.tracks.last_mut().unwrap().net = Some(net);
+    }
+    let all = compute(&b).nets;
+    assert_eq!(all.len(), 2);
+    assert_eq!(all[1].pairs.len(), 1);
+    let options = LengthOptions::default();
+    assert_eq!(compute_nets(&b, options, &[other]), all[1..]);
+    assert_eq!(compute_nets(&b, options, &[other, 0, 99, 0]), all);
+    assert_eq!(compute_nets(&b, options, &[]), []);
+
+    // Nothing is measured before a program asks for it.
+    b.length_rules = vec![crate::board::LengthRule::default()];
+    let count = |b: &Board, kind| rows(b, kind).count();
+    assert_eq!(
+        (count(&b, RowKind::Paths), count(&b, RowKind::Rules)),
+        (0, 1)
+    );
+    b.update_lengths();
+    assert_eq!(count(&b, RowKind::Paths), 2);
 }

@@ -14,7 +14,7 @@ use std::sync::Arc;
 
 use ecad_field::CutLine;
 
-pub(crate) use bodies::copper_heights;
+pub(crate) use bodies::{copper_heights, level};
 pub(crate) use cutter::Cutter;
 use cutter::work;
 

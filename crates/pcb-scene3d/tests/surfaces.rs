@@ -8,6 +8,7 @@ use ecad_model::geometry::{
     Color, Contour, HAlign, Point, Polygon, Shape, Size, Stroke, Text, TextStyle, mm,
 };
 use ecad_model::layer::{Layer, LayerSpan, Side, StackEntry, StackMaterial};
+use ecad_model::stackup::SurfaceFinish;
 use pcb_scene3d::{Material, Scene, SceneOptions, build_scene, mat};
 
 fn board() -> Board {
@@ -47,6 +48,7 @@ fn rect(layer: Layer, half_width: f64, clear: bool) -> Graphic {
         net: None,
         clear,
         keepout: None,
+        id: None,
     }
 }
 
@@ -154,6 +156,7 @@ fn mask_and_paste_graphics_open_the_coat_like_pad_openings() {
         shape: line(-8.0, -4.0),
         net: None,
         component: None,
+        id: None,
     });
     let square = |x: f64| Shape::Rect {
         min: Point::from_mm(x - 1.0, -1.0),
@@ -172,6 +175,7 @@ fn mask_and_paste_graphics_open_the_coat_like_pad_openings() {
         net: None,
         clear: false,
         keepout: None,
+        id: None,
     };
     b.graphics = vec![
         graphic(top_mask, line(-8.0, -6.0), mm(1.0), false),
@@ -215,12 +219,16 @@ fn board_finish_selects_exposed_pad_material() {
     ] {
         b.finish = finish.map(str::to_owned);
         let scene = build_scene(&b, &SceneOptions::default());
-        assert_eq!(scene.materials[mat::FINISH].name, expected);
+        let sides = [mat::FINISH, mat::BOTTOM_FINISH];
+        assert_eq!(
+            sides.map(|i| scene.materials[i].name.as_str()),
+            [expected; 2]
+        );
         assert_eq!(
             scene
                 .meshes
                 .iter()
-                .filter(|m| m.material == mat::FINISH)
+                .filter(|m| sides.contains(&m.material))
                 .count(),
             2
         );
@@ -288,6 +296,8 @@ fn bare_board_has_only_drilled_laminate() {
         mask: [ecad_model::board::ViaMask::Covered; 2],
         layer_diameters: Vec::new(),
         protection: ViaProtection::default(),
+        component: None,
+        id: None,
     });
     let scene = build_scene(
         &b,
@@ -313,6 +323,8 @@ fn tenting_suppresses_the_via_window_but_keeps_independent_pad_openings() {
         mask: [ecad_model::board::ViaMask::Covered; 2],
         layer_diameters: Vec::new(),
         protection: ViaProtection::default(),
+        component: None,
+        id: None,
     });
     b.pads.push(Pad {
         mask: [true, false],
@@ -349,6 +361,8 @@ fn mask_region_preserves_holes_and_applies_only_to_its_own_face() {
         keepout: None,
         component: None,
         name: None,
+        id: None,
+        settings: None,
     });
     b.graphics.push(rect(Layer::BOTTOM_COPPER, 8.0, false));
     let scene = build_scene(&b, &SceneOptions::default());
@@ -404,6 +418,7 @@ fn silk_text(text: &str, rotation: f64, mirrored: bool, knockout: bool) -> Board
         component: None,
         knockout,
         frame: None,
+        id: None,
     }
 }
 
@@ -440,6 +455,7 @@ fn knockout_silkscreen_text_is_a_plate_with_the_glyphs_removed_in_both_views() {
             net: None,
             clear: false,
             keepout: None,
+            id: None,
         });
         b.texts.push(t);
         let scene = build_scene(&b, &SceneOptions::default());
@@ -569,6 +585,8 @@ fn vias_open_the_mask_by_their_opening_and_have_per_layer_lands() {
             (Layer::BOTTOM_COPPER, mm(0.6)),
         ],
         protection: ViaProtection::default(),
+        component: None,
+        id: None,
     });
     let scene = build_scene(&b, &SceneOptions::default());
     // Top: copper out to r = 0.8, mask open out to r = 1.0.
@@ -602,6 +620,8 @@ fn a_zone_hole_leaves_no_plane_copper() {
         keepout: None,
         component: None,
         name: None,
+        id: None,
+        settings: None,
     });
     let scene = build_scene(&b, &SceneOptions::default());
     assert!(covers(&scene, "inner_copper_1", 0.0));
@@ -653,6 +673,7 @@ fn every_exposed_copper_gets_the_finish() {
         },
         net: None,
         component: None,
+        id: None,
     });
     b.vias.push(Via {
         position: Point::from_mm(5.0, 0.0),
@@ -663,6 +684,8 @@ fn every_exposed_copper_gets_the_finish() {
         mask: [ViaMask::Open { diameter: mm(1.1) }; 2],
         layer_diameters: Vec::new(),
         protection: ViaProtection::default(),
+        component: None,
+        id: None,
     });
     let scene = build_scene(&b, &SceneOptions::default());
     let hit = |name: &str, p| covers_xy(&scene, name, p);
@@ -701,6 +724,7 @@ fn line_endings_sit_at_the_end_of_their_line() {
         net: None,
         clear: false,
         keepout: None,
+        id: None,
     };
     // A 0.15 mm line from (2, 2) to (4, 2) with an arrow of the automatic size (0.75 mm) at
     // its end: the arrow's tip is the end point, and the shortened body ends under it.
@@ -803,5 +827,46 @@ fn kicad_outline_font_text_has_the_ink_of_the_2d_drawing() {
             );
         }
         assert!(hits > 5, "{hits} probes on ink");
+    }
+}
+
+/// PV-SCN-3.5: each side has the finish that the board gives it.
+#[test]
+fn the_two_sides_have_their_own_finish() {
+    let finish = |name: &str, color| {
+        Some(SurfaceFinish {
+            name: name.to_owned(),
+            color,
+            ..SurfaceFinish::default()
+        })
+    };
+    let mut b = board();
+    b.pads = vec![pad(0.0, 0.1)];
+    b.finish_layers = [finish("HASL", None), finish("OSP", None)];
+    let materials = |b: &Board, options: &SceneOptions| {
+        let scene = build_scene(b, options);
+        ["finish_top", "finish_bottom"].map(|name| {
+            let mesh = scene.meshes.iter().find(|m| m.name == name).unwrap();
+            scene.materials[mesh.material].clone()
+        })
+    };
+    let names = |b: &Board| materials(b, &SceneOptions::default()).map(|m| m.name);
+    assert_eq!(names(&b), ["tin", "copper"]);
+    // A side without one has that of the board, and a name that says nothing leaves it there.
+    b.finish = Some("HASL".to_owned());
+    b.finish_layers = [None, finish("Special", None)];
+    assert_eq!(names(&b), ["tin", "tin"]);
+
+    let blue = Color::rgb(10, 20, 200);
+    b.finish_layers[1] = finish("OSP", Some(blue));
+    let [_, bottom] = materials(&b, &SceneOptions::default());
+    assert_eq!(bottom, Material::srgb("copper", blue, 0.86, 0.35));
+    let red = Color::rgb(200, 20, 10);
+    let options = SceneOptions {
+        finish_color: Some(red),
+        ..SceneOptions::default()
+    };
+    for material in materials(&b, &options) {
+        assert_eq!(material.color, Material::srgb("", red, 0.0, 0.0).color);
     }
 }

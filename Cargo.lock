@@ -549,6 +549,8 @@ dependencies = [
  "ecad-model",
  "i_overlay",
  "image",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]
@@ -582,6 +584,10 @@ dependencies = [
 [[package]]
 name = "ecad-field"
 version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+]
 
 [[package]]
 name = "ecad-model"

@@ -62,6 +62,7 @@ fn graphic(layer: Layer, shape: Shape, clear: bool) -> Graphic {
         net: None,
         clear,
         keepout: None,
+        id: None,
     }
 }
 
@@ -76,6 +77,8 @@ fn zone(layer: Layer, net: Option<usize>, a: Point, b: Point, priority: i32) -> 
         keepout: None,
         component: None,
         name: None,
+        id: None,
+        settings: None,
     }
 }
 
@@ -92,6 +95,8 @@ fn free_holes_get_no_antipad_on_a_negative_plane() {
         },
         span: None,
         protection: ViaProtection::default(),
+        component: None,
+        id: None,
     });
     let plane = negative_plane(&b, PLANE).unwrap();
     assert!(plane.antipads.is_empty(), "{:?}", plane.antipads);
@@ -195,6 +200,8 @@ fn equal_priority_plane_islands_own_their_vias_in_both_orders() {
         mask: [ecad_model::board::ViaMask::Covered; 2],
         layer_diameters: Vec::new(),
         protection: ViaProtection::default(),
+        component: None,
+        id: None,
     });
     for _ in 0..2 {
         let plane = negative_plane(&b, PLANE).unwrap();
@@ -250,6 +257,7 @@ fn knockout_designator(b: &mut Board) {
         component: Some(0),
         knockout: true,
         frame: None,
+        id: None,
     });
 }
 
@@ -393,6 +401,7 @@ fn every_layer_with_objects_is_drawn() {
         },
         net: None,
         component: None,
+        id: None,
     };
     let mut b = Board {
         copper_layer_count: 1,
@@ -485,6 +494,7 @@ fn many_clear_runs_stay_local() {
             },
             net: None,
             component: None,
+            id: None,
         });
     }
     for i in 0..400u32 {
@@ -536,6 +546,7 @@ fn framed_text_is_placed_inside_its_frame() {
             horizontal: HAlign::Right,
             vertical: VAlign::Top,
         }),
+        id: None,
     };
     let close = |a: Pt, b: Pt| (a[0] - b[0]).abs() < 1e-4 && (a[1] - b[1]).abs() < 1e-4;
     for (rotation, at) in [(0.0, [29.0, 19.0]), (90.0, [1.0, 29.0])] {

@@ -63,6 +63,7 @@ fn board() -> Board {
                     shape: Shape::Line { start, end },
                     net: None,
                     component: None,
+                    id: None,
                 });
             }
             board.vias.push(Via {
@@ -74,6 +75,8 @@ fn board() -> Board {
                 mask: [ViaMask::Covered; 2],
                 layer_diameters: Vec::new(),
                 protection: ViaProtection::default(),
+                component: None,
+                id: None,
             });
         }
     }

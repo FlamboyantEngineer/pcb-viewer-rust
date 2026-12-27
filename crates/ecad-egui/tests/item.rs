@@ -196,6 +196,33 @@ fn buttons_show_the_other_units() {
     assert!(!nodes.any(|(_, n)| n.label() == Some(NEXT)));
 }
 
+/// PV-V2D-4.9: the titles and the buttons are in the words of the host.
+#[test]
+fn the_panes_speak_the_words_of_the_host() {
+    let absent = footprint_without_file();
+    let mut unnamed = footprint(block());
+    unnamed.components[0].footprint.clear();
+    let item = ItemView::new(SourceFormat::KiCad)
+        .with_symbol(&dual())
+        .with_footprint(&unnamed)
+        .with_model(scene(&absent));
+    let mut shown = Shown::new(item);
+    assert!(shown.has_title("Footprint"));
+    let words = |word: ecad_egui::ViewWord<'_>| format!("<{word}>").into();
+    ecad_egui::translate(&shown.host.h.ctx, words);
+    shown.settle();
+    for title in [
+        "Symbol, unit 1 of 2",
+        "Footprint",
+        "3D model (file not loaded)",
+    ] {
+        assert!(shown.has_title(&format!("<{title}>")), "{title}");
+        assert!(!shown.has_title(title), "{title}");
+    }
+    shown.press(&format!("<{NEXT}>"));
+    assert_eq!(shown.item.unit(), 1);
+}
+
 /// PV-V2D-5.3: a click names the pin of the unit on screen, or none beside the pins.
 #[test]
 fn a_click_names_the_pin() {

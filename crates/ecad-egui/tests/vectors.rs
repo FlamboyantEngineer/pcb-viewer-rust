@@ -49,6 +49,7 @@ fn board() -> Board {
             },
             net: None,
             component: None,
+            id: None,
         });
     }
     b.components.push(Component {

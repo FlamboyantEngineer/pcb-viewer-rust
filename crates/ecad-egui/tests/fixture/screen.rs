@@ -1,4 +1,4 @@
-//! Real pictures of a 3D view, drawn by the software renderer of Mesa on an Xvfb of their own.
+//! Real pictures of a view, drawn by the software renderer of Mesa on an Xvfb of their own.
 
 use std::collections::BTreeSet;
 use std::ffi::{CStr, CString, c_char, c_int, c_void};
@@ -32,6 +32,8 @@ pub struct Screen {
     server: Child,
     gl: Arc<glow::Context>,
     painter: egui_glow::Painter,
+    /// The host's own framebuffer, when it draws into one instead of the window's.
+    own: Option<glow::Framebuffer>,
     _one: MutexGuard<'static, ()>,
 }
 
@@ -137,12 +139,47 @@ impl Screen {
             server,
             gl,
             painter,
+            own: None,
             _one: one,
         })
     }
 
+    /// Draws into a framebuffer of the host from now on, as a program does that puts the user interface on
+    /// a texture.
+    #[allow(dead_code, reason = "only the pictures of drawings are drawn there")]
+    pub fn own_framebuffer(&mut self) {
+        // SAFETY: the context is current here while the lock is held.
+        unsafe {
+            let [w, h] = SIZE.map(|v| v as i32);
+            let color = self.gl.create_renderbuffer().unwrap();
+            self.gl.bind_renderbuffer(glow::RENDERBUFFER, Some(color));
+            (self.gl).renderbuffer_storage(glow::RENDERBUFFER, glow::RGBA8, w, h);
+            let own = self.gl.create_framebuffer().unwrap();
+            self.gl.bind_framebuffer(glow::FRAMEBUFFER, Some(own));
+            self.gl.framebuffer_renderbuffer(
+                glow::FRAMEBUFFER,
+                glow::COLOR_ATTACHMENT0,
+                glow::RENDERBUFFER,
+                Some(color),
+            );
+            let status = self.gl.check_framebuffer_status(glow::FRAMEBUFFER);
+            assert_eq!(status, glow::FRAMEBUFFER_COMPLETE);
+            self.own = Some(own);
+        }
+    }
+
     /// The view once it asks for no further frame.
+    #[allow(dead_code, reason = "the pictures of drawings have no 3D view")]
     pub fn picture(&mut self, view: &mut Scene3dView, selected: &BTreeSet<usize>) -> Picture {
+        let picture = self.picture_of(&mut |ui| {
+            view.show(ui, selected);
+        });
+        assert!(!view.unavailable(), "the shaders build");
+        picture
+    }
+
+    /// What `show` draws in the whole window, once it asks for no further frame.
+    pub fn picture_of(&mut self, show: &mut dyn FnMut(&mut egui::Ui)) -> Picture {
         let ctx = egui::Context::default();
         let [w, h] = SIZE;
         for _ in 0..40 {
@@ -153,11 +190,12 @@ impl Screen {
             };
             let mut out = ctx.run_ui(input, |ui| {
                 let panel = egui::CentralPanel::default().frame(egui::Frame::NONE);
-                panel.show(ui, |ui| view.show(ui, selected));
+                panel.show(ui, &mut *show);
             });
             let shapes = ctx.tessellate(out.shapes, 1.0);
             // SAFETY: the context is current here while the lock is held.
             unsafe {
+                self.gl.bind_framebuffer(glow::FRAMEBUFFER, self.own);
                 self.gl.clear_color(0.0, 0.0, 0.0, 1.0);
                 self.gl.clear(glow::COLOR_BUFFER_BIT);
             }
@@ -168,12 +206,12 @@ impl Screen {
                 break;
             }
         }
-        assert!(!view.unavailable(), "the shaders build");
         let mut raw = vec![0_u8; w * h * 4];
         // SAFETY: as above, and the slice holds four bytes for each pixel.
         unsafe {
             let to = glow::PixelPackData::Slice(Some(&mut raw));
             let (w, h) = (w as i32, h as i32);
+            self.gl.bind_framebuffer(glow::FRAMEBUFFER, self.own);
             (self.gl).read_pixels(0, 0, w, h, glow::RGBA, glow::UNSIGNED_BYTE, to);
             assert_eq!(self.gl.get_error(), glow::NO_ERROR);
         }

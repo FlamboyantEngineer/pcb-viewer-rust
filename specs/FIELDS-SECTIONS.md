@@ -5,8 +5,8 @@ calculations are in `ecad-field` and need no renderer. `ecad-egui` draws them in
 [the 3D view](VIEW-3D.md) and in a flat view of the section.
 
 Sources: `crates/ecad-field/src/` (`volume.rs`, `contour.rs`, `cut.rs`, `profile.rs`),
-`crates/ecad-scene/src/` (`scene3d/clip.rs`, `scene3d/cut.rs`, `scene3d/cut/`, `section.rs`) and
-`crates/ecad-egui/src/` (`scene3d/handle.rs`, `field/plane.rs`, `section/`). Tests: the test modules in
+`crates/ecad-scene/src/` (`scene3d/clip.rs`, `scene3d/cut.rs`, `scene3d/cut/`, `section.rs`, `field/plane.rs`) and
+`crates/ecad-egui/src/` (`scene3d/handle.rs`, `section/`). Tests: the test modules in
 those files, `crates/ecad-scene/tests/scene.rs` and `crates/ecad-egui/tests/sections.rs`.
 
 Places are in the scene, in millimetres with Z up. A plane has a normal; "in front" is the side it
@@ -104,6 +104,11 @@ points to.
 - **24.11** A surface up to 0.0001 mm in front of a plane counts as in it, or up to 4 parts in 10 million of its
   largest coordinate where that is more: far from the origin single precision has coarser steps. Drawing
   and picking have the same limit. A cut face is drawn whole up to the other plane of the clip.
+- **24.12** `ecad_scene::section::cut_scene` gives the bodies of a scene in a plane without a view: for each the name of
+  its mesh, the lines in which the plane cuts its surface and the triangles of its inside, in millimetres of the plane. They
+  are those of the 3D view and of `SectionView`, with the thickness of 24.5, all in one call that the host can stop.
+- **24.13** With the feature `serde` a `Clip` is saved, with an origin, a normal and the first axis `u` for each plane.
+  Without `u` a plane has the one of `Plane::across`. A normal without a direction is refused.
 
 ## PV-FIELD-25 Planes with values
 
@@ -136,8 +141,10 @@ points to.
   `SectionPlane::through_middle` cuts a scene in two and takes the half away that is nearer to the camera.
 - **26.2** `section_controls` sets all of them and has a way back to the start. Lengths are written and typed in the unit it
   is given. Choosing a unit moves nothing.
-- **26.3** `layer_heights` lists the outer faces of the copper layers and the middle of the board. A level
-  section can be put on one of them, and snaps to them when it is dragged.
+- **26.3** `layer_heights` lists the outer faces of the copper layers and the middle of each board of the scene that
+  lies level, with the instance and the id of the layer. `Display` names them in English. A level
+  section can be put on one of them, and `SectionPlane::follow` snaps to the heights that the host gives it, these or
+  others.
 - **26.4** `Scene3dView::plane_handle` shows the frame of a plane with a handle, a `PlaneHandle`. It moves the
   plane along its normal and stays under the pointer. Where the normal points at the eye, a drag up brings the
   plane nearer, as the arrows show. The way of measuring is chosen when the handle is taken and stays, so the
@@ -160,6 +167,12 @@ points to.
   two other axes, its place along its direction and its side. It keeps the numbers that it was given, also those that say
   the same in another way. `turn` keeps the point under the middle of the scene in the plane, `follow` and `set_plane` take
   a plane and go on from the axis and the side it has, and turning the side round moves nothing. With `serde` it is saved.
+- **26.10** `SectionTool` is the switch of a section: `toggle` cuts through the middle, across the axis that the camera looks along
+  more, or where it was cut last, and shows all again. `follow` takes the events of the handles and says when there is
+  something to save: a drag is one change when it ends, and a cancelled one is none. `Scene3dView::set_section` cuts the
+  view by it.
+- **26.11** Several rows of `section_controls` in one panel have lists of their own. They write the words of the host (`SectionWord`,
+  PV-V3D-4.17).
 
 ## PV-FIELD-27 The section view
 
@@ -180,6 +193,8 @@ points to.
   and a pattern for each reason. It is made of at most 20 000 places, at least 3 points wide, and again only when
   the view or the values change. `field_unavailable` tells that it is so.
 - **27.10** A click counts where it is made, also when the pointer has moved on within the same frame.
+- **27.11** `SectionView::{navigation, unit, look}` are those of the other views: the mouse scheme and the keys of a drawing, the unit
+  of the title and the bar, and the colours and words of what is written over the section.
 
 ## Known gaps
 

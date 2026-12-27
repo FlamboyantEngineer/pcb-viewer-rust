@@ -5,16 +5,17 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use ecad_draw::board::zone_area;
 use ecad_draw::tess::fill_prims;
 use ecad_draw::{Prim, Pt, contour_pts, shape_prims, stroke_width};
-use ecad_model::board::KeepOut;
+use ecad_model::board::{Graphic, KeepOut};
 use ecad_model::{Board, Layer, Side};
 
 use super::axes::Points;
-use super::{Canvas, NetRef, distinct, palette};
+use super::{Canvas, NetRef, distinct};
 use crate::capture::{check_choice, check_net_choice};
-use crate::frame::check_count;
-use crate::raster::{ItemKind, layer_mask_in, mask_items, net_map_in, new_pixmap, paint, shape};
+use crate::raster::{
+    ItemKind, board_mask_in, layer_mask_in, mask_items, net_map_in, new_pixmap, paint, shape,
+};
 use crate::renderer::BoardRenderer;
-use crate::{Frame, FrameSpec, Image, Mask, NetMap, Result, board_mask};
+use crate::{Error, ErrorCode, Frame, FrameSpec, Image, Limits, Mask, NetMap, Result};
 
 /// What to check under courtyards.
 #[derive(Debug, Clone, PartialEq, Default)]
@@ -67,8 +68,9 @@ pub struct CourtyardHit {
 
 /// What [`courtyards`] found.
 #[derive(Debug, Clone, PartialEq)]
-#[cfg_attr(feature = "serde", derive(serde::Serialize))]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[cfg_attr(feature = "serde", serde(rename_all = "camelCase"))]
+#[non_exhaustive]
 pub struct CourtyardReport {
     /// Frame.
     pub frame: Frame,
@@ -109,6 +111,9 @@ impl Acc {
 /// Longest side in pixels at which an outline is filled on the frame's own pixels.
 const MAX_OUTLINE_PX: i64 = 8192;
 
+/// Most pixels of the box of such an outline.
+const MAX_OUTLINE_PIXELS: u64 = 4096 * 4096;
+
 /// Longest side in pixels of the picture that a larger outline is filled on instead: 16
 /// million pixels at most, and an error under 1/4000 of the outline's size.
 const LARGE_OUTLINE_PX: u32 = 4096;
@@ -138,7 +143,7 @@ fn enclosed(frame: &Frame, prims: &[Prim]) -> Vec<usize> {
     }
     let index = |x: i64, y: i64| (y * fw + x) as usize;
     let (bw, bh) = (i1.saturating_sub(i0), j1.saturating_sub(j0));
-    if bw > MAX_OUTLINE_PX || bh > MAX_OUTLINE_PX || (bw * bh) as u64 > crate::MAX_PIXELS {
+    if bw > MAX_OUTLINE_PX || bh > MAX_OUTLINE_PX || (bw * bh) as u64 > MAX_OUTLINE_PIXELS {
         // The part in view alone would not do: its border may lie inside the outline.
         let [w, h] = b.size();
         let area = b.expand(w.max(h) * 4.0 / LARGE_OUTLINE_PX as f32);
@@ -257,12 +262,34 @@ fn covered_pixels(frame: &Frame, prims: &[Prim]) -> Vec<usize> {
 thread_local! {
     /// Keep-out pixels tested against copper by [`keepouts`] on this thread.
     static VISITED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    /// Graphics looked at by [`courtyards`] on this thread.
+    static GRAPHICS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
-/// The maps and the optional single picture share the pixel limit. Only the latter
-/// counts against the separate limit on the number of pictures.
-fn check_map_count(frame: &Frame, maps: usize, no_images: bool) -> Result<()> {
-    check_count(frame, maps + usize::from(!no_images), false)
+/// The courtyard artwork and the nets of each part, found in one pass over the board.
+fn parts(board: &Board) -> HashMap<usize, (Vec<&Graphic>, BTreeSet<usize>)> {
+    let mut out: HashMap<usize, (Vec<&Graphic>, BTreeSet<usize>)> = HashMap::new();
+    for g in &board.graphics {
+        #[cfg(test)]
+        GRAPHICS.with(|v| v.set(v.get() + 1));
+        if let Some(part) = g.component
+            && matches!(g.layer, Layer::Courtyard(_))
+        {
+            out.entry(part).or_default().0.push(g);
+        }
+    }
+    for p in &board.pads {
+        if let (Some(part), Some(net)) = (p.component, p.net) {
+            out.entry(part).or_default().1.insert(net);
+        }
+    }
+    out
+}
+
+/// The maps and the optional single picture share the pixel limit. The maps are no pictures, so
+/// they do not count against the limit on the number of those.
+fn check_map_count(limits: &Limits, frame: &Frame, maps: usize, no_images: bool) -> Result<()> {
+    limits.check(frame, maps + usize::from(!no_images), false)
 }
 
 /// Finds copper (tracks and vias by default) of other nets under each component's
@@ -270,15 +297,12 @@ fn check_map_count(frame: &Frame, maps: usize, no_images: bool) -> Result<()> {
 ///
 /// # Errors
 ///
-/// Fails on an unknown net, an empty list (`invalid_request`), a frame that cannot be made,
-/// or more than [`MAX_TOTAL_PIXELS`](crate::MAX_TOTAL_PIXELS) across the layer maps and picture.
+/// Fails on an unknown net or part, an empty list (`invalid_request`), a frame that cannot be
+/// made, or more than [`Limits::total_pixels`] across the layer maps
+/// and the picture.
 pub fn courtyards(board: &Board, request: &CourtyardRequest) -> Result<CourtyardReport> {
     courtyards_in(&BoardRenderer::new(board), request)
 }
-
-/// What the colours of the picture of [`courtyards`] mean.
-pub(super) const COURTYARDS_LEGEND: &str =
-    "Courtyards yellow, copper found under them red, other copper grey";
 
 pub(super) fn courtyards_in(
     on: &BoardRenderer<'_>,
@@ -289,7 +313,16 @@ pub(super) fn courtyards_in(
     check_choice("layers", request.layers.as_deref())?;
     check_choice("kinds", request.kinds.as_deref())?;
     check_choice("components", request.components.as_deref())?;
-    let frame = Frame::for_board(board, &request.frame)?;
+    let parts_asked = request.components.iter().flatten();
+    if let Some(i) = parts_asked.copied().find(|i| *i >= board.components.len()) {
+        return Err(Error::unknown(
+            ErrorCode::UnknownComponent,
+            "part",
+            "components",
+            i,
+        ));
+    }
+    let frame = on.frame(&request.frame)?;
     let kinds = request
         .kinds
         .clone()
@@ -300,7 +333,7 @@ pub(super) fn courtyards_in(
             .clone()
             .unwrap_or_else(|| board.copper_layers()),
     );
-    check_map_count(&frame, layers.len(), request.no_images)?;
+    check_map_count(&on.limits, &frame, layers.len(), request.no_images)?;
     let d = on.layers();
     let maps: Vec<(Layer, NetMap)> = layers
         .iter()
@@ -309,6 +342,7 @@ pub(super) fn courtyards_in(
     let mut picture = (!request.no_images).then(|| (Vec::new(), Mask::new(&frame)));
     let mut acc: BTreeMap<(usize, Layer, Option<usize>), Acc> = BTreeMap::new();
     let (mut checked, mut without) = (0, 0);
+    let mut parts = parts(board);
     for (ci, comp) in board.components.iter().enumerate() {
         if request
             .components
@@ -317,10 +351,10 @@ pub(super) fn courtyards_in(
         {
             continue;
         }
-        let prims: Vec<Prim> = board
-            .graphics
-            .iter()
-            .filter(|g| g.component == Some(ci) && g.layer == Layer::Courtyard(comp.side))
+        let (artwork, own) = parts.remove(&ci).unwrap_or_default();
+        let prims: Vec<Prim> = artwork
+            .into_iter()
+            .filter(|g| g.layer == Layer::Courtyard(comp.side))
             .flat_map(|g| shape_prims(&g.shape, stroke_width(g.stroke.width), g.filled))
             .collect();
         if prims.is_empty() {
@@ -328,12 +362,6 @@ pub(super) fn courtyards_in(
             continue;
         }
         checked += 1;
-        let own: BTreeSet<usize> = board
-            .pads
-            .iter()
-            .filter(|p| p.component == Some(ci))
-            .filter_map(|p| p.net)
-            .collect();
         let inside = enclosed(&frame, &prims);
         if let Some((outlines, _)) = &mut picture {
             outlines.extend(prims);
@@ -381,14 +409,14 @@ pub(super) fn courtyards_in(
     });
     let mut images = Vec::new();
     if let Some((outlines, hit)) = picture {
-        let mut c = Canvas::new(&frame, palette::BACKGROUND);
-        c.mask(&board_mask(board, &frame), palette::BOARD);
+        let mut c = Canvas::new(&frame, on.colors.background);
+        c.mask(&board_mask_in(board, &frame), on.colors.board);
         for (_, m) in maps {
-            c.mask(&m.copper(), palette::OTHER_COPPER);
+            c.mask(&m.copper(), on.colors.other_copper);
         }
-        c.mask(&hit, palette::HIT);
+        c.mask(&hit, on.colors.hit);
         for p in &outlines {
-            c.prim(p, palette::OUTLINE);
+            c.prim(p, on.colors.outline);
         }
         images.push(c.finish());
     }
@@ -473,8 +501,9 @@ pub struct KeepoutHit {
 
 /// What [`keepouts`] found.
 #[derive(Debug, Clone, PartialEq)]
-#[cfg_attr(feature = "serde", derive(serde::Serialize))]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[cfg_attr(feature = "serde", serde(rename_all = "camelCase"))]
+#[non_exhaustive]
 pub struct KeepoutReport {
     /// Frame.
     pub frame: Frame,
@@ -494,22 +523,18 @@ pub struct KeepoutReport {
 ///
 /// # Errors
 ///
-/// Fails on a frame that cannot be made, or more than [`MAX_TOTAL_PIXELS`](crate::MAX_TOTAL_PIXELS)
+/// Fails on a frame that cannot be made, or more than [`Limits::total_pixels`]
 /// across the distinct maps of forbidden copper and the picture.
 pub fn keepouts(board: &Board, request: &KeepoutRequest) -> Result<KeepoutReport> {
     keepouts_in(&BoardRenderer::new(board), request)
 }
-
-/// What the colours of the picture of [`keepouts`] mean.
-pub(super) const KEEPOUTS_LEGEND: &str =
-    "Keep-outs yellow, copper they forbid red, other copper grey";
 
 pub(super) fn keepouts_in(
     on: &BoardRenderer<'_>,
     request: &KeepoutRequest,
 ) -> Result<KeepoutReport> {
     let board = on.board;
-    let frame = Frame::for_board(board, &request.frame)?;
+    let frame = on.frame(&request.frame)?;
     let copper = board.copper_layers();
     let mut rules: Vec<Rule> = Vec::new();
     for (i, z) in board.zones.iter().enumerate() {
@@ -529,7 +554,7 @@ pub(super) fn keepouts_in(
         .iter()
         .flat_map(|(_, _, layer, rule, _)| forbidden(&copper, layer, *rule))
         .collect();
-    check_map_count(&frame, planes.len(), request.no_images)?;
+    check_map_count(&on.limits, &frame, planes.len(), request.no_images)?;
     let d = on.layers();
     let mut maps: HashMap<(Layer, ItemKind), NetMap> = HashMap::new();
     let mut acc: BTreeMap<HitKey, Acc> = BTreeMap::new();
@@ -581,16 +606,16 @@ pub(super) fn keepouts_in(
     });
     let mut images = Vec::new();
     if let Some((areas, hit)) = masks {
-        let mut c = Canvas::new(&frame, palette::BACKGROUND);
-        c.mask(&board_mask(board, &frame), palette::BOARD);
+        let mut c = Canvas::new(&frame, on.colors.background);
+        c.mask(&board_mask_in(board, &frame), on.colors.board);
         for l in &copper {
             c.mask(
                 &layer_mask_in(d, &frame, *l, None, None),
-                palette::OTHER_COPPER,
+                on.colors.other_copper,
             );
         }
-        c.mask(&areas, [70, 60, 20]);
-        c.mask(&hit, palette::HIT);
+        c.mask(&areas, on.colors.keepout);
+        c.mask(&hit, on.colors.hit);
         for (_, _, _, _, prims) in &rules {
             for p in prims {
                 if let Prim::Fill { rings } = p {
@@ -601,7 +626,7 @@ pub(super) fn keepouts_in(
                                 width: 1.5 * frame.mm_per_px(),
                                 closed: true,
                             },
-                            palette::OUTLINE,
+                            on.colors.outline,
                         );
                     }
                 }
@@ -624,7 +649,7 @@ mod tests {
     use super::*;
     use crate::net_map;
     use crate::raster::tests::slot_board;
-    use ecad_model::board::{Component, Graphic, Zone};
+    use ecad_model::board::{Component, Zone};
     use ecad_model::geometry::{Contour, Point, Shape, Stroke, mm};
 
     fn frame() -> FrameSpec {
@@ -638,6 +663,7 @@ mod tests {
 
     #[test]
     fn a_report_picture_uses_one_of_four_full_size_planes() {
+        let limits = Limits::default();
         let frame = Frame::fit(
             ecad_draw::Bounds {
                 min: [0.0, 0.0],
@@ -647,12 +673,12 @@ mod tests {
             4096,
         )
         .unwrap();
-        assert_eq!(frame.len() as u64 * 4, crate::MAX_TOTAL_PIXELS);
-        assert!(check_map_count(&crate::raster::tests::frame_10(), 8, false).is_ok());
-        assert!(check_map_count(&frame, 4, true).is_ok());
-        assert!(check_map_count(&frame, 3, false).is_ok());
+        assert_eq!(frame.len() as u64 * 4, limits.total_pixels);
+        assert!(check_map_count(&limits, &crate::raster::tests::frame_10(), 8, false).is_ok());
+        assert!(check_map_count(&limits, &frame, 4, true).is_ok());
+        assert!(check_map_count(&limits, &frame, 3, false).is_ok());
         assert_eq!(
-            check_map_count(&frame, 4, false).unwrap_err().code,
+            check_map_count(&limits, &frame, 4, false).unwrap_err().code,
             "image_too_large"
         );
     }
@@ -718,6 +744,7 @@ mod tests {
                 net: None,
                 clear: false,
                 keepout: None,
+                id: None,
             });
         }
         let mut request = CourtyardRequest {
@@ -755,6 +782,8 @@ mod tests {
             }),
             component: None,
             name: None,
+            id: None,
+            settings: None,
         });
         let mut request = KeepoutRequest {
             frame: frame(),
@@ -773,6 +802,43 @@ mod tests {
         r.images.clear();
         request.no_images = true;
         assert_eq!(keepouts(&b, &request).unwrap(), r);
+    }
+
+    /// PV-RAST-3.5: the artwork of a board is read once, not once for each part.
+    #[test]
+    fn courtyards_cost_follows_the_artwork() {
+        let mut b = slot_board();
+        for i in 0..20_u32 {
+            let x = 1.0 + f64::from(i) * 1.9;
+            b.components.push(Component {
+                designator: format!("R{i}"),
+                ..Component::default()
+            });
+            b.graphics.push(Graphic {
+                layer: Layer::Courtyard(Side::Top),
+                shape: Shape::Rect {
+                    min: Point::from_mm(x, 9.0),
+                    max: Point::from_mm(x + 1.0, 11.0),
+                    corner_radius: 0,
+                },
+                stroke: Stroke::default(),
+                filled: false,
+                component: Some(i as usize),
+                net: None,
+                clear: false,
+                keepout: None,
+                id: None,
+            });
+        }
+        let request = CourtyardRequest {
+            no_images: true,
+            ..CourtyardRequest::default()
+        };
+        GRAPHICS.set(0);
+        let r = courtyards(&b, &request).unwrap();
+        assert_eq!(r.components_checked, 20);
+        assert!(r.hits.len() > 10, "{:?}", r.hits);
+        assert_eq!(GRAPHICS.get(), b.graphics.len());
     }
 
     #[test]
@@ -806,6 +872,7 @@ mod tests {
                     net: None,
                     clear: false,
                     keepout: Some(KeepOut::ALL),
+                    id: None,
                 });
             }
         };

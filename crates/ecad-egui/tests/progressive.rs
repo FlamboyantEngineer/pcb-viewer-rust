@@ -9,7 +9,7 @@ use ecad_model::{
 };
 use pcb_scene3d::{
     Scene, SceneOptions, build_scene,
-    loaders::{LoadedModel, ModelKey, ModelLoader},
+    loaders::{LoadedModel, ModelError, ModelKey, ModelLoader},
     mesh::Mesh,
 };
 use std::sync::Arc;
@@ -18,15 +18,15 @@ use std::sync::Arc;
 struct Loader(Vec<String>);
 
 impl ModelLoader for Loader {
-    fn load(&mut self, model: &Model3d) -> Option<LoadedModel> {
-        let name = ModelKey::new(model)?.name();
+    fn try_load(&mut self, model: &Model3d) -> Result<LoadedModel, ModelError> {
+        let name = ModelKey::new(model).ok_or(ModelError::Unsupported)?.name();
         self.0.push(name.to_owned());
         if name == "missing.step" {
-            return None;
+            return Err(ModelError::NotFound);
         }
         let mut mesh = Mesh::new(name, 0);
         mesh.triangle([0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]);
-        Some(LoadedModel {
+        Ok(LoadedModel {
             meshes: vec![mesh],
             ..Default::default()
         })
@@ -264,13 +264,13 @@ fn blocked_first_decode_does_not_hold_up_other_placements() {
         &board,
         2,
         |model| {
-            if ModelKey::new(model)?.name() == "a.step" {
+            if ModelKey::new(model).is_some_and(|key| key.name() == "a.step") {
                 wait.lock()
                     .unwrap()
                     .recv_timeout(Duration::from_secs(5))
-                    .ok()?;
+                    .map_err(|_| ModelError::Unknown)?;
             }
-            loader.lock().unwrap().load(model)
+            loader.lock().unwrap().try_load(model)
         },
         |data, done, total| {
             assert!(done > finished);

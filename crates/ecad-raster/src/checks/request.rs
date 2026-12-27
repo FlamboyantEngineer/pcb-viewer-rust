@@ -1,5 +1,6 @@
 //! Any of the checks as one request, for a caller that is told by name which to run.
 
+use super::legend::{LegendEntry, legend};
 use super::{
     CompareReport, CompareRequest, CourtyardReport, CourtyardRequest, CrosstalkReport,
     CrosstalkRequest, EdgeReport, EdgeRequest, KeepoutReport, KeepoutRequest, ReturnPathReport,
@@ -13,6 +14,7 @@ use crate::{Image, Result};
 #[derive(Debug, Clone, PartialEq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[cfg_attr(feature = "serde", serde(tag = "operation", rename_all = "camelCase"))]
+#[non_exhaustive]
 pub enum Request {
     /// [`return_path`](super::return_path).
     ReturnPath(ReturnPathRequest),
@@ -42,8 +44,9 @@ impl Request {
 
 /// The report of the check that ran. As JSON it has the check's name in `operation`.
 #[derive(Debug, Clone, PartialEq)]
-#[cfg_attr(feature = "serde", derive(serde::Serialize))]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[cfg_attr(feature = "serde", serde(tag = "operation", rename_all = "camelCase"))]
+#[non_exhaustive]
 pub enum Report {
     /// Of [`Request::ReturnPath`].
     ReturnPath(ReturnPathReport),
@@ -61,67 +64,55 @@ pub enum Report {
 
 /// What a check found.
 #[derive(Debug, Clone, PartialEq)]
+#[non_exhaustive]
 pub struct Outcome {
     /// The numbers. Its pictures were moved to `images`.
     pub report: Report,
-    /// What the colours of `images` mean, in one line.
-    pub legend: &'static str,
+    /// What the colours of `images` mean.
+    pub legend: Vec<LegendEntry>,
     /// The pictures; none when the request skips them.
     pub images: Vec<Image>,
 }
 
 /// Runs `request`.
 pub(crate) fn run(on: &BoardRenderer<'_>, request: &Request) -> Result<Outcome> {
-    Ok(match request {
+    let (report, images) = match request {
         Request::ReturnPath(r) => {
             let mut report = return_path::return_path_in(on, r)?;
-            Outcome {
-                images: std::mem::take(&mut report.images),
-                report: Report::ReturnPath(report),
-                legend: return_path::LEGEND,
-            }
+            let images = std::mem::take(&mut report.images);
+            (Report::ReturnPath(report), images)
         }
         Request::Crosstalk(r) => {
             let mut report = crosstalk::crosstalk_in(on, r)?;
-            Outcome {
-                images: std::mem::take(&mut report.images),
-                report: Report::Crosstalk(report),
-                legend: crosstalk::LEGEND,
-            }
+            let images = std::mem::take(&mut report.images);
+            (Report::Crosstalk(report), images)
         }
         Request::Edge(r) => {
             let mut report = edge::edge_in(on, r)?;
-            Outcome {
-                images: std::mem::take(&mut report.images),
-                report: Report::Edge(report),
-                legend: edge::LEGEND,
-            }
+            let images = std::mem::take(&mut report.images);
+            (Report::Edge(report), images)
         }
         Request::Courtyards(r) => {
             let mut report = courtyard::courtyards_in(on, r)?;
-            Outcome {
-                images: std::mem::take(&mut report.images),
-                report: Report::Courtyards(report),
-                legend: courtyard::COURTYARDS_LEGEND,
-            }
+            let images = std::mem::take(&mut report.images);
+            (Report::Courtyards(report), images)
         }
         Request::Keepouts(r) => {
             let mut report = courtyard::keepouts_in(on, r)?;
-            Outcome {
-                images: std::mem::take(&mut report.images),
-                report: Report::Keepouts(report),
-                legend: courtyard::KEEPOUTS_LEGEND,
-            }
+            let images = std::mem::take(&mut report.images);
+            (Report::Keepouts(report), images)
         }
         Request::Compare(r) => {
             let mut report = compare::compare_in(on, r)?;
-            let image = std::mem::replace(&mut report.image, Image::none());
-            Outcome {
-                images: (!r.no_images).then_some(image).into_iter().collect(),
-                report: Report::Compare(report),
-                legend: compare::LEGEND,
-            }
+            let image = std::mem::take(&mut report.image);
+            let images = (!r.no_images).then_some(image).into_iter().collect();
+            (Report::Compare(report), images)
         }
+    };
+    Ok(Outcome {
+        report,
+        legend: legend(request, &on.colors),
+        images,
     })
 }
 

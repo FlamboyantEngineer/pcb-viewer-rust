@@ -19,6 +19,9 @@ pub enum SnapshotError {
     NotFinite(&'static str),
     /// Two things in it do not go together, or one is not possible.
     Contradiction(&'static str),
+    /// Its solids do not give the revision that it was saved with: they were changed, or their numbers came back with
+    /// fewer digits than they were written with.
+    Revision,
 }
 
 impl fmt::Display for SnapshotError {
@@ -30,6 +33,10 @@ impl fmt::Display for SnapshotError {
             ),
             Self::Index(what) => write!(f, "the snapshot does not have {what}"),
             Self::NotFinite(what) => write!(f, "{what} in the snapshot is not finite"),
+            Self::Revision => f.write_str(
+                "the solids in the snapshot differ from those saved: they were changed, or their numbers were read \
+                 back with fewer digits (serde_json needs its feature `float_roundtrip`)",
+            ),
             Self::Contradiction(what) => write!(f, "the snapshot is damaged: {what}"),
         }
     }

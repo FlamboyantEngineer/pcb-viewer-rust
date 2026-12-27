@@ -8,13 +8,9 @@ use ecad_model::{Board, Layer, Side};
 
 use crate::color::fade;
 use crate::direct;
-use crate::frame::check_count;
 use crate::raster::{BoardDrawing, ItemKind, layer_mask_in};
 use crate::renderer::BoardRenderer;
-use crate::{Error, Frame, FrameSpec, Image, Mask, Result};
-
-/// Most images one request may ask for: each costs the agent context.
-pub const MAX_IMAGES: usize = 6;
+use crate::{Error, ErrorCode, Frame, FrameSpec, Image, Mask, Result};
 
 /// How an image looks.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -65,7 +61,7 @@ pub struct ImageSpec {
     pub look: Look,
     /// Layers to draw. `None` draws what the viewer shows when a board opens (copper,
     /// silkscreen, outline) for a styled image, and every copper layer for a mask.
-    /// `Layer::Drill` draws the drill holes.
+    /// `Layer::Drill` draws the drill holes, in a mask those of the chosen nets and kinds.
     #[cfg_attr(feature = "serde", serde(with = "crate::json::chosen_layers"))]
     pub layers: Option<Vec<Layer>>,
     /// Nets to highlight (styled) or to keep (mask), by index in `Board::nets`. Empty
@@ -93,7 +89,7 @@ pub struct ImageSpec {
 pub struct CaptureRequest {
     /// The shared frame.
     pub frame: FrameSpec,
-    /// Up to [`MAX_IMAGES`] images.
+    /// The images, one at least. [`Limits`](crate::Limits) bound them.
     pub images: Vec<ImageSpec>,
 }
 
@@ -110,31 +106,26 @@ pub struct Captured {
 ///
 /// # Errors
 ///
-/// Fails with no images or more than [`MAX_IMAGES`], an unknown net, an empty list of layers or
-/// kinds (`invalid_request`), a frame that cannot be made ([`Frame::for_board`]), or images with
-/// more than [`MAX_TOTAL_PIXELS`](crate::MAX_TOTAL_PIXELS) together.
+/// Fails with no images, an unknown net, an empty list of layers or kinds (`invalid_request`), a
+/// frame that cannot be made ([`Frame::for_board`]), or more than the [`Limits`](crate::Limits)
+/// allow, which [`BoardRenderer::with_limits`] sets.
 pub fn capture(board: &Board, request: &CaptureRequest) -> Result<Captured> {
     BoardRenderer::new(board).capture(request)
 }
 
 pub(crate) fn capture_in(on: &BoardRenderer<'_>, request: &CaptureRequest) -> Result<Captured> {
     if request.images.is_empty() {
-        return Err(Error::new("no_images", "Ask for at least one image"));
+        return Err(Error::new(ErrorCode::NoImages, "Ask for at least one image").at("images"));
     }
-    if request.images.len() > MAX_IMAGES {
-        return Err(Error::new(
-            "too_many_images",
-            format!(
-                "At most {MAX_IMAGES} images per request; split it (the frame stays the same for the same frame settings)"
-            ),
-        ));
-    }
-    let frame = Frame::for_board(on.board, &request.frame)?;
-    check_count(&frame, request.images.len(), true)?;
-    for spec in &request.images {
-        check_nets(on.board, "nets", &spec.nets)?;
-        check_choice("layers", spec.layers.as_deref())?;
-        check_choice("kinds", spec.kinds.as_deref())?;
+    let frame = on.frame(&request.frame)?;
+    on.limits
+        .check(&frame, request.images.len(), true)
+        .map_err(|e| e.at("images"))?;
+    for (i, spec) in request.images.iter().enumerate() {
+        check_nets(on.board, "nets", &spec.nets)
+            .and_then(|()| check_choice("layers", spec.layers.as_deref()))
+            .and_then(|()| check_choice("kinds", spec.kinds.as_deref()))
+            .map_err(|e| e.within(&format!("images[{i}].")))?;
     }
     let images = request.images.iter().map(|spec| match spec.look {
         Look::Styled => on.styled(&frame, spec),
@@ -152,7 +143,7 @@ pub(crate) fn check_choice<T>(field: &str, chosen: Option<&[T]>) -> Result<()> {
     if chosen.is_some_and(<[T]>::is_empty) {
         return Err(Error::invalid(
             field,
-            "is empty; name at least one or leave it out",
+            "An empty choice lets nothing through: name at least one or leave it out",
         ));
     }
     Ok(())
@@ -177,9 +168,9 @@ pub(crate) fn check_length(field: &str, mm: Option<f32>, zero: bool) -> Result<(
         Some(v) if !(v.is_finite() && (v > 0.0 || (zero && v == 0.0))) => Err(Error::invalid(
             field,
             if zero {
-                "must be a length of 0 or more"
+                "The length must be 0 or more"
             } else {
-                "must be a length over 0"
+                "The length must be over 0"
             },
         )),
         _ => Ok(()),
@@ -189,13 +180,7 @@ pub(crate) fn check_length(field: &str, mm: Option<f32>, zero: bool) -> Result<(
 /// Refuses a net the board does not have.
 pub(crate) fn check_nets(board: &Board, field: &str, nets: &BTreeSet<usize>) -> Result<()> {
     match nets.iter().find(|n| **n >= board.nets.len()) {
-        Some(n) => Err(Error::new(
-            "unknown_net",
-            format!(
-                "{field}: net {n} does not exist; the board has {} nets",
-                board.nets.len()
-            ),
-        )),
+        Some(n) => Err(Error::unknown(ErrorCode::UnknownNet, "net", field, n)),
         None => Ok(()),
     }
 }
@@ -210,8 +195,8 @@ pub fn render_styled(board: &Board, frame: &Frame, spec: &ImageSpec) -> Result<I
 }
 
 /// The mask `spec` asks for on `frame`: the union of its layers, only its nets when it
-/// names any, with drill holes cut out of copper. It has no pixels when the frame is not
-/// valid ([`Frame::is_valid`]).
+/// names any, with drill holes cut out of copper. It has no pixels when the frame does not
+/// fit the default [`Limits`](crate::Limits); [`BoardRenderer::mask`] has those of the host.
 pub fn render_mask(board: &Board, frame: &Frame, spec: &ImageSpec) -> Mask {
     BoardRenderer::new(board).mask(frame, spec)
 }
@@ -291,13 +276,10 @@ pub(crate) fn styled_in(d: &BoardDrawing, frame: &Frame, spec: &ImageSpec) -> Re
             }
         }
     }
-    // Holes stay on top of the overlays.
-    let holes = layers
-        .iter()
-        .position(|l| l.key == HOLES_KEY)
-        .map(|i| layers.remove(i));
+    // Holes, labels and missing connections stay on top of the overlays.
+    let (tops, mut layers): (Vec<_>, Vec<_>) = layers.into_iter().partition(|l| l.layer.is_none());
     layers.extend(overlays);
-    layers.extend(holes);
+    layers.extend(tops);
     let d = Drawing {
         targets: ecad_draw::SelectionTargets::default(),
         layers,
@@ -309,7 +291,7 @@ pub(crate) fn styled_in(d: &BoardDrawing, frame: &Frame, spec: &ImageSpec) -> Re
         images: Vec::new(),
     };
     direct::render(&d, &base.images, frame)
-        .ok_or_else(|| Error::new("render_failed", "empty image"))
+        .ok_or_else(|| Error::new(ErrorCode::RenderFailed, "The image has no pixels"))
 }
 
 #[cfg(test)]
@@ -317,6 +299,7 @@ mod tests {
     use super::*;
     use crate::raster::drawing;
     use crate::raster::tests::slot_board;
+    use ecad_draw::board::BoardOptions;
 
     fn req(images: Vec<ImageSpec>) -> CaptureRequest {
         CaptureRequest {
@@ -334,19 +317,19 @@ mod tests {
     fn an_empty_filter_is_an_error() {
         let refused = |spec| {
             let e = capture(&slot_board(), &req(vec![spec])).unwrap_err();
-            assert_eq!(e.code, "invalid_request");
-            e.message
+            assert_eq!(e.code, ErrorCode::InvalidRequest);
+            e.field
         };
         let layers = refused(ImageSpec {
             layers: Some(vec![]),
             ..ImageSpec::default()
         });
-        assert!(layers.starts_with("layers "), "{layers}");
+        assert_eq!(layers.as_deref(), Some("images[0].layers"));
         let kinds = refused(ImageSpec {
             kinds: Some(vec![]),
             ..ImageSpec::default()
         });
-        assert!(kinds.starts_with("kinds "), "{kinds}");
+        assert_eq!(kinds.as_deref(), Some("images[0].kinds"));
     }
 
     #[test]
@@ -462,7 +445,11 @@ mod tests {
                 let (x, y) = f.pixel_of(p).unwrap();
                 image.pixel(x, y)
             };
-            let d = drawing(&b, side).drawing;
+            let options = BoardOptions {
+                side,
+                ..BoardOptions::default()
+            };
+            let d = drawing(&b, &options).drawing;
             let over = |under: [u8; 4], c: ecad_draw::Rgba| {
                 let a = f32::from(c.0[3]) / 255.0;
                 std::array::from_fn::<u8, 4, _>(|i| match i {
@@ -497,6 +484,7 @@ mod tests {
     }
 
     /// V7-1: TrueType text of a KiCad board is painted from the bundled faces.
+    #[cfg(feature = "liberation-fonts")]
     #[test]
     fn styled_kicad_outline_text_is_painted() {
         use ecad_model::board::{BoardText, TextRole};
@@ -524,6 +512,7 @@ mod tests {
             component: None,
             knockout: false,
             frame: None,
+            id: None,
         });
         let drawn = capture(&b, &req(vec![ImageSpec::default()])).unwrap();
         let f = drawn.frame;
@@ -547,22 +536,58 @@ mod tests {
         assert!((hi[1] - lo[1] - 2.95).abs() < 0.3, "{lo:?} {hi:?}");
     }
 
+    /// PV-RAST-1.8: a board with many layers has one image for each unless the host sets a limit.
     #[test]
-    fn limits() {
+    fn a_host_limits_the_images_and_their_pixels() {
+        use crate::Limits;
         let b = slot_board();
+        let many = req(vec![ImageSpec::default(); 15]);
+        assert_eq!(capture(&b, &many).unwrap().images.len(), 15);
+        let within = |limits, request: &CaptureRequest| {
+            BoardRenderer::new(&b).with_limits(limits).capture(request)
+        };
+        let six = Limits {
+            images: Some(6),
+            ..Limits::default()
+        };
+        let e = within(six, &many).unwrap_err();
         assert_eq!(
-            capture(&b, &req(vec![ImageSpec::default(); 7]))
-                .unwrap_err()
-                .code,
-            "too_many_images"
+            (e.code, e.field.as_deref()),
+            (ErrorCode::TooManyImages, Some("images"))
         );
+        assert!(within(six, &req(vec![ImageSpec::default(); 6])).is_ok());
+        // 400 × 219 px each.
+        let small = Limits {
+            total_pixels: 200_000,
+            ..Limits::default()
+        };
+        assert_eq!(
+            within(small, &many).unwrap_err().code,
+            ErrorCode::ImageTooLarge
+        );
+        // A frame over the default is made when the host has room for it.
+        let mut large = req(vec![ImageSpec::default()]);
+        (large.frame.max_width, large.frame.max_height) = (6000, 6000);
+        assert_eq!(
+            capture(&b, &large).unwrap_err().code,
+            ErrorCode::ImageTooLarge
+        );
+        let room = Limits {
+            pixels: 6000 * 6000,
+            ..Limits::default()
+        };
+        assert_eq!(within(room, &large).unwrap().frame.width, 6000);
+    }
+
+    #[test]
+    fn a_net_the_board_does_not_have_is_named() {
         let bad = ImageSpec {
             nets: BTreeSet::from([9]),
             ..ImageSpec::default()
         };
-        assert_eq!(
-            capture(&b, &req(vec![bad])).unwrap_err().code,
-            "unknown_net"
-        );
+        let e = capture(&slot_board(), &req(vec![bad])).unwrap_err();
+        assert_eq!(e.code, "unknown_net");
+        assert_eq!(e.field.as_deref(), Some("images[0].nets"));
+        assert_eq!(e.given.as_deref(), Some("9"));
     }
 }

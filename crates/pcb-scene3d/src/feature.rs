@@ -47,6 +47,53 @@ pub enum Feature {
     Edge(u64),
 }
 
+/// A text that is not one of a [`Feature`], such as `face #12`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct NoFeature;
+
+impl fmt::Display for NoFeature {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("not a body, shell, face or edge such as \"face #12\"")
+    }
+}
+
+impl std::error::Error for NoFeature {}
+
+/// Reads what [`Feature`] displays.
+impl std::str::FromStr for Feature {
+    type Err = NoFeature;
+
+    fn from_str(text: &str) -> Result<Self, Self::Err> {
+        let (kind, id) = text.split_once(" #").ok_or(NoFeature)?;
+        let is_number = id.bytes().all(|b| b.is_ascii_digit());
+        let id = id.parse().ok().filter(|_| is_number).ok_or(NoFeature)?;
+        match kind {
+            "body" => Ok(Self::Body(id)),
+            "shell" => Ok(Self::Shell(id)),
+            "face" => Ok(Self::Face(id)),
+            "edge" => Ok(Self::Edge(id)),
+            _ => Err(NoFeature),
+        }
+    }
+}
+
+/// Saved as its text, so that it can be a key too.
+#[cfg(feature = "serde")]
+impl serde::Serialize for Feature {
+    fn serialize<S: serde::Serializer>(&self, to: S) -> Result<S::Ok, S::Error> {
+        to.collect_str(self)
+    }
+}
+
+#[cfg(feature = "serde")]
+impl<'de> serde::Deserialize<'de> for Feature {
+    fn deserialize<D: serde::Deserializer<'de>>(from: D) -> Result<Self, D::Error> {
+        let text = <String as serde::Deserialize>::deserialize(from)?;
+        text.parse().map_err(serde::de::Error::custom)
+    }
+}
+
 /// Saved as its text, for few formats have numbers of 128 bits.
 #[cfg(feature = "serde")]
 impl serde::Serialize for Revision {
@@ -79,6 +126,7 @@ impl fmt::Display for Feature {
 /// A feature of certain contents of a model, where the file itself places it. Which placed copy of
 /// the model is meant, a component or an instance of a scene, is the host's to say.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct FeatureRef {
     /// The contents it was read from.
     pub revision: Revision,
@@ -91,6 +139,24 @@ pub struct FeatureRef {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// PV-REPAIR-1.2
+    #[test]
+    fn the_text_of_a_feature_reads_back() {
+        for feature in [
+            Feature::Body(1),
+            Feature::Shell(2),
+            Feature::Face(u64::MAX),
+            Feature::Edge(4),
+        ] {
+            assert_eq!(feature.to_string().parse(), Ok(feature));
+        }
+        for text in [
+            "", "face", "face #", "face #+1", "face 1", "Face #1", "loop #1", "face #1 ",
+        ] {
+            assert_eq!(text.parse::<Feature>(), Err(NoFeature), "{text}");
+        }
+    }
 
     /// PV-REPAIR-1.2
     #[test]

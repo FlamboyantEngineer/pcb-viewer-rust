@@ -9,14 +9,6 @@ The 3D scenes, alignment and measuring are in the new crate `ecad-scene`, which 
 `ecad-egui` has the same types under their old paths, so no import changes. The tools of the 3D view have one
 protocol, and what it reports can grow without breaking a program.
 
-### Supplied models can be refined
-
-`pcb_scene3d::refine` says which colours and which writing a STEP or VRML model has, with a recommendation for each,
-and writes the model with the finishes and without the marks that were chosen ([REFINE.md](specs/REFINE.md)).
-For a model of one colour, `pieces` lists its bodies, volumes and faces, finds them by place, direction, size or
-neighbours, and `Choices::areas` gives them finishes; `picture::draw_pieces` shows them and says which one is at a pixel.
-Models show metallic materials as metal. The material of STEP surfaces without a colour is named `uncolored`.
-
 ### Types that can grow
 
 These types are `#[non_exhaustive]`. A `match` on such an enum needs a `_` arm, a pattern of such a struct needs
@@ -36,6 +28,11 @@ These types are `#[non_exhaustive]`. A `match` on such an enum needs a `_` arm, 
   `ViewPreset`, `Surface`, `MaterialEvent`, `Coloring`, `Others`, `RegionState`, `Problem`, `Link`,
   `DifferenceError`, `NotRestored`, `NavigationScheme`, `Motion`, `OverlayKind`, `OverlayLook`, `SelectionLook`,
   `LayerAction`, `VectorKind`, `VectorPaint`.
+- **The model and what reads it**: `Diagnostic`, `SourceFormat`, `StackIssue`, `Owner`, `OwnerKind`, `ratsnest::Connection`,
+  `PadJoin`, `Islands`, and `Check` and `ChangedField` of `ecad-project`.
+- **Bulk edits** (`ecad-edit`): `Reason`, `RunError`, `ChangeError` and `Area`.
+- **Captures and checks** (`ecad-raster`): the reports, `Outcome`, `Error`, `Report`, `Request` and `GapKind`.
+- **Solids** (`pcb-scene3d`): `analysis::Finding`.
 
 ```rust
 use ecad_egui::{OrbitCamera, Projection};
@@ -45,6 +42,227 @@ let mut camera = OrbitCamera::default();
 camera.yaw = 30.0;
 camera.projection = Projection::Parallel;
 ```
+
+### The model
+
+| Before | Now |
+| --- | --- |
+| `Diagnostic { severity, code, message }` | `Diagnostic::{error, warning, info}(code, message)`, with `in_file`, `on_line`, `about`, `on_layer`, `at` and `times` for what a program needs |
+| `Net { name, class: None }` | `Net::new(name)`; `Net::classes` has all classes of a net |
+| `INVALID_SHEET_INSTANCE`, `SHEET_INSTANCE_LIMIT` | `model.schematic.invalid-instance`, `model.schematic.instance-limit` |
+| `try_build_instances() -> Result<(), &str>` | `Result<(), HierarchyTooLarge>`; `to_string()` gives the sentence |
+| `sheet_number:<path>` and `sheet_path:<path>` in `Sheet::title_block` | `Sheet::instance_pages`. The methods read both |
+| `LayerInfo { layer, name, color: None }` | `LayerInfo::new(layer, name)`; `LayerInfo::function` says what the layer is for |
+| A literal of `Track`, `Via`, `Zone`, `Graphic`, `BoardText`, `Hole`, `Component`, `Pad`, `Pin`, `Sheet`, `Schematic`, `SchSymbol`, `SourceInfo`, `Outlines` or `Board` that names every field | They have more fields. End it with `..Track::new(…)`, `..Component::default()` or the like |
+
+New:
+
+- `Board::new`, `Track::new`, `Via::new`, `Zone::new`, `Graphic::new`, `BoardText::new`, `Text::new` and `NetLabel::new`.
+- `Track`, `Via`, `Zone`, `Graphic`, `BoardText`, `Hole`, `Component` and `Pad` have an `id` of the source. `Via::component` and
+  `Hole::component` name the part that they belong to.
+- `Zone::settings` keeps the clearance, the least width, the way pads join and the islands that the source gives to one area.
+- `Component::exclude_from_position`, `Pad::function`, `Pin::description`, `SchSymbol::alternate_footprints`, `Outlines::open` and
+  `SourceInfo::y_down`.
+- `Board::footprint_of` takes a part off a board as a footprint, `Board::place_footprint` puts one on, and `Board::flipped_layer`
+  with `Board::layer_pairs` gives the other side of a layer. `Board::plane_clearance` sizes the antipads of negative planes.
+- `SchSymbol::local_to_sheet` and its inverse, `SchSymbol::stack_of` and `Schematic::instance_titles`.
+- `Shape::lines`, `Color` from text and `hex_alpha`, `fields::find`, `nets::is_ground`, `files::Folder`, and a `Tracked` that borrows
+  its source.
+- `rules::{NetRule, Rules}`, which were in `ecad-edit`; the old path stays.
+
+A design in JSON can leave out empty lists and most settings.
+
+### Stack-up
+
+| Before | Now |
+| --- | --- |
+| `StackIssue::error: bool` | `StackIssue::severity: Severity`, and `kind: StackIssueKind` for programs |
+| `Stackup::check_change` fails with `Vec<String>` | with `Vec<StackIssue>`: show their `text` |
+| More than 32 copper layers and a layer over 10 mm are errors | The format says how many layers it has: `StackupSupport::issues`. A thick layer is a warning |
+| Unknown figures in the JSON of a material, a finish or the build options are refused | They are skipped, as in the rest of a design |
+
+`Stackup::insert`, `Stackup::add_copper_pair`, `StackupSupport`, `Stackup::lost_in`, `table`, `summary`, `via_notes`,
+`length_text` and `StackEntry::kind_label` in `ecad_model::stackup` are what an editor or a report needs beside the picture. Lengths
+in mil have three decimals in the picture too.
+`SurfaceFinish::kind` tells one finish from another.
+
+### Nets, parts and missing connections
+
+| Before | Now |
+| --- | --- |
+| `schematic_nets(&Schematic)` | `schematic_nets(&Design)`, with the rules of its format or of `Schematic::net_rules` |
+| `label_targets`, `label_targets_for_format` | `label_links(&Design, instance, label)` |
+| `NET_MISMATCH` | `NET_SPLIT` and `NET_JOINED`. All codes are constants in `ecad_project::codes` |
+| A variant that does not exist gives the design as drawn | `Project::analyze` adds the error `UNKNOWN_VARIANT` |
+| `length::is_power_net` takes `GND_SENSE` for a rail | It asks `nets::is_ground`, as the return path check does |
+
+`Check` has `components`, `pins`, `nets` and the place in the file, a `Connection` has `from_owner` and `to_owner`, and `Project` has
+`variant`, the one that was applied.
+
+New: `NetRules` for a reader whose tool names nets in another way; `Project::bom_by` and `footprint_name`; `compare_designs` for
+moved parts and changed nets; `ratsnest::copper_islands`; `length::compute_nets` for chosen nets. A reader no longer has to
+fill `Board::lengths`: `Board::update_lengths` does it when somebody needs them.
+`Project::not_fitted` gives the parts that a variant leaves out. `Named` with `DesignIndex::describe_board` and `describe_sheet` says
+what an object is called, and `compare_footprints` compares a part with its library.
+
+### Bulk edits
+
+| Before | Now |
+| --- | --- |
+| `Change::AddVia` without a finish | `finish: Option<ViaFinish>` has the mask, the hole protection and the lands. `None` leaves them to the target, and JSON without it still reads. `copper` and `Snapshot::inverse` give the finish of every via, also of a plain one |
+| `Reason::Blocked { violation, count }` | `Reason::Blocked { violations }`, all of them. JSON that was kept before does not read |
+| `Violation::other: String` | `Obstacle`; `other.describe(&board)` gives the words. `Violation::at` is on the new or moved copper, at the nearest place |
+| `ViolationKind::Hole` | `HoleToHole` and `HoleToCopper` |
+| `Options::undo_on_errors: bool` | `Options::tool_check`: `ToolCheck::{TakeBack, Report, Skip}` |
+| What a target cannot make is `Reason::Unusable` | `Reason::Unsupported { why }` |
+| `Content::differences` and `Report::{changed_meanwhile, changed_after}` with strings | `Difference` with counts, and `Area`; `as_str()` gives the same names, and the JSON of a report is the same |
+| An id that is there twice, a layer that is not there and a track on a plane are `ChangeError::Invalid` | `AmbiguousItem`, `UnknownLayer` and `PlaneLayer` |
+| `BoardIds::via_parts` | `Via::component`. Vias and holes move with their part |
+| `Applied::notes`, `Report::notes`, sentences | `diagnostics`, a list of `Diagnostic` |
+
+New: `run_with`, which can be stopped before anything is written; `Report::written`, the board before the tool's own check;
+`Snapshot::violations`; `ecad_edit::fields`; `ecad_edit::file::replace`, which replaces a file of any kind safely. An id that is there
+twice on the current board is a conflict, not a panic.
+
+### Drawings and SVG
+
+| Before | Now |
+| --- | --- |
+| `BoardOptions::{background, substrate}` | `BoardOptions::colors`, a `BoardColors` with every colour of a board |
+| `ecad_svg::PcbOptions { view, margin, .. }`, margin in nanometres | `PcbOptions { board: BoardOptions { side, margin, .. }, .. }`, margin in millimetres |
+| `board_drawing_with_drill_spans` | `board_drawing`; the owner of an item in the `holes` layer names the pad, via or hole |
+| `lettering::text_ink_in(prim, mono)` | `lettering::text_ink_with(prim, &Fonts { mono, ..Fonts::default() })` |
+| A hole, graphic or text of a board without a part had no owner | `Owner::Hole`, `Owner::Graphic` and `Owner::Text`. To keep them from being picked, take them out of `DrawingView::pickable` |
+| `DrawLayer::grid_pitch: Option<f32>` | `DrawLayer::grid: Option<Grid>`: `Grid::new(pitch)`, with an `origin` that the lines are counted from and a `color` |
+| A literal of `Item` or `SheetTheme` that names every field | `Item` has `rim`: use `Item::new`. `SheetTheme` has `page_frame` and `mark_unfitted`: use `..SheetTheme::kicad()` |
+
+A sheet drawn in the KiCad style now follows the border, title block and colour of `Sheet::frame`.
+
+New: `SvgOptions` writes text as shapes, in fonts of the host too, and names the object of each element.
+`Fonts::fallback` sets characters that the built-in fonts lack. `symbol_drawing` and `render_symbol` draw a library symbol.
+`Drawing::enclosed_in` finds what is in an area. `ecad_draw::emphasis` has the looks of a selection and of nets as plain meshes.
+`ecad-draw` has a feature `serde` that writes a drawing as JSON.
+
+### The 2D view
+
+| Before | Now |
+| --- | --- |
+| `Binding::gesture: String` | A `Gesture { modifiers, input }`; `to_string()` has the same text |
+| `DrawingView::set_gpu(bool)` and `use_gpu(ctx, bool)` | They take `GpuLayers` too. `true` is `GpuLayers::On`, as before; `GpuLayers::Auto` leaves a board with six or more copper layers to the CPU |
+
+New: `DrawingView::{fit_area, fit_to, keep_fit, gestures, look, prepare}`, `ViewEvents::box_area`, `SelectionLook::Outline`,
+`legend::drawing_controls`, `legend::NavigationLegend`, and `layer_legend_with_overlays`, which lists the markers of the host
+(`legend::OverlayLayer`) above the layers. Two fingers pan as well as zoom, and draw no selection box.
+
+### Captures and checks
+
+| Before | Now |
+| --- | --- |
+| `MAX_IMAGES`, `MAX_PIXELS`, `MAX_TOTAL_PIXELS` | `Limits`, which a host sets with `BoardRenderer::with_limits`. By default there is no limit on the number of images |
+| `Frame::is_valid` also bounds the pixels in all | `Frame::fits(&limits)` does. `BoardRenderer::{layer_mask, net_map, board_mask}` take frames up to the limits of the host |
+| `Error::code` is a `String` | An `ErrorCode`, which compares with `"unknown_net"` and has `as_str()`. `Error::field` is the input at fault; the message no longer names it |
+| `Outcome::legend` is a sentence | A list of `LegendEntry`, a colour and its `Meaning`. Each can be written with `to_string()` |
+| A part index outside the board finds nothing | The error `unknown_component` |
+| `crosstalk` compares tracks | Also lines with a net, which a Gerber file has for tracks |
+| A net without tracks is missing in a return path | It is in `not_checked`, in the crosstalk report too |
+
+The return path check no longer takes a signal such as `GND_SENSE` for a ground, and takes `EARTH` for one.
+
+`checks::Request::from_json` and `CaptureRequest::from_json` read nets, layers and parts by name.
+`render_drawing_on` draws any display list on a `Frame`. `CheckColors` are the colours of the check pictures.
+Without default features `ecad-raster` has no bundled fonts.
+`BoardRenderer::with_options` takes the options of a board drawing.
+
+### Model files
+
+`pcb-scene3d` reads model files from bytes and says what is wrong with one.
+
+| Before | Now |
+| --- | --- |
+| `step::parse(text)`, `parse_with_tolerance(text, mm)` | `step::read(bytes, mm)`, with `step::TOLERANCE_MM` as the usual tolerance |
+| `step::parts(text) -> Option`, `step::recolor(text, ..) -> Option<String>` | From bytes, with a `ModelError` or a `RecolorError`; `recolor` gives bytes and keeps those of old alphabets |
+| `vrml::parse(text)`, `loaders::parse_stl(bytes) -> Option` | `vrml::read(bytes, unit_mm)`, `parse_stl(bytes, unit_mm)`, with a `ModelError` |
+| `ModelLoader::load` | A loader implements `try_load`; `load` is made from it |
+| `step::Reader` with two `fn` | Two boxed closures, which can hold what they need |
+| `FileLoader { roots, vars }` | More fields: make it with `new`, `confined` or `..FileLoader::default()` |
+| `glb::write_glb -> Vec<u8>` | `Glb { bytes, failed }` |
+| `picture::render(board, loader, views, size)` | A last argument `&PictureOptions::default()`; `Picture` has `failed` |
+| `kicad::Places`, `Places::of`, `System` | `ecad_model::kicad::KicadPlaces`, which the reader of KiCad's installation fills |
+| `ModelError::Damaged` for a STEP file with broken grammar | `DamagedAt { line }`; `is_damaged` is true of both |
+| `edit::Report::inferred: Vec<String>` | `Vec<Inferred>`; `to_string()` gives the sentence |
+| `EditError::Unsupported(String)`, `message` in `Ambiguous` and `Boundary` | `Obstacle`, and `reason` with a `Missing` or a `Mismatch`; `to_string()` gives the sentence |
+| `loaders::load_bytes` | `read_bytes(..).ok()` |
+| `gzip::gunzip -> Option`, `MemoryModels::load_with` | `gunzip` gives a `ModelError`; `try_load_with` |
+| `StepPart::write_all`, `read_all` | `write_answer`, `read_answer`, which also carry a refusal |
+| Models and STEP parts that were packed before | They have a new version. The older form is refused, so decode the file again |
+| The material of STEP surfaces without a colour is named `step` with a number | It is `uncolored` (`loaders::UNCOLORED`) |
+
+New: `step::worker` reads STEP in a process that a stop or a deadline ends; `ReadOptions` for units and tolerance;
+`sniff_format`; `FileLoader::confined` for boards of others; `glb::write_model` and `GlbWriter`; `picture::render_model` and
+`render_bodies`, and a clear background; `Scene3dData::to_glb` and `Scene3dData::picture`; `serde` and `name` for what `edit`
+and `step::source` give; `Feature` from text. All `DATA` sections of a STEP file are read.
+`loaders::missing_models` lists what a board lacks before anything is loaded, `loaders::MemoryModels` loads from bytes, and
+`kicad::read_models` reads the files that a board names.
+
+`pcb_scene3d::refine` says which colours and which writing a STEP or VRML model has, with a recommendation for each,
+and writes the model with the finishes and without the marks that were chosen ([REFINE.md](specs/REFINE.md)).
+For a model of one colour, `pieces` lists its bodies, volumes and faces, finds them by place, direction, size or
+neighbours, and `Choices::areas` gives them finishes; `picture::draw_pieces` shows them and says which one is at a pixel.
+Models show metallic materials as metal.
+
+### Boards, solids and contacts
+
+| Before | Now |
+| --- | --- |
+| `Mesh::layer_id()`, `mesh::layer_id(name)` | `mesh.layer.id()`. `Mesh::layer` is a field, `SceneLayer::Board` when nothing is set; `Mesh::on(layer)` sets it |
+| `Mesh::requires_layer()`, `Mesh::requires()`, `mesh::requires_layer(name)` | The field `Mesh::requires` |
+| A mesh of a host is on the layer that its name spells, such as `copper_top` | It is on `Mesh::layer`, whatever its name |
+| `SceneLayer::id()` is a `Cow` | It is a `&'static str` |
+| Both sides have the colour of `mat::FINISH` | The bottom has `mat::BOTTOM_FINISH`, a material that was added at the end |
+| `analysis::{Part, Finding, Thickness, EdgeProblem}` with unnamed fields, such as `Finding::HoleSpan(3)` | Named fields, such as `Finding::HoleSpan { hole: 3 }` |
+| `AnalysisSnapshot::SCHEMA` 1 | 2. A snapshot of an analysis from before is refused: make it again from the board |
+| `ecad_egui::contact::class_name(class)` | `class.to_string()`; `Class::name` is the name for files |
+| `ContactFilter::list` gives indices into the pairs of a report | It gives the pairs |
+| `pairs` of a report sorted by the host | `Report::worst_first` |
+| A literal of `mesh::Mesh` | It has `pin`, the pin of the part that the mesh belongs to, with `layer` and `requires` |
+
+New:
+
+- **Contacts**: `Assembly::{set_group, set_scope}` leave out pairs, and `Report::is_left_out` tells which. `serde` covers what is in
+  `contact`.
+- **Names that stay**: `Role`, `Severity`, `Finding`, `Class` and `Reason` have `name()`, which is also their
+  name in JSON, and all but `Finding` are written as words for people. `Class::WORST_FIRST` is their order.
+- **Long work**: `analysis::build_while` can be stopped and tells how far it is. `jobs::with_limit` bounds the
+  threads of what is called in it.
+- **Solids**: `Solid::{area, area_in}`, `Finding::{origins, layer}` and `Analysis::scene_with`, which takes the
+  colours of the host.
+
+### Scenes
+
+| Before | Now |
+| --- | --- |
+| `Scene3dData::from_meshes` takes the layer of a mesh from its name | Every mesh is on `SceneLayer::Models` with `Surface::Model`; `layer_id()` is `None` and `model_triangle_count` counts them |
+| `SceneState` without looks of instances | It has `instances`, and `Scene3dView::restore` puts them back |
+| `GpuMemory::scene` counts a mesh that two views share once | Each view counts it. `Uploads::geometry` counts it for the view that uploaded it |
+| A literal of `CpuMesh` | It has `pin`, as `mesh::Mesh` has |
+| `ModelStream::update(&mut view)` | `view.load_from(&mut stream)`. `ModelStream` is in `ecad-scene`; without a view, `poll()` gives the scene with what was loaded |
+| The decoder of `Scene3dData::load_components_parallel` returns `Option<LoadedModel>` | `Result<M, ModelError>` with a `LoadedModel` or a `PreparedModel`: `.ok_or(ModelError::Unsupported)` for a decoder that knows no reason. `Scene3dData::missing_models` has the reason |
+| `Scene3dData::append` and `assembled` give a `FieldError` | They give an `AssemblyError`: `Range`, or `InstanceTaken` for a number that is 0 or has an instance already |
+| `Scene3dEvents::pointer` of a scene without a board of its own is a place on no board | It is `None`; `Scene3dView::board_point_of(instance, pos)` gives the place on each board |
+| `Scene3dData::revision` and `generation` begin at 1 | They begin at a random number in each process. `with_revision` sets one of the host |
+
+New:
+
+- `Scene3dData::snapshot` and `pcb_scene3d::analysis::Analysis::snapshot` give a scene and the solids of a board as plain data
+  that can be saved and restored where the board and its models are not. The feature `serde` writes and reads both.
+- **Without a window** (`ecad-scene`): `OrbitCamera::{eye, direction, basis, fit_aspect, fit_points}`, `ray_box` and
+  `Scene3dData::{instance_bounds, instance_own_bounds, instance_transform, instance_pivot, settled_pose}` give the geometry of
+  a scene. `Raycaster::pick` finds what a ray meets, `ModelStream` loads models beside any window, and
+  `Scene3dData::from_model` makes a scene of one model file. `to_board_of`, `from_board_of` and `instance_board` give the
+  coordinates of each board of an assembly.
+- **Contacts**: `contact::clearances` and `contact::bodies_of` check a scene, `contact::ClearanceChecker` checks one again after
+  each move, and `Clearances::body` names the bodies of a pair.
+- **JSON**: `serde` covers `Clip`, `ReviewState`, `GeometryRevision` and what the sections below name. `Clearances` are written only.
 
 ### Clicks and hovering
 
@@ -59,7 +277,8 @@ camera.projection = Projection::Parallel;
 `hovered` and `double_clicked` are `Some` for the board and for the body of a part too, where they were `None`
 before. A program that only asks `is_some()` or uses `and` compiles as it did: let it ask for `hit.component`.
 
-A `Hit` has the mesh with its instance, the component, the place in the scene and whether it is a cut face.
+A `Hit` has the mesh with its instance, the triangle, the component, the place in the scene and whether it is a cut face.
+`Features::face_at` gives the face there.
 
 ```rust
 use ecad_egui::Scene3dEvents;
@@ -71,14 +290,17 @@ fn clicked(events: &Scene3dEvents) -> Option<(u32, Option<usize>, [f64; 3])> {
 }
 ```
 
-### The handles of a plane
+### Sections and the handles of a plane
 
 | Before | Now |
 | --- | --- |
 | `Scene3dView::plane_handle: Option<Plane>` | `Option<PlaneHandle>`: `PlaneHandle::new(plane)`, or `PlaneHandle::turning(plane)` with handles that turn it |
 | `Scene3dView::plane_turns` | `PlaneHandle::turns` |
 | `Scene3dEvents::plane_dragged: Option<PlaneDrag>` in each frame of a drag | `Scene3dEvents::plane: Vec<PlaneEvent>`: `Began`, `Previewed { plane, reach }` when the plane changes, then `Committed { from, to }` or `Cancelled { plane }` |
-| `SectionPlane::follow(&PlaneDrag, heights)` | `follow(&PlaneEvent, heights)`, for every event |
+| `SectionPlane::follow(&PlaneDrag, heights: &[LayerHeight])` | `follow(&PlaneEvent, heights: &[f64])`, for every event |
+| `LayerHeight::label` | `LayerHeight::{of, instance}`; `to_string()` is the text |
+| `layer_heights` gives a middle for a body that is no board | It lists boards only |
+| `section_controls(ui, section, scene)` | `section_controls(ui, section, scene, unit)` |
 
 `PlaneHandle::snap` has the steps of a drag. Escape cancels one.
 
@@ -89,7 +311,7 @@ use ecad_egui::{PlaneEvent, PlaneHandle, Scene3dView, SectionPlane};
 fn section_of(ui: &mut egui::Ui, view: &mut Scene3dView, section: &mut SectionPlane) {
     view.plane_handle = section.plane().ok().map(PlaneHandle::turning);
     let events = view.show(ui, &Default::default());
-    let heights = layer_heights(view.data());
+    let heights: Vec<f64> = layer_heights(view.data()).iter().map(|h| h.z).collect();
     for event in &events.plane {
         section.follow(event, &heights);
         if let PlaneEvent::Committed { from, .. } = event {
@@ -103,17 +325,25 @@ fn section_of(ui: &mut egui::Ui, view: &mut Scene3dView, section: &mut SectionPl
 `AxisSection` is a section by the numbers that a person types: across an axis, with two angles from there. It takes the
 same events with `follow` and keeps the numbers that it was given.
 
-### Looks, the unit and the view cube
+New: `SectionTool` holds the section of a view with its switch, its handles and what a drag does, and
+`Scene3dView::set_section` shows it. `SectionView` has a navigation, a unit and a look. `SectionPlane::through_middle` begins a
+section, and `section::cut_scene` cuts everything in a scene for a drawing. `serde` covers `SectionPlane` and `AxisSection`.
+
+### The 3D view
 
 | Before | Now |
 | --- | --- |
 | `AssemblySettings::unit`, `MeasureSettings::unit` | `Scene3dView::unit`, also for the scale bar |
-| `section_controls(ui, section, scene)` | `section_controls(ui, section, scene, unit)` |
 | `Scene3dView::view_cube: bool` | `Option<ViewCube>`: `Some(ViewCube::default())` for `true` |
 | The cube in every view | Not in one that is less than `ViewCube::least_view` wide or high, 200 points at first |
 | `Scene3dView::view_cube_room(rect) -> Rect` | `view.view_cube_room(rect) -> Option<Rect>` |
 | `CubePlace = [i8; 3]` | `CubePlace::new(x, y, z) -> Option<CubePlace>`, or `CubePlace::{TOP, BOTTOM, FRONT, BACK, RIGHT, LEFT}` |
 | `OrbitCamera::{orbit, pan}` take an `egui::Vec2` | They take what goes into `[f32; 2]`, which an `egui::Vec2` does. `x.into()` as the argument needs a type |
+| A literal of `Overlay3d` | It has `ink`, and `instance` for the board that the marker is on; `..Overlay3d::new(…)` fills both |
+| `ViewWord: Eq` | `PartialEq`, for words with a number |
+
+`Scene3dView::unavailable` is true with a renderer other than `glow` too, and the view says so. A test that
+runs egui without painting calls `run_unpainted(&ctx)` once, or the view takes it for such a renderer.
 
 New: `Scene3dView::look` has the colours, sizes and words of the cube, the handles, the picks and the dimensions,
 and `Scene3dView::set_instance_look` hides or fades an instance without another scene. `InstanceLook::shows` tells
@@ -135,13 +365,11 @@ fn set_up(view: &mut Scene3dView) {
 }
 ```
 
-### Scenes in a file
+New too: `Scene3dView::show_nets` highlights nets, `set_instance_visible` hides one instance and keeps the rest of its look, and
+`Scene3dLook::selected` colours what is selected. `glide_to`, `settled_camera`, `is_turning` and `turn_seconds` are for turns of
+the camera. `why_no_handles`, `plane_handle_position`, `ray`, `adopt_features`, `scene_controls` and `scene_legend_with_overlays`.
 
-New: `Scene3dData::snapshot` and `pcb_scene3d::analysis::Analysis::snapshot` give a scene and the solids of a board as
-plain data that can be saved and restored where the board and its models are not. The feature `serde` writes and reads both.
-
-`Scene3dData::revision` and `generation` begin at a random number in each process, where they began at 1. A program that has
-relied on small numbers can set its own with `with_revision`.
+`translate(ctx, words)` puts the words of the host in the lists, buttons, panels and titles beside the 2D and the 3D view.
 
 ### Placing and aligning
 
@@ -188,6 +416,11 @@ fn mate(view: &mut Scene3dView, source: FeatureId, target: FeatureId) -> Result<
 }
 ```
 
+New: `assembly::{AlignSession, AlignStage}` are the steps of the tool without a window.
+`assembly::expression` reads typed lengths and angles. `Shape::{name, middle, axis, normal, radius}`. `MeshId` and `FeatureId` are written
+as text and read back, and `FeatureId::rebound` finds the same in a scene that was built again, as long as `Features::VERSION` is the
+same. `serde` covers `Shape`, `Feature`, `SuppliedFeature`, `AssemblyError`, and the settings, states and events of assembly editing.
+
 ### Measuring
 
 | Before | Now |
@@ -232,31 +465,22 @@ fn lines(events: &Scene3dEvents, unit: LengthUnit) -> Vec<String> {
 }
 ```
 
-### Scenes and memory
+New: `measure::{MeasureSession, MeasureStage, Annotations}` are the steps of the tool without a window; `MeasureSession` has
+`hover`, `click` and `picture` for a view of the host, with `Quantity::COMMON` and `PickFilter::ALL` for its lists.
+`Scene3dView::restore_annotation` puts back a saved `Annotation::query`, also while a part of it is missing, and
+`rebind_annotations` says that a part that was loaded again has the saved geometry; without a view these are
+`Annotations::restore` and `Annotations::rebind`. `serde` covers `Query` and `Annotation`.
+
+### Fields and materials
 
 | Before | Now |
 | --- | --- |
-| `Scene3dData::from_meshes` takes the layer of a mesh from its name | Every mesh is on `SceneLayer::Models` with `Surface::Model`; `layer_id()` is `None` and `model_triangle_count` counts them |
-| `SceneState` without looks of instances | It has `instances`, and `Scene3dView::restore` puts them back |
-| `GpuMemory::scene` counts a mesh that two views share once | Each view counts it. `Uploads::geometry` counts it for the view that uploaded it |
+| `grid::MAX_SIDE` | A `Grid2` has any side, and at most `volume::MAX_SAMPLES` samples in all |
+| Four palettes | `Palette::Custom` has the colours of the host, so a `match` needs an arm for it |
+| `gap_list(ui, gaps)`, `profile_plot(ui, profile, like, size)` | `gap_list(ui, gaps, unit)`, `profile_plot(ui, profile, like, unit, size)`, with a `LengthUnit` |
+| `Material::color: Option<Color32>` | `Option<[u8; 3]>`, opaque sRGB |
 
-### New
-
-- **Without a window** (`ecad-scene`): `assembly::{AlignSession, AlignStage}` and
-  `measure::{MeasureSession, MeasureStage, Annotations}` are the steps of the two tools; `contact::clearances` and
-  `contact::bodies_of` check a scene, `contact::ClearanceChecker` checks one again after each move, and `Clearances::body` names the bodies of a pair; `OrbitCamera::{eye, direction, basis, fit_aspect, fit_points}`, `ray_box` and
-  `Scene3dData::{instance_bounds, instance_own_bounds, instance_transform, instance_pivot, settled_pose}` give its
-  geometry.
-- **Names that can be saved**: `MeshId` and `FeatureId` are written as text and read back, and `serde` covers
-  `Query`, `Annotation`, `SectionPlane` and `AxisSection`. `Query::rebound` and `FeatureId::rebound` find the same in a scene that was
-  built again, as long as `Features::VERSION` is the same.
-- **Dimensions that come back**: `Scene3dView::restore_annotation` puts back a saved `Annotation::query`, also while a
-  part of it is missing, and `rebind_annotations` says that a part that was loaded again has the saved geometry.
-  Without a view these are `Annotations::restore` and `Annotations::rebind`.
-- **3D view**: `glide_to`, `settled_camera`, `is_turning` and `turn_seconds` for turns of the camera;
-  `why_no_handles`; `plane_handle_position`; `ray`; `adopt_features`; `scene_controls`; `SectionPlane::through_middle`.
-- **Shapes**: `Shape::{middle, axis, normal, radius}`.
-- **Contacts** (`pcb-scene3d`): `Assembly::{set_group, set_scope}` leave out pairs, and `Report::is_left_out` tells which.
-- **2D view**: `DrawingView::fit_area`.
-- **Layer lists**: `layer_legend_with_overlays` and `scene_legend_with_overlays` list the markers of the host
-  (`legend::OverlayLayer`) above the layers.
+New: with the feature `serde`, `ecad-field` writes and reads samples, grids, planes, colour scales and results, and `ecad-scene`
+a `MaterialMap` and a `RegionId`. `ecad_scene::field` has the layers, planes, hot spots, gaps, profiles and `Difference`, and
+`ecad_scene::material` has `MaterialMap` and its check; `ecad-egui` has the same types under their old paths.
+`ContactPatch::{places, with_places}` are for a format of the host. `FrameSequence::advance` plays on a clock of the host.

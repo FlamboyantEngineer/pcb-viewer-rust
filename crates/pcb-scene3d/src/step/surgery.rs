@@ -13,7 +13,7 @@ use super::source::{
 };
 use super::text::{Draft, Name, last_name, real, string};
 use super::{Index, TOLERANCE_MM};
-use crate::edit::EditError;
+use crate::edit::{EditError, Inferred, Mismatch, Missing, Obstacle};
 use crate::feature::Feature;
 use crate::loaders::ModelError;
 use crate::math::{Mat4, apply, cross, dot, sub};
@@ -33,27 +33,25 @@ pub(crate) struct Edited {
     /// What became several.
     pub split: BTreeMap<Feature, Vec<Feature>>,
     /// What was chosen here, rather than read or given.
-    pub inferred: Vec<String>,
+    pub inferred: Vec<Inferred>,
     /// Remarks in the file about what is gone.
     pub lost: Vec<(u64, String)>,
 }
 
 fn draft(source: &Source) -> Result<Draft<'_>, EditError> {
-    Draft::new(source.text()).ok_or_else(|| {
-        EditError::Unsupported("two entities of the file have the same number".to_owned())
-    })
+    Draft::new(source.text()).ok_or(EditError::Unsupported(Obstacle::SameNumber))
 }
 
 fn needed_by(draft: &Draft, user: u64) -> EditError {
-    EditError::Unsupported(format!(
-        "#{user} {} still needs what would be removed",
-        draft.kind(user)
-    ))
+    EditError::Unsupported(Obstacle::StillUsed {
+        by: user,
+        entity: draft.kind(user),
+    })
 }
 
-fn boundary(message: impl Into<String>, edges: impl IntoIterator<Item = u64>) -> EditError {
+fn boundary(reason: Mismatch, edges: impl IntoIterator<Item = u64>) -> EditError {
     EditError::Boundary {
-        message: message.into(),
+        reason,
         edges: edges.into_iter().collect(),
         gap_mm: None,
     }
@@ -123,6 +121,8 @@ fn style_like(draft: &mut Draft, like: u64, item: u64) -> bool {
 /// A flat face to be: its outer loop and the loops of its holes.
 struct Cap {
     plane: Frame,
+    /// How far its edges are off the plane.
+    off: f64,
     loops: Vec<OpenLoop>,
 }
 
@@ -186,25 +186,25 @@ fn caps(source: &Source, shape: &Shape, loops: Vec<OpenLoop>) -> Result<Vec<Cap>
     for open in loops {
         let ids: Vec<u64> = open.edges.iter().map(|e| e.edge).collect();
         if !open.is_closed {
-            return Err(boundary("these edges do not close a loop", ids));
+            return Err(boundary(Mismatch::OpenLoop, ids));
         }
         let line = line_of(source, shape, &open.edges);
         let Some(Flat { frame, off, area }) = plane_through(&line) else {
-            return Err(boundary("these edges enclose no area", ids));
+            return Err(boundary(Mismatch::NoArea, ids));
         };
         if off > SEW_MM {
             return Err(EditError::Boundary {
-                message: "these edges do not lie in a plane; give the face as STEP".to_owned(),
+                reason: Mismatch::NotFlat,
                 edges: ids,
                 gap_mm: Some(off),
             });
         }
-        found.push((area, frame, line, open));
+        found.push((area, frame, off, line, open));
     }
     found.sort_by(|a, b| b.0.total_cmp(&a.0));
     let mut caps: Vec<Cap> = Vec::new();
     let mut placed: Vec<Placed> = Vec::new();
-    for (_, plane, outline, open) in found {
+    for (_, plane, off, outline, open) in found {
         let is_around = |other: &&Placed| {
             let off = outline
                 .iter()
@@ -219,7 +219,7 @@ fn caps(source: &Source, shape: &Shape, loops: Vec<OpenLoop>) -> Result<Vec<Cap>
             Some(around) if dot(around.plane.axis, plane.axis) < 0.0 => (around.cap, true),
             Some(_) => {
                 return Err(boundary(
-                    "one loop lies in another and runs the same way, so that neither is a hole",
+                    Mismatch::NestedLoops,
                     open.edges.iter().map(|e| e.edge),
                 ));
             }
@@ -227,9 +227,11 @@ fn caps(source: &Source, shape: &Shape, loops: Vec<OpenLoop>) -> Result<Vec<Cap>
         };
         if is_hole {
             caps[cap].loops.push(open);
+            caps[cap].off = caps[cap].off.max(off);
         } else {
             caps.push(Cap {
                 plane,
+                off,
                 loops: vec![open],
             });
         }
@@ -292,13 +294,13 @@ fn write_cap(
     ))
 }
 
-fn cap_note(cap: &Cap) -> String {
-    let [x, y, z] = cap.plane.origin;
-    let [a, b, c] = cap.plane.axis;
-    format!(
-        "flat face through ({x:.4}, {y:.4}, {z:.4}) mm facing ({a:.4}, {b:.4}, {c:.4}), fitted to \
-         the edges around it"
-    )
+fn chosen(cap: &Cap, face: u64) -> Inferred {
+    Inferred::Plane {
+        face,
+        origin: cap.plane.origin,
+        normal: cap.plane.axis,
+        off_mm: cap.off,
+    }
 }
 
 /// The loops to fill in a shell: all of those that `edges` names, or that removing `gone` opens.
@@ -320,7 +322,7 @@ fn loops_to_fill(
             .map(|l| l.edges.iter().map(|e| e.edge).collect())
             .collect();
         return Err(EditError::Ambiguous {
-            message: "name the edges of the hole to close".to_owned(),
+            reason: Missing::Hole,
             candidates,
         });
     }
@@ -334,7 +336,7 @@ fn loops_to_fill(
         }
         let missing: Vec<u64> = own.iter().filter(|e| !left.contains(e)).copied().collect();
         if !edges.is_empty() && !missing.is_empty() {
-            return Err(boundary("the hole has these edges too", missing));
+            return Err(boundary(Mismatch::MoreEdges, missing));
         }
         for e in own {
             left.remove(&e);
@@ -342,13 +344,10 @@ fn loops_to_fill(
         out.push(open);
     }
     if !left.is_empty() {
-        return Err(boundary(
-            "these edges have a face on both sides, or are not in the shell",
-            left,
-        ));
+        return Err(boundary(Mismatch::NoHoleHere, left));
     }
     if out.is_empty() {
-        return Err(boundary("there is no hole here", freed));
+        return Err(boundary(Mismatch::NoHole, freed));
     }
     Ok(out)
 }
@@ -371,13 +370,10 @@ fn shell_of(
     match shells.iter().collect::<Vec<_>>()[..] {
         [Some(shell)] => Ok(*shell),
         [] => Err(EditError::Ambiguous {
-            message: "name faces to replace, or the edges of a hole".to_owned(),
+            reason: Missing::Hole,
             candidates: Vec::new(),
         }),
-        _ => Err(boundary(
-            "the faces and edges are not all of one shell",
-            edges.iter().copied(),
-        )),
+        _ => Err(boundary(Mismatch::SeveralShells, edges.iter().copied())),
     }
 }
 
@@ -444,8 +440,6 @@ fn closes(source: &Source, shell: u64, gone: &BTreeSet<u64>, filled: &[OpenLoop]
     (uses.iter()).all(|(e, u)| u.len() + usize::from(filled.contains(e)) == 2)
 }
 
-const MADE_SOLID: &str = "the surface model is closed now and was made a solid";
-
 /// Closes holes with flat faces: those with the given edges, or the ones that removing `gone` makes.
 pub(crate) fn close(
     source: &Source,
@@ -468,8 +462,9 @@ pub(crate) fn close(
         new.push(face);
     }
     let made = exchange_faces(&mut draft, source, shell, gone, &new, is_closed)?;
-    let mut inferred: Vec<String> = caps.iter().map(cap_note).collect();
-    inferred.extend(made.then(|| MADE_SOLID.to_owned()));
+    let chosen = caps.iter().zip(&new).map(|(cap, face)| chosen(cap, *face));
+    let mut inferred: Vec<Inferred> = chosen.collect();
+    inferred.extend(made.then_some(Inferred::MadeSolid { body: read.body }));
     Ok(Edited {
         text: draft.finish(),
         bodies: BTreeSet::from([read.body]),
@@ -535,9 +530,7 @@ pub(crate) fn sew(
     let shell = shell_of(source, gone, edges)?;
     let loops = loops_to_fill(source, shell, gone, edges)?;
     let [patch_shell] = patch.shells().keys().copied().collect::<Vec<_>>()[..] else {
-        return Err(EditError::Unsupported(
-            "the patch has to be the faces of one shell".to_owned(),
-        ));
+        return Err(EditError::Unsupported(Obstacle::PatchOfSeveralShells));
     };
     let is_closed = closes(source, shell, gone, &loops);
     // The needed edges with their direction, and the line of each.
@@ -568,10 +561,7 @@ pub(crate) fn sew(
         };
         let Some(((_, same), id)) = nearest.filter(|((gap, _), _)| *gap <= allowed) else {
             return Err(EditError::Boundary {
-                message: format!(
-                    "edge #{} of the patch meets no edge of the hole; the nearest one is named",
-                    e.edge
-                ),
+                reason: Mismatch::PatchEdge { edge: e.edge },
                 edges: nearest.map(|(_, id)| id).into_iter().collect(),
                 gap_mm: nearest.map(|((gap, _), _)| gap),
             });
@@ -598,13 +588,10 @@ pub(crate) fn sew(
         .copied()
         .collect();
     if !unmet.is_empty() {
-        return Err(boundary("the patch does not reach these edges", unmet));
+        return Err(boundary(Mismatch::PatchTooSmall, unmet));
     }
     if wrong_way > 0 {
-        return Err(boundary(
-            "the outside of the patch faces into the body; turn its faces over",
-            taken,
-        ));
+        return Err(boundary(Mismatch::PatchTurned, taken));
     }
     let from = donor(patch)?;
     same_angles(source, patch)?;
@@ -655,7 +642,10 @@ pub(crate) fn sew(
         text: draft.finish(),
         bodies: BTreeSet::from([read.body]),
         faces: new.into_iter().collect(),
-        inferred: made.then(|| MADE_SOLID.to_owned()).into_iter().collect(),
+        inferred: made
+            .then_some(Inferred::MadeSolid { body: read.body })
+            .into_iter()
+            .collect(),
         lost: draft.lost,
         ..Edited::default()
     })
@@ -750,9 +740,7 @@ fn same_angles(source: &Source, other: &Source) -> Result<(), EditError> {
     if source.is_in_degrees() == other.is_in_degrees() {
         return Ok(());
     }
-    Err(EditError::Unsupported(
-        "the geometry has cones and measures angles in another unit than the file".to_owned(),
-    ))
+    Err(EditError::Unsupported(Obstacle::AngleUnit))
 }
 
 /// Cuts a body along closed loops of its edges, and closes what comes apart with the same flat
@@ -764,24 +752,21 @@ pub(crate) fn split(
     cut: &BTreeSet<u64>,
     names: &[(u64, String)],
 ) -> Result<Edited, EditError> {
-    let unsupported = |why: &str| Err(EditError::Unsupported(why.to_owned()));
     let read = &source.bodies()[&body];
     if cut.is_empty() {
         let groups = source.inferred_groups().map_err(EditError::Damaged)?;
         let own = groups.into_iter().filter(|g| g.body == body);
         return Err(EditError::Ambiguous {
-            message: "name the edges to cut along; where the form suggests a cut it is listed, \
-                      but nothing in the file confirms it"
-                .to_owned(),
+            reason: Missing::Cut,
             candidates: own.map(|g| g.boundary).collect(),
         });
     }
     let [shell] = read.shells[..] else {
-        return unsupported("a body with voids cannot be split");
+        return Err(EditError::Unsupported(Obstacle::Voids));
     };
     let is_plain = read.kind == BodyKind::Solid && !source.shells()[&shell].is_turned;
     if !is_plain || !closes(source, shell, &BTreeSet::new(), &[]) {
-        return unsupported("only a closed solid can be split; close its holes first");
+        return Err(EditError::Unsupported(Obstacle::NotClosed));
     }
     let uses = source.uses(shell, &BTreeSet::new());
     let strange: Vec<u64> = cut
@@ -790,7 +775,7 @@ pub(crate) fn split(
         .copied()
         .collect();
     if !strange.is_empty() {
-        return Err(boundary("these edges are not of the body", strange));
+        return Err(boundary(Mismatch::OtherBody, strange));
     }
     let faces: BTreeSet<u64> = source.shells()[&shell].faces.iter().copied().collect();
     for (face, _) in names {
@@ -824,7 +809,7 @@ pub(crate) fn split(
                 style_like(draft, *beside, face);
             }
             if side != &kept {
-                out.inferred.push(cap_note(&cap));
+                out.inferred.push(chosen(&cap, face));
             }
             out.faces.insert(face);
             made.push(face);
@@ -940,11 +925,7 @@ fn sides(
         _ => None,
     };
     let Some(middle) = middle else {
-        return Err(boundary(
-            "the body stays in one piece, or falls into pieces that do not meet along the whole \
-             cut",
-            cut.iter().copied(),
-        ));
+        return Err(boundary(Mismatch::NoCut, cut.iter().copied()));
     };
     let mut others = pieces;
     let middle = others.remove(middle);
@@ -1011,15 +992,13 @@ pub(crate) fn replace(
     let from = donor(with)?;
     let Some(first) = bodies.first().copied() else {
         return Err(EditError::Ambiguous {
-            message: "name the bodies to replace".to_owned(),
+            reason: Missing::Target,
             candidates: Vec::new(),
         });
     };
     let places = holders(&draft, first);
     if bodies.iter().any(|b| holders(&draft, *b) != places) || places.is_empty() {
-        return Err(EditError::Unsupported(
-            "the bodies are not in one part of the assembly; replace them one by one".to_owned(),
-        ));
+        return Err(EditError::Unsupported(Obstacle::SeveralParts));
     }
     let roots: Vec<u64> = with.bodies().keys().copied().collect();
     let ids = import(&mut draft, &from, &roots, &HashMap::new(), &[], first);
@@ -1143,10 +1122,10 @@ fn moved_with(
         for id in draft.closure(&[body], &HashMap::new()) {
             let owner = *owners.entry(id).or_insert(body);
             if way_of[&owner] != way_of[&body] && is_placed(&draft.kind(id)) {
-                return Err(EditError::Unsupported(format!(
-                    "bodies #{owner} and #{body} of the geometry share #{id} and stand apart; \
-                     give them one by one"
-                )));
+                return Err(EditError::Unsupported(Obstacle::SharedByBodies {
+                    bodies: [owner, body],
+                    entity: id,
+                }));
             }
         }
     }
@@ -1184,10 +1163,7 @@ fn moved_with(
                 draft.set(id, entity);
             }
             "AXIS1_PLACEMENT" if draft.statement(id).contains('$') => {
-                return Err(EditError::Unsupported(format!(
-                    "#{id} of the geometry leaves out its axis; give the geometry in the frame of \
-                     the body"
-                )));
+                return Err(EditError::Unsupported(Obstacle::NoAxis { entity: id }));
             }
             _ => {}
         }

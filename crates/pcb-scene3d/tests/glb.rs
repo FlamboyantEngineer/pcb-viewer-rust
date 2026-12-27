@@ -3,8 +3,9 @@
 use ecad_model::board::{Board, Component, Model3d, ModelFormat, ModelSet, ModelSource, Pad};
 use ecad_model::geometry::{Color, Contour, Point, Size, mm};
 use ecad_model::layer::Side;
-use pcb_scene3d::loaders::{NoModels, load_bytes};
-use pcb_scene3d::{SceneOptions, build_scene, glb::write_glb};
+use pcb_scene3d::glb::{GlbWriter, write_glb, write_model};
+use pcb_scene3d::loaders::{LoadedModel, ModelError, NoModels, read_bytes};
+use pcb_scene3d::{Material, SceneOptions, build_scene};
 use serde_json::Value;
 
 /// A board with a resistor drawn as a placeholder over its pad and a part with an extruded body.
@@ -60,7 +61,7 @@ fn parts(glb: &[u8]) -> (Value, &[u8]) {
 fn writes_valid_glb() {
     let b = board();
     let scene = build_scene(&b, &SceneOptions::default());
-    let glb = write_glb(&scene, &b, &mut NoModels);
+    let glb = write_glb(&scene, &b, &mut NoModels).bytes;
     assert_eq!(&glb[0..4], b"glTF");
     let total = u32::from_le_bytes(glb[8..12].try_into().unwrap()) as usize;
     assert_eq!(total, glb.len());
@@ -100,7 +101,8 @@ fn an_empty_scene_is_a_valid_glb() {
         &pcb_scene3d::Scene::default(),
         &Board::default(),
         &mut NoModels,
-    );
+    )
+    .bytes;
     let total = u32::from_le_bytes(glb[8..12].try_into().unwrap()) as usize;
     assert_eq!(total, glb.len());
     let (doc, bin) = parts(&glb);
@@ -116,9 +118,10 @@ fn model_opacity_reaches_the_glb_material() {
     // same file shown opaque elsewhere keeps its own material.
     struct One;
     impl pcb_scene3d::loaders::ModelLoader for One {
-        fn load(&mut self, _: &Model3d) -> Option<pcb_scene3d::loaders::LoadedModel> {
+        fn try_load(&mut self, _: &Model3d) -> Result<LoadedModel, ModelError> {
             pcb_scene3d::loaders::parse_stl(
                 b"solid t\nfacet normal 0 0 1\nouter loop\nvertex 0 0 0\nvertex 1 0 0\nvertex 0 1 0\nendloop\nendfacet\nendsolid t\n                                        ",
+                1.0,
             )
         }
     }
@@ -129,7 +132,7 @@ fn model_opacity_reaches_the_glb_material() {
     }];
     b.components[1].models = vec![Model3d::from_path("m.stl")];
     let scene = build_scene(&b, &SceneOptions::default());
-    let glb = write_glb(&scene, &b, &mut One);
+    let glb = write_glb(&scene, &b, &mut One).bytes;
     let (doc, _) = parts(&glb);
     let instances: Vec<_> = doc["meshes"]
         .as_array()
@@ -169,7 +172,7 @@ fn a_translucent_body_gets_a_blended_material() {
     }
     b.components[1].models.push(body);
     let scene = build_scene(&b, &SceneOptions::default());
-    let glb = write_glb(&scene, &b, &mut NoModels);
+    let glb = write_glb(&scene, &b, &mut NoModels).bytes;
     let (doc, _) = parts(&glb);
     for alpha in [0.5, 0.2] {
         assert!(doc["materials"].as_array().unwrap().iter().any(|m| {
@@ -195,7 +198,7 @@ fn glb_omits_unavailable_attributes_and_rejects_invalid_triangles() {
         meshes: vec![triangle, broken, invalid],
         ..Scene::default()
     };
-    let glb = write_glb(&scene, &Board::default(), &mut NoModels);
+    let glb = write_glb(&scene, &Board::default(), &mut NoModels).bytes;
     let (doc, _) = parts(&glb);
     assert_eq!(doc["meshes"].as_array().unwrap().len(), 1);
     let p = &doc["meshes"][0]["primitives"][0];
@@ -209,7 +212,7 @@ fn glb_omits_unavailable_attributes_and_rejects_invalid_triangles() {
 fn crafted_materials_do_not_put_null_into_the_json() {
     struct Crafted(&'static str);
     impl pcb_scene3d::loaders::ModelLoader for Crafted {
-        fn load(&mut self, _: &Model3d) -> Option<pcb_scene3d::loaders::LoadedModel> {
+        fn try_load(&mut self, _: &Model3d) -> Result<LoadedModel, ModelError> {
             let text = format!(
                 "#VRML V2.0 utf8
                 Shape {{ appearance Appearance {{ material Material {{ {} }} }}
@@ -217,14 +220,14 @@ fn crafted_materials_do_not_put_null_into_the_json() {
                     coordIndex [0,1,2,-1] }} }}",
                 self.0
             );
-            load_bytes(text.as_bytes(), ModelFormat::Wrl)
+            read_bytes(text.as_bytes(), ModelFormat::Wrl)
         }
     }
     let mut b = board();
     b.components[0].models = vec![Model3d::from_path("m.wrl")];
     for field in ["transparency +nan", "shininess -nan"] {
         let scene = build_scene(&b, &SceneOptions::default());
-        let glb = write_glb(&scene, &b, &mut Crafted(field));
+        let glb = write_glb(&scene, &b, &mut Crafted(field)).bytes;
         let (doc, _) = parts(&glb);
         assert!(doc.to_string().contains("vrml0"), "{field}: not loaded");
         assert!(!doc.to_string().contains("null"), "{field}: {doc}");
@@ -269,10 +272,89 @@ fn the_scene_places_the_models_of_the_chosen_set() {
 struct Files(Vec<String>);
 
 impl pcb_scene3d::loaders::ModelLoader for Files {
-    fn load(&mut self, model: &Model3d) -> Option<pcb_scene3d::loaders::LoadedModel> {
+    fn try_load(&mut self, model: &Model3d) -> Result<LoadedModel, ModelError> {
         if let ModelSource::Path { path } = &model.source {
             self.0.push(path.clone());
         }
-        None
+        Err(ModelError::NotFound)
     }
+}
+
+/// PV-SCN-5.6
+#[test]
+fn a_glb_names_the_models_it_lacks() {
+    let mut board = board();
+    let lost = Model3d::from_path("lost.wrl");
+    board.components[1].models.extend([lost.clone(), lost]);
+    let glb = write_glb(
+        &build_scene(&board, &SceneOptions::default()),
+        &board,
+        &mut NoModels,
+    );
+    let failed: Vec<_> = glb
+        .failed
+        .iter()
+        .map(|f| (f.component, &*f.path, f.error))
+        .collect();
+    assert_eq!(failed, [(1, "lost.wrl", ModelError::Unknown); 2]);
+    // The body beside them is there.
+    let (doc, _) = parts(&glb.bytes);
+    let nodes = doc["nodes"].as_array().unwrap();
+    let part = nodes.iter().find(|n| n["name"] == "J1").unwrap();
+    assert_eq!(part["children"].as_array().map(Vec::len), Some(1));
+
+    let whole = write_glb(
+        &build_scene(&self::board(), &SceneOptions::default()),
+        &self::board(),
+        &mut NoModels,
+    );
+    assert_eq!(whole.failed, []);
+}
+
+/// PV-SCN-5.7
+#[test]
+fn one_model_file_is_a_glb() {
+    let stl = b"solid t\nfacet normal 0 0 1\nouter loop\nvertex 0 0 0\nvertex 1 0 0\nvertex 0 1 0\nendloop\nendfacet\nendsolid t\n";
+    let model = read_bytes(stl, ModelFormat::Stl).unwrap();
+    let glb = write_model(&model, "part");
+    let (doc, _) = parts(&glb);
+    let nodes = doc["nodes"].as_array().unwrap();
+    assert_eq!(nodes.len(), 2, "the model below the root");
+    assert_eq!(
+        (&nodes[0]["name"], &nodes[0]["mesh"]),
+        (&"part".into(), &0.into())
+    );
+    assert_eq!(
+        doc["accessors"][0]["max"],
+        serde_json::json!([1.0, 1.0, 0.0])
+    );
+    let (empty, _) = parts(&write_model(&LoadedModel::default(), "none"));
+    assert_eq!(
+        (empty["nodes"].as_array().map(Vec::len), empty.get("meshes")),
+        (Some(1), None)
+    );
+}
+
+/// PV-SCN-5.8
+#[test]
+fn geometry_used_twice_is_stored_once() {
+    let corners = [[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]];
+    let mut glb = GlbWriter::new();
+    let face = glb
+        .geometry(&corners, &[[0.0, 0.0, 1.0]; 3], &[0, 1, 2])
+        .unwrap();
+    assert_eq!(glb.geometry(&corners, &[], &[0, 1, 3]), None);
+    let color = |c| Material::from_srgb_f32("", c, 0.0, 0.5);
+    let (red, blue) = (color([1.0, 0.0, 0.0, 1.0]), color([0.0, 0.0, 1.0, 1.0]));
+    let at = |x| pcb_scene3d::math::translate(x, 0.0, 0.0);
+    glb.node("a", &[(face, &red)], &at(0.0));
+    glb.node("b", &[(face, &red)], &at(5.0));
+    glb.node("c", &[(face, &blue)], &at(9.0));
+    glb.node("nothing", &[], &at(0.0));
+    glb.node("nowhere", &[(face, &red)], &at(f64::NAN));
+    let (doc, _) = parts(&glb.finish());
+    let count = |key: &str| doc[key].as_array().map(Vec::len);
+    assert_eq!(count("nodes"), Some(4));
+    assert_eq!((count("meshes"), count("materials")), (Some(2), Some(2)));
+    assert_eq!(count("bufferViews"), Some(3));
 }

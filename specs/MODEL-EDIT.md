@@ -49,6 +49,12 @@ Sources: `crates/pcb-scene3d/src/{edit,feature}.rs`, `edit/`, `step/{source,text
   surfaces, where they stand in the model. `Model::meshes_of` gives their triangles, one mesh per face.
 - **2.6** A file is parsed and cut into triangles once for the inventory, the checks and the first
   `Model::meshes`. A later call of that one reads the bytes again, so that a model keeps no second copy.
+- **2.7** `Model::read` tells a file of an unknown format by its contents. `Model::read_with` takes the unit of a file of
+  triangles, and an `Editor` made from that model keeps it for a `ReplaceModel`. The tolerance of STEP curves is always the
+  usual one, on which the checks count.
+- **2.8** With the feature `serde` all of an `Inventory` and of what is fetched can be saved and read. Names are in snake case
+  (`missing_face`), and `name` of a plain enumeration gives the same. A surface or a curve has its name in `kind`. A feature is
+  its text (`face #12`), which `Feature` parses.
 
 ## PV-REPAIR-3 Edits
 
@@ -81,6 +87,9 @@ Sources: `crates/pcb-scene3d/src/{edit,feature}.rs`, `edit/`, `step/{source,text
   Names from outside are written in ASCII with the control directives of ISO 10303-21, so that they fit
   in a file of any alphabet.
 - **3.8** `ReplaceModel` takes a file of any format that a loader reads, and keeps its bytes.
+- **3.9** Why an edit is refused is data: `Missing` for a choice that is left open, `Mismatch` for edges that do not meet and
+  `Obstacle` for what cannot be edited, each with a sentence as its text. An `EditError` is saved with its name in `kind` and
+  the rest in `details`.
 
 ## PV-REPAIR-4 Checks
 
@@ -92,11 +101,13 @@ Sources: `crates/pcb-scene3d/src/{edit,feature}.rs`, `edit/`, `step/{source,text
 - **4.3** After an error, a failed check or a stop the active model is the same object as before.
 - **4.4** The checks are: the bytes read back; nothing changed outside the target; solids closed, each shell
   in one piece, and facing outward; new faces drawn; triangles without gaps; no face through or flat against another of its body; no
-  body in another; the same volume after a split; a plausible size. Planes that the edit chose are listed in
-  `inferred`. A face that does not draw, crosses another or faces the wrong way fails when `Close`, `Patch` or
+  body in another; the same volume after a split; a plausible size. What the edit chose is listed in
+  `inferred`: each flat face with its id, its plane and how far the edges are off it, and a surface model that was made a solid. A face that does not draw, crosses another or faces the wrong way fails when `Close`, `Patch` or
   `Split` made it. What a given body or file, or the model before, already had is a warning.
 - **4.5** Bodies that touch do not overlap. Those that reach more than 0.02 mm into each other fail when
   both come from the edit, and warn when one was there before or the whole file was given.
+- **4.6** With the feature `serde` a `Report` and a `Mapping` can be saved and read. A `Fate` has its name in `kind` and a list of
+  `features`, which is left out when it is empty.
 
 ## PV-REPAIR-5 After accepting
 

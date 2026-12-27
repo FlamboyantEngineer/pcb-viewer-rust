@@ -54,6 +54,8 @@ pub use snapshot::AnalysisSnapshot;
 pub use view::AnalysisView;
 
 use crate::feature::Revision;
+pub use crate::jobs::Progress;
+use crate::jobs::Watch;
 use crate::mesh::{Mesh, Xy, contains, ring_area};
 use crate::surface::Region;
 use crate::{edges, levels};
@@ -88,7 +90,11 @@ impl Default for AnalysisOptions {
 
 /// A hole of the board, by what it was drilled for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
-#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[cfg_attr(
+    feature = "serde",
+    derive(serde::Serialize, serde::Deserialize),
+    serde(tag = "kind", content = "index", rename_all = "snake_case")
+)]
 pub enum HoleRef {
     /// By index in [`Board::pads`].
     Pad(usize),
@@ -106,7 +112,11 @@ impl fmt::Display for HoleRef {
 
 /// The part of a board a solid is a piece of.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
-#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[cfg_attr(
+    feature = "serde",
+    derive(serde::Serialize, serde::Deserialize),
+    serde(tag = "kind", rename_all = "snake_case")
+)]
 pub enum Part {
     /// A layer of the stack that is no copper. `below` is the copper layer above it (`None` over
     /// the first one), `row` counts the layers from there down to the next copper.
@@ -117,19 +127,46 @@ pub enum Part {
         row: u16,
     },
     /// What fills the gaps in an inner copper layer.
-    Resin(Layer),
-    /// The copper of one net on a layer. `None` is copper without a net.
-    Foil(Layer, Option<NetId>),
+    Resin {
+        /// The layer.
+        layer: Layer,
+    },
+    /// The copper of one net on a layer.
+    Foil {
+        /// The layer.
+        layer: Layer,
+        /// `None` for copper without a net.
+        net: Option<NetId>,
+    },
     /// The copper on the wall of a hole.
-    HoleWall(HoleRef),
+    HoleWall {
+        /// The hole.
+        hole: HoleRef,
+    },
     /// The copper that closes a hole on a side.
-    Cap(HoleRef, Side),
+    Cap {
+        /// The hole.
+        hole: HoleRef,
+        /// The side.
+        side: Side,
+    },
     /// What fills a hole.
-    Fill(HoleRef),
+    Fill {
+        /// The hole.
+        hole: HoleRef,
+    },
     /// What plugs a hole on a side.
-    Plug(HoleRef, Side),
-    /// The copper on an edge, by index in [`Board::plated_edges`].
-    Edge(usize),
+    Plug {
+        /// The hole.
+        hole: HoleRef,
+        /// The side.
+        side: Side,
+    },
+    /// The copper on an edge.
+    Edge {
+        /// Index in [`Board::plated_edges`].
+        edge: usize,
+    },
 }
 
 /// Names a solid of one board. The same board gives the same ids, wherever a host places it: an
@@ -161,14 +198,17 @@ impl fmt::Display for SolidId {
                 let above = below.map_or_else(|| "face".to_owned(), Layer::key);
                 write!(f, "dielectric/{above}/{row}")?;
             }
-            Part::Resin(layer) => write!(f, "resin/{}", layer.key())?,
-            Part::Foil(layer, Some(net)) => write!(f, "foil/{}/net:{net}", layer.key())?,
-            Part::Foil(layer, None) => write!(f, "foil/{}/no-net", layer.key())?,
-            Part::HoleWall(hole) => write!(f, "wall/{hole}")?,
-            Part::Cap(hole, s) => write!(f, "cap/{hole}/{}", side(s))?,
-            Part::Fill(hole) => write!(f, "fill/{hole}")?,
-            Part::Plug(hole, s) => write!(f, "plug/{hole}/{}", side(s))?,
-            Part::Edge(edge) => write!(f, "edge/{edge}")?,
+            Part::Resin { layer } => write!(f, "resin/{}", layer.key())?,
+            Part::Foil {
+                layer,
+                net: Some(net),
+            } => write!(f, "foil/{}/net:{net}", layer.key())?,
+            Part::Foil { layer, net: None } => write!(f, "foil/{}/no-net", layer.key())?,
+            Part::HoleWall { hole } => write!(f, "wall/{hole}")?,
+            Part::Cap { hole, side: s } => write!(f, "cap/{hole}/{}", side(s))?,
+            Part::Fill { hole } => write!(f, "fill/{hole}")?,
+            Part::Plug { hole, side: s } => write!(f, "plug/{hole}/{}", side(s))?,
+            Part::Edge { edge } => write!(f, "edge/{edge}")?,
         }
         write!(f, "#{}", self.piece)
     }
@@ -176,7 +216,11 @@ impl fmt::Display for SolidId {
 
 /// What a solid is for. A host gives it a material by this, its layer and its stack row.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[cfg_attr(
+    feature = "serde",
+    derive(serde::Serialize, serde::Deserialize),
+    serde(tag = "kind", rename_all = "snake_case")
+)]
 pub enum Role {
     /// Laminate, prepreg, bonding film or stiffener, or resin between inner copper.
     Dielectric,
@@ -191,24 +235,68 @@ pub enum Role {
     Cap,
     /// Plated edge.
     EdgePlating,
-    /// What fills or plugs a hole; `None` when the board does not say what it is.
-    Fill(Option<HoleFill>),
+    /// What fills or plugs a hole.
+    Fill {
+        /// `None` when the board does not say what it is.
+        material: Option<HoleFill>,
+    },
 }
 
 impl Role {
+    /// A stable name of its kind, the one in the serde form, such as `edge_plating`. [`fmt::Display`] has
+    /// words for people, which tell a castellation from a whole wall and one fill from another.
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Dielectric => "dielectric",
+            Self::Foil => "foil",
+            Self::HoleWall { .. } => "hole_wall",
+            Self::Cap => "cap",
+            Self::EdgePlating => "edge_plating",
+            Self::Fill { .. } => "fill",
+        }
+    }
+
     /// Whether it is a conductor, `None` for a fill of unknown material.
     pub fn conducts(self) -> Option<bool> {
         match self {
             Self::Dielectric => Some(false),
             Self::Foil | Self::HoleWall { .. } | Self::Cap | Self::EdgePlating => Some(true),
-            Self::Fill(fill) => fill.map(|f| f == HoleFill::Conductive),
+            Self::Fill { material } => material.map(|f| f == HoleFill::Conductive),
         }
+    }
+}
+
+impl fmt::Display for Role {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.pad(match self {
+            Self::Dielectric => "dielectric",
+            Self::Foil => "copper foil",
+            Self::HoleWall {
+                is_castellated: false,
+            } => "hole wall",
+            Self::HoleWall {
+                is_castellated: true,
+            } => "castellation",
+            Self::Cap => "cap",
+            Self::EdgePlating => "edge plating",
+            Self::Fill { material: None } => "fill, unknown",
+            Self::Fill {
+                material: Some(HoleFill::Insulating),
+            } => "fill, insulating",
+            Self::Fill {
+                material: Some(HoleFill::Conductive),
+            } => "fill, conductive",
+        })
     }
 }
 
 /// An object of the board that a solid comes from, by its index there.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
-#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[cfg_attr(
+    feature = "serde",
+    derive(serde::Serialize, serde::Deserialize),
+    serde(tag = "kind", content = "index", rename_all = "snake_case")
+)]
 pub enum Origin {
     /// In [`Board::pads`].
     Pad(usize),
@@ -258,7 +346,13 @@ impl From<HoleRef> for Origin {
 }
 
 fn region_area(region: &Region) -> f64 {
-    region.iter().flatten().map(|ring| ring_area(ring)).sum()
+    rings_area(region.iter().flatten())
+}
+
+/// The area between an outline and its holes, which wind the other way. Nothing has 0 and not the -0 that a
+/// sum of no `f64` is.
+fn rings_area<'a>(rings: impl Iterator<Item = &'a Vec<Xy>>) -> f64 {
+    rings.fold(0.0, |area, ring| area + ring_area(ring))
 }
 
 /// Whether a point is in the area between an outline and its holes.
@@ -297,8 +391,23 @@ pub struct Solid {
 impl Solid {
     /// Volume, mm³.
     pub fn volume(&self) -> f64 {
-        let area: f64 = self.rings.iter().map(|ring| ring_area(ring)).sum();
-        area * self.height()
+        self.area() * self.height()
+    }
+
+    /// Area of its section, mm². For a foil it is the copper seen from above.
+    pub fn area(&self) -> f64 {
+        rings_area(self.rings.iter())
+    }
+
+    /// The part of [`Self::area`] in a box of scene millimetres, such as a cell of a grid. The cells of a grid
+    /// add up to the whole.
+    pub fn area_in(&self, min: Xy, max: Xy) -> f64 {
+        let limits = [min[0], min[1], max[0], max[1]];
+        let rings = self.rings.iter().filter_map(|ring| {
+            let around = crate::surface::bounds(std::slice::from_ref(ring))?;
+            contacts::within(ring, &around, &limits)
+        });
+        rings.fold(0.0, |area, ring| area + ring_area(&ring))
     }
 
     /// Extent along Z, millimetres.
@@ -313,7 +422,7 @@ impl Solid {
 
     /// Its closed surface with normals to the outside, named by its id.
     pub fn mesh(&self, material: usize) -> Mesh {
-        let mut mesh = Mesh::new(self.id.to_string(), material);
+        let mut mesh = Mesh::new(self.id.to_string(), material).on(view::layer_of(self.id.part));
         mesh.prism(&self.rings, self.bottom, self.top);
         mesh
     }
@@ -376,7 +485,38 @@ impl Analysis {
 
 /// Builds the solids of a board, their contacts and the findings.
 ///
-/// Solder mask, silkscreen, paste, surface finish and components are not part of it.
+/// Solder mask, silkscreen, paste, surface finish and components are not part of it. It works on as many threads as
+/// [`crate::jobs::threads`] says.
+#[expect(
+    clippy::missing_panics_doc,
+    reason = "only a host that says no stops the work, and there is none"
+)]
 pub fn build(board: &Board, options: &AnalysisOptions) -> Analysis {
-    solids::analyse(board, options)
+    build_while(board, options, &|_| true).expect("nothing stops it")
+}
+
+/// As [`build`], for a host that shows how far it is or wants to end it early, as when another board is opened.
+///
+/// `keep_going` is asked again and again, from several threads. When it says no the work ends soon, and there is no
+/// analysis. [`Progress::total`] counts the layers and what lies between them; it grows once, when the solids are
+/// there and their contacts are looked for.
+///
+/// ```
+/// use std::sync::atomic::{AtomicBool, Ordering};
+///
+/// use ecad_model::board::Board;
+/// use pcb_scene3d::analysis::{AnalysisOptions, build_while};
+///
+/// // Another thread clears it when the board is closed.
+/// let is_wanted = AtomicBool::new(true);
+/// let go_on = |_| is_wanted.load(Ordering::Relaxed);
+/// let analysis = build_while(&Board::default(), &AnalysisOptions::default(), &go_on);
+/// assert!(analysis.is_some());
+/// ```
+pub fn build_while(
+    board: &Board,
+    options: &AnalysisOptions,
+    keep_going: &(dyn Fn(Progress) -> bool + Sync),
+) -> Option<Analysis> {
+    solids::analyse(board, options, &Watch::new(keep_going, 0, 0))
 }

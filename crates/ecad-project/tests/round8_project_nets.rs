@@ -10,7 +10,7 @@ use ecad_model::schematic::{
     SchGraphic, SchSymbol, Schematic, Sheet, SheetSymbol, Wire,
 };
 use ecad_model::{Design, SourceFormat};
-use ecad_project::{LabelRef, Project, label_targets, schematic_nets};
+use ecad_project::{LabelRef, Project, label_links, schematic_nets};
 
 const TOOLS: [SourceFormat; 2] = [SourceFormat::KiCad, SourceFormat::Altium];
 
@@ -563,11 +563,10 @@ fn global_labels_lead_to_supplies_and_back() {
     b.labels.push(label(LabelKind::Power, "VCC", p(0.0, 0.0)));
     b.labels.push(local("VCC", p(9.0, 0.0)));
     let d = design(SourceFormat::KiCad, vec![a, b]);
-    let s = d.schematic.as_ref().unwrap();
     let first = LabelRef::Label { label: 0 };
-    assert_eq!(label_targets(s, 0, first), [(1, first)]);
-    assert_eq!(label_targets(s, 1, first), [(0, first)]);
-    let none = label_targets(s, 1, LabelRef::Label { label: 1 });
+    assert_eq!(label_links(&d, 0, first), [(1, first)]);
+    assert_eq!(label_links(&d, 1, first), [(0, first)]);
+    let none = label_links(&d, 1, LabelRef::Label { label: 1 });
     assert!(none.is_empty(), "{none:?}");
 }
 
@@ -590,11 +589,13 @@ fn units_past_the_26th_have_letters_in_net_names() {
     assert_eq!(net(&project, "Z28").as_deref(), Some("Net-(U1AB-IO)"));
 }
 
-fn one(sheet: Sheet) -> Schematic {
-    Schematic {
+fn one(sheet: Sheet) -> Design {
+    let mut design = Design::new(SourceFormat::KiCad, "one");
+    design.schematic = Some(Schematic {
         sheets: vec![sheet],
         ..Schematic::default()
-    }
+    });
+    design
 }
 
 /// PJ8-10, PV-NET-4.4: aliases that contain themselves.

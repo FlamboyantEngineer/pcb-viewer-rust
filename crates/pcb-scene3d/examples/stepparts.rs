@@ -2,8 +2,8 @@
 
 fn main() {
     let path = std::env::args().nth(1).expect("a STEP file");
-    let text = std::fs::read_to_string(&path).expect("readable");
-    for p in pcb_scene3d::step::parts(&text).expect("a STEP model") {
+    let file = std::fs::read(&path).expect("readable");
+    for p in pcb_scene3d::step::parts(&file).expect("a STEP model") {
         let b = p
             .mesh
             .positions

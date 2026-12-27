@@ -68,6 +68,7 @@ fn copper_rows_without_dielectric_thickness_space_inner_foils_evenly() {
                     net: None,
                     clear: false,
                     keepout: None,
+                    id: None,
                 })
                 .to_vec(),
             ..Board::default()

@@ -23,6 +23,15 @@ pub struct Mesh {
     pub name: String,
     /// Index into the material list of whatever owns the mesh.
     pub material: usize,
+    /// The layer a viewer shows and hides it with. [`SceneLayer::Board`] is that of the laminate and of a
+    /// mesh that says nothing; a body that is no part of a board has [`SceneLayer::Models`]. The name of the mesh does not matter.
+    /// In a model file it means nothing: the component decides.
+    pub layer: SceneLayer,
+    /// Another layer that has to be shown too: the relief of the solder mask lies on copper.
+    pub requires: Option<SceneLayer>,
+    /// The pin that it is the lead or the contact of in a model whose maker knows that: the number of its pads.
+    /// A model file does not say it.
+    pub pin: Option<String>,
     /// Vertex positions, millimetres.
     pub positions: Vec<[f32; 3]>,
     /// Vertex normals.
@@ -41,29 +50,10 @@ impl Mesh {
         }
     }
 
-    /// Visibility group for a board mesh from [`crate::Scene::meshes`].
-    ///
-    /// Inner copper uses one-based `inner_copper_N` IDs in stack order. Annular lands
-    /// belong to their foil; plated walls, plated edges and via fill belong to `vias`. A coating can also
-    /// require a second visible layer, see [`Self::requires_layer`].
-    /// Components are grouped by their component nodes, outside this list.
-    pub fn layer_id(&self) -> &str {
-        layer_id(&self.name)
-    }
-
-    /// An additional foil required to show relief above the flat solder mask.
-    pub fn requires_layer(&self) -> Option<&'static str> {
-        requires_layer(&self.name)
-    }
-
-    /// The layer that [`Self::layer_id`] names.
-    pub fn layer(&self) -> SceneLayer {
-        SceneLayer::from_id(self.layer_id()).unwrap_or(SceneLayer::Board)
-    }
-
-    /// The layer that [`Self::requires_layer`] names.
-    pub fn requires(&self) -> Option<SceneLayer> {
-        self.requires_layer().and_then(SceneLayer::from_id)
+    /// The mesh on a layer.
+    #[must_use]
+    pub fn on(self, layer: SceneLayer) -> Self {
+        Self { layer, ..self }
     }
 
     /// Whether the mesh has no triangles.
@@ -368,32 +358,6 @@ pub(crate) fn contains(ring: &[Xy], p: Xy) -> bool {
         j = i;
     }
     inside
-}
-
-/// [`Mesh::layer_id`] of a board mesh with this name.
-pub fn layer_id(name: &str) -> &str {
-    match name {
-        "hole_plating" | "via_barrels" | "via_fill" | "edge_plating" => "vias",
-        "mask_top" | "mask_relief_top" => "top_soldermask",
-        "mask_bottom" | "mask_relief_bottom" => "bottom_soldermask",
-        "copper_top" | "copper_edges_top" | "finish_top" => "top_copper",
-        "copper_bottom" | "copper_edges_bottom" | "finish_bottom" => "bottom_copper",
-        "paste_top" => "top_paste",
-        "paste_bottom" => "bottom_paste",
-        "silkscreen_top" => "top_silkscreen",
-        "silkscreen_bottom" => "bottom_silkscreen",
-        name if name.starts_with("inner_copper_") => name,
-        _ => "board",
-    }
-}
-
-/// [`Mesh::requires_layer`] of a board mesh with this name.
-pub fn requires_layer(name: &str) -> Option<&'static str> {
-    match name {
-        "mask_relief_top" => Some("top_copper"),
-        "mask_relief_bottom" => Some("bottom_copper"),
-        _ => None,
-    }
 }
 
 /// Signed area of a ring, positive when counter-clockwise.

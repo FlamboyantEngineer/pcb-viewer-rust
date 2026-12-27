@@ -3,40 +3,13 @@
 use std::fmt::Write as _;
 
 use ecad_model::Board;
-use ecad_model::board::{HoleFill, NetId, ValueSource};
-use pcb_scene3d::analysis::{Analysis, Role, Severity, Solid};
+use ecad_model::board::{NetId, ValueSource};
+use pcb_scene3d::analysis::{Analysis, Solid};
 
 /// The name of a net, or its number when the board has no such net.
 pub fn net_name(board: &Board, net: NetId) -> String {
     let named = board.nets.get(net).map(|n| n.name.clone());
     named.unwrap_or_else(|| format!("net {net}"))
-}
-
-pub fn role_name(role: Role) -> &'static str {
-    match role {
-        Role::Dielectric => "dielectric",
-        Role::Foil => "copper foil",
-        Role::HoleWall {
-            is_castellated: false,
-        } => "hole wall",
-        Role::HoleWall {
-            is_castellated: true,
-        } => "castellation",
-        Role::Cap => "cap",
-        Role::EdgePlating => "edge plating",
-        Role::Fill(None) => "fill, unknown",
-        Role::Fill(Some(HoleFill::Insulating)) => "fill, insulating",
-        Role::Fill(Some(HoleFill::Conductive)) => "fill, conductive",
-    }
-}
-
-pub fn severity_name(severity: Severity) -> &'static str {
-    match severity {
-        Severity::Assumed => "assumed",
-        Severity::Missing => "missing",
-        Severity::Unsupported => "not built",
-        Severity::Invalid => "invalid",
-    }
 }
 
 /// Where the thickness of a solid comes from.
@@ -88,7 +61,7 @@ fn write_report(
             out,
             "{:<30} {:<16} {:<8} {:>9.4} {:<7} {:>12.6} {:>9.4} {:>9.4}",
             solid.id.to_string(),
-            role_name(solid.role),
+            solid.role,
             solid
                 .net
                 .map_or_else(|| "-".to_owned(), |net| net_name(board, net)),
@@ -115,7 +88,7 @@ fn write_report(
     }
     writeln!(out, "\nfindings")?;
     for finding in &analysis.findings {
-        writeln!(out, "  {}: {finding}", severity_name(finding.severity()))?;
+        writeln!(out, "  {}: {finding}", finding.severity())?;
     }
     Ok(())
 }

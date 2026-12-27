@@ -8,8 +8,7 @@ use std::sync::Arc;
 use ecad_egui::MeshId;
 use ecad_egui::assembly::LengthUnit;
 use ecad_egui::contact::{
-    ContactEvents, ContactFilter, ContactPanel, PairLook, bodies_of, class_name, describe,
-    geometry_of,
+    ContactEvents, ContactFilter, ContactPanel, PairLook, bodies_of, describe, geometry_of,
 };
 use ecad_egui::material::{Assignment, Material, MaterialMap};
 use ecad_egui::scene3d::{OrbitCamera, Scene3dData, Scene3dView, ViewPreset};
@@ -147,11 +146,7 @@ fn results_are_described_with_their_numbers() {
     let (_, report) = five();
     let says = |a, b| {
         let pair = report.pair(a, b).unwrap();
-        format!(
-            "{}: {}",
-            class_name(pair.class),
-            describe(pair, LengthUnit::Mm)
-        )
+        format!("{}: {}", pair.class, describe(pair, LengthUnit::Mm))
     };
     assert_eq!(says(1, 2), "Touching: faces, 100 mm²");
     assert_eq!(says(2, 3), "Small gap: 0.05 mm");
@@ -671,4 +666,40 @@ fn numbers_have_the_digits_that_count_and_the_unit_of_the_host() {
     let has = |text: &str| shown.texts.iter().any(|(t, _)| t.contains(text));
     assert!(has("Small gap: 1.969 mil"), "{:?}", shown.texts);
     assert!(!has(" mm"), "{:?}", shown.texts);
+}
+
+/// PV-CONTACT-6.11
+#[test]
+fn the_panel_speaks_the_language_of_the_host() {
+    let mut h = Harness::new();
+    ecad_egui::translate(&h.ctx, |word| fixture::bracketed(word));
+    let mut read = |report: &Report, panel: &mut ContactPanel| {
+        let mut texts = Vec::new();
+        for _ in 0..2 {
+            let out = h.output(|ui| {
+                panel.show(ui, report, |body| format!("Nr {body}"));
+            });
+            texts = fixture::written(&out.shapes);
+        }
+        let left = fixture::untranslated(&texts, &["Nr", "mm"]);
+        assert_eq!(left, [""; 0]);
+        texts
+    };
+    let (_, report) = five();
+    for pair in [[1, 4], [1, 2], [2, 3], [1, 9]] {
+        let mut panel = ContactPanel::default();
+        panel.selected = Some(pair);
+        read(&report, &mut panel);
+    }
+    let mut assembly = Assembly::new(Settings::default()).unwrap();
+    // A pyramid without its floor.
+    let corners = [[0.0; 3], [2.0, 0.0, 0.0], [0.0, 2.0, 0.0], [0.0, 0.0, 2.0]];
+    let sides = [0, 1, 3, 1, 2, 3, 2, 0, 3];
+    let open = pcb_scene3d::contact::Geometry::new(&corners, &sides).unwrap();
+    assembly
+        .insert(1, 1, Arc::new(open), translate(0.0, 0.0, 0.0))
+        .unwrap();
+    assembly.insert_unavailable(7, 1, "#?").unwrap();
+    let texts = read(&assembly.check(&|_| false), &mut ContactPanel::default());
+    assert!(texts.iter().any(|t| t.contains("open edges")), "{texts:?}");
 }

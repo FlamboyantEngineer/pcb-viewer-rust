@@ -2,12 +2,13 @@
 
 use std::collections::BTreeSet;
 
+use ecad_model::Diagnostic;
 #[cfg(feature = "serde")]
 use serde::{Deserialize, Serialize};
 
 use crate::after::changed_after;
 use crate::merge::{Allowed, detached, merge_with};
-use crate::{Change, Conflict, Detached, ItemId, Reason, Snapshot, Violation};
+use crate::{Area, Change, Conflict, Detached, ItemId, Reason, Snapshot, Violation};
 
 /// What a [`Target`] can do.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -34,8 +35,9 @@ pub struct Access {
 pub struct Applied {
     /// The ids of the new tracks and vias, in the order of the changes that add them.
     pub added: Vec<ItemId>,
-    /// What the user should know, such as a detail that could not be written.
-    pub notes: Vec<String>,
+    /// What the user should know, such as a detail that could not be written, with codes of the target.
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub diagnostics: Vec<Diagnostic>,
 }
 
 /// Why [`Target::apply`] did not.
@@ -50,6 +52,24 @@ pub enum ApplyError<E> {
 impl<E> From<E> for ApplyError<E> {
     fn from(e: E) -> Self {
         Self::Failed(e)
+    }
+}
+
+impl<E: std::fmt::Display> std::fmt::Display for ApplyError<E> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Changed => f.write_str("the board was changed meanwhile"),
+            Self::Failed(e) => e.fmt(f),
+        }
+    }
+}
+
+impl<E: std::error::Error + 'static> std::error::Error for ApplyError<E> {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::Changed => None,
+            Self::Failed(e) => Some(e),
+        }
     }
 }
 
@@ -106,6 +126,20 @@ pub trait Target {
     }
 }
 
+/// What [`run`] does with the tool's own rule check, [`Target::errors`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
+#[cfg_attr(feature = "serde", serde(rename_all = "snake_case"))]
+pub enum ToolCheck {
+    /// Takes everything back when it finds errors that were not there before.
+    #[default]
+    TakeBack,
+    /// Leaves the changes, with the new errors in the report.
+    Report,
+    /// Does not run it: it can take minutes.
+    Skip,
+}
+
 /// How [`run`] works.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Options {
@@ -113,8 +147,8 @@ pub struct Options {
     pub title: String,
     /// How many times to plan again what does not fit.
     pub rounds: usize,
-    /// Take everything back when the tool's own check finds errors that were not there before.
-    pub undo_on_errors: bool,
+    /// What to do with the tool's own check.
+    pub tool_check: ToolCheck,
     /// Nets, by name, whose new copper goes together or not at all, such as the two of a differential pair.
     pub bonded: Vec<Vec<String>>,
 }
@@ -125,7 +159,7 @@ impl Default for Options {
         Self {
             title: "Bulk edit".to_owned(),
             rounds: 3,
-            undo_on_errors: true,
+            tool_check: ToolCheck::TakeBack,
             bonded: Vec::new(),
         }
     }
@@ -147,33 +181,42 @@ pub struct Report {
     pub detached: Vec<Detached>,
     /// See [`Merge::warnings`](crate::Merge::warnings). The changes are those in `applied`, by their places there.
     pub warnings: Vec<Violation>,
-    /// The areas that someone else changed between planning and applying, such as `tracks`.
-    pub changed_meanwhile: Vec<String>,
+    /// The areas that someone else changed between planning and applying.
+    pub changed_meanwhile: Vec<Area>,
     /// The areas that someone else changed after the burst, before this report, such as during the tool's own check. A
     /// next plan has to look at [`Report::board`] there.
     #[cfg_attr(feature = "serde", serde(default))]
-    pub changed_after: Vec<String>,
+    pub changed_after: Vec<Area>,
     /// The board as it was read last, for the next plan: after the burst, after it was taken back, or as nothing
     /// was done to it. `None` when it could not be read after a burst.
     #[cfg_attr(feature = "serde", serde(skip))]
     pub board: Option<Snapshot>,
+    /// The board right after the burst, before the tool's own check: only what the burst made and what somebody did at the
+    /// same moment. `None` when no check ran, since [`Report::board`] is that board then, or when it could not be read.
+    #[cfg_attr(feature = "serde", serde(skip))]
+    pub written: Option<Snapshot>,
     /// How many times something was planned again.
     pub rounds: usize,
     /// Errors of the tool's own check that were not there before.
     pub new_errors: Vec<String>,
     /// Whether the changes were taken back because of `new_errors`.
     pub taken_back: bool,
-    /// What the user should know.
-    pub notes: Vec<String>,
+    /// What the user should know: what the target reports of the burst ([`Applied::diagnostics`]), and
+    /// `edit.not-taken-back` or `edit.taken-back-differs` when the burst could not be undone or not wholly.
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub diagnostics: Vec<Diagnostic>,
 }
 
 /// Why [`run`] stopped. Unless it says otherwise, nothing was changed.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum RunError<E> {
     /// The target failed.
     Target(E),
     /// The board kept changing. Try again when it is quiet.
     Busy,
+    /// The caller of [`run_with`] said so.
+    Stopped,
     /// The changes are on the board, and what came after them failed: the check, or taking them back.
     AfterApplying(E),
 }
@@ -183,6 +226,7 @@ impl<E: std::fmt::Display> std::fmt::Display for RunError<E> {
         match self {
             Self::Target(e) => e.fmt(f),
             Self::Busy => f.write_str("the board kept changing; try again when it is quiet"),
+            Self::Stopped => f.write_str("stopped before anything was changed"),
             Self::AfterApplying(e) => write!(f, "the changes are on the board, but then: {e}"),
         }
     }
@@ -192,7 +236,7 @@ impl<E: std::error::Error + 'static> std::error::Error for RunError<E> {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
             Self::Target(e) | Self::AfterApplying(e) => Some(e),
-            Self::Busy => None,
+            Self::Busy | Self::Stopped => None,
         }
     }
 }
@@ -218,12 +262,12 @@ impl Open {
         let mut list = Vec::new();
         let conflicts = self.0.iter().map(|(conflict, changes)| {
             let mut conflict = conflict.clone();
-            let place = |old: usize| {
-                let own = conflict.changes.iter().position(|i| *i == old);
-                list.len() + own.unwrap_or(0)
-            };
-            if let Reason::Blocked { violation, .. } = &mut conflict.reason {
-                violation.change = place(violation.change);
+            if let Reason::Blocked { violations } = &mut conflict.reason {
+                for violation in violations {
+                    let own = conflict.changes.iter();
+                    let own = own.take_while(|i| **i != violation.change).count();
+                    violation.change = list.len() + own;
+                }
             }
             conflict.changes = (list.len()..list.len() + changes.len()).collect();
             list.extend_from_slice(changes);
@@ -261,7 +305,7 @@ struct Planning<'o> {
     /// same changes again does not make them fit.
     allowed: Allowed,
     open: Open,
-    changed: BTreeSet<&'static str>,
+    changed: BTreeSet<Area>,
     options: &'o Options,
     report: Report,
 }
@@ -290,8 +334,8 @@ impl<'o> Planning<'o> {
         let (allowed, bonded) = (&self.allowed, &self.options.bonded);
         let (open, report) = (&mut self.open, &mut self.report);
         let mut refused = |changes: &[Change]| target.unsupported(now, changes);
-        self.changed
-            .extend(now.content().differences(&self.base.content()));
+        let differences = now.content().differences(&self.base.content());
+        self.changed.extend(differences.iter().map(|d| d.area));
         let (base, changes) = (&self.base, &self.changes);
         let (merged, mut kept) = merge_with(base, now, changes, allowed, bonded, &mut refused);
         let (mut fitting, mut warnings) = (merged.changes, merged.warnings);
@@ -316,7 +360,7 @@ impl<'o> Planning<'o> {
             warning.change = kept.binary_search(&warning.change).unwrap_or_default();
         }
         report.warnings = warnings;
-        report.changed_meanwhile = self.changed.iter().map(|s| (*s).to_owned()).collect();
+        report.changed_meanwhile = self.changed.iter().copied().collect();
         (report.conflicts, report.left_out) = open.list();
         report.detached = detached(now, &fitting, &report.conflicts);
         fitting
@@ -337,7 +381,24 @@ pub fn run<T: Target + ?Sized>(
     base: &Snapshot,
     changes: Vec<Change>,
     options: &Options,
+    plan_again: impl FnMut(&Snapshot, &[Conflict]) -> Vec<Change>,
+) -> Result<Report, RunError<T::Error>> {
+    run_with(target, base, changes, options, plan_again, &|| true)
+}
+
+/// [`run`], which stops with [`RunError::Stopped`] when `go_on` says no. It is asked before the tool's own check and right
+/// before the burst, so that nothing is on the board then. After the burst it is not asked: what the check does not like
+/// is taken back in any case.
+///
+/// # Errors
+/// See [`RunError`].
+pub fn run_with<T: Target + ?Sized>(
+    target: &mut T,
+    base: &Snapshot,
+    changes: Vec<Change>,
+    options: &Options,
     mut plan_again: impl FnMut(&Snapshot, &[Conflict]) -> Vec<Change>,
+    go_on: &dyn Fn() -> bool,
 ) -> Result<Report, RunError<T::Error>> {
     let mut plan = Planning::new(base, changes, options);
     for _ in 0..TRIES {
@@ -348,13 +409,22 @@ pub fn run<T: Target + ?Sized>(
             return Ok(plan.report);
         }
         // Errors that someone else made while this was at work are not from the burst.
-        let errors_before = target.errors().map_err(RunError::Target)?;
+        let mut errors_before = None;
+        if options.tool_check != ToolCheck::Skip {
+            if !go_on() {
+                return Err(RunError::Stopped);
+            }
+            errors_before = target.errors().map_err(RunError::Target)?;
+        }
+        if !go_on() {
+            return Err(RunError::Stopped);
+        }
         match target.apply(&options.title, &now, &fitting) {
             Ok(applied) => {
                 let mut report = plan.report;
                 report.applied = fitting;
                 report.added = applied.added;
-                report.notes = applied.notes;
+                report.diagnostics = applied.diagnostics;
                 return finish(target, &now, options, errors_before, report)
                     .map_err(RunError::AfterApplying);
             }
@@ -397,7 +467,14 @@ fn finish<T: Target + ?Sized>(
     errors_before: Option<Vec<String>>,
     mut report: Report,
 ) -> Result<Report, T::Error> {
-    let errors = target.errors()?;
+    // A check takes its time, and the user works on.
+    if errors_before.is_some() {
+        report.written = target.written().or_else(|| target.read().ok());
+    }
+    let errors = match options.tool_check {
+        ToolCheck::TakeBack | ToolCheck::Report => target.errors()?,
+        ToolCheck::Skip => None,
+    };
     let checked = errors.is_some();
     if let (Some(mut known), Some(errors)) = (errors_before, errors) {
         report.new_errors = errors;
@@ -406,18 +483,20 @@ fn finish<T: Target + ?Sized>(
             old.map(|i| known.swap_remove(i)).is_none()
         });
     }
-    if !report.new_errors.is_empty() && options.undo_on_errors {
+    if !report.new_errors.is_empty() && options.tool_check == ToolCheck::TakeBack {
         return take_back(target, before, options, report);
     }
-    // A check takes its time, and the user works on.
     let written = if checked { None } else { target.written() };
     // The changes are made: a board that cannot be read now is no failure.
     if let Some(after) = written.or_else(|| target.read().ok()) {
-        let changed = changed_after(before, &report.applied, &after).into_iter();
-        report.changed_after = changed.map(str::to_owned).collect();
+        report.changed_after = changed_after(before, &report.applied, &after);
         report.board = Some(after);
     }
     Ok(report)
+}
+
+fn not_taken_back(why: &str) -> Diagnostic {
+    Diagnostic::warning("edit.not-taken-back", format!("not taken back: {why}"))
 }
 
 /// Takes a burst back that the tool's own check does not like.
@@ -431,7 +510,7 @@ fn take_back<T: Target + ?Sized>(
     let back = match before.inverse(&report.applied, &report.added) {
         Ok(back) => back,
         Err(e) => {
-            report.notes.push(format!("not taken back: {e}"));
+            report.diagnostics.push(not_taken_back(&e.to_string()));
             report.board = Some(after);
             return Ok(report);
         }
@@ -447,16 +526,17 @@ fn take_back<T: Target + ?Sized>(
             let now = target.read()?;
             let left = now.content().differences(&before.content());
             if !left.is_empty() {
-                report.notes.push(format!(
-                    "taken back, but not all is as before: {}",
-                    left.join(", ")
-                ));
+                let left: Vec<&str> = left.iter().map(|d| d.area.as_str()).collect();
+                let text = format!("taken back, but not all is as before: {}", left.join(", "));
+                let note = Diagnostic::warning("edit.taken-back-differs", text);
+                let note = left.into_iter().fold(note, Diagnostic::about);
+                report.diagnostics.push(note);
             }
             report.board = Some(now);
         }
         Err(ApplyError::Changed) => {
-            let note = "not taken back: the board was changed again in the meantime";
-            report.notes.push(note.to_owned());
+            let note = not_taken_back("the board was changed again in the meantime");
+            report.diagnostics.push(note);
         }
         Err(ApplyError::Failed(e)) => return Err(e),
     }

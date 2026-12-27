@@ -14,6 +14,9 @@ use ecad_egui::{
     Scene3dData, Scene3dView, ViewCube,
 };
 use ecad_field::Plane;
+use ecad_model::board::Track;
+use ecad_model::geometry::{Shape, mm};
+use ecad_model::layer::Layer;
 use fixture::{Harness, arc};
 use pcb_scene3d::SceneOptions;
 use pcb_scene3d::loaders::NoModels;
@@ -114,4 +117,56 @@ fn a_3d_view_with_everything_on_comes_to_rest() {
     view.cancel_gesture();
     view.set_measuring(true);
     come_to_rest(&mut h, &mut view, "measuring");
+}
+
+/// PV-V3D-4.3
+#[test]
+fn a_net_with_much_copper_arrives_without_a_hand_on_the_view() {
+    let mut board = fixture::board(6, 4);
+    let net = board.intern_net("wide");
+    let layers = [Layer::TOP_COPPER, Layer::BOTTOM_COPPER];
+    let tracks = layers.into_iter().flat_map(|layer| {
+        // Apart from each other, so that they stay as many.
+        (0..800_u16).map(move |i| Track {
+            layer,
+            width: mm(0.2),
+            net: Some(net),
+            component: None,
+            id: None,
+            shape: Shape::Line {
+                start: fixture::p(
+                    2.0 + f64::from(i % 40) * 0.45,
+                    2.0 + f64::from(i / 40) * 0.4,
+                ),
+                end: fixture::p(
+                    2.2 + f64::from(i % 40) * 0.45,
+                    2.0 + f64::from(i / 40) * 0.4,
+                ),
+            },
+        })
+    });
+    board.tracks.extend(tracks);
+    let options = SceneOptions::default();
+    let data = Scene3dData::build(&board, &options, &mut NoModels);
+    let mut view = Scene3dView::new(Arc::new(data));
+    let mut h = Harness::new();
+    come_to_rest(&mut h, &mut view, "without a net");
+    let mut nets = NetHighlighter::new(options);
+    let mut frame = |shown: &BTreeSet<usize>, view: &mut Scene3dView| {
+        delay(&mut h, |ui| {
+            view.show_nets(ui.ctx(), &mut nets, &board, shown);
+            view.show(ui, &BTreeSet::new());
+        })
+    };
+    let wide = BTreeSet::from([net]);
+    assert_eq!(frame(&wide, &mut view), Duration::ZERO);
+    assert!(view.net_overlay().is_none(), "it takes more than a frame");
+    let more = (0..20).take_while(|_| frame(&wide, &mut view) != Duration::MAX);
+    assert!(more.count() < 20);
+    assert!(
+        view.net_overlay()
+            .is_some_and(|copper| !copper.meshes.is_empty())
+    );
+    frame(&BTreeSet::new(), &mut view);
+    assert!(view.net_overlay().is_none());
 }

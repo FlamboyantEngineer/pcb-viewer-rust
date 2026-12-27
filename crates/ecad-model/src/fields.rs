@@ -10,21 +10,40 @@ use crate::schematic::SchSymbol;
 const PART_NUMBER: &[&str] = &[
     "mpn",
     "manufacturerpartnumber",
+    "manufacturerpartnumber1",
     "manufacturerpn",
     "mfrpartnumber",
     "partnumber",
 ];
 /// `MFN` is the maker's name in many libraries, and a number in none that is worth the risk.
-const MANUFACTURER: &[&str] = &["manufacturer", "manufacturername", "mfr", "mfg", "mfn"];
+const MANUFACTURER: &[&str] = &[
+    "manufacturer",
+    "manufacturername",
+    "manufacturer1",
+    "mfr",
+    "mfg",
+    "mfn",
+];
 const DESCRIPTION: &[&str] = &["description", "kidescription"];
 
 /// The value of the first of `names` that is not empty. Names are compared by their letters and digits, without regard
 /// to case: `Manufacturer_Part_Number` is `manufacturer part number`.
-fn first<'a>(properties: &'a BTreeMap<String, String>, names: &[&str]) -> Option<&'a str> {
-    let is = |key: &str, name: &str| {
-        let letters = key.bytes().filter(u8::is_ascii_alphanumeric);
-        key.is_ascii() && letters.map(|b| b.to_ascii_lowercase()).eq(name.bytes())
-    };
+///
+/// For a field that only one house uses:
+///
+/// ```
+/// use std::collections::BTreeMap;
+/// let part = BTreeMap::from([("House PN".to_owned(), "H-100".to_owned())]);
+/// assert_eq!(ecad_model::fields::find(&part, &["house_pn", "stock number"]), Some("H-100"));
+/// ```
+pub fn find<'a>(properties: &'a BTreeMap<String, String>, names: &[&str]) -> Option<&'a str> {
+    fn letters(name: &str) -> impl Iterator<Item = char> {
+        let letters = name.chars().filter(|c| c.is_alphanumeric());
+        letters.flat_map(char::to_lowercase)
+    }
+    // A name of signs alone has no letters to compare.
+    let is =
+        |key: &str, name: &str| letters(key).next().is_some() && letters(key).eq(letters(name));
     // KiCad writes `~` for an empty value.
     let filled = |value: &'a String| Some(value.trim()).filter(|v| !v.is_empty() && *v != "~");
     names.iter().find_map(|name| {
@@ -46,17 +65,17 @@ fn first<'a>(properties: &'a BTreeMap<String, String>, names: &[&str]) -> Option
 /// assert_eq!(ecad_model::fields::manufacturer(&part), Some("Yageo"));
 /// ```
 pub fn part_number(properties: &BTreeMap<String, String>) -> Option<&str> {
-    first(properties, PART_NUMBER)
+    find(properties, PART_NUMBER)
 }
 
 /// The manufacturer's name among the properties of a part.
 pub fn manufacturer(properties: &BTreeMap<String, String>) -> Option<&str> {
-    first(properties, MANUFACTURER)
+    find(properties, MANUFACTURER)
 }
 
 /// The description among the properties of a part, symbol or footprint.
 pub fn description(properties: &BTreeMap<String, String>) -> Option<&str> {
-    first(properties, DESCRIPTION)
+    find(properties, DESCRIPTION)
 }
 
 impl SchSymbol {
@@ -97,6 +116,22 @@ mod tests {
         assert_eq!(number(&next), is("X2"));
         assert_eq!(number(&[("MPN", "~"), ("MFN", "Yageo")]), None);
         assert_eq!(manufacturer(&of(&[("Mfr", "TI")])), Some("TI"));
+        // The names of Altium's supplier links.
+        let linked = of(&[
+            ("Manufacturer 1", "TI"),
+            ("Manufacturer Part Number 1", "X3"),
+        ]);
+        assert_eq!(part_number(&linked), Some("X3"));
+        assert_eq!(manufacturer(&linked), Some("TI"));
+    }
+
+    #[test]
+    fn a_house_can_look_for_its_own_field() {
+        // PV-SCH-3.8
+        let part = of(&[("HOUSE-PN", "H-1"), ("Größe", "L"), ("--", "x")]);
+        assert_eq!(find(&part, &["House PN"]), Some("H-1"));
+        assert_eq!(find(&part, &["stock", "GRÖSSE", "größe"]), Some("L"));
+        assert_eq!(find(&part, &["House", "~", ""]), None);
     }
 
     #[test]

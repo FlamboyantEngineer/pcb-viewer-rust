@@ -70,7 +70,11 @@ fn circle_path(prim: &Prim, owner: Option<Owner>) -> Option<Prim> {
     })
 }
 
-pub(super) fn laminates(board: &Board, area: &[Vec<Vec<Pt>>]) -> Vec<(Vec<Vec<Pt>>, Rgba)> {
+pub(super) fn laminates(
+    board: &Board,
+    area: &[Vec<Vec<Pt>>],
+    color: Rgba,
+) -> Vec<(Vec<Vec<Pt>>, Rgba)> {
     if !board.stack_regions.iter().any(|r| r.is_flex) {
         return Vec::new();
     }
@@ -79,7 +83,7 @@ pub(super) fn laminates(board: &Board, area: &[Vec<Vec<Pt>>]) -> Vec<(Vec<Vec<Pt
     for area in board.stack_regions.iter().filter(|r| r.is_flex) {
         let region = region_rings(&area.polygon);
         for shape in region.overlay(&perimeter, OverlayRule::Intersect, FillRule::EvenOdd) {
-            fills.push((shape, Rgba::hex(0xd8_b4_72).with_alpha(150)));
+            fills.push((shape, color));
         }
     }
     fills
@@ -124,6 +128,7 @@ pub(super) fn clip(board: &Board, layer: Layer, dl: &mut DrawLayer) {
                     clear: item.clear,
                     lettering: item.lettering,
                     keepout: item.keepout,
+                    rim: item.rim,
                 });
             };
             let path = circle_path(&item.prim, item.owner);

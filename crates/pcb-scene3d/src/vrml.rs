@@ -1,13 +1,14 @@
 //! A reader for the VRML 2 subset that ECAD model libraries use: `Transform` and `Group`
 //! hierarchies of `Shape`s with a `Material` and an `IndexedFaceSet`, plus `DEF`/`USE`.
 //!
-//! KiCad VRML models are drawn in tenths of an inch; [`parse`] scales them to millimetres.
+//! KiCad VRML models are drawn in tenths of an inch ([`UNIT_MM`]); [`read`] scales a file to millimetres.
 
 use std::collections::HashMap;
 use std::fmt::Write as _;
 
 use crate::Material;
-use crate::loaders::{LoadedModel, ModelError};
+use crate::gzip::unpacked;
+use crate::loaders::{LoadedModel, ModelError, usable};
 use crate::math::{
     IDENTITY, Mat4, apply, cross, dot, mul, normal_transform, normalize, scale, sub, translate,
 };
@@ -298,15 +299,17 @@ impl Node {
     }
 }
 
-/// Parses a VRML 2 file into meshes in millimetres (scaled by [`UNIT_MM`]). VRML 1 files
-/// (`#VRML V1.0`) are not read: `None`, so the caller reports the model as missing.
-pub fn parse(text: &str) -> Option<LoadedModel> {
-    read(text).ok()
-}
-
-/// [`parse`], with the reason when the file is refused.
-pub(crate) fn read(text: &str) -> Result<LoadedModel, ModelError> {
-    let text = text.strip_prefix('\u{feff}').unwrap_or(text);
+/// Reads a VRML 2 file, or a compressed one, into meshes in millimetres. `unit_mm` is the length of its unit,
+/// which the file does not say: [`UNIT_MM`] in the libraries of KiCad, 1 in files of many mechanical
+/// programs.
+///
+/// # Errors
+///
+/// Why the file cannot be read: [`ModelError::Unsupported`] for VRML 1 (`#VRML V1.0`).
+pub fn read(bytes: &[u8], unit_mm: f64) -> Result<LoadedModel, ModelError> {
+    let bytes = unpacked(bytes)?;
+    let text = String::from_utf8_lossy(&bytes);
+    let text = text.strip_prefix('\u{feff}').unwrap_or(&text);
     if text.trim_start().starts_with("#VRML V1.") {
         return Err(ModelError::Unsupported);
     }
@@ -338,13 +341,13 @@ pub(crate) fn read(text: &str) -> Result<LoadedModel, ModelError> {
         finish: work,
         counting: true,
     };
-    let root = scale(UNIT_MM, UNIT_MM, UNIT_MM);
+    let root = scale(unit_mm, unit_mm, unit_mm);
     // Counted first, so that a model beyond the limit is refused before anything is built.
     walk(&p.nodes, &roots, root, &mut w)?;
     w.counting = false;
     w.work = work;
     walk(&p.nodes, &roots, root, &mut w)?;
-    Ok(w.out)
+    usable(w.out)
 }
 
 /// What [`walk`] builds, and the work it may still do.
@@ -907,6 +910,10 @@ fn axis_angle(axis: [f64; 3], angle: f64) -> Mat4 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn parse(text: &str) -> Option<LoadedModel> {
+        read(text.as_bytes(), UNIT_MM).ok()
+    }
 
     fn face_set(fields: &str, points: &str, index: &str) -> LoadedModel {
         parse(&format!(

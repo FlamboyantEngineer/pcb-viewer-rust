@@ -187,6 +187,18 @@ impl Scene3dData {
         data
     }
 
+    /// A scene of one model that is on no board, such as a part to be shown by itself or an enclosure. A mesh
+    /// whose material the model does not have is as gray as it is on a board. Otherwise as
+    /// [`Self::from_meshes`].
+    pub fn from_model(model: impl Into<PreparedModel>) -> Self {
+        let mut data = Self::board_only(&Scene::default());
+        for mesh in &*model.into().0 {
+            let id = data.next_id(None);
+            data.place(mesh.clone(), m32(&IDENTITY), None, id);
+        }
+        data
+    }
+
     /// Converts a built scene and loads each distinct model once.
     pub fn from_scene(scene: &Scene, board: &Board, loader: &mut dyn ModelLoader) -> Self {
         let mut progress = Progress::new(Arc::new(Self::board_only(scene)), scene, board);
@@ -252,32 +264,17 @@ impl Scene3dData {
     /// not by their place in the list.
     /// The callback runs serially on the calling thread. Returning false stops
     /// scheduling work and waits for in-flight decodes to finish.
+    ///
+    /// `decode` gives a [`LoadedModel`](pcb_scene3d::loaders::LoadedModel), or a [`PreparedModel`] from
+    /// a [`ModelCache`](super::ModelCache). Its error becomes the [`Self::missing_reason`] of the model.
+    /// [`ModelStream`](super::ModelStream) does the same beside the calling thread.
     #[cfg(not(target_arch = "wasm32"))]
-    pub fn load_components_parallel(
+    pub fn load_components_parallel<M: Into<PreparedModel>>(
         self: Arc<Self>,
         scene: &Scene,
         board: &Board,
         parallelism: usize,
-        decode: impl Fn(&Model3d) -> Option<pcb_scene3d::loaders::LoadedModel> + Sync,
-        publish: impl FnMut(Arc<Self>, usize, usize) -> bool,
-    ) {
-        let decode = |model: &Model3d| {
-            decode(model)
-                .map(PreparedModel::from)
-                .ok_or(ModelError::Unknown)
-        };
-        self.decode_parallel(scene, board, parallelism, decode, publish);
-    }
-
-    /// [`Self::load_components_parallel`] for a decoder that says why there is no model.
-    #[cfg(not(target_arch = "wasm32"))]
-    #[doc(hidden)]
-    pub fn decode_parallel(
-        self: Arc<Self>,
-        scene: &Scene,
-        board: &Board,
-        parallelism: usize,
-        decode: impl Fn(&Model3d) -> Decoded + Sync,
+        decode: impl Fn(&Model3d) -> Result<M, ModelError> + Sync,
         mut publish: impl FnMut(Arc<Self>, usize, usize) -> bool,
     ) {
         use std::sync::{
@@ -348,7 +345,9 @@ impl Scene3dData {
         let decode_next = || {
             let id = next.fetch_add(1, Ordering::Relaxed);
             let model = jobs.get(id)?;
-            let decoded = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| decode(model)));
+            let decoded = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                decode(model).map(Into::into)
+            }));
             // A file that brings a decoder down is damaged in a way the decoder did not expect.
             Some((id, decoded.unwrap_or(Err(ModelError::Damaged))))
         };

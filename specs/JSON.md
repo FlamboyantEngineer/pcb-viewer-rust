@@ -17,8 +17,12 @@ Sources: `crates/ecad-model/src/serde_util.rs` and the types themselves. Tests: 
 - **1.5** Many optional fields are left out when empty, and read back as their default.
 - **1.6** Numbers are written in full. A program that compares designs after loading must enable
   `float_roundtrip` of `serde_json`; without it some numbers read back off by one in the last place.
-- **1.7** Enumerations that tools print have `as_str`, which is the name in this form; for the
+- **1.7** Enumerations that tools print have `as_str` or `name`, which is the name in this form; for the
   types of IPC-4761 it is `Ipc4761::name`. `PadShape::label` is a word for people.
+- **1.8** A program that writes this form states what a thing cannot be without: the position, `size` and `shape` of a pad, the
+  layer, width and shape of a track, the position, diameter, drill, span and mask of a via, the layer and outline of a zone,
+  the layer, shape and stroke width of a drawing, the text and position of a text, the name of a net. All else can be
+  missing: `{}` is an empty design. A board needs `thickness` and `copper_layer_count` too, which are 0 when missing.
 
 ## PV-JSON-2 Repeated 3D models
 
@@ -34,6 +38,7 @@ Sources: `crates/ecad-model/src/serde_util.rs` and the types themselves. Tests: 
   `overrides`, `Hole.rotation`, `Via.tented`, a keep-out as `true`, and the span that meant "no copper".
 - **3.2** Fields that newer versions added read as their default when missing.
 - **3.3** There is no version number for the whole design. Newer files may not read in older versions.
+- **3.4** A `format` that this version does not know reads as `other`.
 
 ## PV-JSON-4 Features
 
@@ -41,7 +46,11 @@ Sources: `crates/ecad-model/src/serde_util.rs` and the types themselves. Tests: 
 | --- | --- | --- |
 | `ecad-model` | on by default | the model |
 | `ecad-project` | on by default | project analysis results |
-| `ecad-raster` | off by default | capture requests and reports, in camelCase, without pixels |
+| `ecad-draw` | off by default | drawings, to write only |
+| `ecad-field` | off by default | samples, grids, planes, colour scales and results, checked when read |
+| `ecad-raster` | off by default | capture requests, also with names, and reports, in camelCase, without pixels |
+| `pcb-scene3d` | off by default | scenes, solids for analysis with their findings, checks of contacts and their reports, what a model file holds and what an edit of it did |
+| `ecad-scene` | off by default | cameras, layers, poses, clips, sections, dimensions, features, alignments, materials, clearances and whole scenes, in camelCase |
 
 - **4.1** The readers and renderers use `ecad-model` with `default-features = false`.
 
@@ -49,4 +58,17 @@ Sources: `crates/ecad-model/src/serde_util.rs` and the types themselves. Tests: 
 
 - **5.1** `files::SourceFiles` is how a program gives a reader files by path: bytes it lends, none, or an error for a file
   that cannot be read. Closures and maps of bytes are such sources.
-- **5.2** `files::Tracked` remembers which files were read and which were missing, for `files::Loaded`.
+- **5.2** `files::Tracked` remembers which files were read and which were missing, for `files::Loaded`. It can borrow a source.
+- **5.3** `files::Folder` is the source for a folder on disk. A file that is not there is missing, and any other failure is an
+  error. With `ignoring_case` it also finds names that differ in case only, the exact one first.
+
+## PV-JSON-6 Drawings
+
+- **6.1** With the feature `serde` of `ecad-draw` a `Drawing` can be written, for a program that paints it without Rust.
+  It cannot be read back. Structs have their Rust field names, and a primitive its name in `kind`: `fill`, `stroke`,
+  `circle`, `text` or `image`. Lengths are millimetres.
+- **6.2** A colour is `#rrggbbaa` and an owner is its text (`pad-12`, PV-DRAW-1.12), also as the key of a map. The bytes of
+  a picture are base64 text.
+- **6.3** One drawing always gives the same text.
+- **6.4** The form follows the version of the crate and has no version number of its own: it is for passing a drawing on, not
+  for keeping it.

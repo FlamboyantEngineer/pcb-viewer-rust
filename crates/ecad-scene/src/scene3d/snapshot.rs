@@ -88,6 +88,12 @@ pub struct SavedMesh {
     pub id: MeshId,
     /// [`CpuMesh::name`].
     pub name: String,
+    /// [`CpuMesh::pin`]. A snapshot from before there were any has none.
+    #[cfg_attr(
+        feature = "serde",
+        serde(default, skip_serializing_if = "Option::is_none")
+    )]
+    pub pin: Option<String>,
     /// Its place in [`SceneSnapshot::geometry`].
     pub geometry: usize,
     /// [`CpuMesh::color`].
@@ -138,6 +144,12 @@ pub struct SavedInstance {
     pub revision: u64,
     /// [`Scene3dData::instance_own_bounds`].
     pub bounds: Option<Box3>,
+    /// The board point at its origin, of [`Scene3dData::instance_board`].
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub origin: [f32; 2],
+    /// The thickness of its board, of [`Scene3dData::instance_board`].
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub thickness: f32,
     /// The side of each component before the instance is turned, by its number in the scene.
     pub sides: Vec<(usize, Side)>,
     /// Its meshes, also those that were left out of the scene.
@@ -230,6 +242,7 @@ impl Scene3dData {
         let meshes = scene.meshes.iter().map(|mesh| SavedMesh {
             id: mesh.id,
             name: mesh.name.to_string(),
+            pin: mesh.pin.as_deref().map(str::to_owned),
             geometry: saved(mesh),
             color: mesh.color,
             surface: mesh.surface,
@@ -289,6 +302,8 @@ impl SavedInstance {
             pivot: instance.pivot,
             revision: instance.revision,
             bounds: filled(instance.bounds),
+            origin: instance.origin,
+            thickness: instance.thickness,
             sides: sorted(instance.sides.iter().map(|(c, side)| (*c, *side))),
             parts: parts.collect(),
         }
@@ -300,6 +315,8 @@ impl SavedInstance {
         }
         self.place()?;
         finite(self.pivot, "the pivot of an instance")?;
+        let size = [self.origin[0], self.origin[1], self.thickness];
+        finite(size, "the origin or the thickness of a board")?;
         boxed(self.bounds)?;
         let mut names = HashSet::new();
         for part in &self.parts {
@@ -353,6 +370,8 @@ impl SavedInstance {
             parts: Arc::new(parts.collect()),
             sides: Arc::new(self.sides.into_iter().collect()),
             bounds: self.bounds.unwrap_or(EMPTY_BOX),
+            origin: self.origin,
+            thickness: self.thickness,
         })
     }
 }
@@ -525,6 +544,7 @@ impl Scene3dData {
         let mut mesh = CpuMesh {
             id: saved.id,
             name: saved.name.into(),
+            pin: saved.pin.map(Into::into),
             vertices: Arc::clone(&geometry.vertices),
             indices: Arc::clone(&geometry.indices),
             color: saved.color,

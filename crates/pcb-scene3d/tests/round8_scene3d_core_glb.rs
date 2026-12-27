@@ -39,7 +39,7 @@ fn parts_without_a_mesh_keep_their_node() {
             placeholders,
             ..SceneOptions::default()
         };
-        let glb = write_glb(&build_scene(&b, &options), &b, &mut NoModels);
+        let glb = write_glb(&build_scene(&b, &options), &b, &mut NoModels).bytes;
         let length = u32::from_le_bytes([glb[12], glb[13], glb[14], glb[15]]) as usize;
         let doc: Value = serde_json::from_slice(&glb[20..20 + length]).unwrap();
         let nodes = doc["nodes"].as_array().unwrap();

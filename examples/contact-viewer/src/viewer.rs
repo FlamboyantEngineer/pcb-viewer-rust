@@ -5,7 +5,7 @@ use std::sync::Arc;
 
 use ecad_egui::assembly::Pose;
 use ecad_egui::contact::{ContactPanel, PairLook};
-use ecad_egui::scene3d::{InstanceLook, Scene3dData, Scene3dView};
+use ecad_egui::scene3d::{Scene3dData, Scene3dView};
 use ecad_field::Transform;
 use eframe::egui::{self, Panel, Slider, Ui};
 use pcb_scene3d::contact::{Assembly, BodyId, Report, Settings};
@@ -175,16 +175,11 @@ impl Viewer {
 
     /// Draws a body or leaves it out. What is checked stays the same.
     pub fn hide(&mut self, body: BodyId, is_hidden: bool) {
-        let look = InstanceLook {
-            visible: !is_hidden,
-            ..InstanceLook::default()
-        };
-        self.view.set_instance_look(body as u32, look);
+        self.view.set_instance_visible(body as u32, !is_hidden);
     }
 
     fn is_hidden(&self, body: BodyId) -> bool {
-        let look = self.view.instance_looks().get(&(body as u32));
-        look.is_some_and(|look| !look.visible)
+        !self.view.is_instance_visible(body as u32)
     }
 
     /// Picks the first pair of bodies with these names.

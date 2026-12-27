@@ -89,11 +89,9 @@ fn board() -> Board {
         },
         net: Some(net),
         component: None,
+        id: None,
     };
-    let net = |name: &str| Net {
-        name: name.into(),
-        class: None,
-    };
+    let net = |name: &str| Net::new(name);
     Board {
         thickness: mm(1.6),
         copper_layer_count: 2,
@@ -112,6 +110,8 @@ fn board() -> Board {
             },
             span: None,
             protection: ViaProtection::default(),
+            component: None,
+            id: None,
         }],
         vias: vec![Via {
             position: at(2.0, 0.0),
@@ -122,6 +122,8 @@ fn board() -> Board {
             mask: [ViaMask::Covered; 2],
             layer_diameters: Vec::new(),
             protection: ViaProtection::default(),
+            component: None,
+            id: None,
         }],
         tracks: vec![
             track(Layer::TOP_COPPER, 0, [2.0, 0.0], [8.0, 3.0]),
@@ -165,8 +167,6 @@ fn assembly(name: &str) -> Result<Scene3dData, Failure> {
     let below = Pose::at([0.0, 0.0, -4.0]);
     scene.append(&case()?, &below.transform()?, CASE, 6)?;
     scene.set_instance_pivot(UPPER, [1.0, 2.0, 0.5])?;
-    // The scene of one board tells which models are missing, and a host brings that along.
-    scene.missing_models.clone_from(&board.missing_models);
     Ok(scene)
 }
 

@@ -4,12 +4,17 @@
 //!
 //! - [`Scene3dData`] holds the meshes of a board, a model or an assembly of them, with names that stay.
 //! - [`OrbitCamera`], [`Clip`] and [`section::SectionPlane`] say how a scene is looked at and cut open.
-//! - [`ModelCache`], [`MemoryModels`] and [`ComponentBatches`] load the models of a board.
+//! - [`Raycaster`] tells what a click meets.
+//! - [`ModelCache`], [`MemoryModels`], [`ModelStream`] and [`ComponentBatches`] load the models of a board.
 //! - [`assembly`] finds faces and edges and places parts by them.
 //! - [`measure`] measures distances, clearances, angles, radii and areas.
 //! - [`contact`] gives the bodies of a scene and the clearances between its instances.
-//! - [`material`] names the solids of a scene.
+//! - [`material`] names the solids of a scene and checks the materials that a host gives them.
+//! - [`field`] puts sampled fields on surfaces and planes and finds hot spots, gaps, profiles and
+//!   differences.
 //! - [`SceneSnapshot`] is a scene as plain data, to be saved and restored without its files.
+//! - `Scene3dData::to_glb` writes a scene for other programs and `Scene3dData::picture` draws it, with the
+//!   features `glb` and `picture`.
 //!
 //! The [README](https://github.com/FlamboyantEngineer/pcb-viewer-rust/blob/main/crates/ecad-scene/README.md)
 //! aligns two parts and measures between them.
@@ -31,6 +36,7 @@
 pub mod assembly;
 mod background;
 pub mod contact;
+pub mod field;
 #[doc(hidden)]
 pub mod internal;
 pub mod material;
@@ -46,13 +52,14 @@ pub mod snapshot {
     pub use pcb_scene3d::SnapshotError;
 }
 
+pub use background::Wake;
 pub use name::ParseNameError;
 pub use pcb_scene3d::SceneLayer;
 pub use scene3d::{
-    Clip, ComponentBatches, CpuMesh, CubeArrow, CubePlace, InstanceLook, LayerVisibility,
-    MemoryModels, MeshId, ModelCache, NetHighlighter, NetOverlay, OrbitCamera, PreparedModel,
-    Projection, Scene3dData, SceneSnapshot, SceneState, Surface, ViewPreset, ray_box,
-    triangles_text,
+    Clip, ComponentBatches, CpuMesh, CubeArrow, CubePlace, Hit, InstanceLook, LayerVisibility,
+    MemoryModels, MeshId, ModelCache, ModelStream, NetHighlighter, NetOverlay, OrbitCamera,
+    PreparedModel, Projection, Raycaster, Scene3dData, SceneSnapshot, SceneState, Surface,
+    ViewPreset, ray_box, triangles_text,
 };
 
 /// The example of the README.

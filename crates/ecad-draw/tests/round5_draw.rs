@@ -280,6 +280,7 @@ fn dashed_board_graphics_and_buses_are_dashed() {
         net: None,
         clear: false,
         keepout: None,
+        id: None,
     });
     let d = board_drawing(&b, &BoardOptions::default());
     let layer = d

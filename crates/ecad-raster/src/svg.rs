@@ -6,8 +6,8 @@ use ecad_draw::{Rgba, lettering};
 use resvg::usvg::{self, ImageHrefResolver, fontdb};
 use resvg::{tiny_skia, tiny_skia::Pixmap};
 
-use crate::frame::{MAX_PIXELS, MAX_SIDE};
-use crate::{Error, Image, PictureSpec, Result};
+use crate::frame::{MAX_SIDE, megapixels};
+use crate::{Error, ErrorCode, Image, Limits, PictureSpec, Result};
 
 /// The bundled faces, and `mono` for monospaced text.
 fn fonts(mono: Option<&[u8]>) -> fontdb::Database {
@@ -55,7 +55,7 @@ pub fn svg_fonts() -> Arc<fontdb::Database> {
 /// # Errors
 ///
 /// Fails with `invalid_svg` when the document cannot be read, and with `image_too_large` on more
-/// than [`MAX_PIXELS`] pixels.
+/// pixels than the default [`Limits::pixels`].
 pub fn render_svg(svg: &str, background: Option<Rgba>, spec: &PictureSpec<'_>) -> Result<Image> {
     let options = usvg::Options {
         fontdb: fonts_for(spec),
@@ -67,19 +67,20 @@ pub fn render_svg(svg: &str, background: Option<Rgba>, spec: &PictureSpec<'_>) -
         ..usvg::Options::default()
     };
     let tree = usvg::Tree::from_str(svg, &options)
-        .map_err(|e| Error::new("invalid_svg", e.to_string()))?;
+        .map_err(|e| Error::new(ErrorCode::InvalidSvg, e.to_string()))?;
     let size = tree.size();
     let scale = spec.max_px.clamp(1, MAX_SIDE) as f32 / size.width().max(size.height());
     let side = |v: f32| ((v * scale - 1e-3).ceil() as u32).clamp(1, MAX_SIDE);
     let (w, h) = (side(size.width()), side(size.height()));
-    if u64::from(w) * u64::from(h) > MAX_PIXELS {
+    let most = Limits::default().pixels;
+    if u64::from(w) * u64::from(h) > most {
         return Err(Error::new(
-            "image_too_large",
-            format!("{w}×{h} px is more than {} megapixels", MAX_PIXELS >> 20),
+            ErrorCode::ImageTooLarge,
+            format!("{w}×{h} px is more than {} megapixels", megapixels(most)),
         ));
     }
-    let mut canvas =
-        Pixmap::new(w, h).ok_or_else(|| Error::new("render_failed", "The image has no pixels"))?;
+    let mut canvas = Pixmap::new(w, h)
+        .ok_or_else(|| Error::new(ErrorCode::RenderFailed, "The image has no pixels"))?;
     if let Some(Rgba([r, g, b, a])) = background {
         canvas.fill(tiny_skia::Color::from_rgba8(r, g, b, a));
     }

@@ -7,7 +7,9 @@ Sources: `crates/ecad-model/src/length/`. Tests: `crates/ecad-model/src/length/t
 ## PV-LEN-1 What is measured
 
 - **1.1** `compute(board)` gives, for each net, the shortest routed path between the centres of every
-  two pads. `Board::update_lengths()` stores the result in `Board::lengths`. When routes compete, a
+  two pads. `Board::update_lengths()` stores the result in `Board::lengths`, which is empty until a
+  program calls it: measuring takes time and room that most programs have no use for. `compute_nets` measures some nets
+  only. When routes compete, a
   straight leg inside copper counts 1.5 times where tracks may lead around it, so that the path
   follows the tracks; the leg from a pad or via centre to the end of a track that comes no closer
   counts once.
@@ -26,7 +28,7 @@ Sources: `crates/ecad-model/src/length/`. Tests: `crates/ecad-model/src/length/t
   the path is not. A branch is as long as its tracks and barrels, plus the legs that nothing shorter
   joins already. `rejoins` marks a branch that leaves the path's copper and comes back elsewhere.
 - **1.6** Power nets are listed as skipped. `is_power_net` decides from the net class (`power`, `pwr`,
-  `gnd`, `ground`, `supply`) and from the name: rail words, voltages such as `3V3`.
+  `gnd`, `ground`, `supply`) and from the name: grounds ([NETS.md](NETS.md), PV-NET-6), rail words, voltages such as `3V3`.
 - **1.7** Nets with more than `DEFAULT_MAX_PADS` (64) pads are skipped with
   `SkipReason::TooManyPads`; `compute_with` sets another limit. Nets with more than `MAX_STUB_PADS`
   (32) pads get no stubs.
@@ -62,4 +64,4 @@ Sources: `crates/ecad-model/src/length/`. Tests: `crates/ecad-model/src/length/t
   signal that starts and ends on one part is measured outside that part.
 - **4.4** `length::rows` lists the measurements as rows, each with the pair, signal, rule or net it belongs to. A signal of one pin
   has no length and no row. A row gives its nets and parts and can be searched by name. `Row::touches` also finds the parts
-  on the nets of a row without measured ends.
+  on the nets of a row without measured ends. On a board that was not measured only the rules have rows.

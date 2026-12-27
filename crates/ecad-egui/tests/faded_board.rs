@@ -27,7 +27,7 @@ use egui::{Event, Modifiers, PointerButton, Pos2};
 use fixture::{Harness, p};
 use pcb_scene3d::SceneOptions;
 use pcb_scene3d::contact::Settings;
-use pcb_scene3d::loaders::{LoadedModel, ModelLoader};
+use pcb_scene3d::loaders::{LoadedModel, ModelError, ModelLoader};
 use pcb_scene3d::mesh::Mesh;
 #[cfg(target_os = "linux")]
 use screen::{Api, Screen};
@@ -43,9 +43,9 @@ const ASIDE: f64 = 8.0;
 struct Chip;
 
 impl ModelLoader for Chip {
-    fn load(&mut self, _: &Model3d) -> Option<LoadedModel> {
+    fn try_load(&mut self, _: &Model3d) -> Result<LoadedModel, ModelError> {
         let grey = Color::rgb(60, 60, 70);
-        Some(LoadedModel {
+        Ok(LoadedModel {
             materials: vec![pcb_scene3d::Material::srgb("grey", grey, 0.0, 0.5)],
             meshes: vec![Mesh::block("body", [-3.0, -2.0, 0.0], [3.0, 2.0, 2.0])],
         })
@@ -80,6 +80,7 @@ fn board() -> Board {
             },
             net: None,
             component: None,
+            id: None,
         }],
         holes: vec![Hole {
             position: p(10.0, 0.0),
@@ -89,6 +90,8 @@ fn board() -> Board {
             },
             span: None,
             protection: ViaProtection::default(),
+            component: None,
+            id: None,
         }],
         ..Board::default()
     }

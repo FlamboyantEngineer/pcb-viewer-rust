@@ -511,3 +511,166 @@ fn a_fit_can_leave_out_what_the_hidden_layers_draw() {
         assert!(share(&v) < 0.1, "{shown}: {}", share(&v));
     }
 }
+
+/// Drags with the left button from `from` to `to` and lets go; the events of the last frame, and how far
+/// the response says the pointer was dragged.
+fn drag(h: &mut Harness, v: &mut DrawingView, from: Pos2, to: Pos2) -> (ViewEvents, egui::Vec2) {
+    let mut dragged = egui::Vec2::ZERO;
+    let mut last = ViewEvents::default();
+    for (at, press) in [
+        (from, None),
+        (from, Some(true)),
+        (from.lerp(to, 0.5), None),
+        (to, None),
+        (to, Some(false)),
+    ] {
+        h.hover(at.x, at.y);
+        if let Some(pressed) = press {
+            h.primary(at.x, at.y, pressed);
+        }
+        last = show(h, v, &[]);
+        dragged += last.response.as_ref().unwrap().drag_delta();
+    }
+    (last, dragged)
+}
+
+/// PV-V2D-2.7: a host keeps a drag, the wheel or the keys for itself and still hears of clicks and drags.
+#[test]
+fn a_host_keeps_gestures_for_itself() {
+    let mut h = Harness::new();
+    let mut v = board_view(&board(4, 3));
+    let (from, to) = (pos2(300.0, 200.0), pos2(500.0, 350.0));
+    show(&mut h, &mut v, &[]);
+    for scheme in [
+        ecad_egui::NavigationScheme::Default,
+        ecad_egui::NavigationScheme::KiCad,
+    ] {
+        v.navigation = scheme;
+        v.gestures = ecad_egui::Gestures::default();
+        v.gestures.drag = false;
+        let camera = v.camera;
+        let (events, dragged) = drag(&mut h, &mut v, from, to);
+        assert_eq!((events.boxed, v.camera), (None, camera));
+        assert!((dragged - (to - from)).length() < 1.0, "{dragged:?}");
+    }
+    press(&mut h, from, PointerButton::Primary);
+    let events = show(&mut h, &mut v, &[]);
+    assert!(events.clicked.is_some());
+
+    let camera = v.camera;
+    v.gestures.keys = false;
+    v.gestures.wheel = false;
+    for _ in 0..3 {
+        h.event(Event::Key {
+            key: Key::ArrowRight,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: Modifiers::NONE,
+        });
+        h.zoom(1.5);
+        let events = show(&mut h, &mut v, &[]);
+        assert!(events.response.unwrap().has_focus(), "the arrow stays here");
+    }
+    assert_eq!(v.camera, camera);
+    v.gestures = ecad_egui::Gestures::default();
+    h.zoom(1.5);
+    show(&mut h, &mut v, &[]);
+    assert!(v.camera.scale > camera.scale * 1.4);
+}
+
+/// PV-V2D-1.12: a finished box is told with its place and its direction on the screen, from either side of
+/// the board, so that a host can take only what lies inside.
+#[test]
+fn a_box_is_told_with_its_direction() {
+    let b = board(4, 3);
+    for side in [Side::Top, Side::Bottom] {
+        let options = BoardOptions {
+            side,
+            ..BoardOptions::default()
+        };
+        let mut h = Harness::new();
+        let mut v = DrawingView::new(arc(board_drawing(&b, &options)));
+        v.navigation = ecad_egui::NavigationScheme::KiCad;
+        show(&mut h, &mut v, &[]);
+        let owner = b.components.iter().position(|c| c.side == side).unwrap();
+        let owner = Owner::Component(owner);
+        let part = v.owner_bounds()[&owner];
+        let screen = v.screen_rect(WINDOW, &part);
+        let drawing = v.drawing().clone();
+        let around = screen.expand(3.0);
+        // The whole part, and the left half of it.
+        for (area, whole) in [
+            (around, true),
+            (around.with_max_x(screen.center().x), false),
+        ] {
+            for (from, to, to_left) in [
+                (area.left_top(), area.right_bottom(), false),
+                (area.right_top(), area.left_bottom(), true),
+            ] {
+                let events = drag(&mut h, &mut v, from, to).0;
+                let boxed = events.box_area.expect("a box");
+                assert_eq!(boxed.to_left, to_left);
+                let drawn = v.screen_rect(WINDOW, &boxed.bounds);
+                assert!((drawn.min - area.min).length() < 0.1, "{drawn:?} {area:?}");
+                assert!((drawn.max - area.max).length() < 0.1, "{drawn:?} {area:?}");
+                assert!(events.boxed.unwrap().contains(&owner));
+                let inside = drawing.enclosed_in(v.owner_bounds(), &boxed.bounds);
+                assert_eq!(inside.contains(&owner), whole, "{side:?}");
+            }
+        }
+    }
+}
+
+/// PV-V2D-1.2: a region is fitted as the camera does it, before the first frame too, and a view that keeps
+/// its fit has it in each new size until a person moves the view.
+#[test]
+fn a_region_is_fitted_and_kept_in_a_new_size() {
+    let region = Bounds {
+        min: [2.0, 3.0],
+        max: [9.0, 5.0],
+    };
+    let mut h = Harness::new();
+    let size = |h: &mut Harness, v: &mut DrawingView, size: egui::Vec2| {
+        let rect = Rect::from_min_size(Pos2::ZERO, size);
+        h.frame_only(|ui| {
+            let place = egui::UiBuilder::new().id_salt("view").max_rect(rect);
+            ui.scope_builder(place, |ui| v.show(ui, &Highlight::default(), &[]));
+        });
+        rect
+    };
+    let fitted = |rect: Rect, area: &Bounds| {
+        let mut camera = Camera2d::default();
+        camera.fit(rect, area);
+        camera
+    };
+    let mut v = board_view(&board(4, 3));
+    v.keep_fit = true;
+    v.fit_to(&region);
+    let rect = size(&mut h, &mut v, vec2(800.0, 600.0));
+    assert_eq!(v.camera, fitted(rect, &region));
+    v.fit();
+    size(&mut h, &mut v, vec2(800.0, 600.0));
+    v.fit_to(&region);
+    let rect = size(&mut h, &mut v, vec2(800.0, 600.0));
+    assert_eq!(v.camera, fitted(rect, &region));
+    let rect = size(&mut h, &mut v, vec2(300.0, 200.0));
+    assert_eq!(v.camera, fitted(rect, &region), "in the new size");
+    v.fit();
+    size(&mut h, &mut v, vec2(300.0, 200.0));
+    let rect = size(&mut h, &mut v, vec2(400.0, 500.0));
+    assert_eq!(v.camera, fitted(rect, &v.drawing().frame));
+
+    h.hover(100.0, 100.0);
+    h.zoom(1.5);
+    size(&mut h, &mut v, vec2(400.0, 500.0));
+    let moved = v.camera;
+    size(&mut h, &mut v, vec2(600.0, 500.0));
+    assert_eq!(v.camera, moved, "a person's zoom stays");
+    v.keep_fit = false;
+    v.fit_to(&region);
+    size(&mut h, &mut v, vec2(600.0, 500.0));
+    let kept = v.camera;
+    size(&mut h, &mut v, vec2(300.0, 200.0));
+    assert_eq!(v.camera, kept, "off by default");
+}

@@ -59,14 +59,18 @@
 pub mod board;
 pub mod fields;
 pub mod files;
+mod footprint;
 pub mod geometry;
+pub mod kicad;
 pub mod layer;
 pub mod length;
 pub mod lettering;
 mod names;
+pub mod nets;
 pub mod outline;
 pub mod owner;
 pub mod ratsnest;
+pub mod rules;
 pub mod schematic;
 pub mod stackup;
 
@@ -81,10 +85,11 @@ pub use schematic::Schematic;
 
 use std::collections::BTreeMap;
 
-/// The tool a design came from.
+/// The tool a design came from. The serde form reads a name it does not know as [`SourceFormat::Other`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 #[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
 #[cfg_attr(feature = "serde", serde(rename_all = "snake_case"))]
+#[non_exhaustive]
 pub enum SourceFormat {
     /// KiCad.
     KiCad,
@@ -96,11 +101,13 @@ pub enum SourceFormat {
     OdbPlusPlus,
     /// Anything else.
     #[default]
+    #[cfg_attr(feature = "serde", serde(other))]
     Other,
 }
 
 impl SourceFormat {
     /// Whether the tool shows places with Y pointing down, as KiCad does. The model itself always has Y up.
+    /// A design of another tool says it in [`SourceInfo::y_down`]; [`Design::frame`] looks at both.
     pub fn y_down(self) -> bool {
         self == Self::KiCad
     }
@@ -109,6 +116,7 @@ impl SourceFormat {
 /// Where a design was read from.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 #[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
+#[cfg_attr(feature = "serde", serde(default))]
 pub struct SourceInfo {
     /// Source tool.
     pub format: SourceFormat,
@@ -128,6 +136,13 @@ pub struct SourceInfo {
         serde(default, skip_serializing_if = "Option::is_none")
     )]
     pub board_file: Option<String>,
+    /// Whether the source tool shows places with Y pointing down, where [`SourceFormat::y_down`] does not know it or
+    /// is wrong for this design. The model itself always has Y up.
+    #[cfg_attr(
+        feature = "serde",
+        serde(default, skip_serializing_if = "Option::is_none")
+    )]
+    pub y_down: Option<bool>,
 }
 
 /// An assembly variant: what changes, part by part, for one build of the design.
@@ -237,9 +252,25 @@ pub enum Severity {
     Error,
 }
 
-/// A note from a reader about something it could not represent exactly.
+/// A note from a reader, a writer or an editor about something it left out or did differently.
+///
+/// The message is a whole sentence for people. What a program needs to know, such as the file or the place, is in the
+/// other fields as well, as far as it is known:
+///
+/// ```
+/// use ecad_model::{Diagnostic, Point};
+///
+/// let note = Diagnostic::warning("kicad.pcb.unknown-pad-shape", "Pad 3 of U1 is drawn as a rectangle.")
+///     .in_file("main.kicad_pcb")
+///     .on_line(812)
+///     .about("U1.3")
+///     .at(Point::from_mm(10.0, 5.0));
+/// assert_eq!(note.file.as_deref(), Some("main.kicad_pcb"));
+/// assert_eq!(note.items, ["U1.3"]);
+/// ```
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
+#[non_exhaustive]
 pub struct Diagnostic {
     /// Severity.
     pub severity: Severity,
@@ -252,40 +283,121 @@ pub struct Diagnostic {
     pub code: String,
     /// Human-readable message.
     pub message: String,
+    /// The file it is about, by the path that the reader asked its [`files::SourceFiles`] for.
+    #[cfg_attr(
+        feature = "serde",
+        serde(default, skip_serializing_if = "Option::is_none")
+    )]
+    pub file: Option<String>,
+    /// The line in a text file, counted from 1.
+    #[cfg_attr(
+        feature = "serde",
+        serde(default, skip_serializing_if = "Option::is_none")
+    )]
+    pub line: Option<u32>,
+    /// What it is about, such as designators, `U1.3` for a pin or pad, names of nets, or ids of the source.
+    #[cfg_attr(
+        feature = "serde",
+        serde(default, skip_serializing_if = "Vec::is_empty")
+    )]
+    pub items: Vec<String>,
+    /// The layer it is about, by its name in the source, or by [`Layer::key`] when it has none.
+    #[cfg_attr(
+        feature = "serde",
+        serde(default, skip_serializing_if = "Option::is_none")
+    )]
+    pub layer: Option<String>,
+    /// The place, in the coordinates of the board or the sheet.
+    #[cfg_attr(
+        feature = "serde",
+        serde(default, skip_serializing_if = "Option::is_none")
+    )]
+    pub at: Option<Point>,
+    /// How many times it was found, when one note stands for several.
+    #[cfg_attr(
+        feature = "serde",
+        serde(default, skip_serializing_if = "Option::is_none")
+    )]
+    pub count: Option<u32>,
 }
 
 impl Diagnostic {
     /// Makes a warning.
     pub fn warning(code: impl Into<String>, message: impl Into<String>) -> Self {
-        Self {
-            severity: Severity::Warning,
-            code: code.into(),
-            message: message.into(),
-        }
+        Self::new(Severity::Warning, code.into(), message.into())
     }
 
     /// Makes an info note.
     pub fn info(code: impl Into<String>, message: impl Into<String>) -> Self {
-        Self {
-            severity: Severity::Info,
-            code: code.into(),
-            message: message.into(),
-        }
+        Self::new(Severity::Info, code.into(), message.into())
     }
 
     /// Makes an error.
     pub fn error(code: impl Into<String>, message: impl Into<String>) -> Self {
+        Self::new(Severity::Error, code.into(), message.into())
+    }
+
+    fn new(severity: Severity, code: String, message: String) -> Self {
         Self {
-            severity: Severity::Error,
-            code: code.into(),
-            message: message.into(),
+            severity,
+            code,
+            message,
+            file: None,
+            line: None,
+            items: Vec::new(),
+            layer: None,
+            at: None,
+            count: None,
         }
+    }
+
+    /// Names the file ([`Diagnostic::file`]).
+    #[must_use]
+    pub fn in_file(mut self, file: impl Into<String>) -> Self {
+        self.file = Some(file.into());
+        self
+    }
+
+    /// Names the line, counted from 1.
+    #[must_use]
+    pub fn on_line(mut self, line: u32) -> Self {
+        self.line = Some(line);
+        self
+    }
+
+    /// Adds an item it is about ([`Diagnostic::items`]).
+    #[must_use]
+    pub fn about(mut self, item: impl Into<String>) -> Self {
+        self.items.push(item.into());
+        self
+    }
+
+    /// Names the layer ([`Diagnostic::layer`]).
+    #[must_use]
+    pub fn on_layer(mut self, layer: impl Into<String>) -> Self {
+        self.layer = Some(layer.into());
+        self
+    }
+
+    /// Gives the place on the board or the sheet.
+    #[must_use]
+    pub fn at(mut self, point: Point) -> Self {
+        self.at = Some(point);
+        self
+    }
+
+    /// Says how many times it was found.
+    #[must_use]
+    pub fn times(mut self, count: u32) -> Self {
+        self.count = Some(count);
+        self
     }
 }
 
 /// A design read from one or more source files.
 #[derive(Debug, Clone, PartialEq, Default)]
 #[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
+#[cfg_attr(feature = "serde", serde(default))]
 pub struct Design {
     /// Where it came from.
     pub source: SourceInfo,
@@ -320,7 +432,10 @@ impl Design {
     /// How the tool that made the design shows coordinates.
     pub fn frame(&self) -> geometry::DesignFrame {
         geometry::DesignFrame {
-            y_down: self.source.format.y_down(),
+            y_down: self
+                .source
+                .y_down
+                .unwrap_or_else(|| self.source.format.y_down()),
         }
     }
 
@@ -395,7 +510,7 @@ mod tests {
         design.ensure_instances();
         design.ensure_instances();
         let codes: Vec<_> = design.diagnostics.iter().map(|d| d.code.as_str()).collect();
-        assert_eq!(codes, ["INVALID_SHEET_INSTANCE"]);
+        assert_eq!(codes, ["model.schematic.invalid-instance"]);
         let instances = &design.schematic.unwrap().instances;
         assert_eq!((instances.len(), instances[1].parent), (2, Some(0)));
 
@@ -419,6 +534,94 @@ mod tests {
         assert_eq!(v.not_fitted().collect::<Vec<_>>(), ["R1"]);
         assert_eq!(v.part("C2").unwrap().fields["Value"], "22u");
         assert!(v.part("U1").is_none());
+    }
+
+    #[cfg(feature = "serde")]
+    #[test]
+    fn a_diagnostic_names_its_file_and_place_and_reads_without_them() {
+        // PV-CONV-10.1, PV-CONV-10.2
+        let plain = Diagnostic::error("a.b.c", "Cannot be read.");
+        let old = r#"{"severity":"error","code":"a.b.c","message":"Cannot be read."}"#;
+        assert_eq!(serde_json::to_string(&plain).unwrap(), old);
+        assert_eq!(serde_json::from_str::<Diagnostic>(old).unwrap(), plain);
+        let full = plain
+            .in_file("io.kicad_sch")
+            .on_line(7)
+            .about("R1")
+            .about("R2")
+            .on_layer("F.Cu")
+            .at(Point::new(1, -2))
+            .times(3);
+        assert_eq!(full.items, ["R1", "R2"]);
+        assert_eq!((full.line, full.count), (Some(7), Some(3)));
+        assert_eq!(full.at, Some(Point::new(1, -2)));
+        let json = serde_json::to_string(&full).unwrap();
+        assert_eq!(serde_json::from_str::<Diagnostic>(&json).unwrap(), full);
+    }
+
+    #[cfg(feature = "serde")]
+    #[test]
+    fn a_reader_of_another_tool_says_which_way_y_points() {
+        // PV-CONV-1.9, PV-JSON-3.4
+        let json = r#"{"source":{"format":"some_tool","y_down":true}}"#;
+        let design: Design = serde_json::from_str(json).unwrap();
+        assert_eq!(design.source.format, SourceFormat::Other);
+        assert!(design.frame().y_down);
+        assert!(!Design::new(SourceFormat::Other, "x").frame().y_down);
+        assert!(Design::new(SourceFormat::KiCad, "x").frame().y_down);
+        for format in [
+            SourceFormat::KiCad,
+            SourceFormat::Altium,
+            SourceFormat::Gerber,
+            SourceFormat::OdbPlusPlus,
+            SourceFormat::Other,
+        ] {
+            let json = serde_json::to_string(&format).unwrap();
+            assert_eq!(json, format!("\"{}\"", format.as_str()));
+            assert_eq!(serde_json::from_str::<SourceFormat>(&json).unwrap(), format);
+        }
+    }
+
+    #[cfg(feature = "serde")]
+    #[test]
+    fn empty_lists_need_not_be_written() {
+        // PV-JSON-1.8
+        assert_eq!(
+            serde_json::from_str::<Design>("{}").unwrap(),
+            Design::default()
+        );
+        let json = r#"{"board":{"thickness":1600000,"copper_layer_count":2,
+            "nets":[{"name":"GND"}],
+            "components":[{"designator":"R1"}],
+            "tracks":[{"layer":{"kind":"copper","index":0},"width":200000,"net":0,
+                "shape":{"kind":"line","start":{"x":0,"y":0},"end":{"x":1000000,"y":0}}}],
+            "vias":[{"position":{"x":0,"y":0},"diameter":600000,"drill":300000,"span":{"from":{"kind":"copper","index":0},"to":{"kind":"copper","index":255}},
+                "mask":[{"kind":"covered"},{"kind":"covered"}]}]},
+            "schematic":{"sheets":[{"name":"Main","symbols":[{"pins":[{"number":"1"}]}]}]}}"#;
+        let read: Design = serde_json::from_str(json).unwrap();
+        let line = geometry::Shape::Line {
+            start: Point::ZERO,
+            end: Point::from_mm(1.0, 0.0),
+        };
+        let mut board = Board::new(2);
+        board.nets.push(board::Net::new("GND"));
+        board.components.push(board::Component {
+            designator: "R1".into(),
+            ..board::Component::default()
+        });
+        board.tracks.push(board::Track {
+            net: Some(0),
+            ..board::Track::new(Layer::TOP_COPPER, 200_000, line)
+        });
+        board
+            .vias
+            .push(board::Via::new(Point::ZERO, 600_000, 300_000));
+        assert_eq!(read.board, Some(board));
+        let sheets = &read.schematic.unwrap().sheets;
+        assert_eq!(sheets[0].symbols[0].pins[0].number, "1");
+        // What a thing cannot be without stays required.
+        let track = r#"{"board":{"tracks":[{"width":1}]}}"#;
+        assert!(serde_json::from_str::<Design>(track).is_err());
     }
 
     #[cfg(feature = "serde")]

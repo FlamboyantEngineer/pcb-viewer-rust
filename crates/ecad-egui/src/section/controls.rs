@@ -6,6 +6,7 @@ use egui::{ComboBox, DragValue, Ui};
 use super::{Facing, SectionPlane, layer_heights};
 use crate::assembly::LengthUnit;
 use crate::scene3d::Scene3dData;
+use crate::words::{SectionWord as Word, decimals, say};
 
 /// Controls for a section of `scene`: which way it lies, its place, the layers it can snap to, the
 /// side it is seen from and the way back. Lengths are written and read in `unit`, which for a section of a
@@ -17,12 +18,16 @@ pub fn section_controls(
     unit: LengthUnit,
 ) -> bool {
     let before = *section;
+    let ctx = ui.ctx().clone();
+    let word = |word: Word<'_>| say(&ctx, word);
+    // The lists of two rows in one place are apart.
+    let row = ui.next_auto_id();
     ui.horizontal_wrapped(|ui| {
         let name = |facing: Facing| match facing {
-            Facing::Xy => "XY",
-            Facing::Xz => "XZ",
-            Facing::Yz => "YZ",
-            Facing::Tilted { .. } => "Tilted",
+            Facing::Xy => "XY".into(),
+            Facing::Xz => "XZ".into(),
+            Facing::Yz => "YZ".into(),
+            Facing::Tilted { .. } => word(Word::Tilted),
         };
         let tilted = match section.facing {
             Facing::Xy | Facing::Xz | Facing::Yz => Facing::Tilted {
@@ -31,7 +36,7 @@ pub fn section_controls(
             },
             facing @ Facing::Tilted { .. } => facing,
         };
-        ComboBox::from_id_salt("section facing")
+        ComboBox::from_id_salt((row, "facing"))
             .selected_text(name(section.facing))
             .width(60.0)
             .show_ui(ui, |ui| {
@@ -41,11 +46,11 @@ pub fn section_controls(
             });
         if let Facing::Tilted { tilt, turn } = &mut section.facing {
             for (value, range, hint) in [
-                (tilt, 0.0..=180.0, "Angle between the normal and Z"),
-                (turn, -180.0..=180.0, "Direction the normal leans to"),
+                (tilt, 0.0..=180.0, Word::Tilt),
+                (turn, -180.0..=180.0, Word::Turn),
             ] {
                 let drag = DragValue::new(value).range(range).speed(0.5).suffix("°");
-                ui.add(drag).on_hover_text(hint);
+                ui.add(drag).on_hover_text(word(hint));
             }
         }
         let [low, high] = reach(scene, section.axis());
@@ -56,11 +61,7 @@ pub fn section_controls(
             Facing::Tilted { .. } => ("", 0.02),
         };
         // A micrometre, or less than two.
-        let decimals = match unit {
-            LengthUnit::Mm => 3,
-            LengthUnit::Inch => 4,
-            LengthUnit::Mil => 1,
-        };
+        let decimals = decimals(unit, 3);
         let mut offset = unit.from_mm(section.offset);
         let drag = DragValue::new(&mut offset)
             .range(unit.from_mm(low)..=unit.from_mm(high))
@@ -74,12 +75,18 @@ pub fn section_controls(
         if drag.changed() {
             section.offset = unit.to_mm(offset);
         }
-        drag.on_hover_text("Drag, or click to type a place");
-        if section.facing == Facing::Xy {
-            ui.menu_button("Layer", |ui| {
-                for height in layer_heights(scene) {
+        drag.on_hover_text(word(Word::AboutPlace));
+        let heights = if section.facing == Facing::Xy {
+            layer_heights(scene)
+        } else {
+            Vec::new()
+        };
+        if !heights.is_empty() {
+            ui.menu_button(word(Word::Layer), |ui| {
+                for height in heights {
                     let z = unit.from_mm(height.z);
-                    let text = format!("{}  {z:.decimals$} {}", height.label, unit.symbol());
+                    let name = word(Word::Height(&height));
+                    let text = format!("{name}  {z:.decimals$} {}", unit.symbol());
                     if ui.button(text).clicked() {
                         section.offset = height.z;
                     }
@@ -87,13 +94,13 @@ pub fn section_controls(
             });
         }
         if ui
-            .button("Flip")
-            .on_hover_text("Seen from the other side")
+            .button(word(Word::Flip))
+            .on_hover_text(word(Word::AboutFlip))
             .clicked()
         {
             section.reversed = !section.reversed;
         }
-        if ui.button("Reset").clicked() {
+        if ui.button(word(Word::Reset)).clicked() {
             section.reset();
         }
     });

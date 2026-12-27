@@ -8,6 +8,8 @@ use crate::{FieldError, Samples};
 
 /// Which values stand out.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[cfg_attr(feature = "serde", serde(rename_all = "snake_case"))]
 pub enum Extreme {
     /// The highest.
     #[default]
@@ -20,6 +22,7 @@ pub enum Extreme {
 
 /// One sample that stands out.
 #[derive(Debug, Clone, Copy, PartialEq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct Hotspot {
     /// Index of the sample.
     pub sample: usize,

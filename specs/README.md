@@ -24,11 +24,11 @@ Start with [CONVENTIONS.md](CONVENTIONS.md) when you write a reader or a rendere
 | [VIEW-2D.md](VIEW-2D.md) | 2D view, selection looks | `ecad-egui` |
 | [VIEW-3D.md](VIEW-3D.md) | 3D view | `ecad-scene`, `ecad-egui` |
 | [ASSEMBLY.md](ASSEMBLY.md) | Moving and aligning boards and parts in the 3D view | `ecad-scene`, `ecad-egui` |
-| [FIELDS.md](FIELDS.md) | Sampled fields: values, colour scales, heatmaps and probes | `ecad-field`, `ecad-egui` |
+| [FIELDS.md](FIELDS.md) | Sampled fields: values, colour scales, heatmaps and probes | `ecad-field`, `ecad-scene`, `ecad-egui` |
 | [FIELDS-SECTIONS.md](FIELDS-SECTIONS.md) | Cuts, values on planes, lines of equal value, section view | `ecad-field`, `ecad-scene`, `ecad-egui` |
-| [FIELDS-VECTORS.md](FIELDS-VECTORS.md) | Arrows, surface currents and field lines | `ecad-field`, `ecad-egui` |
-| [FIELDS-REVIEW.md](FIELDS-REVIEW.md) | Playing frames, comparing fields, saved views | `ecad-field`, `ecad-egui` |
-| [FIELDS-DIAGNOSTICS.md](FIELDS-DIAGNOSTICS.md) | Edges, samples, gaps, hotspots, profiles, pictures to take again | `ecad-field`, `ecad-egui` |
+| [FIELDS-VECTORS.md](FIELDS-VECTORS.md) | Arrows, surface currents and field lines | `ecad-field`, `ecad-scene`, `ecad-egui` |
+| [FIELDS-REVIEW.md](FIELDS-REVIEW.md) | Playing frames, comparing fields, saved views | `ecad-field`, `ecad-scene`, `ecad-egui` |
+| [FIELDS-DIAGNOSTICS.md](FIELDS-DIAGNOSTICS.md) | Edges, samples, gaps, hotspots, profiles, pictures to take again | `ecad-field`, `ecad-scene`, `ecad-egui` |
 | [MATERIALS.md](MATERIALS.md) | Materials of solids and interfaces between them in the 3D view | `ecad-scene`, `ecad-egui` |
 | [SCENE.md](SCENE.md) | 3D scene and GLB | `pcb-scene3d` |
 | [ANALYSIS-GEOMETRY.md](ANALYSIS-GEOMETRY.md) | The board as closed solids, for analysis | `pcb-scene3d` |

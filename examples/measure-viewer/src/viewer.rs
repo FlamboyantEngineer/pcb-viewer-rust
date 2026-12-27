@@ -5,33 +5,11 @@ use std::sync::Arc;
 
 use ecad_egui::Projection;
 use ecad_egui::assembly::{Features, LengthUnit, Pose};
-use ecad_egui::measure::{Direction, MeasureEvent, Measurer, PickFilter, Quantity};
-use ecad_egui::scene3d::{InstanceLook, Scene3dView, ViewPreset};
+use ecad_egui::measure::{MeasureEvent, Measurer, PickFilter, Quantity};
+use ecad_egui::scene3d::{Scene3dView, ViewPreset};
 use eframe::egui::{self, Ui};
 
 use crate::parts::{BLOCKS, SIDE, bench, name};
-
-const QUANTITIES: [(&str, Quantity); 6] = [
-    ("Distance", Quantity::Distance),
-    ("Along axis", Quantity::Along(Direction::X)),
-    ("Clearance", Quantity::Clearance),
-    ("Angle", Quantity::Angle),
-    ("Radius", Quantity::Radius),
-    ("Area", Quantity::Area),
-];
-const FILTERS: [(&str, PickFilter); 6] = [
-    ("Auto", PickFilter::Auto),
-    ("Points", PickFilter::Points),
-    ("Edges", PickFilter::Edges),
-    ("Faces", PickFilter::Faces),
-    ("Axes", PickFilter::Axes),
-    ("Bodies", PickFilter::Bodies),
-];
-const AXES: [(&str, Direction); 3] = [
-    ("X", Direction::X),
-    ("Y", Direction::Y),
-    ("Z", Direction::Z),
-];
 
 /// The example's state. A host with a document would keep the queries of the dimensions there.
 pub struct Viewer {
@@ -65,11 +43,7 @@ impl Viewer {
 
     /// Shows or hides a part. The dimensions of a hidden one leave the picture and keep their values.
     pub fn hide(&mut self, instance: u32, hidden: bool) {
-        let look = InstanceLook {
-            visible: !hidden,
-            ..InstanceLook::default()
-        };
-        self.scene.set_instance_look(instance, look);
+        self.scene.set_instance_visible(instance, !hidden);
     }
 
     /// Moves block B along X from where it was made.
@@ -119,26 +93,15 @@ impl Viewer {
         self.scene.set_measuring(on);
         let settings = &mut self.scene.measure;
         ui.horizontal_wrapped(|ui| {
-            for (label, quantity) in QUANTITIES {
-                let same =
-                    std::mem::discriminant(&settings.quantity) == std::mem::discriminant(&quantity);
-                if ui.selectable_label(same, label).clicked() && !same {
-                    settings.quantity = quantity;
-                }
+            for quantity in Quantity::COMMON {
+                let label = quantity.label();
+                ui.selectable_value(&mut settings.quantity, quantity, label);
             }
         });
-        if let Quantity::Along(along) = &mut settings.quantity {
-            ui.horizontal(|ui| {
-                ui.label("Axis");
-                for (label, direction) in AXES {
-                    ui.selectable_value(along, direction, label);
-                }
-            });
-        }
         ui.horizontal_wrapped(|ui| {
             ui.label("Pick");
-            for (label, filter) in FILTERS {
-                ui.selectable_value(&mut settings.filter, filter, label);
+            for filter in PickFilter::ALL {
+                ui.selectable_value(&mut settings.filter, filter, filter.label());
             }
         });
         ui.horizontal(|ui| {

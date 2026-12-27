@@ -249,4 +249,39 @@ mod tests {
         );
         assert_eq!(small.held().entries.len(), 0);
     }
+
+    /// PV-V3D-2.4
+    #[test]
+    fn a_host_decodes_the_models_it_finds_in_memory_through_a_cache() {
+        use ecad_model::board::Model3d;
+        use pcb_scene3d::loaders::MemoryModels;
+        let loader = MemoryModels {
+            files: HashMap::from([
+                ("a/part.step".into(), Arc::new(b"bad".to_vec())),
+                ("a/part.stl".into(), Arc::new(b"good".to_vec())),
+                ("a/other.step".into(), Arc::new(b"worse".to_vec())),
+            ]),
+        };
+        let cache = ModelCache::new(1 << 20);
+        let calls = std::cell::RefCell::new(Vec::new());
+        let load = |path: &str| {
+            loader.try_load_with(&Model3d::from_path(path), |bytes, format| {
+                cache.get_or_decode(bytes, format, |bytes, _| {
+                    calls.borrow_mut().push(bytes.to_vec());
+                    match bytes {
+                        b"good" => Ok(LoadedModel::default()),
+                        b"bad" => Err(ModelError::Damaged),
+                        _ => Err(ModelError::Unsupported),
+                    }
+                })
+            })
+        };
+        for _ in 0..2 {
+            assert!(load("a/part.step").is_ok(), "its other format");
+            assert_eq!(load("a/other.step").err(), Some(ModelError::Unsupported));
+            assert_eq!(load("a/none.step").err(), Some(ModelError::NotFound));
+        }
+        let decoded: [&[u8]; 3] = [b"bad", b"good", b"worse"];
+        assert_eq!(*calls.borrow(), decoded, "each file once");
+    }
 }

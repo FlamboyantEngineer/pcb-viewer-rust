@@ -4,7 +4,11 @@
 use std::f64::consts::PI;
 
 use pcb_scene3d::mesh::Mesh;
-use pcb_scene3d::step::{parse, parts};
+
+#[allow(dead_code, reason = "each test file uses a part of it")]
+#[path = "support/text.rs"]
+mod text;
+use text::{parse, parts};
 
 /// A tab from x = 4 to 4.27 with three conical dimples and a conical spike, each of radius 0.1 and
 /// half angle 45°. Written by Open CASCADE; then one dimple was given a `VERTEX_LOOP` in place of

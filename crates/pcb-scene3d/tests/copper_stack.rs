@@ -40,6 +40,8 @@ fn via(x: f64, from: Layer, to: Layer) -> Via {
         mask: [ecad_model::board::ViaMask::Open { diameter: mm(1.2) }; 2],
         layer_diameters: Vec::new(),
         protection: ViaProtection::default(),
+        component: None,
+        id: None,
     }
 }
 
@@ -102,7 +104,7 @@ fn via_barrels_meet_lands_on_only_the_crossed_foils() {
     .map(|name| mesh(&scene, name));
     let z = foils.map(|foil| foil.positions[0][2]);
     let barrels = mesh(&scene, "via_barrels");
-    assert_eq!(barrels.layer_id(), "vias");
+    assert_eq!(barrels.layer.id(), "vias");
     assert_eq!(barrels.material, mat::COPPER);
     assert!(barrels.normals.iter().all(|n| near(n[2], 0.0)));
     assert!(z[0] > FACE && z[3] < -FACE);
@@ -127,7 +129,7 @@ fn via_barrels_meet_lands_on_only_the_crossed_foils() {
         scene
             .meshes
             .iter()
-            .filter(|m| m.layer_id() == "vias")
+            .filter(|m| m.layer.id() == "vias")
             .all(|m| m.name == "via_barrels")
     );
     let faces = mesh(&scene, "board_faces");
@@ -196,6 +198,8 @@ fn pours_and_pad_walls_respect_real_inner_depths_and_mounting_holes() {
         keepout: None,
         component: None,
         name: None,
+        id: None,
+        settings: None,
     });
     b.graphics.push(Graphic {
         layer: IN2,
@@ -206,6 +210,7 @@ fn pours_and_pad_walls_respect_real_inner_depths_and_mounting_holes() {
         net: None,
         clear: false,
         keepout: None,
+        id: None,
     });
     b.vias.push(via(4.0, TOP, IN1));
     b.pads.push(Pad {
@@ -226,14 +231,14 @@ fn pours_and_pad_walls_respect_real_inner_depths_and_mounting_holes() {
         ("inner_copper_2", -0.4, true),
     ] {
         let foil = mesh(&scene, layer);
-        assert_eq!(foil.layer_id(), layer);
+        assert_eq!(foil.layer.id(), layer);
         assert!(foil.positions.iter().all(|p| near(p[2], z)));
         assert_eq!(covers(foil, 4.0, 0.0, z), filled);
         assert!(!covers(foil, -4.0, 0.0, z));
         assert!(!covers(foil, -3.7, 0.0, z));
         assert!(covers(foil, -3.3, 0.0, z));
     }
-    assert_eq!(mesh(&scene, "hole_plating").layer_id(), "vias");
+    assert_eq!(mesh(&scene, "hole_plating").layer.id(), "vias");
     assert!(near(depths(mesh(&scene, "via_barrels"), 4.0)[0], 0.5));
 }
 
@@ -259,6 +264,7 @@ fn tracks_and_via_in_pad_keep_the_drill_open_on_both_faces() {
             },
             net: None,
             component: None,
+            id: None,
         });
     }
     let scene = build_scene(&b, &SceneOptions::default());
@@ -270,13 +276,13 @@ fn tracks_and_via_in_pad_keep_the_drill_open_on_both_faces() {
         assert!(sign * finish.positions[0][2] > sign * copper_z);
         for foil in [copper, finish] {
             let z = foil.positions[0][2];
-            assert_eq!(foil.layer_id(), format!("{tag}_copper"));
+            assert_eq!(foil.layer.id(), format!("{tag}_copper"));
             assert!(!covers(foil, 0.0, 0.0, z));
             assert!(covers(foil, 0.7, 0.0, z));
             assert!(foil.normals.iter().all(|n| sign * n[2] > 0.99));
         }
         let mask = mesh(&scene, &format!("mask_{tag}"));
-        assert_eq!(mask.layer_id(), format!("{tag}_soldermask"));
+        assert_eq!(mask.layer.id(), format!("{tag}_soldermask"));
         assert_eq!(
             covers(mask, 4.0, 0.0, mask.positions[0][2]),
             tag == "bottom"
@@ -314,6 +320,7 @@ fn slotted_drill_cuts_only_its_rotated_footprint_and_leaves_no_pad_disc() {
         net: None,
         clear: false,
         keepout: None,
+        id: None,
     });
     let scene = build_scene(&b, &SceneOptions::default());
     let foil = mesh(&scene, "inner_copper_1");
@@ -323,7 +330,7 @@ fn slotted_drill_cuts_only_its_rotated_footprint_and_leaves_no_pad_disc() {
         !scene
             .meshes
             .iter()
-            .any(|m| m.layer_id() == "inner_copper_2")
+            .any(|m| m.layer.id() == "inner_copper_2")
     );
     let plating = mesh(&scene, "hole_plating");
     let (lo, hi) = plating.bounds().unwrap();
@@ -363,6 +370,7 @@ fn dense_drills_leave_the_expected_copper_area_and_winding() {
             net: None,
             clear: false,
             keepout: None,
+            id: None,
         });
     }
     let scene = build_scene(&b, &SceneOptions::default());
@@ -467,6 +475,8 @@ fn a_negative_plane_is_its_zone_minus_drawn_items_and_foreign_net_antipads() {
         keepout: None,
         component: None,
         name: None,
+        id: None,
+        settings: None,
     });
     b.tracks.push(Track {
         layer: IN1,
@@ -477,6 +487,7 @@ fn a_negative_plane_is_its_zone_minus_drawn_items_and_foreign_net_antipads() {
         },
         net: None,
         component: None,
+        id: None,
     });
     b.vias = vec![
         Via {
@@ -543,6 +554,8 @@ fn negative_planes_cover_the_same_points_in_2d_and_3d() {
         keepout: None,
         component: None,
         name: None,
+        id: None,
+        settings: None,
     };
     // PWR overlaps GND on 0..2 and wins there by priority. The GND zone has a hole (KP18):
     // no plane copper there in either view, through the shared `zone_area` rule.
@@ -561,6 +574,7 @@ fn negative_planes_cover_the_same_points_in_2d_and_3d() {
         },
         net: None,
         component: None,
+        id: None,
     });
     let at = |x, y, net| Via {
         position: Point::from_mm(x, y),
@@ -615,6 +629,7 @@ fn negative_planes_cover_the_same_points_in_2d_and_3d() {
                 net: None,
                 clear,
                 keepout: None,
+                id: None,
             });
         }
     }
@@ -683,7 +698,7 @@ fn unplated_pads_and_mechanical_holes_are_cut_at_the_finished_diameter() {
     });
     let scene = build_scene(&b, &SceneOptions::default());
     let faces = mesh(&scene, "board_faces");
-    assert!(scene.meshes.iter().all(|m| m.layer_id() != "vias"));
+    assert!(scene.meshes.iter().all(|m| m.layer.id() != "vias"));
     for x in [-3.0, 3.0] {
         for z in [-FACE, FACE] {
             assert!(!covers(faces, x + 0.49, 0.0, z));
@@ -834,6 +849,7 @@ fn the_body_is_dielectric_and_inner_copper_and_parts_sit_on_the_outer_layers() {
         },
         net: None,
         component: None,
+        id: None,
     });
     b.components.push(Component {
         designator: "U1".into(),
@@ -887,6 +903,7 @@ fn keepout_line(layer: Layer, from: [f64; 2], to: [f64; 2], width: f64) -> Graph
         net: None,
         clear: false,
         keepout: Some(ecad_model::board::KeepOut::ALL),
+        id: None,
     }
 }
 
@@ -908,6 +925,8 @@ fn keepout_graphics_are_never_copper_and_never_cut_a_negative_plane() {
         keepout: None,
         component: None,
         name: None,
+        id: None,
+        settings: None,
     });
     b.graphics
         .push(keepout_line(IN1, [0.0, -5.0], [0.0, 5.0], 1.0));
@@ -937,6 +956,8 @@ fn a_blind_hole_from_a_drill_file_stops_at_the_end_of_its_span() {
         keepout: None,
         component: None,
         name: None,
+        id: None,
+        settings: None,
     });
     b.holes.push(Hole {
         position: Point::from_mm(0.0, 0.0),
@@ -958,6 +979,7 @@ fn a_blind_hole_from_a_drill_file_stops_at_the_end_of_its_span() {
         },
         net: None,
         component: None,
+        id: None,
     });
     let scene = build_scene(&b, &SceneOptions::default());
     assert!(
@@ -1053,6 +1075,8 @@ fn a_clear_graphic_erases_zone_fills_and_tracks_drawn_before_it() {
         keepout: None,
         component: None,
         name: None,
+        id: None,
+        settings: None,
     });
     b.tracks.push(Track {
         layer: TOP,
@@ -1063,6 +1087,7 @@ fn a_clear_graphic_erases_zone_fills_and_tracks_drawn_before_it() {
         },
         net: Some(0),
         component: None,
+        id: None,
     });
     b.pads.push(Pad {
         position: Point::from_mm(7.0, 8.0),
@@ -1084,6 +1109,7 @@ fn a_clear_graphic_erases_zone_fills_and_tracks_drawn_before_it() {
             net: None,
             clear: true,
             keepout: None,
+            id: None,
         });
     }
     let probes: [([f32; 2], bool); 6] = [

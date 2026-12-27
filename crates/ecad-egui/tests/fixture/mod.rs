@@ -88,6 +88,7 @@ pub fn board(cols: usize, rows: usize) -> Board {
                 },
                 net: Some(net),
                 component: None,
+                id: None,
             });
             if c % 3 == 0 {
                 b.vias.push(Via {
@@ -99,6 +100,8 @@ pub fn board(cols: usize, rows: usize) -> Board {
                     mask: [ecad_model::board::ViaMask::Covered; 2],
                     layer_diameters: Vec::new(),
                     protection: ViaProtection::default(),
+                    component: None,
+                    id: None,
                 });
             }
             b.texts.push(BoardText {
@@ -108,6 +111,7 @@ pub fn board(cols: usize, rows: usize) -> Board {
                 component: Some(ci),
                 knockout: false,
                 frame: None,
+                id: None,
             });
             b.texts.push(BoardText {
                 layer: Layer::Silkscreen(Side::Top),
@@ -116,6 +120,7 @@ pub fn board(cols: usize, rows: usize) -> Board {
                 component: Some(ci),
                 knockout: false,
                 frame: None,
+                id: None,
             });
         }
     }
@@ -300,6 +305,11 @@ impl Harness {
         out
     }
 
+    /// Runs one frame and returns its shapes.
+    pub fn shapes(&mut self, ui_fn: impl FnMut(&mut egui::Ui)) -> Vec<egui::epaint::ClippedShape> {
+        self.output(ui_fn).shapes
+    }
+
     /// A pinch or Ctrl+wheel zoom by `factor` at the pointer.
     pub fn zoom(&mut self, factor: f32) {
         self.events.push(egui::Event::Zoom(factor));
@@ -376,4 +386,46 @@ pub fn digest(prims: &[egui::ClippedPrimitive]) -> u64 {
 
 pub fn arc(d: Drawing) -> Arc<Drawing> {
     Arc::new(d)
+}
+
+/// A word of the library in brackets, as a host in another language has its own.
+pub fn bracketed(word: impl std::fmt::Display) -> std::borrow::Cow<'static, str> {
+    format!("<{word}>").into()
+}
+
+/// All texts of a picture.
+pub fn written(shapes: &[egui::epaint::ClippedShape]) -> Vec<String> {
+    fn read(shape: &egui::Shape, out: &mut Vec<String>) {
+        match shape {
+            egui::Shape::Text(text) => out.push(text.galley.text().to_owned()),
+            egui::Shape::Vec(all) => all.iter().for_each(|s| read(s, out)),
+            _ => {}
+        }
+    }
+    let mut out = Vec::new();
+    for shape in shapes {
+        read(&shape.shape, &mut out);
+    }
+    out
+}
+
+/// The words that stand outside of all brackets and are none of the host's.
+pub fn untranslated(texts: &[String], of_host: &[&str]) -> Vec<String> {
+    let mut out = Vec::new();
+    for text in texts {
+        let mut depth = 0;
+        let bare = |c: char| {
+            match c {
+                '<' => depth += 1,
+                '>' => depth -= 1,
+                c if depth == 0 && c.is_alphabetic() => return c,
+                _ => {}
+            }
+            ' '
+        };
+        let bare: String = text.chars().map(bare).collect();
+        let words = bare.split_whitespace().filter(|w| !of_host.contains(w));
+        out.extend(words.map(|w| format!("{w} in {text:?}")));
+    }
+    out
 }

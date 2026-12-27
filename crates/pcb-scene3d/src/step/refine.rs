@@ -106,7 +106,7 @@ fn colored(
     }
     let mut left: BTreeSet<&String> = finishes.keys().collect();
     let mut draft = draft(text)?;
-    let entities = file::read(text).ok_or(ModelError::Damaged)?;
+    let entities = file::read(text)?;
     let index = Index::new(&entities);
     for (id, records) in &index.records {
         // A complex one has more to it than a colour.
@@ -154,7 +154,7 @@ fn colored(
     if faces.is_empty() {
         return Err(RefineError::NoColor(NO_COLOR.to_owned()));
     }
-    paint(&text, &[(&faces, rgb(finish), 1.0)]).ok_or(RefineError::Model(ModelError::Damaged))
+    paint(&text, &[(&faces, rgb(finish), 1.0)]).map_err(|_| RefineError::Model(ModelError::Damaged))
 }
 
 /// Gives some faces a finish, as clear as they are.
@@ -177,7 +177,7 @@ fn covered(
         .iter()
         .map(|((_, alpha), (finish, faces))| (&faces[..], rgb(finish), f32::from_bits(*alpha)));
     let colors: Vec<_> = colors.collect();
-    paint(&text, &colors).ok_or(RefineError::Model(ModelError::Damaged))
+    paint(&text, &colors).map_err(|_| RefineError::Model(ModelError::Damaged))
 }
 
 fn rgb(finish: &Finish) -> String {

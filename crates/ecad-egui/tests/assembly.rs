@@ -60,6 +60,8 @@ fn board() -> Scene3dData {
             },
             span: None,
             protection: ecad_model::board::ViaProtection::default(),
+            component: None,
+            id: None,
         });
     }
     b.components.push(Component {
@@ -78,6 +80,7 @@ fn board() -> Scene3dData {
             },
             net: None,
             component: None,
+            id: None,
         });
     }
     for x in [-3.0, 3.0] {
@@ -166,6 +169,7 @@ impl Shown {
             harness: Harness::new(),
             view: Scene3dView::new(Arc::new(scene)),
         };
+        ecad_egui::run_unpainted(&shown.harness.ctx);
         shown.frame();
         shown
     }

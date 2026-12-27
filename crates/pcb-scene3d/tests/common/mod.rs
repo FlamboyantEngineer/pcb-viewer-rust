@@ -42,6 +42,8 @@ pub fn zone(layer: Layer, net: usize, outline: Contour, holes: Vec<Contour>) -> 
         keepout: None,
         component: None,
         name: None,
+        id: None,
+        settings: None,
     }
 }
 
@@ -55,6 +57,7 @@ pub fn track(layer: Layer, net: usize, from: Point, to: Point) -> Track {
         },
         net: Some(net),
         component: None,
+        id: None,
     }
 }
 
@@ -68,6 +71,8 @@ pub fn via(net: usize, position: Point) -> Via {
         mask: [ViaMask::Covered; 2],
         layer_diameters: Vec::new(),
         protection: ViaProtection::default(),
+        component: None,
+        id: None,
     }
 }
 
@@ -138,12 +143,7 @@ pub fn board() -> Board {
         stackup: stackup(),
         outlines: vec![rect(-10.0, -5.0, 10.0, 5.0)],
         cutouts: vec![rect(-4.0, 1.0, -2.0, 3.0)],
-        nets: ["GND", "SIG", "VCC"]
-            .map(|name| Net {
-                name: name.into(),
-                class: None,
-            })
-            .into(),
+        nets: ["GND", "SIG", "VCC"].map(Net::new).into(),
         pads: vec![drilled_pad(SIG, at(10.0, 2.0))],
         vias: vec![filled],
         tracks: vec![

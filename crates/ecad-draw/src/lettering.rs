@@ -1,7 +1,9 @@
 //! TrueType outlines shared by the drawing and the board surface meshes.
 /// Liberation Sans, distributed with its license in fonts/OFL.txt.
+#[cfg(feature = "liberation-fonts")]
 pub static SANS: &[u8] = include_bytes!("../fonts/LiberationSans-Regular.ttf");
 /// Liberation Serif, distributed with its license in fonts/OFL.txt.
+#[cfg(feature = "liberation-fonts")]
 pub static SERIF: &[u8] = include_bytes!("../fonts/LiberationSerif-Regular.ttf");
 
 use crate::truetype::{Face, Outline};
@@ -22,27 +24,85 @@ const ITALIC_SLANT: f32 = 0.21;
 /// Growth of bold ink on each side, in cap heights: the bundled faces are regular.
 const BOLD_GROWTH: f32 = 0.028;
 
-/// A font whose outlines can stand in for a family that is not bundled: monospace.
-pub struct Typeface<'a>(Face<'a>);
+/// A font of the host, for text that the bundled faces cannot set.
+pub struct Typeface<'a> {
+    face: Face<'a>,
+    data: &'a [u8],
+}
 
 impl<'a> Typeface<'a> {
     /// The font in `data`: a single static TrueType face with `glyf` outlines. `None` for
     /// anything else, such as a collection or a font with CFF outlines.
     pub fn parse(data: &'a [u8]) -> Option<Self> {
-        Face::parse(data).map(Self)
+        Face::parse(data).map(|face| Self { face, data })
+    }
+
+    /// The bytes it was read from, for a renderer that reads fonts itself.
+    pub fn data(&self) -> &'a [u8] {
+        self.data
+    }
+
+    /// Whether the font has a glyph for `ch`.
+    pub fn has(&self, ch: char) -> bool {
+        self.face.glyph_index(ch).is_some()
+    }
+}
+
+/// The fonts a host gives for the text of a picture. By default there are none.
+///
+/// ```no_run
+/// # fn main() -> std::io::Result<()> {
+/// use ecad_draw::lettering::{Fonts, Typeface};
+///
+/// let data = std::fs::read("simhei.ttf")?;
+/// let chinese: Vec<Typeface> = Typeface::parse(&data).into_iter().collect();
+/// let fonts = Fonts {
+///     fallback: &chinese,
+///     ..Fonts::default()
+/// };
+/// # let _ = fonts;
+/// # Ok(())
+/// # }
+/// ```
+#[derive(Debug, Clone, Copy, Default)]
+pub struct Fonts<'a> {
+    /// Sets monospaced text, which has no bundled face. `None` takes the font of [`set_mono`].
+    pub mono: Option<&'a Typeface<'a>>,
+    /// Set each character that the face of a text does not have: the first font with a glyph for
+    /// it. A character in none of them is a question mark.
+    pub fallback: &'a [Typeface<'a>],
+}
+
+impl<'a> Fonts<'a> {
+    /// The face text in `font` is set in: the font of the host for monospaced text, or a bundled
+    /// one, or without those the first other font.
+    fn face(&self, font: TextFont) -> Option<&'a Face<'a>> {
+        let mono = || self.mono.or(MONO.get().map(|m| &m.1));
+        let given = if font == TextFont::Mono { mono() } else { None };
+        given
+            .map(|t| &t.face)
+            .or_else(|| bundled(font))
+            .or_else(|| self.fallback.first().map(|t| &t.face))
+    }
+
+    /// The first other font with a glyph for `ch`.
+    fn other(&self, ch: char) -> Option<&'a Face<'a>> {
+        self.fallback.iter().find(|t| t.has(ch)).map(|t| &t.face)
     }
 }
 
 impl std::fmt::Debug for Typeface<'_> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("Typeface")
-            .field("units_per_em", &self.0.units_per_em())
+            .field("units_per_em", &self.face.units_per_em())
             .finish_non_exhaustive()
     }
 }
 
-/// The bundled face that stands in for `font`: serif, or else sans.
-fn face(font: TextFont) -> Option<&'static Face<'static>> {
+/// The bundled face that stands in for `font`: serif, or else sans. `None` without the feature
+/// `liberation-fonts`.
+#[cfg(feature = "liberation-fonts")]
+fn bundled(font: TextFont) -> Option<&'static Face<'static>> {
     static SANS_FACE: OnceLock<Option<Face<'static>>> = OnceLock::new();
     static SERIF_FACE: OnceLock<Option<Face<'static>>> = OnceLock::new();
     if font == TextFont::Serif {
@@ -50,6 +110,12 @@ fn face(font: TextFont) -> Option<&'static Face<'static>> {
     } else {
         SANS_FACE.get_or_init(|| Face::parse(SANS)).as_ref()
     }
+}
+
+/// No face is bundled without the feature `liberation-fonts`.
+#[cfg(not(feature = "liberation-fonts"))]
+fn bundled(_: TextFont) -> Option<&'static Face<'static>> {
+    None
 }
 
 /// The font of [`set_mono`] and its bytes.
@@ -106,10 +172,13 @@ impl Glyphs {
         ]
     }
 
-    /// Sets `ch` (or a question mark, when the face lacks it) at the cursor and moves on by
-    /// its advance.
-    fn set(&mut self, face: &Face<'_>, ch: char) -> Option<()> {
-        let glyph = face.glyph_index(ch).or_else(|| face.glyph_index('?'))?;
+    /// Sets `ch` in `face` at `em` millimetres per em and moves the cursor on by its advance.
+    /// A character that `face` lacks is set in one of the other `fonts`, or is a question mark.
+    fn set(&mut self, face: &Face<'_>, em: f32, ch: char, fonts: &Fonts<'_>) -> Option<()> {
+        let own = |ch| face.glyph_index(ch).map(|glyph| (face, glyph));
+        let other = || fonts.other(ch).and_then(|f| Some((f, f.glyph_index(ch)?)));
+        let (face, glyph) = own(ch).or_else(other).or_else(|| own('?'))?;
+        self.scale = em / f32::from(face.units_per_em());
         face.outline(glyph, self);
         self.cursor += f32::from(face.advance(glyph)?) * self.scale;
         Some(())
@@ -159,12 +228,12 @@ impl Outline for Glyphs {
 }
 
 /// Advance width of one line of outline text in the bundled face for `font` at `em`
-/// millimetres per em; `None` for a face that is not bundled (monospace).
+/// millimetres per em; `None` for a face that is not bundled, which monospace never is.
 pub fn line_width(line: &str, font: TextFont, em: f32) -> Option<f32> {
     if matches!(font, TextFont::Mono | TextFont::Stroke) {
         return None;
     }
-    let face = face(font)?;
+    let face = bundled(font)?;
     let scale = em / f32::from(face.units_per_em());
     let mut w = 0.0;
     for ch in line.chars().filter_map(drawn_char) {
@@ -176,7 +245,9 @@ pub fn line_width(line: &str, font: TextFont, em: f32) -> Option<f32> {
 
 /// Polygonal ink on a PCB. Each shape starts with an exterior followed by holes.
 /// Board coordinates are applied last, so reflecting a label reflects its frame,
-/// letter counters and rotation together. Stroke fonts use the regular text path.
+/// letter counters and rotation together. Stroke fonts use the regular text path, and so does
+/// a text with a character that the bundled face lacks: [`text_ink_with`] can take it from a font
+/// of the host. A knockout is cut out here and keeps its question mark.
 pub fn ink(t: &BoardText) -> Option<Vec<Vec<Vec<Pt>>>> {
     let text = &t.text;
     let style = &text.style;
@@ -184,12 +255,15 @@ pub fn ink(t: &BoardText) -> Option<Vec<Vec<Vec<Pt>>>> {
         return None;
     }
     let font = TextFont::of(style);
-    let face = face(font)?;
+    let face = bundled(font)?;
+    let has = |ch| face.glyph_index(ch).is_some();
+    if !t.knockout && !text.text.chars().filter_map(drawn_char).all(has) {
+        return None;
+    }
     let cap = len(style.height);
     let em = cap / font.cap_ratio();
     let pitch = em * crate::OUTLINE_LINE_PITCH * style.effective_line_spacing() as f32;
     let mut pen = Glyphs {
-        scale: em / f32::from(face.units_per_em()),
         slant: if style.italic { ITALIC_SLANT } else { 0. },
         ..Glyphs::default()
     };
@@ -199,7 +273,7 @@ pub fn ink(t: &BoardText) -> Option<Vec<Vec<Vec<Pt>>>> {
         let first = pen.rings.len();
         pen.cursor = 0.;
         for ch in line.chars().filter_map(drawn_char) {
-            pen.set(face, ch)?;
+            pen.set(face, em, ch, &Fonts::default())?;
         }
         for p in pen.rings[first..].iter_mut().flatten() {
             p[1] -= lines as f32 * pitch;
@@ -268,13 +342,24 @@ pub fn ink(t: &BoardText) -> Option<Vec<Vec<Vec<Pt>>>> {
 /// Overbars are part of the ink and mirrored text is mirrored. `None` for stroke-font text,
 /// other primitives and text without ink.
 pub fn text_ink(prim: &Prim) -> Option<Vec<Vec<Vec<Pt>>>> {
-    text_ink_in(prim, None)
+    text_ink_with(prim, &Fonts::default())
 }
 
-/// [`text_ink`] with monospace text set in `mono`, or without one in the font of [`set_mono`].
-/// Without either, such text is set in the bundled sans face, which is not of one width.
-pub fn text_ink_in(prim: &Prim, mono: Option<&Typeface<'_>>) -> Option<Vec<Vec<Vec<Pt>>>> {
-    let layout = prim.outline_layout(false)?;
+/// [`text_ink`] with the `fonts` of the host: monospaced text is set in theirs, or in the font of
+/// [`set_mono`], and characters that the face of the text lacks in the first other font that has
+/// them.
+///
+/// Stroke text has ink too when one of `fonts` has a character that the stroke font lacks: it is
+/// then set in sans letters as high and as wide as its own, on the same baseline.
+pub fn text_ink_with(prim: &Prim, fonts: &Fonts<'_>) -> Option<Vec<Vec<Vec<Pt>>>> {
+    let strokes = stroke_as_sans(prim, fonts);
+    let prim = strokes.as_ref().map_or(prim, |s| &s.sans);
+    let mut layout = prim.outline_layout(false)?;
+    let mut stretch = 1.0;
+    if let Some(strokes) = &strokes {
+        (layout.line_pitch, layout.first_baseline) = (strokes.pitch, Some(strokes.first));
+        stretch = strokes.stretch;
+    }
     let Prim::Text {
         text,
         position,
@@ -293,10 +378,7 @@ pub fn text_ink_in(prim: &Prim, mono: Option<&Typeface<'_>>) -> Option<Vec<Vec<V
     if !(em.is_finite() && em > 0.0) {
         return None;
     }
-    let face = match mono.or(MONO.get().map(|m| &m.1)) {
-        Some(mono) if *font == TextFont::Mono => &mono.0,
-        _ => face(*font)?,
-    };
+    let face = fonts.face(*font)?;
     let scale = em / f32::from(face.units_per_em());
     let ascent = f32::from(face.ascender()) * scale;
     let descent = f32::from(face.descender()) * scale;
@@ -313,7 +395,6 @@ pub fn text_ink_in(prim: &Prim, mono: Option<&Typeface<'_>>) -> Option<Vec<Vec<V
         VAlign::Bottom => descent - block,
     });
     let mut pen = Glyphs {
-        scale,
         slant: if *italic { ITALIC_SLANT } else { 0.0 },
         ..Glyphs::default()
     };
@@ -329,7 +410,7 @@ pub fn text_ink_in(prim: &Prim, mono: Option<&Typeface<'_>>) -> Option<Vec<Vec<V
             } else if let Some(start) = barred.take() {
                 pen.overbar(start, ascent, bar);
             }
-            pen.set(face, ch)?;
+            pen.set(face, em, ch, fonts)?;
         }
         if let Some(start) = barred {
             pen.overbar(start, ascent, bar);
@@ -352,7 +433,7 @@ pub fn text_ink_in(prim: &Prim, mono: Option<&Typeface<'_>>) -> Option<Vec<Vec<V
     let mut ink = merged(&pen.rings, grow);
     let (sin, cos) = rotation.to_radians().sin_cos();
     for p in ink.iter_mut().flatten().flatten() {
-        let (x, y) = (if *mirrored { -p[0] } else { p[0] }, p[1]);
+        let (x, y) = (if *mirrored { -p[0] } else { p[0] } * stretch, p[1]);
         *p = [
             position[0] + cos * x - sin * y,
             position[1] + sin * x + cos * y,
@@ -361,7 +442,47 @@ pub fn text_ink_in(prim: &Prim, mono: Option<&Typeface<'_>>) -> Option<Vec<Vec<V
     Some(ink)
 }
 
-#[cfg(test)]
+/// Stroke text to be set in sans letters.
+struct StrokesAsSans {
+    /// The text in the sans face, with capitals as high as those of the strokes.
+    sans: Prim,
+    /// Distance between the baselines of the strokes, and how far the first lies below the anchor.
+    pitch: f32,
+    first: f32,
+    /// Width of a stroke glyph over its height.
+    stretch: f32,
+}
+
+/// Stroke text as sans text, when `fonts` have a character that the stroke font lacks.
+fn stroke_as_sans(prim: &Prim, fonts: &Fonts<'_>) -> Option<StrokesAsSans> {
+    let Prim::Text { text, .. } = prim else {
+        return None;
+    };
+    let style = prim.stroke_style()?;
+    let strokes = font::StrokeFont::get();
+    let lacks = |c: char| !c.is_control() && !strokes.has(c) && fonts.other(c).is_some();
+    if fonts.fallback.is_empty() || !text.chars().any(lacks) {
+        return None;
+    }
+    let (pitch, first) = font::baselines(&style, text.split('\n').count() as f32);
+    let mut sans = prim.clone();
+    if let Prim::Text { font, kicad_em, .. } = &mut sans {
+        (*font, *kicad_em) = (TextFont::Sans, false);
+    }
+    let stretch = if style.width > 0.0 && style.height > 0.0 {
+        style.width / style.height
+    } else {
+        1.0
+    };
+    Some(StrokesAsSans {
+        sans,
+        pitch,
+        first: -first,
+        stretch,
+    })
+}
+
+#[cfg(all(test, feature = "liberation-fonts"))]
 mod tests {
     use super::*;
     use crate::{Anchor, Bounds, text_prim};
@@ -396,6 +517,7 @@ mod tests {
                 horizontal: HAlign::Center,
                 vertical: VAlign::Middle,
             }),
+            id: None,
         }
     }
     #[test]
@@ -516,11 +638,9 @@ mod tests {
         let top = bounds(&barred).max[1];
         assert!(top > bounds(&shapes).max[1] + 0.2);
         // A bar crossing a letter (a tall accent) joins it instead of cutting it.
-        let mut pen = Glyphs {
-            scale: 0.001,
-            ..Glyphs::default()
-        };
-        pen.set(face(TextFont::Sans).unwrap(), 'l').unwrap();
+        let mut pen = Glyphs::default();
+        let sans = bundled(TextFont::Sans).unwrap();
+        pen.set(sans, 2.048, 'l', &Fonts::default()).unwrap();
         pen.overbar(0., 0.5, 0.2);
         let joined = merged(&pen.rings, None);
         assert!(joined.len() == 1 && joined[0].len() == 1, "{joined:?}");

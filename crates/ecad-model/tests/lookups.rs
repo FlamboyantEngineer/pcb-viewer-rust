@@ -1,21 +1,19 @@
 //! Lookups by the names that people and tools use, and the views over measured lengths.
 use std::collections::BTreeMap;
 
-use ecad_model::board::{
-    Board, Component, DiffPair, Jumper, Net, Pad, PinRef, TestPoint, ValueSource, XSignal,
-};
-use ecad_model::geometry::Color;
+use ecad_model::board::{Board, Component, DiffPair, Net, Pad, PinRef, ValueSource, XSignal};
 use ecad_model::layer::{LayerInfo, StackEntry};
 use ecad_model::length::{NetLengths, Row, RowKind, SkipReason, rows};
 use ecad_model::schematic::{Pin, SchSymbol, Schematic, Sheet, UnitBody};
 use ecad_model::{Layer, Point, Side};
+#[cfg(feature = "serde")]
+use ecad_model::{
+    board::{Jumper, TestPoint},
+    geometry::Color,
+};
 
 fn layer(layer: Layer, name: &str) -> LayerInfo {
-    LayerInfo {
-        layer,
-        name: name.into(),
-        color: None,
-    }
+    LayerInfo::new(layer, name)
 }
 
 #[test]
@@ -125,8 +123,8 @@ fn all_pads_of_one_number_are_found() {
 fn each_signal_has_its_own_length() {
     // PV-LEN-4.4
     let net = |name: &str| Net {
-        name: name.into(),
         class: Some("Fast".into()),
+        ..Net::new(name)
     };
     let signal = |name: &str, pins: &[(&str, &str)]| XSignal {
         name: name.into(),
@@ -336,6 +334,7 @@ fn parts_and_nets_have_a_box_around_their_copper() {
             start: Point::from_mm(0.0, y),
             end: Point::from_mm(10.0, y),
         },
+        id: None,
     };
     b.tracks = vec![track(lone, 5.0), track(other, 50.0)];
     b.components = vec![Component {
@@ -363,4 +362,44 @@ fn parts_and_nets_have_a_box_around_their_copper() {
     });
     assert_eq!(of(&b, &[0], &[]), boxed([20.0, 19.0, 23.0, 21.0]));
     assert!(of(&b, &[7], &[7]).is_empty());
+}
+
+#[test]
+fn every_use_of_a_sheet_has_a_title_of_its_own() {
+    // PV-SCH-2.8
+    use ecad_model::schematic::{Schematic, Sheet, SheetInstance};
+    let instance = |name: &str, parent| SheetInstance {
+        name: name.into(),
+        parent,
+        ..SheetInstance::default()
+    };
+    let sheet = Sheet {
+        file_name: "io.kicad_sch".into(),
+        ..Sheet::default()
+    };
+    let schematic = Schematic {
+        sheets: vec![sheet],
+        instances: vec![
+            instance("Main", None),
+            instance("Left", Some(0)),
+            instance("Right", Some(0)),
+            instance("Port", Some(1)),
+            instance("Port", Some(2)),
+            instance("Port", Some(2)),
+            instance("", Some(0)),
+        ],
+        ..Schematic::default()
+    };
+    assert_eq!(
+        schematic.instance_titles(),
+        [
+            "Main",
+            "Left",
+            "Right",
+            "Main / Left / Port",
+            "Main / Right / Port (1)",
+            "Main / Right / Port (2)",
+            "io.kicad_sch",
+        ]
+    );
 }

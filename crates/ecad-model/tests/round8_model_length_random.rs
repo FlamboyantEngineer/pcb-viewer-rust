@@ -31,10 +31,7 @@ fn random_net(r: &mut Random) -> Board {
     let mut b = Board {
         thickness: mm(1.6),
         copper_layer_count: count,
-        nets: vec![Net {
-            name: "S".into(),
-            class: None,
-        }],
+        nets: vec![Net::new("S")],
         ..Default::default()
     };
     let layers = b.copper_layers();
@@ -86,6 +83,7 @@ fn random_net(r: &mut Random) -> Board {
             shape,
             net: Some(0),
             component: None,
+            id: None,
         });
     }
     for _ in 0..r.below(4) {
@@ -101,6 +99,8 @@ fn random_net(r: &mut Random) -> Board {
             mask: [ViaMask::Covered; 2],
             layer_diameters: Vec::new(),
             protection: ViaProtection::default(),
+            component: None,
+            id: None,
         });
     }
     b
@@ -197,6 +197,7 @@ fn lengths_do_not_depend_on_order_direction_place_or_the_index() {
                 },
                 net: Some(0),
                 component: None,
+                id: None,
             });
             c.vias.push(Via {
                 position: at + Point::new(0, mm(5.0)),
@@ -207,6 +208,8 @@ fn lengths_do_not_depend_on_order_direction_place_or_the_index() {
                 mask: [ViaMask::Covered; 2],
                 layer_diameters: Vec::new(),
                 protection: ViaProtection::default(),
+                component: None,
+                id: None,
             });
         }
         let indexed = net(&c);

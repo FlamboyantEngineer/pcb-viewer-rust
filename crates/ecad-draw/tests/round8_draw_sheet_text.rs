@@ -112,6 +112,7 @@ fn control_characters_are_no_question_marks() {
             component: None,
             knockout: false,
             frame: None,
+            id: None,
         })
     };
     for (written, drawn) in [("A\tB", "A B"), ("A\u{7}B\r", "AB")] {

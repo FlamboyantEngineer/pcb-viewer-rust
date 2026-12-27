@@ -9,7 +9,8 @@ use rusty_components::{
 };
 
 use crate::canvas::DrawingView;
-use crate::navigation::{Motion, NavigationScheme, ViewKind};
+use crate::navigation::{Motion, NavigationScheme, ViewKind, ZOOM_STEP};
+use crate::words::{ViewWord, say};
 
 /// One row of a [`LayerList`].
 #[derive(Debug, Clone, PartialEq)]
@@ -89,7 +90,8 @@ impl<'a> LayerList<'a> {
     ) -> Option<LayerAction> {
         let mut asked = None;
         let mut rows = |ui: &mut Ui| {
-            List::new("layers").label("Layers").show(ui, |list| {
+            let name = say(ui.ctx(), ViewWord::Layers);
+            List::new("layers").label(name).show(ui, |list| {
                 let every: Vec<usize>;
                 let order = if let Some(order) = self.order {
                     order
@@ -132,7 +134,8 @@ impl<'a> LayerList<'a> {
             } else {
                 Glyph::EyeSlash
             };
-            let eye = Button::icon(glyph, format!("Show {}", row.name))
+            let name = say(ui.ctx(), ViewWord::ShowLayer(&row.name));
+            let eye = Button::icon(glyph, name)
                 .selected(row.shown)
                 .variant(Variant::Ghost)
                 .size(Size::Xs);
@@ -156,18 +159,22 @@ impl<'a> LayerList<'a> {
         }
         let alone = row.shown && self.rows.iter().filter(|r| r.shown).count() == 1;
         for part in [&name, &eye, &swatch] {
+            let word = |word| say(&part.ctx, word);
             context_menu(part, |menu| {
-                let only = MenuItem::new("Show only this layer").enabled(!alone);
+                let only = MenuItem::new(word(ViewWord::OnlyThisLayer)).enabled(!alone);
                 if menu.add(only).clicked() {
                     asked = Some(LayerAction::Only(i));
                 }
                 menu.separator();
                 for (label, on, action) in [
-                    ("Show all", true, LayerAction::ShowAll),
-                    ("Hide all", false, LayerAction::HideAll),
+                    (ViewWord::ShowAll, true, LayerAction::ShowAll),
+                    (ViewWord::HideAll, false, LayerAction::HideAll),
                 ] {
                     let of_use = self.rows.iter().any(|r| r.shown != on);
-                    if menu.add(MenuItem::new(label).enabled(of_use)).clicked() {
+                    if menu
+                        .add(MenuItem::new(word(label)).enabled(of_use))
+                        .clicked()
+                    {
                         asked = Some(action);
                     }
                 }
@@ -328,15 +335,16 @@ pub fn layer_legend_with_overlays(
         list = list.max_height(height);
     }
     let (mut copper, mut defaults) = (false, false);
+    let ctx = ui.ctx().clone();
     let asked = list.show_with(ui, |menu| {
         if options.plain {
             return;
         }
         let layers = &view.drawing().layers;
         if layers.iter().any(|l| l.kind == LayerKind::Copper) {
-            copper |= menu.item("Copper").clicked();
+            copper |= menu.item(say(&ctx, ViewWord::Copper)).clicked();
         }
-        defaults |= menu.item("Defaults").clicked();
+        defaults |= menu.item(say(&ctx, ViewWord::Defaults)).clicked();
     });
     let changed = copper || defaults || asked.is_some();
     let asked = asked.and_then(|asked| switch_overlays(overlays, asked));
@@ -383,52 +391,145 @@ pub fn layer_legend_with_overlays(
 
 /// Names the mouse gestures of a view, from the table the view acts on, and lets a person choose
 /// another scheme in the menu that a click opens. The host puts it where it wants, for example
-/// in an area over the corner of the view.
+/// in an area over the corner of the view. The gestures are on as many lines as they need;
+/// [`NavigationLegend`] is for a host that wants it otherwise.
 pub fn navigation_legend(ui: &mut Ui, scheme: &mut NavigationScheme, kind: ViewKind) -> Response {
-    let color = Theme::of(ui).text();
-    let bindings = scheme.bindings(kind);
-    let texts: Vec<String> = bindings
-        .iter()
-        .map(|b| format!("{} · {}", b.motion.label(), b.gesture))
-        .collect();
-    let row = ui
-        .horizontal_wrapped(|ui| {
-            ui.spacing_mut().item_spacing = vec2(9.0, 2.0);
-            for (binding, text) in bindings.iter().zip(&texts) {
-                let font = egui::FontId::proportional(12.0);
-                let galley = ui.painter().layout_no_wrap(text.clone(), font, color);
-                let size = vec2(galley.size().x + 19.0, 18.0);
+    NavigationLegend::new(scheme, kind).show(ui)
+}
+
+/// [`navigation_legend`] with choices.
+#[derive(Debug)]
+#[must_use = "show it with `legend.show(ui)`"]
+pub struct NavigationLegend<'a> {
+    scheme: &'a mut NavigationScheme,
+    kind: ViewKind,
+    acting: Option<NavigationScheme>,
+    width: Option<f32>,
+}
+
+impl<'a> NavigationLegend<'a> {
+    /// The gestures of `scheme` in this kind of view.
+    pub fn new(scheme: &'a mut NavigationScheme, kind: ViewKind) -> Self {
+        Self {
+            scheme,
+            kind,
+            acting: None,
+            width: None,
+        }
+    }
+
+    /// Names the gestures of `acting`, for a view that the host shows with that scheme in place of the one
+    /// chosen. The menu still marks and changes the one chosen.
+    pub fn acting(mut self, acting: NavigationScheme) -> Self {
+        self.acting = Some(acting);
+        self
+    }
+
+    /// Puts the gestures on one line when it is no wider than this, in points, and one under the other
+    /// otherwise.
+    pub fn within(mut self, width: f32) -> Self {
+        self.width = Some(width);
+        self
+    }
+
+    /// Shows it.
+    pub fn show(self, ui: &mut Ui) -> Response {
+        /// The icon with the space after it.
+        const ICON: f32 = 19.0;
+        const GAP: f32 = 9.0;
+        let color = Theme::of(ui).text();
+        let ctx = ui.ctx().clone();
+        let bindings = self.acting.unwrap_or(*self.scheme).bindings(self.kind);
+        let texts: Vec<String> = bindings
+            .iter()
+            .map(|b| {
+                let motion = say(&ctx, ViewWord::Motion(b.motion));
+                format!("{motion} · {}", say(&ctx, ViewWord::Gesture(b.gesture)))
+            })
+            .collect();
+        let font = egui::FontId::proportional(12.0);
+        let galleys = texts
+            .iter()
+            .map(|text| (ui.painter()).layout_no_wrap(text.clone(), font.clone(), color));
+        let galleys: Vec<_> = galleys.collect();
+        let line: f32 = galleys.iter().map(|g| g.size().x + ICON + GAP).sum();
+        let draw = |ui: &mut Ui| {
+            ui.spacing_mut().item_spacing = vec2(GAP, 2.0);
+            for (binding, galley) in bindings.iter().zip(galleys) {
+                let size = vec2(galley.size().x + ICON, 18.0);
                 let (at, _) = ui.allocate_exact_size(size, Sense::hover());
                 let icon = egui::Rect::from_center_size(
                     at.left_center() + vec2(7.5, 0.0),
                     Vec2::splat(15.0),
                 );
                 glyph(binding.motion).paint(ui.painter(), icon, color);
-                let left = at.left_center() + vec2(19.0, -galley.size().y / 2.0);
+                let left = at.left_center() + vec2(ICON, -galley.size().y / 2.0);
                 ui.painter().galley(left, galley, color);
             }
-        })
-        .response
-        .interact(Sense::click());
-    let name = format!("Mouse navigation, {}: {}", scheme.label(), texts.join(", "));
-    row.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, &name));
-    if row.has_focus() {
-        let stroke = ui.visuals().selection.stroke;
-        let outside = egui::StrokeKind::Outside;
-        ui.painter().rect_stroke(row.rect, 2.0, stroke, outside);
-    }
-    let popup = egui::Popup::menu(&row).id(row.id.with("schemes"));
-    let popup = popup.open_memory(
-        (row.clicked() || row.secondary_clicked()).then_some(egui::SetOpenCommand::Toggle),
-    );
-    popup.frame(egui::Frame::NONE).show(|ui| {
-        Menu::show_inline(ui, Size::Md, |menu| {
-            for other in NavigationScheme::ALL {
-                menu.radio(scheme, other, other.label());
-            }
+        };
+        let drawn = match self.width {
+            None => ui.horizontal_wrapped(draw),
+            Some(width) if line - GAP <= width => ui.horizontal(draw),
+            Some(_) => ui.vertical(draw),
+        };
+        let row = drawn.response.interact(Sense::click());
+        let scheme = self.scheme;
+        let name = say(&ctx, ViewWord::Navigation(*scheme));
+        let name = format!("{name}: {}", texts.join(", "));
+        row.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, &name));
+        if row.has_focus() {
+            let stroke = ui.visuals().selection.stroke;
+            let outside = egui::StrokeKind::Outside;
+            ui.painter().rect_stroke(row.rect, 2.0, stroke, outside);
+        }
+        let popup = egui::Popup::menu(&row).id(row.id.with("schemes"));
+        let popup = popup.open_memory(
+            (row.clicked() || row.secondary_clicked()).then_some(egui::SetOpenCommand::Toggle),
+        );
+        popup.frame(egui::Frame::NONE).show(|ui| {
+            Menu::show_inline(ui, Size::Md, |menu| {
+                for other in NavigationScheme::ALL {
+                    menu.radio(scheme, other, say(&ctx, ViewWord::Scheme(other)));
+                }
+            });
         });
-    });
-    tooltip(row, "Choose how the mouse moves the view")
+        tooltip(row, say(&ctx, ViewWord::ChooseNavigation))
+    }
+}
+
+/// A magnifying glass with a minus.
+const ZOOM_OUT: Glyph = Glyph::outline(
+    "zoom-out",
+    "m21 21-5.197-5.197m0 0A7.5 7.5 0 1 0 5.196 5.196a7.5 7.5 0 0 0 10.607 10.607ZM13.5 10.5h-6",
+);
+/// A magnifying glass with a plus.
+const ZOOM_IN: Glyph = Glyph::outline(
+    "zoom-in",
+    "m21 21-5.197-5.197m0 0A7.5 7.5 0 1 0 5.196 5.196a7.5 7.5 0 0 0 10.607 10.607ZM10.5 7.5v6m3-3h-6",
+);
+
+/// The buttons of every drawing, as icons with their names in tooltips: `Zoom out` and `Zoom in` by the step of
+/// the plus and minus keys, and `Fit to view`. The host lays them out in the row it wants and can add its own, as
+/// with [`scene_controls`](crate::scene_controls) for a 3D view.
+pub fn drawing_controls(ui: &mut Ui, view: &mut DrawingView) {
+    let ctx = ui.ctx().clone();
+    let zoom = view.zoom_factor();
+    let now = say(&ctx, ViewWord::ZoomNow((zoom * 100.0).round() as u32));
+    for (glyph, word, to) in [
+        (ZOOM_OUT, ViewWord::ZoomOut, zoom / ZOOM_STEP),
+        (ZOOM_IN, ViewWord::ZoomIn, zoom * ZOOM_STEP),
+    ] {
+        let name = say(&ctx, word);
+        let about = format!("{name}, {now}");
+        let button = Button::icon(glyph, name).size(Size::Sm).tooltip(about);
+        if ui.add(button).clicked() {
+            view.set_zoom_factor(to);
+        }
+    }
+    let fit = Button::icon(Glyph::ZoomFit, say(&ctx, ViewWord::FitToView)).size(Size::Sm);
+    if ui.add(fit).clicked() {
+        view.fit();
+    }
 }
 
 fn glyph(motion: Motion) -> Glyph {

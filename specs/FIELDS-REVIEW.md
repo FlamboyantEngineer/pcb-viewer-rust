@@ -4,7 +4,8 @@ Playing the frames of a field, two fields beside each other or less each other, 
 view.
 
 Crates: `ecad-field` counts time, bounds what is loaded and checks what can be compared, without a
-renderer. `ecad-egui` has the controls and works on the views (`ecad_egui::review`). Tests: the test
+renderer. `ecad-scene` makes the difference of two layers (`ecad_scene::field::Difference`). `ecad-egui`
+has the controls and works on the views (`ecad_egui::review`). Tests: the test
 modules of `playback.rs`, `frame.rs` and `compare.rs`, `crates/ecad-egui/tests/review.rs`, the test
 modules under `scene3d/`, and `field-viewer --verify` for the pixels.
 
@@ -40,6 +41,8 @@ modules under `scene3d/`, and `field-viewer --verify` for the pixels.
   uploads nothing. Pausing stays at the instant; a step, a choice and the slider land on frames.
 - **40.13** `Playback::speed` slows time down or speeds it up, from the frame and the instant shown on.
   `frame_controls` offers a tenth to four times.
+- **40.14** Several rows of controls in one panel have lists of their own.
+- **40.15** The controls and `paint_loading` write the words of the host (`PlayWord`, PV-V3D-4.17).
 
 ## PV-FIELD-41 Loading frames
 
@@ -59,6 +62,8 @@ modules under `scene3d/`, and `field-viewer --verify` for the pixels.
   other is asked for, the playback is smooth, and `state` has the value of `moment`, made once for each
   moment. `FrameSequence::of_cycle` is such a sequence without any loading. Frames of several frequencies
   are loaded one by one.
+- **41.9** `FrameSequence::advance` is `update` on a clock of the host, without egui: it gives what to load and when the next frame is
+  due.
 
 ## PV-FIELD-42 Side by side
 
@@ -101,7 +106,8 @@ modules under `scene3d/`, and `field-viewer --verify` for the pixels.
 - **44.3** Its text gives the same state back. Numbers keep every digit; the directions of a plane are
   made one long again.
 - **44.4** Words and entries of the text that are not understood are given back, and the rest is used. No
-  text is an error.
+  text is an error. A scale with colours of the host (`Palette::Custom`) is written as `custom` and is not
+  understood, so the field keeps the scale it has.
 - **44.5** `apply` changes what the view has and returns what it does not have. It adds no field.
 - **44.6** The value of a pin is read again from the field shown now. A pin whose place has moved more
   than 0.001 mm in its mesh is not restored.
@@ -110,6 +116,8 @@ modules under `scene3d/`, and `field-viewer --verify` for the pixels.
 - **44.8** Applied twice it changes nothing more, and makes no layer again.
 - **44.9** A view that is closed hands its GPU objects over to be freed, however often one is opened.
 - **44.10** A host that keeps a state in a form of its own makes it again from its parts.
+- **44.11** With the feature `serde` a state is written and read as JSON or another form. What is not there has its default, and a
+  plane or a scale that cannot be is an error. `Palette::Custom` is not read (PV-FIELD-2.6).
 
 ## Known gaps
 

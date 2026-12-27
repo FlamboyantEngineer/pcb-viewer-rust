@@ -31,6 +31,11 @@ const DIRECTIONS: [V3; 6] = [
 
 /// Why triangles cannot be used as the geometry of a body.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(
+    feature = "serde",
+    derive(serde::Serialize, serde::Deserialize),
+    serde(rename_all = "snake_case")
+)]
 pub enum GeometryError {
     /// There is no triangle with an area.
     Empty,
@@ -57,6 +62,11 @@ impl std::error::Error for GeometryError {}
 
 /// Whether the triangles bound a volume.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[cfg_attr(
+    feature = "serde",
+    derive(serde::Serialize, serde::Deserialize),
+    serde(tag = "kind", rename_all = "snake_case")
+)]
 pub enum Validity {
     /// Every edge joins triangles that agree on what is inside.
     Closed,
@@ -80,6 +90,11 @@ impl Validity {
 
 /// A surface of a body: a face its host named, or triangles that join without a sharp edge.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+#[cfg_attr(
+    feature = "serde",
+    derive(serde::Serialize, serde::Deserialize),
+    serde(tag = "kind", content = "number", rename_all = "snake_case")
+)]
 pub enum Surface {
     /// The number given to [`Geometry::with_faces`], such as that of a face in a STEP file.
     Supplied(u64),
@@ -167,6 +182,20 @@ pub(super) fn join(parents: &mut [u32], a: u32, b: u32) {
     parents[a.max(b) as usize] = a.min(b);
 }
 
+/// The axis along which a box is longest.
+fn widest((low, high): &Box3) -> usize {
+    let size = |k: &usize| high[*k] - low[*k];
+    (0..3)
+        .max_by(|a, b| size(a).total_cmp(&size(b)))
+        .unwrap_or(0)
+}
+
+#[cfg(test)]
+thread_local! {
+    /// How many corners were compared with loose edges.
+    static LOOKED_AT: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 /// The triangles at one edge, each with whether it runs along the edge from the lower corner.
 type Edges = HashMap<(u32, u32), Vec<(u32, bool)>>;
 
@@ -198,17 +227,23 @@ fn edges_of(triangles: &[[V3; 3]], welded: &[[u32; 3]], reach: f64) -> Edges {
             }
         }
     }
-    let mut along_x: Vec<(u32, V3)> = places.iter().map(|(n, p)| (*n, *p)).collect();
-    along_x.sort_by(|a, b| a.1[0].total_cmp(&b.1[0]).then(a.0.cmp(&b.0)));
+    let mut sorted: Vec<(u32, V3)> = places.iter().map(|(n, p)| (*n, *p)).collect();
+    // Along the axis on which they lie farthest apart: a flat body has none of them apart across it.
+    let axis = widest(&around(sorted.iter().map(|(_, p)| *p)));
+    sorted.sort_by(|a, b| a.1[axis].total_cmp(&b.1[axis]).then(a.0.cmp(&b.0)));
     for (a, b) in loose {
         let (p, q) = (places[&a], places[&b]);
         let way = sub(q, p);
         let long = dot(way, way);
-        let (low, high) = (p[0].min(q[0]) - reach, p[0].max(q[0]) + reach);
-        let first = along_x.partition_point(|(_, v)| v[0] < low);
-        let mut between: Vec<(f64, u32)> = along_x[first..]
+        let (low, high) = (p[axis].min(q[axis]) - reach, p[axis].max(q[axis]) + reach);
+        let first = sorted.partition_point(|(_, v)| v[axis] < low);
+        let mut between: Vec<(f64, u32)> = sorted[first..]
             .iter()
-            .take_while(|(_, v)| v[0] <= high)
+            .take_while(|(_, v)| v[axis] <= high)
+            .inspect(|_| {
+                #[cfg(test)]
+                LOOKED_AT.set(LOOKED_AT.get() + 1);
+            })
             .filter(|(number, _)| *number != a && *number != b)
             .filter_map(|(number, v)| {
                 let t = dot(sub(*v, p), way) / long;
@@ -742,5 +777,40 @@ fn ray(p: V3, dir: V3, [a, b, c]: [V3; 3]) -> Crossing {
         Crossing::Edge
     } else {
         Crossing::Through
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// PV-CONTACT-1.2: separate squares, flat along each axis in turn.
+    #[test]
+    fn an_open_sheet_takes_the_same_work_whichever_way_it_faces() {
+        let looked_at = [0, 1, 2].map(|flat| {
+            let (mut points, mut indices) = (Vec::new(), Vec::new());
+            for i in 0..900_u32 {
+                let (u, v) = (f64::from(i % 30) * 2.0, f64::from(i / 30) * 2.0);
+                let first = i * 4;
+                for (a, b) in [(0.0, 0.0), (1.0, 0.0), (1.0, 1.0), (0.0, 1.0)] {
+                    let mut p = [0.0; 3];
+                    p[(flat + 1) % 3] = u + a;
+                    p[(flat + 2) % 3] = v + b;
+                    points.push(p);
+                }
+                indices.extend([0, 1, 2, 0, 2, 3].map(|k| first + k));
+            }
+            LOOKED_AT.set(0);
+            let sheet = Geometry::new(&points, &indices).unwrap();
+            assert_eq!(sheet.validity(), Validity::Open { edges: 3600 });
+            LOOKED_AT.get()
+        });
+        let (least, most) = (looked_at.iter().min(), looked_at.iter().max());
+        assert!(
+            most.zip(least).is_some_and(|(m, l)| *m <= 2 * l),
+            "{looked_at:?}"
+        );
+        // Of 3,600 corners, each of 3,600 edges is near those of one column.
+        assert!(looked_at[0] < 3600 * 3600 / 10, "{looked_at:?}");
     }
 }

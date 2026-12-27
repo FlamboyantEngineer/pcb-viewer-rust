@@ -3,23 +3,26 @@
 use std::collections::BTreeSet;
 use std::sync::{Arc, Mutex};
 
+use ecad_model::Board;
+use ecad_model::board::NetId;
 use ecad_model::layer::Side;
 use egui::{Color32, PointerButton, Pos2, Rect, Response, Sense, Ui, pos2};
 
 use super::draw::{Eye, Frame};
-use super::layers::Filter;
 use super::look::{Look, NET_COLOR};
+use super::painting::Painting;
 use super::tool::Tools;
 use super::{
-    AssemblyEvent, AssemblySettings, Clip, CpuMesh, Hit, LayerVisibility, Looks, MeasureEvent,
-    MeasureSettings, MeshHighlight, NET_FADE, OrbitCamera, Overlay3d, PlaneEvent, PlaneHandle,
-    Projection, Scene3dData, Scene3dLook, SceneContext, ViewCube, cut, fields, gl, marks,
-    materials, turn, vectors,
+    AssemblyEvent, AssemblySettings, Clip, CpuMesh, Filter, Hit, LayerVisibility, Looks,
+    MeasureEvent, MeasureSettings, MeshHighlight, NET_FADE, NetHighlighter, NetOverlay,
+    OrbitCamera, Overlay3d, PlaneEvent, PlaneHandle, Projection, Scene3dData, Scene3dLook,
+    SceneContext, ViewCube, cut, fields, gl, marks, materials, turn, vectors,
 };
 use crate::assembly::LengthUnit;
 use crate::field::vectors::VectorProbe;
 use crate::field::{MarkProbe, Pin, Probe, ProfileMark, Surroundings};
 use crate::navigation::let_go_at;
+use crate::section::SectionTool;
 
 /// What happened in the 3D view this frame.
 #[derive(Debug, Clone, Default)]
@@ -86,26 +89,6 @@ pub struct GpuMemory {
     pub fields: usize,
     /// Arrows, lines and marks.
     pub vectors: usize,
-}
-
-/// The parts of the scene a view shows.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) struct Shown {
-    pub(super) components: bool,
-    pub(super) board: bool,
-    pub(super) copper: bool,
-}
-
-impl Shown {
-    pub(super) fn has(self, m: &CpuMesh) -> bool {
-        if m.is_model() {
-            self.components
-        } else if m.surface.is_copper() {
-            self.copper
-        } else {
-            self.board
-        }
-    }
 }
 
 /// Bytes that a [`Scene3dView`] has uploaded since it was opened, to see that a change costs what it
@@ -190,6 +173,7 @@ pub(super) struct Picture {
     /// Where the view is, and the matrix of its camera.
     pub last: (Rect, [f32; 16]),
     pub cuts: cut::Cuts,
+    pub painting: Painting,
     /// The components that the last frame was asked to highlight.
     pub selected: Arc<BTreeSet<usize>>,
     /// What is under a point, so that a resting pointer is picked once.
@@ -204,6 +188,7 @@ impl Default for Picture {
             fitted: false,
             last: (Rect::NOTHING, [0.0; 16]),
             cuts: cut::Cuts::default(),
+            painting: Painting::default(),
             selected: Arc::default(),
             last_pick: Remembered::default(),
             #[cfg(test)]
@@ -402,6 +387,33 @@ impl Scene3dView {
         self.picture.cuts.scene_changed();
     }
 
+    /// Highlights these nets of `board` with the copper that `highlighter` builds for them, none for an empty set.
+    /// Call it in every frame: the copper of a large net comes some frames later, which are asked for here, and
+    /// until then what was highlighted stays. [`Self::set_net_overlay`] is for copper of the host.
+    pub fn show_nets(
+        &mut self,
+        ctx: &egui::Context,
+        highlighter: &mut NetHighlighter,
+        board: &Board,
+        nets: &BTreeSet<NetId>,
+    ) {
+        match highlighter.update(board, nets) {
+            NetOverlay::None => self.set_net_overlay(None),
+            NetOverlay::Ready(copper) => self.set_net_overlay(Some(copper)),
+            NetOverlay::Building { .. } => ctx.request_repaint(),
+        }
+    }
+
+    /// Cuts the scene where `tool` says, in the middle of a drag too, and gives the plane its handles. Call it in
+    /// every frame before the view is shown, and [`SectionTool::follow`] with [`Scene3dEvents::plane`] after. It
+    /// takes the place of [`Self::clip`] and [`Self::plane_handle`].
+    pub fn set_section(&mut self, tool: &SectionTool) {
+        self.clip = tool.clip();
+        let plane = tool.shown().filter(|_| tool.has_handles());
+        self.plane_handle =
+            plane.and_then(|section| section.plane().ok().map(PlaneHandle::turning));
+    }
+
     /// The highlighted net's copper.
     pub fn net_overlay(&self) -> Option<&Arc<Scene3dData>> {
         self.given.net.as_ref()
@@ -440,13 +452,6 @@ impl Scene3dView {
     pub fn shown_meshes(&self) -> impl Iterator<Item = &CpuMesh> {
         let filter = self.filter();
         self.data.meshes.iter().filter(move |m| filter.has(m))
-    }
-
-    /// Whether 3D cannot be drawn on this machine: the shaders need GLSL 1.40 or ES 3.00
-    /// (desktop GL 3.1, WebGL 2). Known after the first frame was painted; the view then stays
-    /// empty, so show a message instead.
-    pub fn unavailable(&self) -> bool {
-        self.gpu.lock().is_ok_and(|g| g.is_refused())
     }
 
     /// Frames the scene on the next frame, without the instances that are hidden. Those that the pointer goes
@@ -499,6 +504,7 @@ impl Scene3dView {
         let dim = self.given.net.is_some().then_some(self.dim);
         let look = Look {
             wireframe: self.wireframe,
+            selected: self.look.selected,
             ..Look::new(self.net_color, self.background, dim)
         };
         look.with_instance(self.tinted_instance(), self.look.accent)
@@ -751,6 +757,7 @@ impl Scene3dView {
             }
         }
         self.paint_cube(pass.ui, rect);
+        self.paint_unavailable(&painter, rect);
     }
 
     /// Hands the scene to OpenGL, which draws it when egui comes to it.
@@ -770,7 +777,9 @@ impl Scene3dView {
             forward: self.camera.basis().1,
         };
         let ctx = ui.ctx().clone();
+        let is_run = self.hand_over(ui, rect);
         let cb = egui_glow::CallbackFn::new(move |_info, painter| {
+            is_run();
             if let Ok(mut g) = gpu.lock() {
                 let failed = g.is_refused();
                 let before = (g.fields.is_unavailable(), g.vectors.is_unavailable());
@@ -805,7 +814,7 @@ mod tests {
     use super::*;
     use crate::canvas::fixture::Harness;
     use crate::scene3d::fixture::{self, mesh};
-    use crate::scene3d::{Surface, ViewPreset, m32};
+    use crate::scene3d::{Shown, Surface, ViewPreset, m32};
     use pcb_scene3d::mesh::Mesh;
 
     #[test]

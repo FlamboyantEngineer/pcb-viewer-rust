@@ -2,32 +2,18 @@
 //!
 //! `python scripts/clean-build.py run --locked --release -p pcb-scene3d --features step,glb --example model2glb -- part.step part.glb`
 
-use ecad_model::board::{Board, Component, Model3d};
-use pcb_scene3d::loaders::FileLoader;
-use pcb_scene3d::{SceneOptions, build_scene, glb::write_glb};
+use pcb_scene3d::glb::write_model;
+use pcb_scene3d::loaders::{model_format, read_bytes};
 
-fn main() {
+fn main() -> Result<(), Box<dyn std::error::Error>> {
     let args: Vec<String> = std::env::args().collect();
     let (Some(input), Some(output)) = (args.get(1), args.get(2)) else {
-        eprintln!("usage: model2glb <model file> <out.glb>");
-        std::process::exit(2);
+        return Err("usage: model2glb <model file> <out.glb>".into());
     };
-    let path = std::fs::canonicalize(input).expect("model file");
-    let board = Board {
-        components: vec![Component {
-            designator: "U1".into(),
-            models: vec![Model3d::from_path(&path.to_string_lossy())],
-            ..Component::default()
-        }],
-        ..Board::default()
-    };
-    let options = SceneOptions {
-        placeholders: false,
-        ..SceneOptions::default()
-    };
-    let scene = build_scene(&board, &options);
     let started = std::time::Instant::now();
-    let glb = write_glb(&scene, &board, &mut FileLoader::default());
+    let model = read_bytes(&std::fs::read(input)?, model_format(input))?;
+    let glb = write_model(&model, input);
     eprintln!("{} bytes in {:?}", glb.len(), started.elapsed());
-    std::fs::write(output, glb).expect("write output");
+    std::fs::write(output, glb)?;
+    Ok(())
 }

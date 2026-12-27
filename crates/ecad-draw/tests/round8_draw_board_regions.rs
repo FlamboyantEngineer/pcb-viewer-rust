@@ -79,6 +79,7 @@ fn a_dot_beside_a_region_stays_and_one_in_it_goes() {
             width: mm(0.2),
             net: None,
             component: None,
+            id: None,
         });
         let items = top_items(&b);
         assert_eq!(items.len(), usize::from(stays), "({x}, {y}): {items:?}");
@@ -101,6 +102,7 @@ fn circle(x: f64, radius: f64, width: Coord, filled: bool) -> Graphic {
         net: None,
         clear: false,
         keepout: None,
+        id: None,
     }
 }
 
@@ -174,6 +176,8 @@ fn via_lands_go_by_their_centre() {
             mask: [ViaMask::Covered; 2],
             layer_diameters: vec![],
             protection: ViaProtection::default(),
+            component: None,
+            id: None,
         });
         let items = top_items(&b);
         let vias = items

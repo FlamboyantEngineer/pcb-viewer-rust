@@ -586,3 +586,24 @@ fn a_cutout_in_no_outline_notches_what_it_crosses() {
         assert_eq!(holes.len(), usize::from(notch));
     }
 }
+
+#[test]
+fn an_open_outline_says_where_its_gap_is() {
+    // PV-BOARD-2.7
+    let short = 20.0 - 0.02;
+    let shapes = [
+        line((0.0, 0.0), (30.0, 0.0)),
+        line((30.0, 20.0), (0.0, 20.0)),
+        line((30.0, 0.0), (30.0, short)),
+        line((0.0, 20.0), (0.0, 0.0)),
+    ];
+    let o = run(&shapes);
+    assert_eq!((o.open_segments, o.open_chains), (4, 1));
+    let mut gap = o.open[0];
+    gap.sort_by_key(|p| p.y);
+    assert_eq!(
+        gap,
+        [Point::from_mm(30.0, short), Point::from_mm(30.0, 20.0)]
+    );
+    assert_eq!(run(&square(0.0, 0.0, 30.0, 20.0)).open.len(), 0);
+}
