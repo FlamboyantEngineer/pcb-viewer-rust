@@ -1718,7 +1718,7 @@ fn the_section_view_has_the_mouse_the_unit_and_the_words_of_the_host() {
     let units = ["mil", "X", "Y", "Z", "z"];
     assert_eq!(fixture::untranslated(&texts, &units), [""; 0]);
     assert!(
-        texts.iter().any(|t| t.starts_with("<") && t.ends_with('>')),
+        texts.iter().any(|t| t.starts_with('<') && t.ends_with('>')),
         "the pin: {texts:?}"
     );
 
@@ -1737,7 +1737,8 @@ fn the_section_view_has_the_mouse_the_unit_and_the_words_of_the_host() {
             }
             read(&mut h, &mut flat);
         }
-        flat.camera.center != from
+        let to = flat.camera.center;
+        (to[0] - from[0]).hypot(to[1] - from[1]) > 0.0
     };
     assert!(!drag(egui::PointerButton::Primary));
     assert!(drag(egui::PointerButton::Middle));
