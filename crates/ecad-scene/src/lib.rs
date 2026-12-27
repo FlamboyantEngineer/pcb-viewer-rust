@@ -4,7 +4,8 @@
 //!
 //! - [`Scene3dData`] holds the meshes of a board, a model or an assembly of them, with names that stay.
 //! - [`OrbitCamera`], [`Clip`] and [`section::SectionPlane`] say how a scene is looked at and cut open.
-//! - [`ModelCache`], [`MemoryModels`] and [`ComponentBatches`] load the models of a board.
+//! - [`Raycaster`] tells what a click meets.
+//! - [`ModelCache`], [`MemoryModels`], [`ModelStream`] and [`ComponentBatches`] load the models of a board.
 //! - [`assembly`] finds faces and edges and places parts by them.
 //! - [`measure`] measures distances, clearances, angles, radii and areas.
 //! - [`contact`] gives the bodies of a scene and the clearances between its instances.
@@ -52,10 +53,10 @@ pub mod snapshot {
 pub use name::ParseNameError;
 pub use pcb_scene3d::SceneLayer;
 pub use scene3d::{
-    Clip, ComponentBatches, CpuMesh, CubeArrow, CubePlace, InstanceLook, LayerVisibility,
-    MemoryModels, MeshId, ModelCache, NetHighlighter, NetOverlay, OrbitCamera, PreparedModel,
-    Projection, Scene3dData, SceneSnapshot, SceneState, Surface, ViewPreset, ray_box,
-    triangles_text,
+    Clip, ComponentBatches, CpuMesh, CubeArrow, CubePlace, Hit, InstanceLook, LayerVisibility,
+    MemoryModels, MeshId, ModelCache, ModelStream, NetHighlighter, NetOverlay, OrbitCamera,
+    PreparedModel, Projection, Raycaster, Scene3dData, SceneSnapshot, SceneState, Surface,
+    ViewPreset, ray_box, triangles_text,
 };
 
 /// The example of the README.

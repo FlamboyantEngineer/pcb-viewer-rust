@@ -5,7 +5,7 @@ use std::sync::Arc;
 
 use pcb_scene3d::SceneLayer;
 
-use super::{MeshId, OrbitCamera};
+use super::{CpuMesh, MeshId, OrbitCamera};
 
 /// The layers that are shown and hidden. It does not depend on what a scene has, so a choice also
 /// holds for a layer that comes later, such as models that are still loading.
@@ -152,6 +152,82 @@ impl Looks {
     /// Whether the pointer finds what is shown of an instance.
     pub fn is_pickable(&self, instance: u32) -> bool {
         self.0.get(&instance).is_none_or(|look| look.pickable)
+    }
+}
+
+/// The parts of the scene a view shows.
+#[doc(hidden)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Shown {
+    pub components: bool,
+    pub board: bool,
+    pub copper: bool,
+}
+
+#[doc(hidden)]
+impl Shown {
+    pub fn has(self, m: &CpuMesh) -> bool {
+        if m.is_model() {
+            self.components
+        } else if m.surface.is_copper() {
+            self.copper
+        } else {
+            self.board
+        }
+    }
+}
+
+/// All that decides whether a mesh is drawn and picked.
+#[doc(hidden)]
+#[derive(Debug, Clone, PartialEq)]
+pub struct Filter {
+    pub shown: Shown,
+    pub layers: LayerVisibility,
+    pub not_fitted: Option<Arc<BTreeSet<usize>>>,
+    pub looks: Looks,
+}
+
+#[doc(hidden)]
+impl Filter {
+    /// What a view with this state shows.
+    pub fn of(state: &SceneState) -> Self {
+        Self {
+            shown: Shown {
+                components: state.show_components,
+                board: state.show_board,
+                copper: state.show_copper,
+            },
+            layers: state.layers.clone(),
+            not_fitted: None,
+            looks: Looks::new(state.instances.clone()),
+        }
+    }
+
+    pub fn layer(&self, m: &CpuMesh) -> SceneLayer {
+        match (m.component, &self.not_fitted) {
+            (Some(part), Some(not_fitted)) if not_fitted.contains(&part) => SceneLayer::NotFitted,
+            (Some(_), Some(_)) => SceneLayer::Models,
+            _ => m.layer,
+        }
+    }
+
+    /// How much is seen of a mesh by the switches, the layers and the look of its instance: 0 when it is
+    /// hidden. What fields, materials and highlights leave of it is in the `FieldFrame` of `ecad-egui`.
+    pub fn seen(&self, m: &CpuMesh) -> f32 {
+        let is_shown = self.shown.has(m)
+            && self.layers.is_visible(self.layer(m))
+            && m.requires.is_none_or(|l| self.layers.is_visible(l));
+        if is_shown { self.looks.seen(m.id) } else { 0.0 }
+    }
+
+    /// Whether a mesh is shown.
+    pub fn has(&self, m: &CpuMesh) -> bool {
+        self.seen(m) > 0.0
+    }
+
+    /// Whether a mesh is shown and the pointer does not go through its instance.
+    pub fn takes_pointer(&self, m: &CpuMesh) -> bool {
+        self.looks.is_pickable(m.id.instance) && self.has(m)
     }
 }
 

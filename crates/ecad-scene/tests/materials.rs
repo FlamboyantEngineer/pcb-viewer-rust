@@ -69,7 +69,7 @@ fn a_saved_map_has_plain_names() {
         first["region"]["feature"],
         serde_json::json!({ "solid": 1 })
     );
-    assert_eq!(first["material_revision"], 0);
+    assert_eq!(first["materialRevision"], 0);
     assert_eq!(first["basis"], "confirmed");
     let interface = &saved["interfaces"][0];
     assert_eq!(interface["electrical"], "isolated");

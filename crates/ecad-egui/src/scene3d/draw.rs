@@ -7,9 +7,9 @@ use std::sync::{Arc, Weak};
 use ecad_field::V3;
 use ecad_field::geometry::{add, cross, length, scaled, sub};
 
+use super::Filter;
 use super::clip::Equations;
 use super::fields::FieldFrame;
-use super::layers::Filter;
 use super::look::{Look, is_drawn_as_lines, material};
 use super::vectors::VectorFrame;
 use super::{

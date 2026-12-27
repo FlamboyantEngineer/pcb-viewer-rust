@@ -118,8 +118,8 @@ impl Window {
             x, 0.0, 0.0, 1.0,
         ]);
         let parts = self.board.components.len();
-        let added = turned.and_then(|turned| both.append(&once, &turned, 1, parts));
-        if added.is_ok() { both } else { once }
+        let is_added = turned.is_ok_and(|turned| both.append(&once, &turned, 1, parts).is_ok());
+        if is_added { both } else { once }
     }
 
     /// Gives the 3D view what the controls ask for, when that has changed.

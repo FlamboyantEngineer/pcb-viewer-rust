@@ -162,8 +162,6 @@ fn assembly(name: &str) -> Result<Scene3dData, Failure> {
     let below = Pose::at([0.0, 0.0, -4.0]);
     scene.append(&case()?, &below.transform()?, CASE, 6)?;
     scene.set_instance_pivot(UPPER, [1.0, 2.0, 0.5])?;
-    // The scene of one board tells which models are missing, and a host brings that along.
-    scene.missing_models.clone_from(&board.missing_models);
     Ok(scene)
 }
 

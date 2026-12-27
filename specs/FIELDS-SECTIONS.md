@@ -104,6 +104,11 @@ points to.
 - **24.11** A surface up to 0.0001 mm in front of a plane counts as in it, or up to 4 parts in 10 million of its
   largest coordinate where that is more: far from the origin single precision has coarser steps. Drawing
   and picking have the same limit. A cut face is drawn whole up to the other plane of the clip.
+- **24.12** `ecad_scene::section::cut_scene` gives the bodies of a scene in a plane without a view: for each the name of
+  its mesh, the lines in which the plane cuts its surface and the triangles of its inside, in millimetres of the plane. They
+  are those of the 3D view and of `SectionView`, with the thickness of 24.5, all in one call that the host can stop.
+- **24.13** With the feature `serde` a `Clip` is saved, with an origin, a normal and the first axis `u` for each plane.
+  Without `u` a plane has the one of `Plane::across`. A normal without a direction is refused.
 
 ## PV-FIELD-25 Planes with values
 
@@ -136,8 +141,10 @@ points to.
   `SectionPlane::through_middle` cuts a scene in two and takes the half away that is nearer to the camera.
 - **26.2** `section_controls` sets all of them and has a way back to the start. Lengths are written and typed in the unit it
   is given. Choosing a unit moves nothing.
-- **26.3** `layer_heights` lists the outer faces of the copper layers and the middle of the board. A level
-  section can be put on one of them, and snaps to them when it is dragged.
+- **26.3** `layer_heights` lists the outer faces of the copper layers and the middle of each board of the scene that
+  lies level, with the instance and the id of the layer. `Display` names them in English. A level
+  section can be put on one of them, and `SectionPlane::follow` snaps to the heights that the host gives it, these or
+  others.
 - **26.4** `Scene3dView::plane_handle` shows the frame of a plane with a handle, a `PlaneHandle`. It moves the
   plane along its normal and stays under the pointer. Where the normal points at the eye, a drag up brings the
   plane nearer, as the arrows show. The way of measuring is chosen when the handle is taken and stays, so the

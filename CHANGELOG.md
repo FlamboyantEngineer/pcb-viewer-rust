@@ -118,7 +118,7 @@ use ecad_egui::{PlaneEvent, PlaneHandle, Scene3dView, SectionPlane};
 fn section_of(ui: &mut egui::Ui, view: &mut Scene3dView, section: &mut SectionPlane) {
     view.plane_handle = section.plane().ok().map(PlaneHandle::turning);
     let events = view.show(ui, &Default::default());
-    let heights = layer_heights(view.data());
+    let heights: Vec<f64> = layer_heights(view.data()).iter().map(|h| h.z).collect();
     for event in &events.plane {
         section.follow(event, &heights);
         if let PlaneEvent::Committed { from, .. } = event {
@@ -317,6 +317,20 @@ With the feature `serde`, `ecad-field` writes and reads samples, grids, planes, 
 | `Binding::gesture: String` | A `Gesture { modifiers, input }`; `to_string()` has the same text |
 | `DrawingView::set_gpu(bool)` and `use_gpu(ctx, bool)` | They take `GpuLayers` too. `true` is `GpuLayers::On`, as before; `GpuLayers::Auto` leaves a board with six or more copper layers to the CPU |
 
+### Loading, sections and assemblies
+
+| Before | Now |
+| --- | --- |
+| `ModelStream::update(&mut view)` | `view.load_from(&mut stream)`. `ModelStream` is in `ecad-scene`; without a view, `poll()` gives the scene with what was loaded |
+| The decoder of `Scene3dData::load_components_parallel` returns `Option<LoadedModel>` | `Result<M, ModelError>` with a `LoadedModel` or a `PreparedModel`: `.ok_or(ModelError::Unsupported)` for a decoder that knows no reason. `Scene3dData::missing_models` has the reason |
+| `Scene3dData::append` and `assembled` give a `FieldError` | They give an `AssemblyError`: `Range`, or `InstanceTaken` for a number that is 0 or has an instance already |
+| `Scene3dEvents::pointer` of a scene without a board of its own is a place on no board | It is `None`; `Scene3dView::board_point_of(instance, pos)` gives the place on each board |
+| `Overlay3d { .. }` as a literal | It has `instance`, the board that the marker is on; `Overlay3d::new` sets 0 |
+| `LayerHeight::label` | `LayerHeight::{of, instance}`; `to_string()` is the text |
+| `SectionPlane::follow(event, &[LayerHeight])` | `follow(event, &[f64])` |
+| `layer_heights` gives a middle for a body that is no board | It lists boards only |
+| `Hit` | It has `triangle`, for `Features::face_at` |
+
 ### New
 
 - **Without a window** (`ecad-scene`): `assembly::{AlignSession, AlignStage}` and
@@ -328,6 +342,15 @@ With the feature `serde`, `ecad-field` writes and reads samples, grids, planes, 
   gaps, profiles and `Difference`, and `ecad_scene::material` has `MaterialMap` and its check. `ecad-egui` has the
   same types under their old paths. The feature `serde` saves a `MaterialMap`; `ContactPatch::{places, with_places}`
   are for a format of the host.
+- **Picking, sections and loading without a window** (`ecad-scene`): `Raycaster::pick` finds what a ray meets and `Features::face_at` the face there,
+  `section::cut_scene` cuts everything in a scene for a drawing, `ModelStream` loads models beside any window, and
+  `Scene3dData::from_model` makes a scene of one model file. `to_board_of`, `from_board_of` and `instance_board` give the
+  coordinates of each board of an assembly.
+- **Model files** (`pcb-scene3d`): `loaders::missing_models` lists what a board lacks before anything is loaded,
+  `loaders::MemoryModels` loads from bytes and `kicad::read_models` reads the files that a board names.
+- **JSON**: `serde` covers `Shape`, `Feature`, `SuppliedFeature`, `AssemblyError`, the settings, states and events of
+  assembly editing, `Clip`, `RegionId`, `GeometryRevision` and `pcb_scene3d::contact`. `Clearances` and `contact::Report`
+  are written only.
 - **Names that can be saved**: `MeshId` and `FeatureId` are written as text and read back, and `serde` covers
   `Query`, `Annotation`, `SectionPlane` and `AxisSection`. `Query::rebound` and `FeatureId::rebound` find the same in a scene that was
   built again, as long as `Features::VERSION` is the same.

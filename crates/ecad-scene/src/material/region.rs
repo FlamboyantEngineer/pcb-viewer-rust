@@ -15,7 +15,7 @@ use crate::scene3d::{BufferKey, CpuMesh, MeshId, Scene3dData, Surface};
 #[cfg_attr(
     feature = "serde",
     derive(serde::Serialize, serde::Deserialize),
-    serde(rename_all = "snake_case")
+    serde(rename_all = "camelCase")
 )]
 pub enum Feature {
     /// A layer of the board: its laminate, a foil with its finish, a mask.
@@ -31,7 +31,11 @@ pub enum Feature {
 
 /// Names a solid or face in a scene. Copies of one model differ in the instance or the component.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
-#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[cfg_attr(
+    feature = "serde",
+    derive(serde::Serialize, serde::Deserialize),
+    serde(rename_all = "camelCase")
+)]
 pub struct RegionId {
     /// [`MeshId::instance`].
     pub instance: u32,
@@ -82,7 +86,11 @@ impl From<MeshId> for Part {
 /// frame. It is the same for every copy, after a move and in the next run. It is another one when a
 /// model is replaced, and also when the same model is divided into triangles in another way.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
-#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[cfg_attr(
+    feature = "serde",
+    derive(serde::Serialize, serde::Deserialize),
+    serde(rename_all = "camelCase")
+)]
 pub struct GeometryRevision(pub u64);
 
 /// A solid or face and where it is in the scene.

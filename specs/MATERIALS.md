@@ -14,6 +14,7 @@ Sources: `material/` in `crates/ecad-scene/src/`, and `material.rs`, `material/`
 - **1.1** A `RegionId` has the instance and the component of `MeshId` and a feature: a layer of the
   board, a mesh, or a solid or face with a number of the host. Two instances of one model are two
   regions, also when they share their buffers.
+  With the feature `serde` the name of a region and its `GeometryRevision` are saved.
 - **1.2** `Scene3dData::regions` gives the regions that a scene has without a host: one for each layer
   of a board, with all its meshes, and one for each mesh of a component and of an added body. A mesh
   that is not visible has none.

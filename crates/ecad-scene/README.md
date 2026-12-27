@@ -76,7 +76,7 @@ Its [specification](../../specs/ASSEMBLY.md) says how a host checks both.
 
 | Feature | What it adds |
 | --- | --- |
-| `serde` | Saves and reads cameras, layers, poses, sections, dimensions, names, materials and whole scenes |
+| `serde` | Saves and reads cameras, layers, poses, clips, sections, dimensions, features, names, materials and whole scenes, and writes clearances |
 | `step` | Loads STEP models |
 | `liberation-fonts` | Outline text of a board in Liberation Sans and Serif |
 

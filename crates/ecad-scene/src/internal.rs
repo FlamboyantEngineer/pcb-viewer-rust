@@ -12,9 +12,9 @@ pub use crate::scene3d::cut::cutter::Cutter;
 pub use crate::scene3d::cut::{Cap, CutFrame, Cuts, Placed, Rank, SHADING, muted};
 pub use crate::scene3d::data::{EMPTY_BOX, grow, m32, normal_matrix, place_key};
 pub use crate::scene3d::instance::{corners, join, joined};
-pub use crate::scene3d::layers::Looks;
-pub use crate::scene3d::picking::{BufferKey, Candidate, Picker, Spot, slack};
-pub use crate::scene3d::progressive::{Limit, Progress, Snapshot};
+pub use crate::scene3d::layers::{Filter, Looks, Shown};
+pub use crate::scene3d::picking::{BufferKey, Candidate, Picker, Spot};
+pub use crate::scene3d::raycast::{Seen, pick};
 pub use crate::scene3d::wire::{edges, ink, outline, shared_edges};
 
 /// How the layers of a field are held against a scene and read under a ray.

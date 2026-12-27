@@ -150,6 +150,11 @@ struct Kept {
 
 /// What [`clearances`] found.
 #[derive(Debug, Clone)]
+#[cfg_attr(
+    feature = "serde",
+    derive(serde::Serialize),
+    serde(rename_all = "camelCase")
+)]
 #[non_exhaustive]
 pub struct Clearances {
     /// The bodies. The numbers in [`Self::report`] are places in this list, from 0. After a later check of one

@@ -4,7 +4,7 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 use std::sync::{Arc, OnceLock};
 
 use ecad_field::Transform;
-use ecad_field::geometry::V3;
+use ecad_field::geometry::{V3, add, sub};
 use ecad_model::layer::Side;
 use pcb_scene3d::math::{apply, mul};
 
@@ -124,6 +124,9 @@ pub(super) struct Instance {
     pub sides: Arc<HashMap<usize, Side>>,
     /// The box of the appended scene.
     pub bounds: Box3,
+    /// [`Scene3dData::origin`] and [`Scene3dData::thickness`] of the appended scene.
+    pub origin: [f32; 2],
+    pub thickness: f32,
 }
 
 /// A scene from which meshes were left out ([`Scene3dData::filtered`]), as it was with them. It keeps
@@ -251,6 +254,34 @@ impl Scene3dData {
     pub fn instance_transform(&self, instance: u32) -> Transform {
         let found = self.instances.get(&instance);
         found.map_or(Transform::IDENTITY, |i| i.placement)
+    }
+
+    /// The board point at the origin of an instance's own frame and the thickness of the board, in
+    /// millimetres. Both are 0 for a body that is no board. `None` for an instance that is not there.
+    pub fn instance_board(&self, instance: u32) -> Option<([f32; 2], f32)> {
+        if let Some(i) = self.instances.get(&instance) {
+            return Some((i.origin, i.thickness));
+        }
+        // A board without a mesh is there as long as nothing else is.
+        let is_own = instance == 0
+            && (self.instances.is_empty() || self.instance_revision(instance).is_some());
+        is_own.then_some((self.origin, self.thickness))
+    }
+
+    /// Converts a scene point to millimetres of the board of an instance (X, Y) and the height above the
+    /// middle of that board (Z), where the instance is now. `None` for one that is not there.
+    pub fn to_board_of(&self, instance: u32, p: V3) -> Option<V3> {
+        let ([x, y], _) = self.instance_board(instance)?;
+        let own = self.instance_transform(instance).inverse().point(p);
+        Some(add(own, [x.into(), y.into(), 0.0]))
+    }
+
+    /// Converts millimetres of the board of an instance and the height above its middle to a scene point.
+    /// `None` for an instance that is not there.
+    pub fn from_board_of(&self, instance: u32, p: V3) -> Option<V3> {
+        let ([x, y], _) = self.instance_board(instance)?;
+        let own = sub(p, [x.into(), y.into(), 0.0]);
+        Some(self.instance_transform(instance).point(own))
     }
 
     /// The transform of a mesh into the frame of its instance.

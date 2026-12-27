@@ -12,7 +12,7 @@ use crate::scene3d::{MeshId, Scene3dData};
 #[cfg_attr(
     feature = "serde",
     derive(serde::Serialize, serde::Deserialize),
-    serde(rename_all = "snake_case")
+    serde(rename_all = "camelCase")
 )]
 pub enum Link {
     /// As through one piece.
@@ -44,7 +44,11 @@ impl fmt::Display for Link {
 /// One of the two regions of an interface.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
-#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[cfg_attr(
+    feature = "serde",
+    derive(serde::Serialize, serde::Deserialize),
+    serde(rename_all = "camelCase")
+)]
 pub struct InterfaceSide {
     /// The region.
     pub region: RegionId,
@@ -76,7 +80,11 @@ impl InterfaceSide {
 
 /// The area in which two regions touch, as something else has found it.
 #[derive(Debug, Clone, PartialEq)]
-#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[cfg_attr(
+    feature = "serde",
+    derive(serde::Serialize, serde::Deserialize),
+    serde(rename_all = "camelCase")
+)]
 pub struct ContactPatch {
     /// Convex pieces, in scene millimetres.
     pub polygons: Vec<Vec<[f64; 3]>>,
@@ -161,7 +169,11 @@ pub(super) fn places(scene: &Scene3dData, sides: &[InterfaceSide; 2]) -> Option<
 /// Two regions that meet. The two links do not depend on each other: a pad can carry heat and
 /// keep current out.
 #[derive(Debug, Clone, PartialEq)]
-#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[cfg_attr(
+    feature = "serde",
+    derive(serde::Serialize, serde::Deserialize),
+    serde(rename_all = "camelCase")
+)]
 pub struct Interface {
     /// The host's number for it, once each.
     pub id: u64,

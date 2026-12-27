@@ -2727,7 +2727,7 @@ mod tests {
         assert_eq!(shapes.len(), 0);
     }
 
-    /// PV-DRAW-1.12: a grid goes through the origin it is given, in its colour, on either side of a board.
+    /// PV-DRAW-1.14: a grid goes through the origin it is given, in its colour, on either side of a board.
     #[test]
     fn a_grid_goes_through_its_origin_in_its_colour() {
         use super::c32;

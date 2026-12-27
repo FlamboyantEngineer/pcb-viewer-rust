@@ -806,6 +806,7 @@ impl Viewer {
     /// Takes the plane in the hand to where it is dragged.
     fn drag(&mut self, event: &PlaneEvent) {
         let heights = layer_heights(&self.board.data);
+        let heights: Vec<f64> = heights.iter().map(|height| height.z).collect();
         let moved = match &mut self.state.plane {
             Sampled::Own(own) => Some(own),
             Sampled::Linked | Sampled::Off => self.state.cut.as_mut(),

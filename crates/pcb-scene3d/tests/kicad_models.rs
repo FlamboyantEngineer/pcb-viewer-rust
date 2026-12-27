@@ -10,7 +10,7 @@ use ecad_model::Board;
 use ecad_model::board::{Component, Model3d};
 use pcb_scene3d::kicad::{
     ModelIndex, ModelLibrary, ModelPlace, ModelResolver, Places, System, board_version,
-    model_paths, read_file, text_variables,
+    model_paths, read_file, read_models, text_variables,
 };
 
 /// A folder of its own that goes away with the test.
@@ -411,4 +411,81 @@ fn the_version_of_a_board_is_the_newest_its_models_name() {
         ]
     );
     assert_eq!(board_version(&Board::default()), None);
+}
+
+/// PV-MOD-8.7, PV-MOD-1.6
+#[cfg(feature = "glb")]
+#[test]
+fn the_models_of_a_project_in_memory_reach_a_file_without_a_viewer() {
+    use std::sync::Arc;
+
+    use pcb_scene3d::glb::write_glb;
+    use pcb_scene3d::loaders::{MemoryModels, missing_models};
+    use pcb_scene3d::{SceneOptions, build_scene};
+
+    let part = |path: &str| Component {
+        models: vec![Model3d::from_path(path)],
+        ..Component::default()
+    };
+    let board = Board {
+        components: vec![
+            part("${KIPRJMOD}/a.wrl"),
+            part("${KIPRJMOD}\\b.step"),
+            part("${KIPRJMOD}/lost.wrl"),
+        ],
+        ..Board::default()
+    };
+    let vrml = "#VRML V2.0 utf8\nShape { geometry IndexedFaceSet { coord Coordinate { \
+                point [0 0 0, 1 0 0, 0 1 0] } coordIndex [0,1,2,-1] } }";
+    let project = HashMap::from([
+        ("board/a.wrl".to_owned(), vrml),
+        ("board/b.wrl".to_owned(), vrml),
+        ("board/b.step".to_owned(), "cannot be read"),
+        ("board/lost.wrl".to_owned(), "cannot be read"),
+    ]);
+    let index = ModelIndex::new(project.keys().cloned(), "board", None);
+    let mut asked = Vec::new();
+    let read = read_models(&board, &ModelResolver::new(&index), |place| {
+        let ModelPlace::Project(path) = place else {
+            return None;
+        };
+        asked.push(path.clone());
+        let text = project.get(path).filter(|text| text.starts_with('#'))?;
+        Some(Arc::new(text.as_bytes().to_vec()))
+    });
+    let order = [
+        "board/a.wrl",
+        "board/b.step",
+        "board/b.wrl",
+        "board/lost.wrl",
+    ];
+    assert_eq!(asked, order, "the best place first");
+    let names: Vec<_> = read.iter().map(|m| (&*m.path, &*m.file.name)).collect();
+    let a = ("${KIPRJMOD}/a.wrl", "${KIPRJMOD}/a.wrl");
+    assert_eq!(names, [a, ("${KIPRJMOD}/b.step", "${KIPRJMOD}/b.wrl")]);
+
+    let files = read.into_iter().map(|m| (m.file.name, m.data));
+    let mut loader = MemoryModels {
+        files: files.collect(),
+    };
+    let options = SceneOptions {
+        placeholders: false,
+        ..SceneOptions::default()
+    };
+    let missing = missing_models(&board, &options, |model| loader.has(model));
+    let missing: Vec<_> = missing.iter().map(|m| (m.component, &*m.path)).collect();
+    assert_eq!(missing, [(2, "${KIPRJMOD}/lost.wrl")]);
+
+    let bare = build_scene(&Board::default(), &options);
+    let bare = write_glb(&bare, &Board::default(), &mut loader).len();
+    let mut size = |components: &[Component]| {
+        let board = Board {
+            components: components.to_vec(),
+            ..Board::default()
+        };
+        write_glb(&build_scene(&board, &options), &board, &mut loader).len()
+    };
+    // The three corners of a triangle and their normals.
+    assert!(size(&board.components[..1]) > bare + 72);
+    assert!(size(&board.components[1..2]) > size(&board.components[2..]) + 72);
 }

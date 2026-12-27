@@ -37,13 +37,12 @@ Sources: `crates/ecad-draw/src/`. Tests: `crates/ecad-draw/tests/`, mainly `draw
 - **1.11** With the feature `images`, `Image::pixels` reads an embedded PNG, JPEG or BMP, told by its
   bytes and not by its stated type, and makes it smaller than a side the caller names. An image
   over 8192 pixels a side or 64 MiB, a damaged one and any other format give `None`.
-- **1.12** `DrawLayer::grid` is a grid behind a layer, inside the frame, with every tenth line stronger. It is
-  counted from its `origin`, or from the top left corner of the frame, as on paper. Its `color` is that of the
-  strong lines; the others have 45 % of its opacity. A sheet has the grid that its file shows.
-
 - **1.12** An `Owner` is written as its kind and indices, `pad-12` or `pin-3-7`, and reads back from that text.
 - **1.13** `Drawing::new(layers, background)` makes a drawing of layers the host filled, framed by their items. The other
   fields are empty.
+- **1.14** `DrawLayer::grid` is a grid behind a layer, inside the frame, with every tenth line stronger. It is
+  counted from its `origin`, or from the top left corner of the frame, as on paper. Its `color` is that of the
+  strong lines; the others have 45 % of its opacity. A sheet has the grid that its file shows.
 
 ## PV-DRAW-2 Boards
 

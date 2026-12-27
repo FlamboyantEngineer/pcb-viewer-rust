@@ -3,8 +3,11 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use ecad_model::board::ModelSource;
-use pcb_scene3d::loaders::{LoadedModel, ModelError, ModelLoader};
+use ecad_model::board::{Model3d, ModelFormat, ModelSource};
+
+use super::{
+    LoadedModel, ModelError, ModelLoader, load_bytes, model_format, read_bytes, spellings,
+};
 
 /// A path with its `.` and `..` segments resolved, as a file system does. A `..` with nothing
 /// before it is dropped.
@@ -33,13 +36,13 @@ pub struct MemoryModels {
 }
 
 impl ModelLoader for MemoryModels {
-    fn load(&mut self, model: &ecad_model::board::Model3d) -> Option<LoadedModel> {
-        self.load_with(model, pcb_scene3d::loaders::load_bytes)
+    fn load(&mut self, model: &Model3d) -> Option<LoadedModel> {
+        self.load_with(model, load_bytes)
     }
 
     /// Of several files that could hold the model, the reason is the first one's.
-    fn try_load(&mut self, model: &ecad_model::board::Model3d) -> Result<LoadedModel, ModelError> {
-        self.try_load_with(model, pcb_scene3d::loaders::read_bytes)
+    fn try_load(&mut self, model: &Model3d) -> Result<LoadedModel, ModelError> {
+        self.try_load_with(model, read_bytes)
     }
 }
 
@@ -48,15 +51,14 @@ impl MemoryModels {
     /// using the host's decoder, for example a sandboxed STEP process.
     pub fn load_with(
         &self,
-        model: &ecad_model::board::Model3d,
-        decode: impl Fn(&[u8], ecad_model::board::ModelFormat) -> Option<LoadedModel>,
+        model: &Model3d,
+        decode: impl Fn(&[u8], ModelFormat) -> Option<LoadedModel>,
     ) -> Option<LoadedModel> {
         self.find(model, decode)
     }
 
     /// [`Self::load_with`] for a decoder that says why there is no model and that can give another
-    /// form of it, such as a [`PreparedModel`](super::PreparedModel) from
-    /// [`ModelCache::get_or_decode`](super::ModelCache::get_or_decode).
+    /// form of it, such as the `PreparedModel` of a `ModelCache` of `ecad-scene`.
     ///
     /// # Errors
     ///
@@ -64,8 +66,8 @@ impl MemoryModels {
     /// the first one's error.
     pub fn try_load_with<T>(
         &self,
-        model: &ecad_model::board::Model3d,
-        mut decode: impl FnMut(&[u8], ecad_model::board::ModelFormat) -> Result<T, ModelError>,
+        model: &Model3d,
+        mut decode: impl FnMut(&[u8], ModelFormat) -> Result<T, ModelError>,
     ) -> Result<T, ModelError> {
         let mut reason = None;
         let found = self.find(model, |bytes, format| match decode(bytes, format) {
@@ -78,12 +80,18 @@ impl MemoryModels {
         found.ok_or(reason.unwrap_or(ModelError::NotFound))
     }
 
+    /// Whether nothing is missing to load the model: a file is there for it, or it needs none because it is
+    /// embedded or built from its outline. Nothing is decoded.
+    pub fn has(&self, model: &Model3d) -> bool {
+        !matches!(model.source, ModelSource::Path { .. })
+            || self.find(model, |_, _| Some(())).is_some()
+    }
+
     fn find<T>(
         &self,
-        model: &ecad_model::board::Model3d,
-        mut decode: impl FnMut(&[u8], ecad_model::board::ModelFormat) -> Option<T>,
+        model: &Model3d,
+        mut decode: impl FnMut(&[u8], ModelFormat) -> Option<T>,
     ) -> Option<T> {
-        use ecad_model::board::ModelFormat;
         match &model.source {
             ModelSource::Path { path } => {
                 let path = path.replace('\\', "/");
@@ -106,9 +114,7 @@ impl MemoryModels {
                     for base in [given, plain] {
                         // The other formats, and the asked one in the other case.
                         if base.rsplit('/').next()?.contains('.') {
-                            pcb_scene3d::loaders::spellings(&base)
-                                .into_iter()
-                                .for_each(&mut add);
+                            spellings(&base).into_iter().for_each(&mut add);
                         } else {
                             add(base);
                         }
@@ -119,7 +125,7 @@ impl MemoryModels {
                         .files
                         .get(candidate)
                         .or_else(|| self.files.get(&candidate.to_ascii_lowercase()))?;
-                    decode(bytes, pcb_scene3d::loaders::model_format(candidate))
+                    decode(bytes, model_format(candidate))
                 };
                 candidates.iter().find_map(|c| read(c)).or_else(|| {
                     // Try flat drops only after all directory-qualified alternatives.
@@ -131,7 +137,7 @@ impl MemoryModels {
             }
             ModelSource::Embedded { name, data } => {
                 let format = match model.format {
-                    ModelFormat::Unknown => pcb_scene3d::loaders::model_format(name),
+                    ModelFormat::Unknown => model_format(name),
                     f => f,
                 };
                 decode(data, format)
@@ -144,11 +150,9 @@ impl MemoryModels {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::scene3d::ModelCache;
 
     #[test]
     fn memory_models_prefer_qualified_paths_even_for_sibling_formats() {
-        use ecad_model::board::Model3d;
         let stl = |width: u8| {
             Arc::new(format!(
             "solid test\nfacet normal 0 0 1\nouter loop\nvertex 0 0 0\nvertex {width} 0 0\nvertex 0 1 0\nendloop\nendfacet\nendsolid test\n"
@@ -188,44 +192,9 @@ mod tests {
         }
     }
 
-    /// PV-V3D-2.4
-    #[test]
-    fn a_host_decodes_the_models_it_finds_in_memory_through_a_cache() {
-        use ecad_model::board::Model3d;
-        let loader = MemoryModels {
-            files: HashMap::from([
-                ("a/part.step".into(), Arc::new(b"bad".to_vec())),
-                ("a/part.stl".into(), Arc::new(b"good".to_vec())),
-                ("a/other.step".into(), Arc::new(b"worse".to_vec())),
-            ]),
-        };
-        let cache = ModelCache::new(1 << 20);
-        let calls = std::cell::RefCell::new(Vec::new());
-        let load = |path: &str| {
-            loader.try_load_with(&Model3d::from_path(path), |bytes, format| {
-                cache.get_or_decode(bytes, format, |bytes, _| {
-                    calls.borrow_mut().push(bytes.to_vec());
-                    match bytes {
-                        b"good" => Ok(LoadedModel::default()),
-                        b"bad" => Err(ModelError::Damaged),
-                        _ => Err(ModelError::Unsupported),
-                    }
-                })
-            })
-        };
-        for _ in 0..2 {
-            assert!(load("a/part.step").is_ok(), "its other format");
-            assert_eq!(load("a/other.step").err(), Some(ModelError::Unsupported));
-            assert_eq!(load("a/none.step").err(), Some(ModelError::NotFound));
-        }
-        let decoded: [&[u8]; 3] = [b"bad", b"good", b"worse"];
-        assert_eq!(*calls.borrow(), decoded, "each file once");
-    }
-
     /// S3-15: a dropped `.wrz` (gzip VRML) answers for a model named `.wrl` and for itself.
     #[test]
     fn memory_models_read_compressed_vrml() {
-        use ecad_model::board::Model3d;
         // `gzip` of a one-triangle VRML with a point at x = 7 (VRML units of 2.54 mm).
         let wrz: Vec<u8> = vec![
             0x1f, 0x8b, 0x08, 0x00, 0x00, 0x00, 0x00, 0x00, 0x02, 0xff, 0x53, 0x0e, 0x0b, 0xf2,

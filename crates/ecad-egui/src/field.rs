@@ -42,8 +42,8 @@ mod kept;
 mod legend;
 /// What is under a ray and what the fields say there.
 pub(crate) mod pick {
+    pub(crate) use ecad_scene::internal::Picker;
     pub(crate) use ecad_scene::internal::field::*;
-    pub(crate) use ecad_scene::internal::{Picker, slack};
 }
 pub(crate) mod pins;
 mod profile_plot;

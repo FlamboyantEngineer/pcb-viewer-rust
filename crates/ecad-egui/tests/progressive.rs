@@ -9,7 +9,7 @@ use ecad_model::{
 };
 use pcb_scene3d::{
     Scene, SceneOptions, build_scene,
-    loaders::{LoadedModel, ModelKey, ModelLoader},
+    loaders::{LoadedModel, ModelError, ModelKey, ModelLoader},
     mesh::Mesh,
 };
 use std::sync::Arc;
@@ -264,13 +264,13 @@ fn blocked_first_decode_does_not_hold_up_other_placements() {
         &board,
         2,
         |model| {
-            if ModelKey::new(model)?.name() == "a.step" {
+            if ModelKey::new(model).is_some_and(|key| key.name() == "a.step") {
                 wait.lock()
                     .unwrap()
                     .recv_timeout(Duration::from_secs(5))
-                    .ok()?;
+                    .map_err(|_| ModelError::Unknown)?;
             }
-            loader.lock().unwrap().load(model)
+            loader.lock().unwrap().try_load(model)
         },
         |data, done, total| {
             assert!(done > finished);

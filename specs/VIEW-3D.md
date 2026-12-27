@@ -31,7 +31,8 @@ Sources: `scene3d.rs` and `scene3d/` in `crates/ecad-scene/src/` and in `crates/
 
 - **2.1** `Scene3dData::build(board, &options, &mut loader)` builds the scene and loads every model.
 - **2.2** `Scene3dData::board_only` gives the board first. `component_batches` then adds components
-  between frames, and `load_components_parallel` decodes on threads.
+  between frames, and `load_components_parallel` decodes on threads. An error of its decoder is the `missing_reason` of the
+  model.
 - **2.3** `filtered` leaves meshes out, for example by layer (`CpuMesh::layer`).
 - **2.4** `MemoryModels` loads models from bytes keyed by path, for hosts without a file system. A path
   with a variable is also looked up by the part after it, then by file name alone. As with files on
@@ -62,15 +63,23 @@ Sources: `scene3d.rs` and `scene3d/` in `crates/ecad-scene/src/` and in `crates/
   bodies (PV-CONTACT-6.4).
 - **2.14** `from_meshes` makes a scene of bodies that are no board, each with its material. Its bodies are models
   whatever they are named: `show_components`, `wireframe` and the layer of the models are for them, and they are
-  cut as closed bodies.
+  cut as closed bodies. `from_model` does so for one loaded model, whose meshes have the materials that they name. One
+  that names none is gray, as on a board.
 - **2.15** `CpuMesh::id` names a mesh: the instance, the component and the number within it. The same
   scene built again, filtered or loaded in steps gives the same names.
 - **2.16** `Scene3dData::revision` changes with each build and stays through `filtered` and loading in
   steps. A host that knows two builds to be alike says so with `with_revision`.
-- **2.17** `append` puts another scene beside this one, moved and turned, with its own instance number.
+- **2.17** `append` puts another scene beside this one, moved and turned, with its own instance number. 0 and a
+  number that has an instance already are refused (`AssemblyError::InstanceTaken`).
 - **2.18** Values on the surfaces of a scene are in [FIELDS.md](FIELDS.md).
 - **2.19** `Scene3dData::instance_bounds` gives the box of an instance in the scene where it is now, and
   `instance_own_bounds` the one in its own frame, which no move changes. An instance without a mesh has none.
+- **2.20** `missing_models` and `missing_reason` of an assembly have those of every scene that was added, each
+  name once.
+- **2.21** Every instance keeps the frame of its board. `to_board_of` and `from_board_of` convert between the
+  scene and the millimetres of the board of an instance, where that is now, and `instance_board` gives its origin
+  and thickness. An instance that is not there has none, also instance 0 of a scene that began empty.
+  A snapshot saves them; one from before this has 0 for both.
 
 ## PV-V3D-3 Camera and input
 
@@ -133,6 +142,10 @@ Sources: `scene3d.rs` and `scene3d/` in `crates/ecad-scene/src/` and in `crates/
   `fit_points` frame a box or some points in a view of any shape, without a view. `Scene3dView::ray` is the ray under a
   point of the screen, and `ray_box` tells where it enters and leaves a box. In a parallel projection the ray begins
   behind the camera, so that nothing lies before its start.
+- **3.16** `ecad_scene::Raycaster::pick` finds without a view what 3.4 says of a click, for any ray and the
+  layers, switches and looks of a `SceneState`: a part that is seen before the board, what is behind something hidden, what a
+  `Clip` leaves and its cut faces. The view uses the same rules. The `Hit` has the triangle too, by which
+  `Features::face_at` gives the face for measuring and aligning. A cut face and the colours of materials have none.
 
 ## PV-V3D-4 Look
 
@@ -185,10 +198,10 @@ Sources: `scene3d.rs` and `scene3d/` in `crates/ecad-scene/src/` and in `crates/
 
 ## PV-V3D-5 Models in the background
 
-- **5.1** `ModelStream` loads the models of a board while the view is shown. `update` in each frame brings
-  what is ready into the view, and `progress` tells how many components are complete until nothing more will
-  come. An `update` stops after a measure of work, by the triangles it placed, so many copies of small models come
-  in one frame and large ones over several. `wake` asks for a frame. It decodes on threads, or with 0 threads and on the web one new model
+- **5.1** `ModelStream` of `ecad-scene` loads the models of a board beside the thread of the host, with or without
+  a view. `poll` gives the scene with what is ready, and `progress` tells how many components are complete until
+  nothing more will come. `Scene3dView::load_from` in each frame brings it into a view. Without threads a `poll` stops after a measure of work, by the triangles it placed, so many copies of small models come
+  in one frame and large ones over several. `wake` asks for a `poll`. It decodes on threads, or with 0 threads and on the web one new model
   per frame. The board is not copied.
 - **5.2** At the end the scene is the one that `Scene3dData::build` gives. An unfitted part stays on
   its layer whenever its model arrives.
@@ -213,6 +226,10 @@ Sources: `scene3d.rs` and `scene3d/` in `crates/ecad-scene/src/` and in `crates/
 - **6.4** `focus_board` frames an area of the board, for what has no model, straight from a side or in
   the direction the camera has. `focus_items` does so for parts and nets together, also for a net
   without pads and a part without a model (`Board::bbox_of`).
+- **6.5** `Overlay3d::instance` puts a marker on the board of an instance, in the millimetres of that board: it lies
+  on the face that is seen and goes along when the instance is moved. `board_point_of` gives the point of the board of
+  an instance. `board_point_at`, `pointer` and the point of `context` are those of the scene's own board, instance 0, and
+  `None` in a scene without one. `Hit::mesh` tells which board is under the pointer.
 
 ## PV-V3D-7 What is shown of each instance
 

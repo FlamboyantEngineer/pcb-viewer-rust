@@ -6,7 +6,11 @@ use super::{GeometryRevision, Interface, Region, RegionId};
 
 /// A material as the host names it.
 #[derive(Debug, Clone, PartialEq, Eq)]
-#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[cfg_attr(
+    feature = "serde",
+    derive(serde::Serialize, serde::Deserialize),
+    serde(rename_all = "camelCase")
+)]
 pub struct Material {
     /// What assignments refer to.
     pub id: Arc<str>,
@@ -35,7 +39,7 @@ impl Material {
 #[cfg_attr(
     feature = "serde",
     derive(serde::Serialize, serde::Deserialize),
-    serde(rename_all = "snake_case")
+    serde(rename_all = "camelCase")
 )]
 pub enum Basis {
     /// Known.
@@ -49,7 +53,11 @@ pub enum Basis {
 
 /// The material of one solid or face.
 #[derive(Debug, Clone, PartialEq, Eq)]
-#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[cfg_attr(
+    feature = "serde",
+    derive(serde::Serialize, serde::Deserialize),
+    serde(rename_all = "camelCase")
+)]
 pub struct Assignment {
     /// What it is of.
     pub region: RegionId,
@@ -85,7 +93,7 @@ impl Assignment {
 #[cfg_attr(
     feature = "serde",
     derive(serde::Serialize, serde::Deserialize),
-    serde(default)
+    serde(rename_all = "camelCase", default)
 )]
 pub struct MaterialMap {
     /// The materials. Appending one changes no colour of the others.

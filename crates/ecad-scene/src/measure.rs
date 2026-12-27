@@ -789,7 +789,8 @@ impl From<AssemblyError> for MeasureError {
             | AssemblyError::Incomplete
             | AssemblyError::Locked
             | AssemblyError::Fixed
-            | AssemblyError::Busy => Self::Unsupported,
+            | AssemblyError::Busy
+            | AssemblyError::InstanceTaken => Self::Unsupported,
         }
     }
 }

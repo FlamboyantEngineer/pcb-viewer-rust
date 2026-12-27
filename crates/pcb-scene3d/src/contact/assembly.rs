@@ -20,6 +20,11 @@ const THREADS: usize = 8;
 
 /// Why an assembly did not take a change.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(
+    feature = "serde",
+    derive(serde::Serialize, serde::Deserialize),
+    serde(rename_all = "camelCase")
+)]
 pub enum AssemblyError {
     /// There is a body with this number already.
     Taken(BodyId),
@@ -51,6 +56,11 @@ impl std::error::Error for AssemblyError {}
 
 /// Why a reference no longer names something.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(
+    feature = "serde",
+    derive(serde::Serialize, serde::Deserialize),
+    serde(rename_all = "camelCase")
+)]
 pub enum Stale {
     /// The body is not in the assembly.
     Body,
@@ -77,6 +87,11 @@ impl std::error::Error for Stale {}
 
 /// How far a check is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(
+    feature = "serde",
+    derive(serde::Serialize, serde::Deserialize),
+    serde(rename_all = "camelCase")
+)]
 pub struct Progress {
     /// Pairs done, with those kept from an earlier check.
     pub done: usize,
@@ -86,6 +101,11 @@ pub struct Progress {
 
 /// Which pairs a check looks at. Two bodies of one group are never among them.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[cfg_attr(
+    feature = "serde",
+    derive(serde::Serialize, serde::Deserialize),
+    serde(rename_all = "camelCase")
+)]
 #[non_exhaustive]
 pub enum Scope {
     /// All others.
@@ -132,6 +152,11 @@ fn pairs_of(bodies: usize) -> usize {
 
 /// What a check knew about a body.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(
+    feature = "serde",
+    derive(serde::Serialize),
+    serde(rename_all = "camelCase")
+)]
 #[non_exhaustive]
 pub struct Coverage {
     /// The body.
@@ -146,6 +171,11 @@ pub struct Coverage {
 
 /// The answer for a whole assembly.
 #[derive(Debug, Clone, PartialEq)]
+#[cfg_attr(
+    feature = "serde",
+    derive(serde::Serialize),
+    serde(rename_all = "camelCase")
+)]
 #[non_exhaustive]
 pub struct Report {
     /// The distances it was made with.
@@ -157,6 +187,7 @@ pub struct Report {
     /// The pairs asked for whose boxes come within [`Settings::gap`] of each other, in the order of
     /// their numbers. The others asked for are [`Class::Separated`]. A result that stays is shared
     /// with the assembly and with its later reports.
+    #[cfg_attr(feature = "serde", serde(serialize_with = "pairs"))]
     pub pairs: Vec<Arc<PairResult>>,
     /// Pairs asked for that are separated by their boxes alone.
     pub separated_by_box: usize,
@@ -167,6 +198,12 @@ pub struct Report {
     pub computed: usize,
     /// Pairs not looked at because the check was stopped. The next check goes on with them.
     pub pending: Vec<[BodyId; 2]>,
+}
+
+/// Writes the results without the pointers that share them.
+#[cfg(feature = "serde")]
+fn pairs<S: serde::Serializer>(pairs: &[Arc<PairResult>], to: S) -> Result<S::Ok, S::Error> {
+    to.collect_seq(pairs.iter().map(Arc::as_ref))
 }
 
 impl Report {
