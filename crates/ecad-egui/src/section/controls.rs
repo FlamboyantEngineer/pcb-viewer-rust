@@ -75,11 +75,16 @@ pub fn section_controls(
             section.offset = unit.to_mm(offset);
         }
         drag.on_hover_text("Drag, or click to type a place");
-        if section.facing == Facing::Xy {
+        let heights = if section.facing == Facing::Xy {
+            layer_heights(scene)
+        } else {
+            Vec::new()
+        };
+        if !heights.is_empty() {
             ui.menu_button("Layer", |ui| {
-                for height in layer_heights(scene) {
+                for height in heights {
                     let z = unit.from_mm(height.z);
-                    let text = format!("{}  {z:.decimals$} {}", height.label, unit.symbol());
+                    let text = format!("{height}  {z:.decimals$} {}", unit.symbol());
                     if ui.button(text).clicked() {
                         section.offset = height.z;
                     }

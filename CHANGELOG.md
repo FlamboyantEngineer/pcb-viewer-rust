@@ -81,7 +81,7 @@ use ecad_egui::{PlaneEvent, PlaneHandle, Scene3dView, SectionPlane};
 fn section_of(ui: &mut egui::Ui, view: &mut Scene3dView, section: &mut SectionPlane) {
     view.plane_handle = section.plane().ok().map(PlaneHandle::turning);
     let events = view.show(ui, &Default::default());
-    let heights = layer_heights(view.data());
+    let heights: Vec<f64> = layer_heights(view.data()).iter().map(|h| h.z).collect();
     for event in &events.plane {
         section.follow(event, &heights);
         if let PlaneEvent::Committed { from, .. } = event {

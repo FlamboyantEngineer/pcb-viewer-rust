@@ -18,8 +18,9 @@
 //! view.plane_handle = Some(PlaneHandle::turning(plane));
 //! # let events = Scene3dEvents::default();
 //! // After `view.show`:
+//! let heights: Vec<f64> = layer_heights(&scene).iter().map(|height| height.z).collect();
 //! for event in &events.plane {
-//!     section.follow(event, &layer_heights(&scene));
+//!     section.follow(event, &heights);
 //! }
 //! # Ok::<(), ecad_field::FieldError>(())
 //! ```

@@ -889,7 +889,7 @@ fn the_handle_moves_the_plane_and_not_the_camera() {
     let data = Arc::new(scene());
     let mut shown = Shown::new(Arc::clone(&data));
     let heights = layer_heights(&data);
-    let labels: Vec<_> = heights.iter().map(|h| h.label.as_str()).collect();
+    let labels: Vec<_> = heights.iter().map(ToString::to_string).collect();
     assert_eq!(labels, ["Top copper", "Middle", "Bottom copper"]);
     let foil = data
         .meshes
