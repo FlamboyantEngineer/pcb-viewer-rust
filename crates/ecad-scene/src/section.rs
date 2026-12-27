@@ -1,5 +1,7 @@
 //! Where a section through a scene lies and what is in it.
 
+mod tool;
+
 use std::collections::BTreeSet;
 use std::sync::Arc;
 
@@ -8,6 +10,8 @@ use ecad_field::{CutLine, FieldError, Plane};
 
 use crate::assembly::Axis;
 use crate::scene3d::{MeshId, OrbitCamera, Scene3dData, cut};
+
+pub use tool::SectionTool;
 
 /// What the handles of a plane did.
 ///

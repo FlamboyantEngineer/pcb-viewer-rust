@@ -167,6 +167,10 @@ points to.
   two other axes, its place along its direction and its side. It keeps the numbers that it was given, also those that say
   the same in another way. `turn` keeps the point under the middle of the scene in the plane, `follow` and `set_plane` take
   a plane and go on from the axis and the side it has, and turning the side round moves nothing. With `serde` it is saved.
+- **26.10** `SectionTool` is the switch of a section: `toggle` cuts through the middle, across the axis that the camera looks along
+  more, or where it was cut last, and shows all again. `follow` takes the events of the handles and says when there is
+  something to save: a drag is one change when it ends, and a cancelled one is none. `Scene3dView::set_section` cuts the
+  view by it.
 
 ## PV-FIELD-27 The section view
 
