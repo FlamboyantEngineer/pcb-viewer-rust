@@ -444,7 +444,7 @@ pub(crate) fn paint_with(
 }
 
 /// A transparent pixmap of `frame`'s size; `None` for a frame that is not valid.
-fn new_pixmap(frame: &Frame) -> Option<Pixmap> {
+pub(crate) fn new_pixmap(frame: &Frame) -> Option<Pixmap> {
     frame
         .is_valid()
         .then(|| Pixmap::new(frame.width, frame.height))
@@ -1003,6 +1003,11 @@ pub(crate) mod tests {
         let good = frame_10();
         assert!(good.is_valid());
         for f in [
+            good.sub(0, 0, 4096, 4097),
+            Frame {
+                min: [f32::NAN, 0.0],
+                ..good
+            },
             Frame { width: 0, ..good },
             Frame { height: 0, ..good },
             Frame {

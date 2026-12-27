@@ -102,7 +102,7 @@ pub const MAX_SIDE: u32 = 16_384;
 /// this size at once, and a 32-bit web build has to find room for them.
 pub const MAX_PIXELS: u64 = 4096 * 4096;
 
-/// Most pixels of all pictures of one request together.
+/// Most pixels across the pictures and planes of one request.
 pub const MAX_TOTAL_PIXELS: u64 = 4 * MAX_PIXELS;
 
 /// Largest fixed scale of [`FrameSpec::px_per_mm`].
@@ -118,7 +118,7 @@ pub const DEFAULT_SIDE_FIXED_SCALE: u32 = 4096;
 pub(crate) fn invalid_frame() -> Error {
     Error::new(
         "invalid_frame",
-        "The frame has no pixels, too many, or no scale",
+        "The frame has invalid bounds, scale or pixel dimensions",
     )
 }
 
@@ -174,8 +174,11 @@ impl Frame {
     /// pixels a side or [`MAX_PIXELS`] in all.
     pub fn with_scale(area: Bounds, px_per_mm: f32) -> Result<Frame> {
         let [w, h] = area.size();
-        if area.is_empty() || w <= 0.0 || h <= 0.0 {
-            return Err(Error::new("empty_window", "The window has no area"));
+        if !(w.is_finite() && h.is_finite() && w > 0.0 && h > 0.0) {
+            return Err(Error::new(
+                "empty_window",
+                "The window needs a finite, positive area",
+            ));
         }
         if !(px_per_mm.is_finite() && px_per_mm > 0.0) {
             return Err(Error::new("invalid_scale", "pxPerMm must be positive"));
@@ -200,7 +203,7 @@ impl Frame {
                 ),
             ));
         }
-        Ok(Frame {
+        let frame = Frame {
             // The slack goes right and below; the top-left corner stays where asked.
             min: [area.min[0], area.max[1] - height / px_per_mm],
             max: [area.min[0] + width / px_per_mm, area.max[1]],
@@ -209,7 +212,12 @@ impl Frame {
             height: height as u32,
             mirrored: false,
             y_down: false,
-        })
+        };
+        // A finite, positive scale can still overflow when converted to millimetres.
+        if !frame.is_valid() {
+            return Err(invalid_frame());
+        }
+        Ok(frame)
     }
 
     /// The frame `spec` asks for on `board`.
@@ -359,20 +367,27 @@ impl Frame {
         }
     }
 
-    /// Whether the frame can be drawn on: 1 to 16 384 pixels each way and a positive,
-    /// finite scale. Every frame made by this crate is valid; one written or deserialised by
-    /// a caller may not be, and masks and net maps on it have no pixels.
+    /// Whether the frame can be drawn on: finite bounds and positive scale, 1 to
+    /// [`MAX_SIDE`] pixels each way and at most [`MAX_PIXELS`] in all. Masks and net maps
+    /// on an invalid frame have no pixels.
     pub fn is_valid(&self) -> bool {
         let side = 1..=MAX_SIDE;
         side.contains(&self.width)
             && side.contains(&self.height)
+            && u64::from(self.width) * u64::from(self.height) <= MAX_PIXELS
             && self.px_per_mm.is_finite()
             && self.px_per_mm > 0.0
+            && self.mm_per_px().is_finite()
+            && self
+                .bounds()
+                .size()
+                .iter()
+                .all(|d| d.is_finite() && *d > 0.0)
     }
 
-    /// Number of pixels.
+    /// Number of pixels, saturating on a caller-supplied frame too large for this platform.
     pub fn len(&self) -> usize {
-        self.width as usize * self.height as usize
+        (self.width as usize).saturating_mul(self.height as usize)
     }
 
     /// Whether the frame has no pixels (never, for a frame made by this crate).
@@ -438,6 +453,28 @@ mod tests {
     }
 
     #[test]
+    fn a_frame_needs_a_finite_window_and_pixel_size() {
+        let area = Bounds {
+            min: [0.0, 0.0],
+            max: [1.0, 1.0],
+        };
+        let bad = Bounds {
+            max: [f32::NAN, 1.0],
+            ..area
+        };
+        assert_eq!(
+            Frame::with_scale(bad, 2.0).unwrap_err().code,
+            "empty_window"
+        );
+        assert_eq!(Frame::fit(bad, 2, 2).unwrap_err().code, "empty_window");
+        let tiny = f32::from_bits(1);
+        assert_eq!(
+            Frame::with_scale(area, tiny).unwrap_err().code,
+            "invalid_frame"
+        );
+    }
+
+    #[test]
     fn fixed_scale_must_fit() {
         let b = Board::default();
         let spec = FrameSpec {
@@ -471,6 +508,9 @@ mod tests {
         assert_eq!(fitted.width, 1000);
         let largest = Frame::for_board(&b, &window(10.0, 4096, None)).unwrap();
         assert_eq!(largest.len() as u64, MAX_PIXELS);
+        assert!(largest.is_valid());
+        assert!(largest.sub(0, 0, MAX_SIDE, 1024).is_valid());
+        assert!(!largest.sub(0, 0, MAX_SIDE, 1025).is_valid());
         // A long strip may use the whole length of a side.
         let strip = FrameSpec {
             window: Some([0.0, 0.0, 160.0, 5.0]),
