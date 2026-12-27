@@ -69,9 +69,6 @@ fn decode(model: &Model3d) -> Result<LoadedModel, ModelError> {
 struct Loader;
 
 impl ModelLoader for Loader {
-    fn load(&mut self, model: &Model3d) -> Option<LoadedModel> {
-        decode(model).ok()
-    }
     fn try_load(&mut self, model: &Model3d) -> Result<LoadedModel, ModelError> {
         decode(model)
     }

@@ -4,29 +4,32 @@ How `pcb-scene3d` finds and reads component models. Where a model sits is in PV-
 repaired in [MODEL-EDIT.md](MODEL-EDIT.md).
 
 Sources: `crates/pcb-scene3d/src/{loaders,kicad,step,vrml,gzip}.rs`. Tests:
-`crates/pcb-scene3d/tests/{step,step_parts,step_cones,robustness,kicad_models}.rs` and the test modules in those files.
+`crates/pcb-scene3d/tests/{step,step_parts,step_cones,step_worker,robustness,loader_options,kicad_models}.rs` and the test modules in those files.
 
 | Format | Support | Units |
 | --- | --- | --- |
 | STEP (`.step`, `.stp`) | feature `step` | from the file |
-| VRML 2.0 (`.wrl`, `.vrml`) | yes | 1 unit = 2.54 mm |
-| STL, binary and ASCII | yes | millimetres |
+| VRML 2.0 (`.wrl`, `.vrml`) | yes | 1 unit = 2.54 mm, or as chosen (1.7) |
+| STL, binary and ASCII | yes | millimetres, or as chosen (1.7) |
 | Gzip of STEP and VRML (`.stpz`, `.wrz`) | yes | as above |
 | VRML 1.0, OBJ | no | |
 | glTF, GLB | written only ([SCENE.md](SCENE.md)) | |
 
 ## PV-MOD-1 Loaders
 
-- **1.1** `ModelLoader::load` returns triangles with materials, or `None` when the model cannot be
-  used. The scene then shows the placeholder. A loader of your own can add formats.
-- **1.2** `NoModels` loads nothing. `FileLoader` reads files. `load_bytes` reads bytes of a known format.
+- **1.1** `ModelLoader::try_load` returns triangles with materials, or why the model cannot be
+  used. The scene then shows the placeholder. A loader of your own can add formats. `load` is the same without the reason.
+- **1.2** `NoModels` loads nothing. `FileLoader` reads files. `read_bytes` reads bytes.
 - **1.3** Each distinct file or embedded model is loaded once, however often it is placed.
-- **1.4** `ModelLoader::try_load` and `read_bytes` do the same and give the reason, a `ModelError`, when
-  there is no model: not found, not supported, damaged, without a surface, or over a limit, which it
-  names. Of several files tried, the reason is the first one's.
+- **1.4** The reason that `try_load` and `read_bytes` give is a `ModelError`: not found, not supported, damaged,
+  without a surface, or over a limit, which it names. `step::read`, `vrml::read` and `parse_stl` give one too. Of several files tried, the reason is the first one's.
 - **1.5** `EmbeddedModels` loads embedded files only, so a board cannot name a file on the computer.
 - **1.6** `MemoryModels` loads files that are in memory, by their path (PV-V3D-2.4). It needs neither a disk nor a
   viewer.
+- **1.7** `ReadOptions` has what a file does not say: the unit of VRML and STL, and how far the chords of a STEP curve may be
+  off it. `read_bytes_with` and `FileLoader::options` take them. A coarser tolerance gives fewer triangles.
+- **1.8** A file of an unknown format is told by its contents (`sniff_format`): the first words of STEP, VRML and ASCII
+  STL, and the length of a binary STL.
 
 ## PV-MOD-2 Finding files
 
@@ -42,6 +45,9 @@ Sources: `crates/pcb-scene3d/src/{loaders,kicad,step,vrml,gzip}.rs`. Tests:
 - **2.5** `missing_models` lists the files that a scene of a board needs and that are not there, with the component
   that names each. It looks at the models that `build_scene` places with the same options. `FileLoader::has`
   and `MemoryModels::has` tell whether a file is there. Nothing is decoded.
+- **2.6** `FileLoader::confined` is for boards of others: it reads only files that really lie in its root, also when a path is
+  absolute, leaves the root or goes through a link, and does not look at the environment. `only_roots` and `environment` choose
+  each of the two.
 
 ## PV-MOD-3 STEP
 
@@ -55,8 +61,9 @@ Sources: `crates/pcb-scene3d/src/{loaders,kicad,step,vrml,gzip}.rs`. Tests:
   `CARTESIAN_TRANSFORMATION_OPERATOR_3D` is not read. The wall of a void has the place and the colour
   of its solid, and belongs to the same part.
 - **3.4** `step::parts` lists the parts of a file with their names and colours. Names are decoded from
-  the control directives of ISO 10303-21. `step::recolor` changes colours, clamped to 0..=1. It gives
-  `None` for a colour that is not finite and for a part without faces.
+  the control directives of ISO 10303-21. `step::recolor` changes colours, clamped to 0..=1. It refuses
+  a colour that is not finite, a part without faces, a file without a shape, and one in which two entities have the same number,
+  and says which it was.
 - **3.5** Faces the geometry library cannot cut are left out, and only these: the other faces of the
   shell keep their outlines and colours. When nothing remains the model is not loaded. The findings of
   PV-REPAIR-2.2 name such faces.
@@ -72,6 +79,10 @@ Sources: `crates/pcb-scene3d/src/{loaders,kicad,step,vrml,gzip}.rs`. Tests:
 - **3.10** A conical face that is bounded by one circle, or by edges that meet in the tip, ends at the tip,
   whichever way its axis points and wherever on the cone its surface is given. A `VERTEX_LOOP` at the tip
   changes nothing.
+- **3.11** A file may have several `DATA` sections. All are read as one, and what `step::recolor` adds goes into the last.
+- **3.12** All of the reader takes bytes. A file that is not UTF-8 is read as ISO 8859-1, and `step::recolor` keeps every byte
+  that it does not change.
+- **3.13** `FACE_SURFACE`, the general form of `ADVANCED_FACE`, is a face of its part like that one.
 
 ## PV-MOD-4 VRML
 
@@ -93,6 +104,8 @@ Sources: `crates/pcb-scene3d/src/{loaders,kicad,step,vrml,gzip}.rs`. Tests:
 - **6.1** A damaged or hostile file gives no model, never a panic. The limits are in
   [LIMITS.md](LIMITS.md); a file that needs more is refused whole, and 1.4 says so.
 - **6.2** A model with a coordinate that is not finite is not used.
+- **6.3** Where a STEP file breaks the grammar, `ModelError::DamagedAt` has the line, counted from 1 in the unpacked file.
+  `is_damaged` is true of it and of `Damaged`.
 
 ## PV-MOD-7 Decoded models
 
@@ -101,9 +114,18 @@ Sources: `crates/pcb-scene3d/src/{loaders,kicad,step,vrml,gzip}.rs`. Tests:
 - **7.2** `read_from` takes at most the bytes it is allowed. It refuses another version, a cut message and
   a model that breaks a rule of `LoadedModel::validate`: materials and vertices that exist, one normal
   per position, whole triangles, finite numbers.
-- **7.3** `StepPart::write_all` and `read_all` do the same for the parts of a STEP file.
+- **7.3** `LoadedModel::write_answer` and `StepPart::write_answer` write a model, or the parts of a file, or why there is none,
+  and `read_answer` gives the same back.
 - **7.4** After `step::set_reader`, `read_bytes`, the loaders and `step::parts` get every STEP file from that reader.
   A file it refuses is refused with its reason. The first reader stays.
+- **7.5** The bytes of a model that was not refused are those of 7.1, so what older versions have kept still reads.
+- **7.6** `step::worker` reads STEP in a process of its own, where a file that takes too long or too much memory does no harm to
+  the program (not on the web). A program starts itself or another one as the worker, which calls `serve` with its standard input
+  and output. `Worker::model` and `Worker::parts` give what `step::read` and `step::parts` give.
+- **7.7** The process ends when the caller stops it, at a deadline, and with the call. A file and an answer have limits
+  ([LIMITS.md](LIMITS.md)). `WorkerError` tells a file that is refused from a process that was stopped, was late or failed. After
+  `Worker::into_reader` a failure is told to the host and gives `ModelError::Unknown`; the file is not read in the program
+  instead. `on_spawn` lets the host put limits of its system on the process before it gets the file.
 
 ## PV-MOD-8 Files of a KiCad board
 
@@ -122,7 +144,7 @@ board may read. It needs no file system for the files of the project.
 - **8.4** A path variable set in KiCad is read from the settings of `ModelLibrary::version`, or else of the
   newest version that has it. Relative and network paths are left out.
 - **8.5** A library gives only model files that lie in its folder, also when a link points elsewhere.
-- **8.6** `Places` holds the folders and variables that are looked at. `Places::of` gives the usual ones of
-  Windows, macOS and Linux for an environment.
+- **8.6** `KicadPlaces`, of `ecad-model`, holds the folders and variables that are looked at. Which ones are usual on a system is
+  for the reader of KiCad's installation to say, `kicad-tools` for one, which gives them in this type.
 - **8.7** `read_models` reads the files of a board. For each path it asks the host for the places of 8.1 in their
   order until one can be read, and gives the bytes under the name by which `MemoryModels` finds them.

@@ -280,7 +280,7 @@ impl pcb_scene3d::loaders::ModelLoader for Files {
     }
 }
 
-/// PV-SCN-5.4
+/// PV-SCN-5.6
 #[test]
 fn a_glb_names_the_models_it_lacks() {
     let mut board = board();
@@ -311,7 +311,7 @@ fn a_glb_names_the_models_it_lacks() {
     assert_eq!(whole.failed, []);
 }
 
-/// PV-SCN-5.5
+/// PV-SCN-5.7
 #[test]
 fn one_model_file_is_a_glb() {
     let stl = b"solid t\nfacet normal 0 0 1\nouter loop\nvertex 0 0 0\nvertex 1 0 0\nvertex 0 1 0\nendloop\nendfacet\nendsolid t\n";
@@ -335,7 +335,7 @@ fn one_model_file_is_a_glb() {
     );
 }
 
-/// PV-SCN-5.6
+/// PV-SCN-5.8
 #[test]
 fn geometry_used_twice_is_stored_once() {
     let corners = [[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]];

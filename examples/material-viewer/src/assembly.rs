@@ -7,7 +7,7 @@ use ecad_model::Board;
 use ecad_model::board::{Component, Model3d, ModelSource, Pad, Track};
 use ecad_model::geometry::{Color, Contour, Point, Shape, Size, mm};
 use ecad_model::layer::{Layer, LayerSpan, Side};
-use pcb_scene3d::loaders::{LoadedModel, ModelLoader};
+use pcb_scene3d::loaders::{LoadedModel, ModelError, ModelLoader};
 use pcb_scene3d::mesh::{Mesh, Xy, circle, rectangle};
 use pcb_scene3d::{Material, SceneOptions, build_scene};
 
@@ -57,9 +57,9 @@ fn block(mesh: &mut Mesh, from: Xy, to: Xy, low: f64, high: f64) {
 struct Models;
 
 impl ModelLoader for Models {
-    fn load(&mut self, model: &Model3d) -> Option<LoadedModel> {
+    fn try_load(&mut self, model: &Model3d) -> Result<LoadedModel, ModelError> {
         let ModelSource::Path { path } = &model.source else {
-            return None;
+            return Err(ModelError::NotFound);
         };
         let colors = [
             Material::srgb("body", Color::rgb(38, 38, 42), 0.0, 0.7),
@@ -76,9 +76,9 @@ impl ModelLoader for Models {
                 block(&mut ends, [1.2, -0.8], [1.6, 0.8], 0.0, 1.2);
                 vec![body, ends]
             }
-            _ => return None,
+            _ => return Err(ModelError::NotFound),
         };
-        Some(LoadedModel {
+        Ok(LoadedModel {
             materials: colors.into(),
             meshes,
         })

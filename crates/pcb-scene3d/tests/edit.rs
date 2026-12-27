@@ -1618,7 +1618,7 @@ fn a_file_of_triangles_in_another_unit_is_edited_in_it() {
     assert!((width(other.model()) - 50.8).abs() < 1e-5);
 }
 
-/// PV-REPAIR-3.7: the reasons that a person reads are those of before.
+/// PV-REPAIR-3.9: the reasons that a person reads are those of before.
 #[test]
 fn a_reason_reads_as_a_sentence() {
     let twice = Obstacle::StillUsed {
@@ -1758,7 +1758,7 @@ mod saved {
         }
     }
 
-    /// PV-REPAIR-4.8
+    /// PV-REPAIR-4.6
     #[test]
     fn what_an_edit_did_has_stable_names() {
         let broken = housing(false, &[]);
@@ -1800,7 +1800,7 @@ mod saved {
         assert!(wrong.is_err(), "{wrong:?}");
     }
 
-    /// PV-REPAIR-3.7
+    /// PV-REPAIR-3.9
     #[test]
     fn a_refused_edit_has_a_stable_reason() {
         let nearest = EditError::Boundary {

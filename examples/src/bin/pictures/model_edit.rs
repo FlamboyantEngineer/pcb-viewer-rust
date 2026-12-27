@@ -75,12 +75,12 @@ pub fn scenes() -> Result<[Scene3dData; 2], Error> {
         names: vec![(sealed.seal, "seal".to_owned())],
     };
     let [old, new] = edited(editor, split)?;
-    let text = std::str::from_utf8(new.model().bytes())?;
-    let parts = pcb_scene3d::step::parts(text).ok_or("parts")?;
+    let file = new.model().bytes();
+    let parts = pcb_scene3d::step::parts(file)?;
     let seal = parts.iter().find(|p| p.name == "seal").ok_or("a seal")?;
     let black = [0.04, 0.04, 0.04, 1.0];
-    let colored = pcb_scene3d::step::recolor(text, &[(seal, black)]).ok_or("a colour")?;
-    let new = Editor::open(colored.into_bytes(), ModelFormat::Step)?;
+    let colored = pcb_scene3d::step::recolor(file, &[(seal, black)])?;
+    let new = Editor::open(colored, ModelFormat::Step)?;
     let after = replaced(&after, 2, &[old, new])?;
     Ok([before, after])
 }

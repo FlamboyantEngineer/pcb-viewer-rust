@@ -8,7 +8,7 @@ use ecad_scene::assembly::{Features, Pose, Shape};
 use ecad_scene::measure::{Direction, Measurer, Quantity, Query, Subject};
 use ecad_scene::{Clip, Hit, InstanceLook, Raycaster, Scene3dData, SceneLayer, SceneState};
 use pcb_scene3d::SceneOptions;
-use pcb_scene3d::loaders::{LoadedModel, ModelLoader};
+use pcb_scene3d::loaders::{LoadedModel, ModelError, ModelLoader};
 use pcb_scene3d::mesh::Mesh;
 
 type Failure = Box<dyn std::error::Error>;
@@ -20,12 +20,12 @@ const UP: V3 = [0.0, 0.0, 1.0];
 struct Blocks;
 
 impl ModelLoader for Blocks {
-    fn load(&mut self, model: &Model3d) -> Option<LoadedModel> {
+    fn try_load(&mut self, model: &Model3d) -> Result<LoadedModel, ModelError> {
         let ecad_model::board::ModelSource::Path { path } = &model.source else {
-            return None;
+            return Err(ModelError::NotFound);
         };
-        let height = path.parse().ok()?;
-        Some(LoadedModel {
+        let height = path.parse().map_err(|_| ModelError::NotFound)?;
+        Ok(LoadedModel {
             meshes: vec![Mesh::block("block", [-2.0, -2.0, 0.0], [2.0, 2.0, height])],
             ..LoadedModel::default()
         })

@@ -15,6 +15,30 @@ protocol, and what it reports can grow without breaking a program.
 and writes the model with the finishes and without the marks that were chosen ([REFINE.md](specs/REFINE.md)).
 Models show metallic materials as metal. The material of STEP surfaces without a colour is named `uncolored`.
 
+### Model files are read from bytes and say what is wrong
+
+| Before | Now |
+| --- | --- |
+| `step::parse(text)`, `parse_with_tolerance(text, mm)` | `step::read(bytes, mm)`, with `step::TOLERANCE_MM` as the usual tolerance |
+| `step::parts(text) -> Option`, `step::recolor(text, ..) -> Option<String>` | From bytes, with a `ModelError` or a `RecolorError`; `recolor` gives bytes and keeps those of old alphabets |
+| `vrml::parse(text)`, `loaders::parse_stl(bytes) -> Option` | `vrml::read(bytes, unit_mm)`, `parse_stl(bytes, unit_mm)`, with a `ModelError` |
+| `loaders::load_bytes` | `read_bytes(..).ok()` |
+| `ModelLoader::load` | A loader implements `try_load`; `load` is made from it |
+| `StepPart::write_all`, `read_all` | `write_answer`, `read_answer`, which also carry a refusal |
+| `step::Reader` with two `fn` | Two boxed closures, which can hold what they need |
+| `FileLoader { roots, vars }` | More fields: make it with `new`, `confined` or `..FileLoader::default()` |
+| `glb::write_glb -> Vec<u8>` | `Glb { bytes, failed }` |
+| `picture::render(board, loader, views, size)` | A last argument `&PictureOptions::default()`; `Picture` has `failed` |
+| `kicad::Places`, `Places::of`, `System` | `ecad_model::kicad::KicadPlaces`, which the reader of KiCad's installation fills |
+| `ModelError::Damaged` for a STEP file with broken grammar | `DamagedAt { line }`; `is_damaged` is true of both |
+| `edit::Report::inferred: Vec<String>` | `Vec<Inferred>`; `to_string()` gives the sentence |
+| `EditError::Unsupported(String)`, `message` in `Ambiguous` and `Boundary` | `Obstacle`, and `reason` with a `Missing` or a `Mismatch`; `to_string()` gives the sentence |
+
+New: `step::worker` reads STEP in a process that a stop or a deadline ends; `ReadOptions` for units and tolerance;
+`sniff_format`; `FileLoader::confined` for boards of others; `glb::write_model` and `GlbWriter`; `picture::render_model` and
+`render_bodies`, and a clear background; `Scene3dData::to_glb` and `Scene3dData::picture`; `serde` and `name` for what `edit`
+and `step::source` give; `Feature` from text. All `DATA` sections of a STEP file are read.
+
 ### Types that can grow
 
 These types are `#[non_exhaustive]`. A `match` on such an enum needs a `_` arm, a pattern of such a struct needs

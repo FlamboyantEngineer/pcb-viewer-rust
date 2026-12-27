@@ -82,8 +82,9 @@ Rust 1.95 or newer is needed.
 | `serde` | `ecad-draw`, `ecad-raster`, `ecad-field`, `ecad-egui`, `pcb-scene3d` | off | `serde`, and `serde_json` in `ecad-raster` |
 | `liberation-fonts` | `ecad-draw`, `ecad-svg`, `ecad-egui`, `pcb-scene3d` | off, on in `ecad-raster` | 0.8 MB of fonts |
 | `step` | `ecad-egui`, `pcb-scene3d` | off | the `truck` geometry crates, a longer build |
-| `glb`, `kicad` | `pcb-scene3d` | off | `serde_json` |
-| `picture` | `pcb-scene3d` | off | none |
+| `glb` | `pcb-scene3d`, `ecad-scene` | off | `serde_json` |
+| `kicad` | `pcb-scene3d` | off | `serde_json` |
+| `picture` | `pcb-scene3d`, `ecad-scene` | off | none |
 | `images` | `ecad-draw`, `ecad-raster`, `ecad-egui` | off | the `image` crate |
 | `svg` | `ecad-raster` | off | `resvg` |
 | `legend` | `ecad-egui` | off | `rusty-components` |
@@ -129,16 +130,20 @@ let png: Vec<u8> = captured.images[0].to_png()?;
 # Ok::<(), ecad_raster::Error>(())
 ```
 
-Export 3D as GLB, with component models read from disk (feature `glb`). The file is in metres,
-as glTF asks:
+Export 3D as GLB, with component models read from disk (features `glb`, and `step` for STEP models). The file is in
+metres, as glTF asks:
 
 ```rust
 use pcb_scene3d::{SceneOptions, build_scene, glb::write_glb, loaders::FileLoader};
 
 let board = pcb_viewer_examples::board();
 let scene = build_scene(&board, &SceneOptions::default());
-let glb: Vec<u8> = write_glb(&scene, &board, &mut FileLoader::new("."));
-# assert!(glb.starts_with(b"glTF"));
+let glb = write_glb(&scene, &board, &mut FileLoader::new("."));
+for model in &glb.failed {
+    println!("{}: {}", model.path, model.error);
+}
+let file: Vec<u8> = glb.bytes;
+# assert!(file.starts_with(b"glTF"));
 ```
 
 Show a board in an egui application:

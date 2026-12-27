@@ -16,7 +16,7 @@ fn width(model: &LoadedModel) -> f32 {
     points.map(|p| p[0]).fold(0.0, f32::max)
 }
 
-/// PV-MOD-1.5
+/// PV-MOD-1.7
 #[test]
 fn the_unit_of_a_file_that_states_none_can_be_told() {
     let read = |text: &str, format, options: ReadOptions| {
@@ -58,7 +58,7 @@ fn sample(name: &str) -> Vec<u8> {
     std::fs::read(dir.join(name)).unwrap()
 }
 
-/// PV-MOD-1.5
+/// PV-MOD-1.7
 #[cfg(feature = "step")]
 #[test]
 fn a_coarse_tolerance_gives_a_lighter_mesh() {
@@ -78,7 +78,7 @@ fn a_coarse_tolerance_gives_a_lighter_mesh() {
     assert!(count(0.2) < count(0.01), "{} {}", count(0.2), count(0.01));
 }
 
-/// PV-MOD-1.6
+/// PV-MOD-1.8
 #[test]
 fn contents_without_a_name_tell_their_format() {
     assert_eq!(
@@ -111,7 +111,7 @@ fn contents_without_a_name_tell_their_format() {
     );
 }
 
-/// PV-MOD-2.8
+/// PV-MOD-2.6
 #[test]
 fn a_confined_loader_does_not_look_at_the_environment() {
     // A variable that cargo sets for each test, and a file that is there.

@@ -455,7 +455,7 @@ fn the_models_of_a_project_in_memory_reach_a_file_without_a_viewer() {
     assert!(size(&board.components[1..2]) > size(&board.components[2..]) + 72);
 }
 
-/// PV-MOD-2.8
+/// PV-MOD-2.6
 #[test]
 fn a_confined_loader_reads_its_root_alone() {
     const STL: &str = "solid t\nfacet normal 0 0 1\nouter loop\nvertex 0 0 0\nvertex 1 0 0\nvertex 0 1 0\n\

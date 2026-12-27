@@ -101,6 +101,10 @@ Sources: `crates/pcb-scene3d/src/`. Tests: `crates/pcb-scene3d/tests/`, mainly `
   stored once.
 - **5.4** The root's `extras` hold the board origin in nanometres and the thickness in millimetres.
 - **5.5** A model that cannot be loaded is replaced by the placeholder box.
+- **5.6** `Glb::failed` names each place of a model that is not in the file: the component, the path and the reason.
+- **5.7** `glb::write_model` writes one model, such as a file that `read_bytes` has read.
+- **5.8** `glb::GlbWriter` takes meshes from anywhere, in millimetres with Z up. Geometry that is used again, and the same material,
+  are in the file once. A body at a place that is not finite is left out.
 
 ## PV-SCN-6 Pictures without a graphics card
 
@@ -112,8 +116,12 @@ Sources: `crates/pcb-scene3d/src/`. Tests: `crates/pcb-scene3d/tests/`, mainly `
   metal is brighter where it reflects the light. A triangle
   with a corner that is not a finite number is left out.
 - **6.3** Each distinct file is loaded once. Without any model there is an error, with the reason the
-  first file was refused for.
+  first file was refused for. Otherwise `Picture::failed` names the models that are missing in it, as in 5.6.
 - **6.4** A picture has at most 8 views of 4096 pixels, of at most 10 million triangles.
+- **6.5** `PictureOptions` has the options of the scene, by default without placeholders, and the background, by default a light
+  gray. On a clear background the alpha of a pixel says how much is drawn there, and its colour is not multiplied with it.
+- **6.6** `picture::render_model` draws one model and `picture::render_bodies` what a host has. A body that others stand on
+  is drawn as the board is: only where the view asks for it, or when there is nothing else.
 
 ## Known gaps
 
