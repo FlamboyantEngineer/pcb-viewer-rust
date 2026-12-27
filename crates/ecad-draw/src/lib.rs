@@ -42,12 +42,12 @@ pub mod board;
 mod embedded;
 mod endings;
 pub mod font;
-#[cfg(feature = "liberation-fonts")]
 pub mod lettering;
+#[cfg(feature = "serde")]
+mod saved;
 pub mod sheet;
 pub mod stackup;
 pub mod tess;
-#[cfg(feature = "liberation-fonts")]
 mod truetype;
 
 pub use ecad_model::owner::{Owner, OwnerKind, OwnerKinds};
@@ -103,6 +103,7 @@ impl From<Color> for Rgba {
 
 /// An axis-aligned box in millimetres.
 #[derive(Debug, Clone, Copy, PartialEq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize))]
 pub struct Bounds {
     /// Lower-left corner.
     pub min: Pt,
@@ -198,6 +199,7 @@ impl Bounds {
 
 /// Horizontal and vertical text anchoring.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize))]
 pub struct Anchor {
     /// Horizontal.
     pub h: HAlign,
@@ -207,6 +209,8 @@ pub struct Anchor {
 
 /// The typeface of a [`Prim::Text`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize))]
+#[cfg_attr(feature = "serde", serde(rename_all = "snake_case"))]
 pub enum TextFont {
     /// The single-stroke plotter font ([`font::layout`]).
     Stroke,
@@ -398,6 +402,8 @@ pub fn image_corners(min: Pt, max: Pt, rotation: f32) -> [Pt; 4] {
 
 /// A drawable primitive, in millimetres.
 #[derive(Debug, Clone, PartialEq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize))]
+#[cfg_attr(feature = "serde", serde(tag = "kind", rename_all = "snake_case"))]
 pub enum Prim {
     /// A filled area: the first ring is the outline, the rest are holes. The area is where
     /// the outline winds a non-zero number of times, less the inside of every hole; in the
@@ -671,7 +677,6 @@ pub fn line_width(prim: &Prim, line: &str) -> Option<f32> {
         return None;
     };
     let plain = font::overbars(line, layout.net_bars).0;
-    #[cfg(feature = "liberation-fonts")]
     if let Some(w) = lettering::line_width(&plain, *font, layout.em) {
         return Some(w);
     }
@@ -798,6 +803,7 @@ pub struct OutlineLayout {
 
 /// A primitive with its colour and owner.
 #[derive(Debug, Clone, PartialEq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize))]
 pub struct Item {
     /// Geometry.
     pub prim: Prim,
@@ -899,6 +905,8 @@ impl Item {
 
 /// What kind of content a layer holds, for default visibility and grouping in a legend.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize))]
+#[cfg_attr(feature = "serde", serde(rename_all = "snake_case"))]
 pub enum LayerKind {
     /// Copper.
     Copper,
@@ -926,6 +934,7 @@ pub enum LayerKind {
 
 /// One named layer of a drawing.
 #[derive(Debug, Clone, PartialEq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize))]
 pub struct DrawLayer {
     /// Stable key, such as `top_copper` or `holes`.
     pub key: String,
@@ -1012,22 +1021,51 @@ pub struct Image {
     pub data: Vec<u8>,
 }
 
+impl Image {
+    /// Writes the encoded bytes as base64 text at the end of `out`.
+    pub fn write_base64(&self, out: &mut String) {
+        const T: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+        out.reserve(self.data.len().div_ceil(3) * 4);
+        for chunk in self.data.chunks(3) {
+            let b = [
+                chunk[0],
+                chunk.get(1).copied().unwrap_or(0),
+                chunk.get(2).copied().unwrap_or(0),
+            ];
+            let v = (u32::from(b[0]) << 16) | (u32::from(b[1]) << 8) | u32::from(b[2]);
+            for i in 0..4 {
+                if i <= chunk.len() {
+                    out.push(T[(v >> (18 - 6 * i)) as usize & 63] as char);
+                } else {
+                    out.push('=');
+                }
+            }
+        }
+    }
+}
+
 /// Body geometry used by the viewer independently of layer text and paint.
 #[derive(Debug, Clone, Default, PartialEq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize))]
 pub struct SelectionTargets {
     /// Pickable rectangles, including the empty interior of a schematic sheet link.
+    #[cfg_attr(feature = "serde", serde(serialize_with = "saved::in_order"))]
     pub bodies: HashMap<Owner, Bounds>,
     /// Painted outline overrides, e.g. a symbol with extended pins.
+    #[cfg_attr(feature = "serde", serde(serialize_with = "saved::in_order"))]
     pub outlines: HashMap<Owner, Bounds>,
     /// Objects mounted on the reverse side of the board.
+    #[cfg_attr(feature = "serde", serde(serialize_with = "saved::set_in_order"))]
     pub opposite: std::collections::HashSet<Owner>,
     /// The component each part of a component belongs to (its pads). A component body is a
     /// pick target only while the component or one of its parts is drawn on a visible layer.
+    #[cfg_attr(feature = "serde", serde(serialize_with = "saved::in_order"))]
     pub members: HashMap<Owner, Owner>,
 }
 
 /// A complete display list.
 #[derive(Debug, Clone, PartialEq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize))]
 pub struct Drawing {
     /// Geometry and mounting-side information for pointer and selection feedback.
     pub targets: SelectionTargets,
@@ -1053,6 +1091,38 @@ pub struct Drawing {
 const MIN_PICTURE_SIDE: f32 = 0.001;
 
 impl Drawing {
+    /// A drawing of `layers` over `background`, framed by all of their items. The other fields
+    /// are empty.
+    ///
+    /// ```
+    /// use ecad_draw::{DrawLayer, Drawing, Item, LayerKind, Prim, Rgba};
+    ///
+    /// let mut art = DrawLayer::new("art", "Art", LayerKind::Other, Rgba::hex(0), true);
+    /// art.items.push(Item::new(Prim::Circle {
+    ///     center: [5.0, 5.0],
+    ///     radius: 2.0,
+    ///     width: 0.0,
+    /// }));
+    /// let drawing = Drawing::new(vec![art], Rgba::hex(0xff_ffff));
+    /// assert_eq!(drawing.frame.max, [7.0, 7.0]);
+    /// ```
+    pub fn new(layers: Vec<DrawLayer>, background: Rgba) -> Self {
+        let mut frame = Bounds::EMPTY;
+        for layer in &layers {
+            frame.union(&layer.bounds());
+        }
+        Self {
+            targets: SelectionTargets::default(),
+            layers,
+            frame,
+            background,
+            substrate: None,
+            substrate_regions: Vec::new(),
+            mirrored: false,
+            images: Vec::new(),
+        }
+    }
+
     /// [`Drawing::frame`] with sides a picture can have: a side that is not positive (a margin
     /// that eats the board, a board that is one hairline) becomes a thousandth of a millimetre
     /// about its middle, one that is not finite 10 mm.
@@ -1234,11 +1304,13 @@ pub struct ItemBounds(pub Vec<Vec<Bounds>>);
 fn rank(o: Owner) -> u8 {
     match o {
         Owner::Pin { .. } | Owner::Pad(_) | Owner::SheetPin { .. } | Owner::Field { .. } => 0,
-        Owner::Label(_) | Owner::Via(_) => 1,
+        Owner::Label(_) | Owner::Via(_) | Owner::Hole(_) => 1,
         Owner::Track(_) | Owner::Wire(_) => 2,
         Owner::Component(_) | Owner::Symbol(_) => 3,
-        Owner::SheetSymbol(_) | Owner::StackLayer(_) => 5,
         Owner::Zone(_) => 4,
+        Owner::Graphic(_) | Owner::Text(_) => 5,
+        // Sheet symbols, and layers of a stack-up.
+        _ => 6,
     }
 }
 

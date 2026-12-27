@@ -116,7 +116,7 @@ fn open_holes_without_plating_stand_out_from_the_board() {
             hole_color(&filled)
         ]
     );
-    for behind in [options.background, options.substrate] {
+    for behind in [options.colors.background, options.colors.substrate] {
         assert!(contrast(bright, behind) > 4.5, "{behind:?}");
     }
 }

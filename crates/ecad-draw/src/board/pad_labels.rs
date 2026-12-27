@@ -7,9 +7,9 @@ use ecad_model::board::{Pad, PadCopper, PadShape};
 use ecad_model::geometry::{HAlign, Point, TextMetrics, VAlign};
 use ecad_model::layer::{Layer, Side};
 
-use super::{pad_prims, side_copper};
+use super::{BoardOptions, pad_prims, side_copper};
 use crate::{
-    Anchor, Bounds, DrawLayer, Item, LayerKind, Prim, Pt, Rgba, TextFont, dist_to_polyline, len,
+    Anchor, Bounds, DrawLayer, Item, LayerKind, Prim, Pt, TextFont, dist_to_polyline, len,
     point_in_ring, pt,
 };
 
@@ -94,8 +94,9 @@ pub fn pad_labels(board: &Board, layer: Layer) -> Vec<PadLabel<'_>> {
         .collect()
 }
 
-/// The labels as a layer over everything else, readable from `side`.
-pub(super) fn label_layer(board: &Board, side: Side, what: PadLabels) -> Option<DrawLayer> {
+/// The labels as a layer over everything else, readable from the side in view.
+pub(super) fn label_layer(board: &Board, options: &BoardOptions) -> Option<DrawLayer> {
+    let (side, what) = (options.side, options.pad_labels);
     if what == PadLabels::None {
         return None;
     }
@@ -103,7 +104,7 @@ pub(super) fn label_layer(board: &Board, side: Side, what: PadLabels) -> Option<
         PAD_LABELS_KEY,
         "Pad numbers",
         LayerKind::Other,
-        Rgba::hex(0xff_ffff),
+        options.colors.label,
         true,
     );
     for mut label in pad_labels(board, side_copper(side)) {
@@ -134,9 +135,9 @@ pub(super) fn label_layer(board: &Board, side: Side, what: PadLabels) -> Option<
                 line_spacing: 1.0,
                 kicad_em: false,
             };
-            // A dark rim keeps the text readable on copper and silkscreen of any colour.
+            // The rim keeps the text readable on copper and silkscreen of any colour.
             out.items
-                .push(Item::new(text(height * 0.4)).color(Some(Rgba::hex(0))));
+                .push(Item::new(text(height * 0.4)).color(Some(options.colors.label_rim)));
             out.items.push(Item::new(text(height / 7.0)));
         }
     }
