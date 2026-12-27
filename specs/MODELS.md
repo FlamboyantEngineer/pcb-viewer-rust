@@ -43,7 +43,8 @@ Sources: `crates/pcb-scene3d/src/{loaders,kicad,step,vrml,gzip}.rs`. Tests:
 - **3.1** Solids and shells are cut into triangles within 0.01 mm. Length units in the file are
   converted to millimetres. A unit named inch, foot or mil has its usual size, any other one the
   factor the file gives.
-- **3.2** Colours come from `STYLED_ITEM`, per face. A face without a colour is grey.
+- **3.2** Colours come from `STYLED_ITEM`, per face. A face without a colour is grey, and its material has the
+  name `uncolored`. A `COLOUR_RGB` with the name of a finish shines as that does ([REFINE.md](REFINE.md)).
 - **3.3** Assemblies are placed, nested ones too, by representation relationships and by `MAPPED_ITEM`.
   All instances of a part are shown. A `MAPPED_ITEM` whose target is a
   `CARTESIAN_TRANSFORMATION_OPERATOR_3D` is not read. The wall of a void has the place and the colour
@@ -71,7 +72,8 @@ Sources: `crates/pcb-scene3d/src/{loaders,kicad,step,vrml,gzip}.rs`. Tests:
 
 - **4.1** `IndexedFaceSet` shapes are read, with transforms, `DEF` and `USE`, and `Color`, `Normal`,
   `ccw` and `creaseAngle`. Other geometry nodes are skipped.
-- **4.2** Colour, transparency and shininess come from the `Material` node. Shapes that differ in one of
+- **4.2** Colour, transparency and shininess come from the `Material` node. One that `DEF` names like a finish
+  shines as that does ([REFINE.md](REFINE.md)). Shapes that differ in one of
   them keep their own materials.
 - **4.3** A line ends at a line feed, a carriage return or both.
 

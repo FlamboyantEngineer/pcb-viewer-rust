@@ -34,6 +34,7 @@ Start with [CONVENTIONS.md](CONVENTIONS.md) when you write a reader or a rendere
 | [ANALYSIS-GEOMETRY.md](ANALYSIS-GEOMETRY.md) | The board as closed solids, for analysis | `pcb-scene3d` |
 | [MODELS.md](MODELS.md) | STEP, VRML and STL loaders | `pcb-scene3d` |
 | [MODEL-EDIT.md](MODEL-EDIT.md) | Reading, repairing and replacing component models in parts | `pcb-scene3d`, `ecad-scene`, `ecad-egui` |
+| [REFINE.md](REFINE.md) | Finishes for the colours of supplied models, and writing taken off them | `pcb-scene3d` |
 | [MEASURE.md](MEASURE.md) | Distances, angles, radii, areas and clearances in 3D | `pcb-scene3d`, `ecad-scene`, `ecad-egui` |
 | [CONTACTS.md](CONTACTS.md) | Contacts, gaps and overlaps of the bodies of an assembly | `pcb-scene3d`, `ecad-scene`, `ecad-egui` |
 | [LIMITS.md](LIMITS.md) | Limits and what happens at them | all |

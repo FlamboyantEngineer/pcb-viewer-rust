@@ -546,7 +546,7 @@ fn holes(source: &Source) -> EditError {
 
 /// Reads geometry from outside, in the unit and the frame of a body.
 fn given(source: &Source, body: u64, geometry: &Geometry) -> Result<Source, EditError> {
-    let text = model::decode(&geometry.step);
+    let text = crate::step::decode(&geometry.step);
     let read = Source::read(&text).map_err(EditError::Damaged)?;
     let target = &source.bodies()[&body];
     let same = |a: f64, b: f64| (a - b).abs() <= 1e-9 * a.abs().max(b.abs());

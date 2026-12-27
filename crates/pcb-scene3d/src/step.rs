@@ -10,6 +10,7 @@ mod convert;
 mod exchange;
 mod geometry;
 mod parts;
+mod refine;
 mod repair;
 mod shell;
 pub mod source;
@@ -23,7 +24,9 @@ use exchange::{EntityInstance, Parameter, Record};
 use geometry::{ElementarySurface, StepSurface};
 use parts::Products;
 pub use parts::{StepPart, parts, recolor};
+pub(crate) use refine::{Removal, refined};
 
+use std::borrow::Cow;
 use std::cell::OnceCell;
 use std::collections::hash_map::Entry;
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -34,7 +37,7 @@ use truck_meshalgo::prelude::*;
 use truck_topology::compress::{CompressedFace, CompressedShell};
 
 use crate::Material;
-use crate::loaders::{LoadedModel, ModelError};
+use crate::loaders::{LoadedModel, ModelError, UNCOLORED};
 use crate::math::{IDENTITY, Mat4, apply, cross, dot, length, mul, normalize, rigid_inverse};
 use crate::mesh::Mesh;
 
@@ -79,6 +82,24 @@ pub(crate) fn read_model(bytes: &[u8]) -> Result<LoadedModel, ModelError> {
     }
 }
 
+/// The text of a STEP file. A byte that is not UTF-8 is taken for the character of ISO 8859-1.
+pub(crate) fn decode(bytes: &[u8]) -> Cow<'_, str> {
+    match std::str::from_utf8(bytes) {
+        Ok(text) => Cow::Borrowed(text),
+        Err(_) => Cow::Owned(bytes.iter().map(|b| char::from(*b)).collect()),
+    }
+}
+
+/// An edited text as bytes, in the characters that the file is written in.
+pub(crate) fn encode(text: &str, is_latin: bool) -> Vec<u8> {
+    if is_latin {
+        // Every character came from one byte, and all that edits add is in ASCII.
+        text.chars().map(|c| c as u8).collect()
+    } else {
+        text.as_bytes().to_vec()
+    }
+}
+
 /// Reads a STEP file into meshes in millimetres, one mesh per colour.
 pub fn parse(text: &str) -> Option<LoadedModel> {
     parse_with_tolerance(text, TOLERANCE_MM)
@@ -106,22 +127,23 @@ pub(crate) fn read(text: &str, tolerance_mm: f64) -> Result<LoadedModel, ModelEr
 #[derive(Default)]
 struct Loading {
     model: LoadedModel,
-    by_color: HashMap<[u32; 4], usize>,
+    by_color: HashMap<Option<[u32; 4]>, usize>,
 }
 
 impl Loading {
     fn add(&mut self, shell: &ShellMesh) {
         let out = &mut self.model;
         for face in shell.faces.iter().filter(|f| !f.is_thin) {
-            let color = face.color.unwrap_or(DEFAULT_COLOR);
-            let key = color.map(|v| (v * 1000.0) as u32);
+            let key = face.color.map(|c| c.map(|v| (v * 1000.0) as u32));
             let mi = *self.by_color.entry(key).or_insert_with(|| {
-                out.materials.push(Material::from_srgb_f32(
-                    &format!("step{}", out.materials.len()),
-                    color,
-                    0.0,
-                    0.5,
-                ));
+                let name = match face.color {
+                    Some(_) => format!("step{}", out.materials.len()),
+                    None => UNCOLORED.to_owned(),
+                };
+                let color = face.color.unwrap_or(DEFAULT_COLOR);
+                let material = Material::from_srgb_f32(&name, color, 0.0, 0.5);
+                let finish = face.finish.unwrap_or_default();
+                out.materials.push(material.finished(finish));
                 out.meshes.push(Mesh::new(
                     format!("step{}", out.meshes.len()),
                     out.materials.len() - 1,
@@ -145,6 +167,8 @@ struct FaceMesh<'a> {
     /// The `ADVANCED_FACE`.
     id: u64,
     color: Option<[f32; 4]>,
+    /// The [`crate::refine::Finish`] that the file names with the colour.
+    finish: Option<&'static str>,
     /// In the file's units, before placement.
     mesh: &'a PolygonMesh,
     orientation: bool,
@@ -195,6 +219,7 @@ fn mesh_shells(
     let index = Index::new(entities);
     let fallback = index.length_scale();
     let colors = index.colors();
+    let finishes = index.finishes();
     let placements = index
         .shell_placements(fallback)
         .ok_or(ModelError::TooLarge("assembly placements"))?;
@@ -253,9 +278,11 @@ fn mesh_shells(
                 continue;
             }
             let id = converted.faces[place];
+            let color = colors.get(&id).copied().or(shell_color);
             faces.push(FaceMesh {
                 id,
-                color: colors.get(&id).copied().or(shell_color),
+                color,
+                finish: color.and_then(|c| finishes.get(&bits(c)).copied()),
                 mesh: poly,
                 orientation: face.orientation != turned,
                 is_thin,
@@ -276,6 +303,11 @@ fn mesh_shells(
         each(&index, shell)?;
     }
     Ok(())
+}
+
+/// A colour without its transparency, to look it up by.
+fn bits([r, g, b, _]: [f32; 4]) -> [u32; 3] {
+    [r, g, b].map(f32::to_bits)
 }
 
 /// What bounds a face.
@@ -671,6 +703,25 @@ impl<'a> Index<'a> {
         }
         base.extend(over);
         base
+    }
+
+    /// The finishes that colours of the file name, by the colour.
+    fn finishes(&self) -> HashMap<[u32; 3], &'static str> {
+        let colors = self.records.values().flatten();
+        let named = colors.filter(|r| r.name == "COLOUR_RGB").filter_map(|r| {
+            let Some(Parameter::String(name)) = args(r).first() else {
+                return None;
+            };
+            let id = crate::refine::finish(name)?.id;
+            let v: Vec<f32> = (args(r).iter().skip(1))
+                .filter_map(|v| as_f64(v).map(|v| v as f32))
+                .collect();
+            let [r, g, b, ..] = v[..] else {
+                return None;
+            };
+            Some((bits([r, g, b, 1.0]), id))
+        });
+        named.collect()
     }
 
     fn find_color(&self, start: &[u64]) -> Option<[f32; 4]> {

@@ -57,6 +57,10 @@ name = "modeledit"
 required-features = ["step"]
 
 [[example]]
+name = "modelrefine"
+required-features = ["step"]
+
+[[example]]
 name = "stepparts"
 required-features = ["step"]
 

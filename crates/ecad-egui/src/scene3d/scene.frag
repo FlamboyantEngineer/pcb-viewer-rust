@@ -197,7 +197,9 @@ vec3 boardColor(vec3 n, float pixelsize) {
     float panels = studio(ray, roughness);
     // Symmetric top and bottom illumination keeps both board faces legible.
     float diffuse = 0.58 + 0.43 * abs(n.z) + 0.18 * n.x - 0.13 * n.y;
-    float environment = mix(0.055, 0.57 + 0.41 * abs(ray.z), metal) + sheen * panels;
+    // The many small faces of a component need darker surroundings than a flat board to look like metal.
+    float around = u_surface == MODEL ? 0.26 + 0.44 * abs(ray.z) : 0.57 + 0.41 * abs(ray.z);
+    float environment = mix(0.055, around, metal) + sheen * panels;
     vec3 color = base * (1.0 - metal) * (1.0 - reflection) * diffuse
                + reflection * environment;
     // Roll off bright metal highlights gently while retaining their hue.
@@ -285,7 +287,9 @@ void main() {
     vec3 n = normalize(v_normal);
     float pixelsize = max(length(dFdx(v_position)), length(dFdy(v_position)));
     if (clipped(v_position)) discard;
-    vec3 color = u_surface == MODEL ? modelColor(n) : u_surface == CUT ? cutColor() : boardColor(n, pixelsize);
+    // The metal of a component reflects as that of a board does, unless it shines itself to be found.
+    bool plain = u_surface == MODEL && (v_finish.x < 0.5 || u_emissive.r > 0.0);
+    vec3 color = plain ? modelColor(n) : u_surface == CUT ? cutColor() : boardColor(n, pixelsize);
     if (u_pattern > 0 && u_surface == MODEL) color = signed(color, n);
     if (u_tint.a > 0.0) {
         // Keep the surface's light and shade under the net's colour.

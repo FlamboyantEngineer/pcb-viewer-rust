@@ -71,6 +71,8 @@ Sources: `scene3d.rs` and `scene3d/` in `crates/ecad-scene/src/` and in `crates/
 - **2.18** Values on the surfaces of a scene are in [FIELDS.md](FIELDS.md).
 - **2.19** `Scene3dData::instance_bounds` gives the box of an instance in the scene where it is now, and
   `instance_own_bounds` the one in its own frame, which no move changes. An instance without a mesh has none.
+- **2.20** A component whose material is metallic reflects light as the metal of the board does; all others look
+  like plastic. While a component is highlighted it has the plain light of a highlight.
 
 ## PV-V3D-3 Camera and input
 

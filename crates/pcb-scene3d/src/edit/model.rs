@@ -16,7 +16,7 @@ use crate::mesh::Mesh;
 use crate::step::source::{
     Body, BodyKind, Bounds, Edge, Face, Finding, Group, OpenLoop, Product, Source, Vec3, bounds,
 };
-use crate::step::surgery;
+use crate::step::{decode, encode, surgery};
 use crate::{Material, linear_to_srgb};
 
 /// Sizes of a model or a body.
@@ -125,14 +125,6 @@ impl std::fmt::Debug for Model {
     }
 }
 
-/// The text of a STEP file. A byte that is not UTF-8 is taken for the character of ISO 8859-1.
-pub(super) fn decode(bytes: &[u8]) -> Cow<'_, str> {
-    match std::str::from_utf8(bytes) {
-        Ok(text) => Cow::Borrowed(text),
-        Err(_) => Cow::Owned(bytes.iter().map(|b| char::from(*b)).collect()),
-    }
-}
-
 impl Model {
     /// Reads a model file. A compressed STEP file is unpacked, and comes back unpacked from an edit.
     ///
@@ -168,12 +160,7 @@ impl Model {
 
     /// An edited text of this model as bytes, in the characters that the file is written in.
     pub(super) fn encode(&self, text: &str) -> Vec<u8> {
-        if self.is_latin {
-            // Every character came from one byte, and all that edits add is in ASCII.
-            text.chars().map(|c| c as u8).collect()
-        } else {
-            text.as_bytes().to_vec()
-        }
+        encode(text, self.is_latin)
     }
 
     /// The file.

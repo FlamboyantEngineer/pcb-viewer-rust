@@ -78,6 +78,7 @@ impl std::error::Error for PictureError {}
 struct Triangle {
     corners: [[f64; 3]; 3],
     color: [f32; 4],
+    is_metal: bool,
 }
 
 fn collect(
@@ -87,9 +88,9 @@ fn collect(
     place: Option<&Mat4>,
     opacity: f32,
 ) -> Result<(), PictureError> {
-    let mut color = materials
-        .get(mesh.material)
-        .map_or([0.5, 0.5, 0.5, 1.0], |m| m.color);
+    let material = materials.get(mesh.material);
+    let mut color = material.map_or([0.5, 0.5, 0.5, 1.0], |m| m.color);
+    let is_metal = material.is_some_and(|m| m.metallic > 0.5);
     color[3] *= opacity;
     // A fully transparent model is not seen.
     if color[3].is_nan() || color[3] <= 0.0 {
@@ -106,7 +107,11 @@ fn collect(
         };
         if let [Some(a), Some(b), Some(c)] = face.map(corner) {
             let corners = [a, b, c];
-            out.push(Triangle { corners, color });
+            out.push(Triangle {
+                corners,
+                color,
+                is_metal,
+            });
         }
     }
     Ok(())
@@ -239,7 +244,15 @@ impl Canvas {
             // The meshes of some files face inwards, so both sides are lit.
             let normal = normalize(normal);
             let facing = if normal[2] < 0.0 { -1.0 } else { 1.0 };
-            let shade = 0.38 + 0.62 * (facing * dot(normal, light)).max(0.0);
+            let normal = normal.map(|v| v * facing);
+            let shade = if triangle.is_metal {
+                // It shows what is around: bright above, dark below, and a lamp.
+                let ray = [0, 1].map(|k| 2.0 * normal[2] * normal[k]);
+                let half = normalize([light[0], light[1], light[2] + 1.0]);
+                0.72 + 0.3 * ray[1] - 0.12 * ray[0] + 0.75 * dot(normal, half).max(0.0).powi(24)
+            } else {
+                0.38 + 0.62 * dot(normal, light).max(0.0)
+            };
             let [r, g, b, alpha] = triangle.color.map(f64::from);
             let color = [r, g, b].map(|v| v * shade + 0.012);
             let at = eye.map(|p| {
