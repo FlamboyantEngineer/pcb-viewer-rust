@@ -329,6 +329,7 @@ fn an_empty_contour_does_not_count_in_the_board_box() {
         component: None,
         name: None,
         id: None,
+        settings: None,
     };
     let filled = Board {
         zones: vec![zone],

@@ -78,6 +78,7 @@ fn zone(layer: Layer, net: Option<usize>, a: Point, b: Point, priority: i32) -> 
         component: None,
         name: None,
         id: None,
+        settings: None,
     }
 }
 

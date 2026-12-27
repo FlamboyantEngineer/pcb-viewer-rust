@@ -125,6 +125,7 @@ fn zone(outline: Contour, holes: Vec<Contour>, fill: Vec<Polygon>) -> Zone {
         component: None,
         name: None,
         id: None,
+        settings: None,
     }
 }
 

@@ -342,6 +342,40 @@ fn what_only_a_source_knows_of_an_item_is_kept_as_json() {
 }
 
 #[test]
+fn an_area_keeps_how_it_is_filled() {
+    // PV-BOARD-8.4
+    use ecad_model::board::{Islands, PadJoin, Thermal, ZoneSettings};
+    let mut zone = footprint().zones.remove(0);
+    let plain = serde_json::to_value(&zone).unwrap();
+    assert!(plain.get("settings").is_none());
+    let relief = Thermal {
+        gap: mm(0.5),
+        spoke: mm(0.3),
+    };
+    zone.settings = Some(ZoneSettings {
+        clearance: Some(mm(3.0)),
+        pads: Some(PadJoin::ThermalHoles(relief)),
+        islands: Some(Islands::RemoveBelow {
+            area: 10_000_000_000_000,
+        }),
+        ..ZoneSettings::default()
+    });
+    let json = serde_json::to_value(&zone).unwrap();
+    let settings = serde_json::json!({
+        "clearance": 3_000_000,
+        "pads": {"kind": "thermal_holes", "gap": 500_000, "spoke": 300_000},
+        "islands": {"kind": "remove_below", "area": 10_000_000_000_000_i64},
+    });
+    assert_eq!(json["settings"], settings);
+    assert_eq!(serde_json::from_value::<Zone>(json).unwrap(), zone);
+    // A part that is taken off a board keeps those of its copper.
+    let mut board = footprint();
+    board.zones[0].settings.clone_from(&zone.settings);
+    let off = board.footprint_of(0).unwrap();
+    assert_eq!(off.zones[0].settings, zone.settings);
+}
+
+#[test]
 fn a_shape_is_drawn_along_its_lines() {
     // PV-BOARD-9.5
     let ends = |shape: &Shape| {

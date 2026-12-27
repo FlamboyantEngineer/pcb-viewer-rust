@@ -43,6 +43,7 @@ pub fn zone(layer: Layer, net: usize, outline: Contour, holes: Vec<Contour>) -> 
         component: None,
         name: None,
         id: None,
+        settings: None,
     }
 }
 

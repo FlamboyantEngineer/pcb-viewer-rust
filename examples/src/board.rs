@@ -481,6 +481,7 @@ pub fn board() -> Board {
             component: None,
             name: None,
             id: None,
+            settings: None,
         });
     }
     board.update_lengths();

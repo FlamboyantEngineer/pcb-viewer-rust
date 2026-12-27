@@ -781,6 +781,7 @@ pub(crate) mod tests {
                 component: None,
                 name: None,
                 id: None,
+                settings: None,
             });
         }
         b.tracks.push(Track {

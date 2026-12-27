@@ -2676,6 +2676,75 @@ pub struct Zone {
         serde(default, skip_serializing_if = "Option::is_none")
     )]
     pub id: Option<String>,
+    /// How this area is filled, where the source says so for it alone. `None` when it says nothing: the rules of the
+    /// board count.
+    #[cfg_attr(
+        feature = "serde",
+        serde(default, skip_serializing_if = "Option::is_none")
+    )]
+    pub settings: Option<ZoneSettings>,
+}
+
+/// How a [`Zone`] of copper is filled. A value that is `None` is up to the rules of the board.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
+#[cfg_attr(feature = "serde", serde(default))]
+pub struct ZoneSettings {
+    /// Least distance to copper of other nets. The larger one of this and the clearances of the nets counts.
+    #[cfg_attr(feature = "serde", serde(skip_serializing_if = "Option::is_none"))]
+    pub clearance: Option<Coord>,
+    /// Copper that is narrower than this is left out.
+    #[cfg_attr(feature = "serde", serde(skip_serializing_if = "Option::is_none"))]
+    pub min_width: Option<Coord>,
+    /// How the pads of its net join it.
+    #[cfg_attr(feature = "serde", serde(skip_serializing_if = "Option::is_none"))]
+    pub pads: Option<PadJoin>,
+    /// What becomes of parts that nothing of its net touches.
+    #[cfg_attr(feature = "serde", serde(skip_serializing_if = "Option::is_none"))]
+    pub islands: Option<Islands>,
+}
+
+/// How the pads of a net join a [`Zone`] of it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
+#[cfg_attr(feature = "serde", serde(tag = "kind", rename_all = "snake_case"))]
+#[non_exhaustive]
+pub enum PadJoin {
+    /// The copper covers them.
+    Solid,
+    /// A gap goes around each, with spokes across it.
+    Thermal(Thermal),
+    /// As [`PadJoin::Thermal`] for pads with a plated hole, and as [`PadJoin::Solid`] for the others.
+    ThermalHoles(Thermal),
+    /// They are kept apart like copper of another net.
+    Apart,
+}
+
+/// The gap around a pad in copper of its net and the spokes across it, so that the pad can be soldered.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
+pub struct Thermal {
+    /// Width of the gap.
+    pub gap: Coord,
+    /// Width of a spoke.
+    pub spoke: Coord,
+}
+
+/// What becomes of the parts of a [`Zone`] that nothing of its net touches.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
+#[cfg_attr(feature = "serde", serde(tag = "kind", rename_all = "snake_case"))]
+#[non_exhaustive]
+pub enum Islands {
+    /// They are left out.
+    Remove,
+    /// They stay.
+    Keep,
+    /// Those with less than this area are left out.
+    RemoveBelow {
+        /// In square nanometres.
+        area: i64,
+    },
 }
 
 impl Zone {
@@ -2692,6 +2761,7 @@ impl Zone {
             component: None,
             name: None,
             id: None,
+            settings: None,
         }
     }
 }
@@ -3903,6 +3973,7 @@ mod tests {
             component: None,
             name: None,
             id: None,
+            settings: None,
         };
         let mut z = serde_json::to_value(&zone).unwrap();
         assert_eq!(serde_json::from_value::<Zone>(z.clone()).unwrap(), zone);

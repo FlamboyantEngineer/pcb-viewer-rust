@@ -362,6 +362,7 @@ fn mask_region_preserves_holes_and_applies_only_to_its_own_face() {
         component: None,
         name: None,
         id: None,
+        settings: None,
     });
     b.graphics.push(rect(Layer::BOTTOM_COPPER, 8.0, false));
     let scene = build_scene(&b, &SceneOptions::default());
@@ -620,6 +621,7 @@ fn a_zone_hole_leaves_no_plane_copper() {
         component: None,
         name: None,
         id: None,
+        settings: None,
     });
     let scene = build_scene(&b, &SceneOptions::default());
     assert!(covers(&scene, "inner_copper_1", 0.0));

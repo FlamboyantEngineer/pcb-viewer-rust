@@ -34,6 +34,7 @@ pub fn zone(layer: Layer, net: usize, [x0, y0, x1, y1]: [f64; 4]) -> Zone {
         component: None,
         name: None,
         id: None,
+        settings: None,
     }
 }
 

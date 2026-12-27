@@ -783,6 +783,7 @@ mod tests {
             component: None,
             name: None,
             id: None,
+            settings: None,
         });
         let mut request = KeepoutRequest {
             frame: frame(),

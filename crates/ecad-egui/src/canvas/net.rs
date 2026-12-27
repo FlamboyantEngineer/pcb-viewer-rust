@@ -227,6 +227,7 @@ mod tests {
             component: None,
             name: None,
             id: None,
+            settings: None,
         });
         (b, nets)
     }

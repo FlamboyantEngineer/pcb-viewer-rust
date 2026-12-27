@@ -306,6 +306,7 @@ fn a_negative_plane_belongs_to_the_net_of_its_zone() {
         component: None,
         name: None,
         id: None,
+        settings: None,
     });
     let plane = build_net_overlay(&b, &SceneOptions::default(), &NetFilter::all(1));
     assert!(covers(&plane, "inner_copper_1", [0.0, 0.0]));
@@ -328,6 +329,7 @@ fn plane_zone(net: usize, from: [f64; 2], to: [f64; 2], priority: i32) -> Zone {
         component: None,
         name: None,
         id: None,
+        settings: None,
     }
 }
 

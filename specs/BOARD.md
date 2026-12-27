@@ -165,6 +165,10 @@ files and `crates/ecad-model/tests`.
 - **8.2** The zone with the higher `priority` wins where zones overlap.
 - **8.3** A zone with `keepout` is a keep-out. `KeepOut` says for tracks, vias, pads, pours and
   footprints whether they are restricted; `KeepOut::ALL` restricts all five.
+- **8.4** `Zone::settings` keeps what the source says about the fill of this zone alone: its clearance, its least width, how
+  pads join it (solid, with a gap and spokes, the same for pads with a hole only, or not at all) and what becomes of
+  islands. A value that is not there is up to the rules of the board. It is for a program that fills zones: the model and
+  the pictures show `fill` as it is.
 
 ## PV-BOARD-9 Graphics and text
 

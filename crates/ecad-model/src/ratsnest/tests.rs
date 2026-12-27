@@ -85,6 +85,7 @@ fn pour(layer: Layer, fill: Vec<Polygon>) -> Zone {
         component: None,
         name: None,
         id: None,
+        settings: None,
     }
 }
 
