@@ -18,8 +18,9 @@ Sources: `crates/ecad-edit/src`. Tests: `crates/ecad-edit/tests/edit.rs`. Target
   halves of a ring.
 - **1.6** With the feature `serde`, changes are JSON objects with the kind in `do`, such as
   `{"do": "remove_via", "id": "…"}`.
-- **1.7** `Snapshot::inverse` gives the changes that take a burst back. A removed via comes back covered by the mask, with
-  nothing in its hole and one land for all layers, since `AddVia` has no more.
+- **1.7** `Snapshot::inverse` gives the changes that take a burst back. A removed via comes back with its mask, its hole
+  protection and its land on each layer: `AddVia` has them in `finish`, which is left out for a plain via. A target that
+  cannot write one says so.
 - **1.8** `Snapshot::check` gives the error that `Snapshot::with` would, without a copy of the board.
 - **1.9** `Snapshot::part` finds a part by designator, and by id when several share theirs or have none. A designator that
   several parts have is an error, which lists their ids.
@@ -32,7 +33,8 @@ Sources: `crates/ecad-edit/src`. Tests: `crates/ecad-edit/tests/edit.rs`. Target
 
 - **2.1** `Snapshot::content` leaves out the order of items, layer names, zone fills and routed lengths. Boards that differ
   only there are the same, as after an autosave.
-- **2.2** `Content::differences` names the areas that differ, such as `tracks` or `rules`.
+- **2.2** `Content::differences` gives the areas that differ, such as `tracks` or `rules`, and how many items of each are
+  gone and new. A changed item counts as both.
 - **2.3** A snapshot that was kept as JSON is the same board, when `serde_json` has its feature `float_roundtrip`.
 
 ## PV-EDIT-3 Merge
@@ -45,8 +47,9 @@ Sources: `crates/ecad-edit/src`. Tests: `crates/ecad-edit/tests/edit.rs`. Target
   Nor is one that came back with another id, as after an undo: then that one is removed. One without an id by now is
   locked, which is a conflict.
 - **3.3** All copper of a net stays together: when one change of it is in conflict, all are. A net is in conflict when any
-  pad, track or via of it changed meanwhile, and when its part could not be moved. A change
-  that is not possible at all takes its net along too. Each piece of copper without a net stands for itself.
+  pad, track or via of it changed meanwhile, and when its part could not be moved. A change that is not possible at all
+  takes its net along too, also when it only fails together with the others. Each piece of copper without a net stands for
+  itself.
 - **3.4** A part that was moved, turned, deleted or locked meanwhile is not moved.
 - **3.5** A part is moved even when the copper planned for one of its nets is left out, so that a planner can route the net at the
   new place. `detached` names the part and the net, which can be open.
@@ -70,6 +73,13 @@ New copper and moved parts are checked against the board as it is now.
 - **4.5** The time grows with the number of changes, not with changes times items.
 - **4.6** A visible text on a copper layer counts as the box around it. The box is an estimate, so copper in it is a
   distance under the rules, never a short. Copper that was planned over a text is applied with a warning.
+- **4.7** `Reason::Blocked` has every violation of the net or part, not only the first. `Snapshot::violations` gives those of
+  changes on their own board, without a merge: what a planner made can be checked before it is handed in.
+- **4.8** A violation says where, which rule and what is in the way. The place is the point of the new or moved copper
+  that is nearest to the obstacle, on the middle of its line, or where the two cross. The obstacle is an `Obstacle`: an
+  item by its place on the board before the changes and its id, a new track or via of the same changes, the edge with its
+  contour, the outside, or a keep-out. `Obstacle::describe` gives words such as `pad U1.3`. Holes that are too close to
+  each other are `HoleToHole`, and a hole too close to copper is `HoleToCopper`.
 
 ## PV-EDIT-5 Rounds
 
@@ -79,21 +89,26 @@ New copper and moved parts are checked against the board as it is now.
   way. Only distances of the first plan stay warnings. This is repeated up to `Options::rounds` times.
 - **5.2** What still does not fit is left out and listed in `Report::conflicts`, with its changes in `Report::left_out`. A
   conflict that `plan_again` has no changes for stays one, and is asked for again in the next round.
-- **5.3** When the target can run the tool's own check, it runs right before the burst and after it. New errors take the burst
-  back, unless `undo_on_errors` is off. When the board is not as before then, `Report::notes` says what differs.
+- **5.3** When the target can run the tool's own check, it runs right before the burst and after it. New errors take the
+  burst back with `ToolCheck::TakeBack`, and are only reported with `ToolCheck::Report`. `ToolCheck::Skip` never runs the
+  check. When the board is not as before then, `Report::notes` says what differs.
 - **5.4** A target refuses a burst when the board changed after it was read. `run` then merges again, five times at most, and gives
   up with `RunError::Busy`.
 - **5.5** A target makes all changes or none.
 - **5.6** A conflict, a detached part and a part that others need are named by designator and by id, since parts can share
   a designator or have none. A new move answers the conflict of the part with its id.
-- **5.7** What the target cannot make (`Target::unsupported`) is a conflict with the target's reason, and takes with it what
-  belongs to it. The rest is applied.
+- **5.7** What the target cannot make (`Target::unsupported`) is a conflict `Unsupported` with the target's reason, and
+  takes with it what belongs to it. The rest is applied.
 - **5.8** `Report::board` is the board as it was read last: after the burst, after it was taken back, or as it is when
   nothing fitted. `Report::changed_after` names the areas that someone else changed after the burst, such as while the
   tool's own check ran. Rounding by up to 100 nm of what the burst itself made is no change, and neither is a net that
   the tool drops with the last item on it.
 - **5.9** `preview` goes the same way as `run`, bonded nets, planning again and 5.7 included, and stops before the first
   check and the burst. Its report has what would be applied, left out and warned about.
+- **5.10** After a check of the tool, `Report::written` has the board from right after the burst, before the check. It tells
+  what the burst made from what somebody did while the check ran. Without a check it is `None`.
+- **5.11** `run_with` asks its caller whether to go on, before the first check and right before the burst. A no ends it with
+  `RunError::Stopped` and nothing changed. After the burst it is not asked.
 
 ## PV-EDIT-6 Targets
 
@@ -102,3 +117,12 @@ New copper and moved parts are checked against the board as it is now.
   the user what is left to do.
 - **6.3** A target that knows the board it wrote gives it with `Target::written`, so that `run` does not read it again. After a
   check of the tool, `run` reads the board anyway.
+
+## PV-EDIT-7 Fields of parts
+
+`ecad_edit::fields` has the types for new texts in a schematic file. A reader does the work for its format.
+
+- **7.1** A `FieldChange` names the part, the field and the new text, and the old text it was planned on. One without the
+  old text changes the field in any case.
+- **7.2** A `FieldsChanged` lists the changes that were made, those that added a field, those with nothing to do, and the
+  conflicts with a reason. Its JSON leaves out the bytes of the file.

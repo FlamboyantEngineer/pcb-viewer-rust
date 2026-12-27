@@ -1,10 +1,11 @@
 //! PV-EDIT: bursts of changes on a small board.
 
 use ecad_edit::{
-    Access, Applied, ApplyError, BoardIds, Change, ChangeError, Conflict, Detached, NetRule,
-    Options, Plan, PlanError, Reason, Rules, RunError, Snapshot, Target, ViolationKind, copper,
-    merge, preview, run,
+    Access, Applied, ApplyError, Area, BoardIds, Change, ChangeError, Conflict, Content, Detached,
+    NetRule, Obstacle, Options, Plan, PlanError, Reason, Rules, RunError, Snapshot, Target,
+    ToolCheck, ViaFinish, ViolationKind, copper, merge, preview, run, run_with,
 };
+use ecad_model::Owner;
 use ecad_model::board::{
     Board, BoardText, Component, EdgeContour, Graphic, KeepOut, Model3d, ModelSource, Net, Pad,
     PadCopper, PadShape, PlatedEdge, TextRole, Track, Via, ViaMask, ViaProtection, Zone,
@@ -93,6 +94,10 @@ fn track(s: &mut Snapshot, id: &str, net: Option<usize>, a: Point, b: Point) {
     });
 }
 
+fn areas(now: &Content, before: &Content) -> Vec<Area> {
+    now.differences(before).iter().map(|d| d.area).collect()
+}
+
 #[test]
 fn what_does_not_matter_is_no_change() {
     // PV-EDIT-2.1
@@ -114,8 +119,18 @@ fn what_does_not_matter_is_no_change() {
 
     b.board.tracks[0].width += 1;
     b.board.components[0].value = "10k".into();
+    let changed = areas(&b.content(), &a.content());
+    assert_eq!(changed, [Area::Components, Area::Tracks]);
+
+    // PV-EDIT-2.2: one track is another one, and two are new.
+    let track = b.board.tracks[0].clone();
+    b.board.tracks.extend([track.clone(), track]);
     let differences = b.content().differences(&a.content());
-    assert_eq!(differences, ["components", "tracks"]);
+    let tracks = differences.last().unwrap();
+    assert_eq!(
+        (tracks.area.as_str(), tracks.gone, tracks.new),
+        ("tracks", 1, 3)
+    );
 }
 
 #[test]
@@ -136,7 +151,7 @@ fn plating_and_finish_are_parts_of_the_board() {
     let mut finished = plain.clone();
     finished.board.finish_layers[0] = Some(SurfaceFinish::default());
     for changed in [&thick, &plated, &finished] {
-        assert_eq!(changed.content().differences(&plain.content()), ["board"]);
+        assert_eq!(areas(&changed.content(), &plain.content()), [Area::Board]);
     }
     // The order of the edges says nothing.
     let content = plated.content();
@@ -159,8 +174,8 @@ fn models_for_analysis_count_and_move_with_the_part() {
     let (mut shown, mut detailed) = (board(), board());
     shown.board.components[0].models = vec![body.clone()];
     detailed.board.components[0].analysis_models = vec![body];
-    let differences = shown.content().differences(&detailed.content());
-    assert_eq!(differences, ["components"]);
+    let changed = areas(&shown.content(), &detailed.content());
+    assert_eq!(changed, [Area::Components]);
     assert_ne!(detailed.content(), board().content());
 
     let to = Change::MoveComponent {
@@ -254,9 +269,10 @@ fn a_new_track_in_the_way_blocks_one_net() {
         (conflict.net.as_deref(), &conflict.changes),
         (Some("A"), &vec![0])
     );
-    let Reason::Blocked { violation, .. } = &conflict.reason else {
+    let Reason::Blocked { violations } = &conflict.reason else {
         panic!("{:?}", conflict.reason);
     };
+    let violation = &violations[0];
     assert_eq!(violation.kind, ViolationKind::Short);
     assert_eq!(violation.kind.to_string(), "touches another net");
     assert_eq!(conflict.reason.to_string(), "something is in the way");
@@ -398,11 +414,12 @@ fn vias_keep_away_from_holes_edges_and_keepouts() {
         drill: mm(0.3),
         span: LayerSpan::THROUGH,
         net: Some("A".into()),
+        finish: None,
     };
     let kind = |now: &Snapshot, change: Change| {
         let merged = merge(&base, now, &[change]);
         merged.conflicts.first().map(|c| match &c.reason {
-            Reason::Blocked { violation, .. } => violation.kind,
+            Reason::Blocked { violations } => violations[0].kind,
             other => panic!("{other:?}"),
         })
     };
@@ -528,7 +545,7 @@ fn a_round_plans_again_what_is_blocked() {
     });
     let report = report.unwrap();
     assert_eq!((report.applied.len(), report.rounds), (4, 1));
-    assert_eq!(report.changed_meanwhile, ["tracks"]);
+    assert_eq!(report.changed_meanwhile, [Area::Tracks]);
     assert_eq!(report.conflicts, []);
     assert_eq!(target.now.board.tracks.len(), 5);
 }
@@ -676,6 +693,7 @@ fn places_and_arcs_that_no_tool_can_hold_are_refused() {
             to: Layer::TOP_COPPER,
         },
         net: None,
+        finish: None,
     };
     for change in [
         arc(f64::NAN, 90.0),
@@ -715,8 +733,24 @@ fn an_id_that_is_there_twice_names_nothing() {
     let mut base = bare();
     track(&mut base, "t", Some(0), at(2.0, 3.0), at(4.0, 3.0));
     track(&mut base, "t", Some(1), at(2.0, 9.0), at(4.0, 9.0));
-    let result = base.with(&[Change::RemoveTrack { id: "t".into() }]);
-    assert!(matches!(result, Err(ChangeError::Invalid { .. })));
+    let remove = Change::RemoveTrack { id: "t".into() };
+    let result = base.with(std::slice::from_ref(&remove));
+    let error = ChangeError::AmbiguousItem { id: "t".into() };
+    assert_eq!(result, Err(error.clone()));
+
+    // Only the board by now has it twice.
+    for stable in [true, false] {
+        let mut once = bare();
+        track(&mut once, "t", Some(0), at(2.0, 3.0), at(4.0, 3.0));
+        let mut now = base.clone();
+        now.ids.stable = stable;
+        now.board.tracks[1].net = None;
+        once.ids.stable = stable;
+        let merged = merge(&once, &now, std::slice::from_ref(&remove));
+        assert_eq!(merged.changes, []);
+        let error = error.clone();
+        assert_eq!(merged.conflicts[0].reason, Reason::Unusable { error });
+    }
 }
 
 #[test]
@@ -850,14 +884,14 @@ fn copper_texts_are_in_the_way() {
         panic!("{:?}", merged.warnings);
     };
     assert_eq!(warning.kind, ViolationKind::Clearance);
-    assert_eq!(warning.other, "copper text");
+    assert_eq!(warning.other.describe(&with_text.board), "copper text");
 
     // The text came after the plan.
     let merged = merge(&base, &with_text, &[route_a()]);
     assert_eq!(merged.changes, []);
     assert!(matches!(
         &merged.conflicts[0].reason,
-        Reason::Blocked { violation, .. } if violation.kind == ViolationKind::Clearance
+        Reason::Blocked { violations } if violations[0].kind == ViolationKind::Clearance
     ));
 
     for harmless in [
@@ -1189,6 +1223,7 @@ fn what_a_target_cannot_make_is_left_out_alone() {
         assert_eq!(report.applied, [shift("r2", at(15.0, 12.0), 90.0)]);
         let part = &report.conflicts[1];
         assert_eq!(part.component.as_deref(), Some("R1"));
+        assert!(matches!(part.reason, Reason::Unsupported { .. }));
         assert_eq!(part.reason.to_string(), "it only makes quarter turns");
         let net = &report.conflicts[0].reason;
         assert_eq!(
@@ -1223,7 +1258,7 @@ fn a_preview_says_what_the_run_does() {
     assert_eq!(shown.applied, done.applied);
     assert_eq!(shown.conflicts, done.conflicts);
     assert_eq!(shown.left_out, done.left_out);
-    assert_eq!(shown.changed_meanwhile, ["tracks"]);
+    assert_eq!(shown.changed_meanwhile, [Area::Tracks]);
 }
 
 #[test]
@@ -1240,14 +1275,17 @@ fn what_the_user_does_during_the_check_is_named() {
         s.board.tracks[0].width += 2;
     });
     let report = run(&mut quiet, &base, plan.clone(), &options, |_, _| vec![]).unwrap();
-    assert_eq!(report.changed_after, Vec::<String>::new());
+    assert_eq!(report.changed_after, []);
 
     let mut busy = Tool::new(base.clone());
     busy.meanwhile = Some(|s| {
         *s = s.with(&[shift("r2", at(16.0, 10.0), 0.0)]).unwrap();
     });
     let report = run(&mut busy, &base, plan.clone(), &options, |_, _| vec![]).unwrap();
-    assert_eq!(report.changed_after, ["components", "pads"]);
+    assert_eq!(report.changed_after, [Area::Components, Area::Pads]);
+    // PV-EDIT-5.10: what the burst itself made.
+    let written = report.written.unwrap();
+    assert_eq!(written.content(), base.with(&plan).unwrap().content());
     assert_eq!(report.board.unwrap(), busy.board.now);
 
     // The burst's own copper and part.
@@ -1258,7 +1296,10 @@ fn what_the_user_does_during_the_check_is_named() {
         *s = s.with(&[shift("r1", at(4.0, 10.0), 0.0)]).unwrap();
     });
     let report = run(&mut busy, &base, plan, &options, |_, _| vec![]).unwrap();
-    assert_eq!(report.changed_after, ["components", "pads", "tracks"]);
+    assert_eq!(
+        report.changed_after,
+        [Area::Components, Area::Pads, Area::Tracks]
+    );
 }
 
 #[test]
@@ -1280,7 +1321,7 @@ fn a_net_that_goes_with_its_last_track_is_no_change_of_someone_else() {
     let report = run(&mut tool, &base, plan.clone(), &options, |_, _| vec![]).unwrap();
     assert_eq!(report.applied, plan);
     assert_eq!(report.board.unwrap().board.nets.len(), 3);
-    assert_eq!(report.changed_after, Vec::<String>::new());
+    assert_eq!(report.changed_after, []);
 }
 
 #[test]
@@ -1396,7 +1437,7 @@ fn errors_of_someone_else_do_not_count() {
 }
 
 #[test]
-fn what_comes_back_differently_is_said() {
+fn what_was_removed_comes_back_as_it_was() {
     // PV-EDIT-1.7, PV-EDIT-5.3
     let open = Via {
         mask: [ViaMask::Open { diameter: mm(0.7) }; 2],
@@ -1407,8 +1448,11 @@ fn what_comes_back_differently_is_said() {
             filled: true,
             ..ViaProtection::default()
         },
+        layer_diameters: vec![(Layer::BOTTOM_COPPER, mm(0.8))],
         ..free_via(Some(0))
     };
+    let plain = copper(&bare().board, &[], &[free_via(Some(0))]);
+    assert!(matches!(&plain[..], [Change::AddVia { finish: None, .. }]));
     for via in [open, filled] {
         let mut base = bare();
         base.board.vias = vec![via];
@@ -1424,8 +1468,8 @@ fn what_comes_back_differently_is_said() {
         let plan = vec![Change::RemoveVia { id: "v".into() }; 2];
         let report = run(&mut target, &base, plan, &Options::default(), |_, _| vec![]).unwrap();
         assert!(report.taken_back);
-        assert_eq!(target.now.board.vias.len(), 1);
-        assert_eq!(report.notes, ["taken back, but not all is as before: vias"]);
+        assert_eq!(target.now.board.vias, base.board.vias);
+        assert_eq!(report.notes, Vec::<String>::new());
     }
 
     // What is removed twice comes back once.
@@ -1648,4 +1692,209 @@ fn a_check_says_what_making_the_changes_would() {
         let error = s.with(&list).unwrap_err();
         assert_eq!(s.check(&list), Err(error));
     }
+}
+
+#[test]
+fn a_violation_says_where_and_what_is_in_the_way() {
+    // PV-EDIT-4.7 and 4.8
+    let mut s = board();
+    track(&mut s, "gone", None, at(1.0, 1.0), at(2.0, 1.0));
+    track(&mut s, "x", None, at(10.0, 10.0), at(10.0, 14.0));
+    let remove = Change::RemoveTrack { id: "gone".into() };
+    let found = s.violations(&[remove, route_a()]).unwrap();
+    let [cross] = &found[..] else {
+        panic!("{found:?}");
+    };
+    // Its place is the one before the removal.
+    let owner = Owner::Track(1);
+    let id = Some("x".into());
+    assert_eq!(cross.other, Obstacle::Item { owner, id });
+    assert_eq!(cross.other.describe(&s.board), "track");
+    assert_eq!((cross.change, cross.at), (1, at(10.0, 11.0)));
+
+    // Next to pad 2 of R1, whose edge is at y = 9.5.
+    let close = add("A", at(2.0, 9.65), at(5.0, 9.65));
+    let found = s.violations(&[close]).unwrap();
+    assert_eq!(found[0].other.describe(&s.board), "pad R1.2");
+    assert_eq!(found[0].kind, ViolationKind::Clearance);
+    assert_eq!(found[0].at.y, mm(9.65));
+    assert!(found[0].at.x >= mm(4.5), "{:?}", found[0].at);
+
+    // Two new tracks, the board edge and the outside.
+    let new = [
+        add("A", at(2.0, 3.0), at(4.0, 3.0)),
+        add("B", at(3.0, 2.0), at(3.0, 4.0)),
+        add("A", at(5.0, 0.15), at(8.0, 2.0)),
+        add("B", at(30.0, 5.0), at(31.0, 5.0)),
+    ];
+    let found = s.violations(&new).unwrap();
+    let others: Vec<_> = found.iter().map(|v| (v.change, v.other.clone())).collect();
+    let contour = EdgeContour::Outline(0);
+    assert!(others.contains(&(0, Obstacle::NewTrack)), "{others:?}");
+    assert!(others.contains(&(2, Obstacle::Edge { contour })));
+    assert!(others.contains(&(3, Obstacle::Outside)));
+    let edge = found.iter().find(|v| v.change == 2).unwrap();
+    assert_eq!(edge.at, at(5.0, 0.15));
+
+    let unknown = Change::RemoveTrack { id: "no".into() };
+    let error = ChangeError::UnknownItem { id: "no".into() };
+    assert_eq!(s.violations(&[unknown]), Err(error));
+
+    let json = serde_json::to_string(&cross.other).unwrap();
+    assert_eq!(json, r#"{"kind":"item","owner":"track-1","id":"x"}"#);
+}
+
+#[test]
+fn a_hole_tells_copper_from_another_hole() {
+    // PV-EDIT-4.2 and 4.8
+    let mut s = bare();
+    s.rules.hole_to_hole = mm(0.5);
+    s.board.vias = vec![Via {
+        diameter: mm(0.4),
+        ..free_via(Some(0))
+    }];
+    s.ids.vias = vec![Some("v".into())];
+    let small = Change::AddVia {
+        position: at(5.7, 5.0),
+        diameter: mm(0.4),
+        drill: mm(0.3),
+        span: LayerSpan::THROUGH,
+        net: Some("A".into()),
+        finish: None,
+    };
+    let found = s.violations(&[small]).unwrap();
+    assert_eq!(found[0].kind, ViolationKind::HoleToHole);
+    let owner = Owner::Via(0);
+    let id = Some("v".into());
+    assert_eq!(found[0].other, Obstacle::Item { owner, id });
+
+    // The land on the other layer is far smaller than the hole there.
+    s.board.vias[0].diameter = mm(0.1);
+    s.board.vias[0].drill = mm(1.0);
+    let found = s.violations(&[add("B", at(2.0, 5.45), at(8.0, 5.45))]);
+    let found = found.unwrap();
+    assert_eq!(found[0].kind, ViolationKind::HoleToCopper);
+    assert_eq!(found[0].kind.to_string(), "too close to a hole");
+    assert_eq!(found[0].at, at(5.0, 5.45));
+}
+
+#[test]
+fn a_conflict_has_all_its_violations() {
+    // PV-EDIT-4.7
+    let base = board();
+    let mut now = base.clone();
+    track(&mut now, "x", None, at(8.0, 10.0), at(8.0, 14.0));
+    track(&mut now, "y", None, at(12.0, 10.0), at(12.0, 14.0));
+    track(&mut now, "z", None, at(10.0, 8.0), at(10.0, 9.5));
+    let mut target = Tool::new(now);
+    let plan = vec![
+        route_b(),
+        add("A", at(5.0, 11.0), at(9.0, 11.0)),
+        add("A", at(9.0, 11.0), at(15.0, 11.0)),
+    ];
+    let options = Options::default();
+    let report = run(&mut target, &base, plan, &options, |_, _| vec![]).unwrap();
+    let [a, b] = &report.conflicts[..] else {
+        panic!("{:?}", report.conflicts);
+    };
+    let changes = |conflict: &Conflict| match &conflict.reason {
+        Reason::Blocked { violations } => violations.iter().map(|v| v.change).collect::<Vec<_>>(),
+        other => panic!("{other:?}"),
+    };
+    // By their places in `left_out`.
+    assert_eq!((changes(a), &a.changes), (vec![0, 1], &vec![0, 1]));
+    assert_eq!((changes(b), &b.changes), (vec![2], &vec![2]));
+    assert_eq!(report.left_out[2], route_b());
+}
+
+#[test]
+fn the_check_of_the_tool_can_be_left_out() {
+    // PV-EDIT-5.3 and 5.10
+    let base = board();
+    let mut target = Memory {
+        now: base.clone(),
+        edits: Vec::new(),
+        errors: |s| vec!["new".to_owned(); s.board.tracks.len()],
+    };
+    let mut options = Options {
+        tool_check: ToolCheck::Report,
+        ..Options::default()
+    };
+    let plan = vec![route_a()];
+    let report = run(&mut target, &base, plan.clone(), &options, |_, _| vec![]).unwrap();
+    assert_eq!((report.new_errors.len(), report.taken_back), (1, false));
+    assert!(report.written.is_some());
+
+    target.now = base.clone();
+    target.errors = |_| panic!("the check ran");
+    options.tool_check = ToolCheck::Skip;
+    let report = run(&mut target, &base, plan.clone(), &options, |_, _| vec![]).unwrap();
+    assert_eq!((report.applied, report.written), (plan, None));
+}
+
+#[test]
+fn a_run_stops_before_the_burst() {
+    // PV-EDIT-5.11
+    let base = board();
+    let asked = std::cell::Cell::new(0);
+    for (yes, checks) in [(0, true), (1, true), (0, false)] {
+        let mut target = Tool::new(base.clone());
+        let mut options = Options::default();
+        if !checks {
+            options.tool_check = ToolCheck::Skip;
+        }
+        asked.set(0);
+        let go_on = || {
+            asked.set(asked.get() + 1);
+            asked.get() <= yes
+        };
+        let plan = vec![route_a()];
+        let result = run_with(&mut target, &base, plan, &options, |_, _| vec![], &go_on);
+        assert_eq!(result, Err(RunError::Stopped));
+        assert_eq!((target.wrote, asked.get()), (false, yes + 1));
+    }
+}
+
+#[test]
+fn a_via_keeps_its_finish_in_json() {
+    // PV-EDIT-1.6 and 1.7
+    let via = Via {
+        mask: [ViaMask::Open { diameter: mm(0.7) }, ViaMask::Covered],
+        ..free_via(Some(0))
+    };
+    let finish = ViaFinish::of(&via).unwrap();
+    let change = &copper(&board().board, &[], &[via])[0];
+    let json = serde_json::to_string(change).unwrap();
+    assert_eq!(serde_json::from_str::<Change>(&json).unwrap(), *change);
+    assert!(matches!(change, Change::AddVia { finish: Some(f), .. } if *f == finish));
+    // One that was kept before vias had a finish.
+    let old = r#"{"do":"add_via","position":{"x":0,"y":0},"diameter":600000,"drill":300000,"span":"0-31","net":null}"#;
+    let span = serde_json::to_string(&LayerSpan::THROUGH).unwrap();
+    let old = old.replace("\"0-31\"", &span);
+    let old: Change = serde_json::from_str(&old).unwrap();
+    assert!(matches!(old, Change::AddVia { finish: None, .. }));
+}
+
+#[test]
+fn fields_of_parts_have_the_same_form_for_each_format() {
+    // PV-EDIT-7.1 and 7.2
+    use ecad_edit::fields::{FieldChange, FieldConflict, FieldsChanged};
+    let change: FieldChange =
+        serde_json::from_str(r#"{"part":"R1","field":"Value","text":"1k"}"#).unwrap();
+    assert_eq!((change.was, change.text.as_str()), (None, "1k"));
+
+    let mut done = FieldsChanged::default();
+    done.bytes = vec![1];
+    done.changed = vec![0];
+    done.conflicts = vec![
+        (1, FieldConflict::SeveralParts(vec!["a".into(), "b".into()])),
+        (2, FieldConflict::Changed { now: None }),
+        (3, FieldConflict::Fixed),
+    ];
+    let json = serde_json::to_value(&done).unwrap();
+    assert!(json.get("bytes").is_none());
+    let several = serde_json::json!([1, {"kind": "several_parts", "detail": ["a", "b"]}]);
+    assert_eq!(json["conflicts"][0], several);
+    let back: FieldsChanged = serde_json::from_value(json).unwrap();
+    assert_eq!(back.conflicts, done.conflicts);
 }
