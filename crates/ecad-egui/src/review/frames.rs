@@ -106,7 +106,7 @@ pub struct FrameSequence<T> {
     playback: Playback,
     /// Where playing goes as soon as that frame is here.
     next: Option<Playback>,
-    /// When time last passed, on the clock of egui.
+    /// When time last passed, on the clock of [`Self::advance`].
     last: Option<f64>,
     ahead: usize,
     cache: FrameCache<T>,
@@ -241,12 +241,24 @@ impl<T> FrameSequence<T> {
     /// every frame of the window. Only while playing it asks for another one, at the time the next
     /// frame is due, or at once when the playback is smooth; while playing waits for a frame it asks for none.
     pub fn update(&mut self, ctx: &egui::Context) -> Vec<FrameRequest> {
-        self.pass(ctx.input(|i| i.time));
-        if self.last.is_some()
-            && let Some(left) = self.playback.until_next()
-        {
-            ctx.request_repaint_after(Duration::try_from_secs_f64(left).unwrap_or(Duration::MAX));
+        let (requests, next) = self.advance(ctx.input(|i| i.time));
+        if let Some(left) = next {
+            ctx.request_repaint_after(left);
         }
+        requests
+    }
+
+    /// [`Self::update`] on a clock of the host, for one without egui or without a window: `now` is in seconds from any
+    /// start. Gives what to load, and how long from now the next frame is due, which is `None` while nothing plays
+    /// or playing waits for a frame.
+    pub fn advance(&mut self, now: f64) -> (Vec<FrameRequest>, Option<Duration>) {
+        self.pass(now);
+        let left = self.last.and_then(|_| self.playback.until_next());
+        let due = left.map(|left| Duration::try_from_secs_f64(left).unwrap_or(Duration::MAX));
+        (self.wanted(), due)
+    }
+
+    fn wanted(&mut self) -> Vec<FrameRequest> {
         if self.cycle.is_some() {
             return Vec::new();
         }

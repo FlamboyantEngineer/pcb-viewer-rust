@@ -1635,3 +1635,88 @@ fn the_controls_speak_the_language_of_the_host() {
     });
     assert_eq!(fixture::written(&texts), ["<Not available>"]);
 }
+
+/// PV-FIELD-41.9
+#[test]
+fn a_sequence_plays_on_a_clock_without_a_window() {
+    let mut frames = sequence::<usize>(4, Prefetch::default());
+    let (wanted, due) = frames.advance(100.0);
+    assert_eq!((indices(&wanted), due), (vec![0, 1, 2, 3], None), "paused");
+    for w in wanted {
+        assert!(frames.accept(w.ticket, w.frame.index, 1));
+    }
+    frames.control(Playback::play);
+    let (_, due) = frames.advance(100.0);
+    let step = due.unwrap();
+    let mut seen = Vec::new();
+    let mut now = 100.0;
+    for _ in 0..5 {
+        seen.push(frames.current().index);
+        now += step.as_secs_f64() * 1.001;
+        let (more, due) = frames.advance(now);
+        assert!(more.is_empty() && due.is_some_and(|due| due <= step));
+    }
+    assert_eq!(seen, [0, 1, 2, 3, 0]);
+}
+
+/// PV-FIELD-44.11
+#[cfg(feature = "serde")]
+#[test]
+fn a_saved_view_comes_back_from_json() {
+    let mut state = ReviewState::default();
+    state.scene = Some(7);
+    state.frame = Some(phase(3));
+    state.around = Surroundings::Ghost(0.15);
+    let plane = Plane::across([0.0, 0.0, 1.4], [0.0, 0.0, 1.0]).unwrap();
+    let scale = ColorScale::log(0.1, 100.0).unwrap().with_unit("V/m");
+    let mesh = scene().meshes[1].id;
+    state.clip = Some(SavedClip {
+        planes: vec![plane],
+        only: Some(vec![mesh]),
+    });
+    state.layers = vec![SavedLayer {
+        id: "e field".into(),
+        visible: true,
+        scale: Some(scale.clone()),
+    }];
+    state.planes = vec![SavedPlane {
+        id: "e field".into(),
+        plane,
+        scale: None,
+    }];
+    state.vectors = vec![SavedVectors {
+        id: "current".into(),
+        visible: false,
+        on_top: true,
+        scale: Some(scale),
+    }];
+    state.pins = vec![SavedPin {
+        label: "U1.9".into(),
+        mesh: Some(mesh),
+        name: "copper_top".into(),
+        primitive: 12,
+        weights: [0.2, 0.3, 0.5],
+        world: [7.8, -0.75, 0.8],
+    }];
+    state.seeds = vec![
+        Seeds::Points(vec![[0.1, 0.2, 0.3]]),
+        Seeds::Plane {
+            plane,
+            from: [-1.0, -2.0],
+            to: [3.0, 4.0],
+            count: [5, 6],
+        },
+    ];
+    let text = serde_json::to_string(&state).unwrap();
+    let back: ReviewState = serde_json::from_str(&text).unwrap();
+    assert_eq!(back, state);
+    let empty: ReviewState = serde_json::from_str("{}").unwrap();
+    assert_eq!(empty, ReviewState::default());
+
+    let mut json: serde_json::Value = serde_json::from_str(&text).unwrap();
+    let range = &mut json["layers"][0]["scale"]["range"];
+    assert!(range.is_array(), "{text}");
+    *range = serde_json::json!([100.0, 0.1]);
+    let refused = serde_json::from_value::<ReviewState>(json);
+    assert!(refused.is_err(), "a scale that runs backwards");
+}
