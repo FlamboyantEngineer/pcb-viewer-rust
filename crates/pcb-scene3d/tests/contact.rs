@@ -1235,3 +1235,83 @@ fn stairs_in_random_places_agree_with_their_unit_cubes() {
     }
     assert!(seen.iter().all(|n| *n > 5), "{seen:?}");
 }
+
+/// A large body with one part that dips into it, one buried in it, one on it, one over it and an open one.
+fn six() -> pcb_scene3d::contact::Report {
+    let mut open = block_mesh([2.0, 2.0, 0.0], [4.0, 4.0, 1.0]);
+    open.indices.truncate(open.indices.len() - 6);
+    let parts = [
+        (cube(), IDENTITY),
+        (block([0.0; 3], [2.0, 2.0, 1.0]), translate(1.0, 1.0, 9.7)),
+        (block([0.0; 3], [4.0; 3]), translate(3.0, 3.0, 3.0)),
+        (block([0.0; 3], [2.0; 3]), translate(-2.0, 4.0, 4.0)),
+        (block([0.0; 3], [2.0; 3]), translate(10.05, 4.0, 4.0)),
+        (one(&open), translate(4.0, 4.0, 10.0)),
+    ];
+    let mut assembly = Assembly::new(Settings::default()).unwrap();
+    for (id, (geometry, pose)) in (1..).zip(parts) {
+        assembly.insert(id, 1, Arc::new(geometry), pose).unwrap();
+    }
+    assembly.insert_unavailable(9, 1, "no file").unwrap();
+    assembly.check(&|_| true)
+}
+
+/// PV-CONTACT-5.10
+#[test]
+fn the_worst_pair_comes_first_also_when_one_body_is_buried() {
+    let report = six();
+    let order: Vec<_> = (report.worst_first().iter())
+        .map(|p| (p.bodies, p.class))
+        .collect();
+    assert_eq!(
+        order,
+        [
+            ([1, 3], Class::Overlapping),
+            ([1, 2], Class::Overlapping),
+            ([1, 6], Class::Unresolved),
+            ([1, 4], Class::Touching),
+            ([1, 5], Class::WithinTolerance),
+        ]
+    );
+}
+
+/// PV-CONTACT-3.5
+#[test]
+fn a_pair_without_contact_has_an_area_of_plain_zero() {
+    for pair in &six().pairs {
+        assert!(pair.area().is_sign_positive(), "{:?}", pair.bodies);
+    }
+}
+
+/// PV-CONTACT-5.11
+#[cfg(feature = "serde")]
+#[test]
+fn a_report_survives_json_with_stable_names() {
+    let mut report = six();
+    let text = serde_json::to_string(&report).unwrap();
+    let again: pcb_scene3d::contact::Report = serde_json::from_str(&text).unwrap();
+    assert_eq!(again, report);
+    let json: serde_json::Value = serde_json::from_str(&text).unwrap();
+    for (pair, saved) in report.pairs.iter().zip(json["pairs"].as_array().unwrap()) {
+        assert_eq!(saved["class"], pair.class.name());
+        assert_eq!(saved["reason"].as_str(), pair.reason.map(Reason::name));
+    }
+    let unavailable = serde_json::json!({ "kind": "unavailable", "reason": "no file" });
+    assert_eq!(json["bodies"][6]["geometry"], unavailable);
+    assert_eq!(json["bodies"][0]["geometry"]["kind"], "closed");
+    assert_eq!(json["scope"]["kind"], "all");
+    let touching = json["pairs"].as_array().unwrap();
+    let touching = touching.iter().find(|p| p["class"] == "touching").unwrap();
+    assert_eq!(touching["contacts"][0]["shape"]["kind"], "face");
+    assert_eq!(touching["surfaces"][0]["surface"]["kind"], "inferred");
+
+    report.scope = Scope::Group(7);
+    let text = serde_json::to_string(&report.scope).unwrap();
+    assert_eq!(text, r#"{"kind":"group","group":7}"#);
+    for class in Class::WORST_FIRST {
+        assert_eq!(serde_json::to_value(class).unwrap(), class.name());
+    }
+    for reason in [Reason::OpenSurface, Reason::Approximation] {
+        assert_eq!(serde_json::to_value(reason).unwrap(), reason.name());
+    }
+}

@@ -8,8 +8,7 @@ use std::sync::Arc;
 use ecad_egui::MeshId;
 use ecad_egui::assembly::LengthUnit;
 use ecad_egui::contact::{
-    ContactEvents, ContactFilter, ContactPanel, PairLook, bodies_of, class_name, describe,
-    geometry_of,
+    ContactEvents, ContactFilter, ContactPanel, PairLook, bodies_of, describe, geometry_of,
 };
 use ecad_egui::material::{Assignment, Material, MaterialMap};
 use ecad_egui::scene3d::{OrbitCamera, Scene3dData, Scene3dView, ViewPreset};
@@ -147,11 +146,7 @@ fn results_are_described_with_their_numbers() {
     let (_, report) = five();
     let says = |a, b| {
         let pair = report.pair(a, b).unwrap();
-        format!(
-            "{}: {}",
-            class_name(pair.class),
-            describe(pair, LengthUnit::Mm)
-        )
+        format!("{}: {}", pair.class, describe(pair, LengthUnit::Mm))
     };
     assert_eq!(says(1, 2), "Touching: faces, 100 mm²");
     assert_eq!(says(2, 3), "Small gap: 0.05 mm");

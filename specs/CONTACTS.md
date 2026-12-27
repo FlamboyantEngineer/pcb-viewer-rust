@@ -31,7 +31,8 @@ Sources: `crates/pcb-scene3d/src/contact.rs` and `contact/`, `crates/ecad-scene/
 - **1.7** `ecad_egui::contact::bodies_of` gives the bodies of a scene: each component, and for each instance
   what belongs to no component. Of a board that is the laminate; copper, mask, silkscreen, paste and what is in
   the holes lie on it as sheets and are left out, known by the layer of their meshes. A body of which nothing
-  is left is given with the reason.
+  is left is given with the reason. Bodies and parts of bodies that nothing is drawn of are none, such as those with a
+  material that is wholly clear.
 
 ## PV-CONTACT-2 Classes
 
@@ -72,6 +73,7 @@ Sources: `crates/pcb-scene3d/src/contact.rs` and `contact/`, `crates/ecad-scene/
   Where the surfaces of an unresolved pair cross, the line in which they do is listed.
 - **3.4** Lines and points at the border of an area are part of it and not listed again, and so are pieces
   beside a longer line.
+- **3.5** An area without pieces is 0, never -0.
 
 ## PV-CONTACT-4 What is in both bodies
 
@@ -104,14 +106,19 @@ Sources: `crates/pcb-scene3d/src/contact.rs` and `contact/`, `crates/ecad-scene/
   group with what is outside it. `Report::left_out` counts the pairs not asked for, and `is_left_out` tells
   whether one is among them: nothing is said about it, also not that it is separated.
 - **5.9** Another group or scope drops no results: what was known is not computed again when it is asked for.
+- **5.10** `Report::worst_first` orders the pairs for a reader: by class as in `Class::WORST_FIRST` (overlaps,
+  unresolved pairs, contacts, small gaps, pairs that are apart), overlaps from the thickest, contacts from the largest and
+  the others from the smallest distance. Pairs that are equal in this stay in the order of their numbers.
+- **5.11** With the feature `serde` a report and what is in it are written and read in the form of PV-JSON-1.
+  `Class::name` and `Reason::name` are the names in it; written as text both are words for people.
 
 ## PV-CONTACT-6 In the 3D view
 
-- **6.1** `ContactPanel` lists the pairs of a report: overlaps from the thickest, unresolved ones, contacts
-  from the largest, then gaps from the smallest. It lists all, and lays out those in view.
-- **6.2** `ContactFilter` leaves out pairs by class, body, gap and thickness of the overlap. The largest gap
+- **6.1** `ContactPanel` lists the pairs of a report in the order of 5.10. It lists all, and lays out those in view.
+- **6.2** `ecad_scene::contact::ContactFilter` leaves out pairs by class, body, gap and thickness of the overlap. The largest gap
   holds for small gaps and for pairs that are apart, not for those that touch or are unresolved. Pairs that are
-  apart are left out until asked for. A picked pair stays picked while a filter hides it.
+  apart are left out until asked for. `ContactFilter::list` and
+  `describe`, a pair in words, need no window. A picked pair stays picked while a filter hides it.
 - **6.3** A click on a row picks the pair; a second one, or **Focus**, asks the host to bring it into view.
   Below the list are the numbers of the pair, the pairs not checked yet, and how many bodies are
   open or without geometry, with their names in a list that opens. A picked pair without a result is not
@@ -147,7 +154,7 @@ Figures of 2026-12-25 with 4 threads of a virtual machine that others use too, r
 | 2,052 | 1,763,168 | 2,684 of 2.1 million | 2.5 s | 6 ms | 24 | 88 MB |
 | 10,008 | 8,610,352 | 12,968 of 50 million | 12 s | 13 ms | 104 | 347 MB |
 
-- **7.1** `check` uses up to 8 threads, and one in a browser, where the host calls `check_some` with each frame
+- **7.1** `check` uses up to 8 threads, no more than `jobs::with_limit` allows around the call, and one in a browser, where the host calls `check_some` with each frame
   until the report is finished. It ends after asking a number of times whether to go on, without a clock. When
   no pair was done in one call, the next gets twice as much, so that a large pair ends too.
 - **7.2** Results that stay are shared by the assembly and its reports and not copied.

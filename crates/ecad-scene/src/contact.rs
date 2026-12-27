@@ -7,12 +7,14 @@ use std::sync::Arc;
 
 use pcb_scene3d::SceneLayer;
 use pcb_scene3d::contact::{
-    Assembly, AssemblyError, Geometry, GeometryError, Progress, Report, Settings,
+    self, Assembly, AssemblyError, Class, ContactShape, Geometry, GeometryError, PairResult,
+    Progress, Reason, Report, Settings,
 };
 use pcb_scene3d::math::{IDENTITY, Mat4};
 
 use crate::MeshId;
-use crate::measure::{BodyId, BodyPart};
+use crate::assembly::LengthUnit;
+use crate::measure::{BodyId, BodyPart, Unit};
 use crate::scene3d::{BufferKey, CpuMesh, Scene3dData};
 
 /// The geometry of the body that some meshes of a scene are together, in the frame of the scene.
@@ -65,7 +67,8 @@ pub struct SceneBody {
 /// order of the instances, first the board and then its components.
 ///
 /// Of a board the laminate is taken. Copper, mask, silkscreen, paste and what is in the holes lie on
-/// it as sheets, known by the [`layer`](CpuMesh::layer) of their meshes, and are no bodies.
+/// it as sheets, known by the [`layer`](CpuMesh::layer) of their meshes, and are no bodies. Neither is what is drawn
+/// fully transparent, as for measuring.
 ///
 /// The instance of a body makes a good group for
 /// [`Assembly::set_group`](pcb_scene3d::contact::Assembly::set_group), so that components are not
@@ -109,13 +112,17 @@ pub fn bodies_of(scene: &Scene3dData) -> Vec<SceneBody> {
     bodies.collect()
 }
 
-/// The meshes of each body, by its instance and its component.
+/// The meshes of each body, by its instance and its component. What has no pixels is no body, as for
+/// measuring and for the pointer.
 fn meshes_of(scene: &Scene3dData) -> BTreeMap<(u32, Option<usize>), Vec<&CpuMesh>> {
     let mut meshes: BTreeMap<(u32, Option<usize>), Vec<&CpuMesh>> = BTreeMap::new();
     for mesh in &scene.meshes {
+        if !mesh.has_pixels() {
+            continue;
+        }
+        let is_body = mesh.id.component.is_some() || mesh.is_model();
         let own = meshes.entry((mesh.id.instance, mesh.id.component));
         let own = own.or_default();
-        let is_body = mesh.id.component.is_some() || mesh.is_model();
         if is_body || mesh.layer == SceneLayer::Board {
             own.push(mesh);
         }
@@ -161,7 +168,7 @@ pub struct Clearances {
 
 impl Clearances {
     /// The body that a number of [`Self::report`] stands for.
-    pub fn body(&self, number: pcb_scene3d::contact::BodyId) -> Option<BodyId> {
+    pub fn body(&self, number: contact::BodyId) -> Option<BodyId> {
         self.bodies.get(usize::try_from(number).ok()?).copied()
     }
 }
@@ -337,13 +344,114 @@ fn placed(scene: &Scene3dData, mesh: &CpuMesh) -> Mat4 {
     *scene.place_in_instance(mesh).matrix()
 }
 
+/// A result in a few words, such as `faces, 60 mm²`.
+pub fn describe(pair: &PairResult, unit: LengthUnit) -> String {
+    let approximate = if pair.uncertainty > 0.0 {
+        format!(" ± {}", unit.text(pair.uncertainty))
+    } else {
+        String::new()
+    };
+    match pair.class {
+        Class::Separated | Class::WithinTolerance => {
+            format!("{}{approximate}", unit.text(pair.separation))
+        }
+        Class::Touching => touching(pair, unit),
+        Class::Overlapping => {
+            let Some(overlap) = &pair.overlap else {
+                return "in one place".to_owned();
+            };
+            let volume = (overlap.volume).map_or(String::new(), |v| about(v.value, unit));
+            format!("{} thick{volume}", unit.text(overlap.thickness))
+        }
+        Class::Unresolved => {
+            let why = pair.reason.unwrap_or(Reason::OpenSurface);
+            if pair.separation > 0.0 {
+                format!("{why}, {} apart", unit.text(pair.separation))
+            } else {
+                why.to_string()
+            }
+        }
+    }
+}
+
+/// An estimated volume in cubic millimetres, with three digits that count.
+fn about(volume: f64, unit: LengthUnit) -> String {
+    let volume = unit.from_mm(unit.from_mm(unit.from_mm(volume)));
+    let decimals = (2.0 - volume.max(1e-12).log10().floor()).clamp(0.0, 12.0) as usize;
+    format!(", about {volume:.decimals$} {}³", unit.symbol())
+}
+
+fn touching(pair: &PairResult, unit: LengthUnit) -> String {
+    let area = pair.area();
+    if area > 0.0 {
+        return format!("faces, {}", Unit::SquareMillimetre.text(area, unit));
+    }
+    let lines = pair.contacts.iter().map(|c| match c.shape {
+        ContactShape::Line { length, .. } => length,
+        ContactShape::Face { .. } | ContactShape::Point { .. } => 0.0,
+    });
+    let long: f64 = lines.sum();
+    if long > 0.0 {
+        return format!("along {}", unit.text(long));
+    }
+    match pair.contacts.len() {
+        0 | 1 => "at a point".to_owned(),
+        count => format!("at {count} points"),
+    }
+}
+
+/// Which pairs are listed.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ContactFilter {
+    /// The classes listed. Pairs that are apart are not, by default.
+    pub classes: Vec<Class>,
+    /// Only pairs with this body.
+    pub body: Option<contact::BodyId>,
+    /// Pairs that have a small gap or are apart, by more than this, are left out, millimetres. Those
+    /// that touch, overlap or are unresolved stay.
+    pub largest_gap: f64,
+    /// Overlaps thinner than this are left out, millimetres.
+    pub least_overlap: f64,
+}
+
+impl Default for ContactFilter {
+    fn default() -> Self {
+        Self {
+            classes: Class::WORST_FIRST[..4].to_vec(),
+            body: None,
+            largest_gap: f64::INFINITY,
+            least_overlap: 0.0,
+        }
+    }
+}
+
+impl ContactFilter {
+    /// Whether a pair is listed.
+    pub fn has(&self, pair: &PairResult) -> bool {
+        let thickness = pair.overlap.as_ref().map_or(0.0, |o| o.thickness);
+        let is_near = match pair.class {
+            Class::Separated | Class::WithinTolerance => pair.separation <= self.largest_gap,
+            Class::Overlapping => thickness >= self.least_overlap,
+            Class::Touching | Class::Unresolved => true,
+        };
+        is_near
+            && self.classes.contains(&pair.class)
+            && self.body.is_none_or(|b| pair.bodies.contains(&b))
+    }
+
+    /// The pairs listed, in the order of [`Report::worst_first`].
+    pub fn list<'a>(&self, report: &'a Report) -> Vec<&'a Arc<PairResult>> {
+        let pairs = report.worst_first().into_iter();
+        pairs.filter(|pair| self.has(pair)).collect()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::assembly::Pose;
     use ecad_field::Transform;
     use pcb_scene3d::Material;
-    use pcb_scene3d::contact::PairResult;
     use pcb_scene3d::math::{mul, rotate_z, scale, translate};
     use pcb_scene3d::mesh::Mesh;
 
@@ -521,5 +629,59 @@ mod tests {
         let empty = checker.check(&Scene3dData::default(), Settings::default(), &|_| true);
         assert_eq!(empty.unwrap().report.bodies, []);
         assert!(checker.shared.is_empty(), "no geometry is kept for nothing");
+    }
+
+    /// PV-CONTACT-1.7: what is not drawn is no body, as for measuring.
+    #[test]
+    fn a_part_that_is_fully_clear_touches_nothing() {
+        let part = |alpha: f32| {
+            let mut mesh = Mesh::new("block", 0);
+            mesh.prism(
+                &[vec![[0.0, 0.0], [2.0, 0.0], [2.0, 2.0], [0.0, 2.0]]],
+                0.0,
+                1.0,
+            );
+            let look = Material::from_srgb_f32("metal", [0.7, 0.7, 0.7, alpha], 0.9, 0.3);
+            Scene3dData::from_meshes([(mesh, look)])
+        };
+        for (alpha, count) in [(0.0, 0), (0.1, 1)] {
+            let mut scene = Scene3dData::default();
+            for (instance, own, x) in [(1, part(1.0), 0.0), (2, part(alpha), 2.0)] {
+                let place = Pose::at([x, 0.0, 0.0]).transform().unwrap();
+                scene.append(&own, &place, instance, 0).unwrap();
+            }
+            let found = clearances(&scene, Settings::default(), &|_| true).unwrap();
+            assert_eq!(found.report.pairs.len(), count, "{alpha}");
+            assert_eq!(found.bodies.len(), 1 + count);
+            assert_eq!(bodies_of(&scene).len(), 1 + count);
+        }
+    }
+
+    /// PV-CONTACT-6.1
+    #[test]
+    fn a_list_without_a_window_has_the_order_and_the_words_of_the_panel() {
+        let mut scene = Scene3dData::default();
+        let (large, small) = (block(5.0), block(1.0));
+        // One in the gap, one that dips in, one buried in the large block.
+        for (instance, part, x) in [
+            (1, &large, 0.0),
+            (2, &small, 6.05),
+            (3, &small, -5.5),
+            (4, &small, 1.0),
+        ] {
+            let place = Pose::at([x, 0.0, 0.0]).transform().unwrap();
+            scene.append(part, &place, instance, 0).unwrap();
+        }
+        let report = clearances(&scene, Settings::default(), &|_| true)
+            .unwrap()
+            .report;
+        let filter = ContactFilter::default();
+        let list = filter.list(&report);
+        let others: Vec<_> = list.iter().map(|p| p.bodies[1] + 1).collect();
+        assert_eq!(others, [4, 3, 2]);
+        let words = format!("{}: {}", list[2].class, describe(list[2], LengthUnit::Mm));
+        assert_eq!(words, "Small gap: 0.05 mm");
+        let buried = describe(list[0], LengthUnit::Mm);
+        assert!(buried.contains(" mm thick, about "), "{buried}");
     }
 }
