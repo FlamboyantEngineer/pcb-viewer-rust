@@ -4,6 +4,7 @@ use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::io;
 use std::ops::Deref;
+use std::path::{Path, PathBuf};
 
 use crate::Design;
 
@@ -53,6 +54,95 @@ impl<B: Deref<Target: AsRef<[u8]>>, S: std::hash::BuildHasher> SourceFiles
     }
 }
 
+/// A borrowed source is one too, so that a reader can put it into a [`Tracked`].
+impl SourceFiles for &mut (dyn SourceFiles + '_) {
+    fn read(&mut self, path: &str) -> io::Result<Option<Cow<'_, [u8]>>> {
+        (**self).read(path)
+    }
+}
+
+/// The files of a folder on disk.
+///
+/// A path leads from the folder on, also out of it with `..`, and an absolute path is taken as it is. A program that
+/// opens projects of people it does not trust gives its readers a source that allows less.
+///
+/// ```
+/// use ecad_model::files::{Folder, SourceFiles};
+///
+/// let mut files = Folder::new(env!("CARGO_MANIFEST_DIR"));
+/// assert!(files.read("src/lib.rs")?.is_some());
+/// assert_eq!(files.read("src/none.rs")?, None);
+/// # Ok::<(), std::io::Error>(())
+/// ```
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Folder {
+    root: PathBuf,
+    any_case: bool,
+}
+
+impl Folder {
+    /// The files below `root`. An empty path is the current folder.
+    pub fn new(root: impl Into<PathBuf>) -> Self {
+        let root = root.into();
+        let here = root.as_os_str().is_empty();
+        Self {
+            root: if here { PathBuf::from(".") } else { root },
+            any_case: false,
+        }
+    }
+
+    /// Also finds files and folders whose names differ in case only, for projects from Windows. The exact name comes
+    /// first, then the others in the order of their names.
+    #[must_use]
+    pub fn ignoring_case(mut self) -> Self {
+        self.any_case = true;
+        self
+    }
+}
+
+/// `None` when there is no such file.
+fn read_file(path: &Path) -> io::Result<Option<Vec<u8>>> {
+    use io::ErrorKind::{NotADirectory, NotFound};
+    match std::fs::read(path) {
+        Ok(bytes) => Ok(Some(bytes)),
+        Err(e) if matches!(e.kind(), NotFound | NotADirectory) => Ok(None),
+        Err(e) => Err(e),
+    }
+}
+
+impl SourceFiles for Folder {
+    fn read(&mut self, path: &str) -> io::Result<Option<Cow<'_, [u8]>>> {
+        let mut found = read_file(&self.root.join(path))?;
+        if found.is_none()
+            && self.any_case
+            && !Path::new(path).is_absolute()
+            && let Some(file) = find_ignoring_case(&self.root, path)
+        {
+            found = read_file(&file)?;
+        }
+        Ok(found.map(Cow::Owned))
+    }
+}
+
+/// The file at `path` below `folder`, whatever the case of the names. A folder without the file gives way to the next
+/// of the same name.
+fn find_ignoring_case(folder: &Path, path: &str) -> Option<PathBuf> {
+    let (part, rest) = path.split_once('/').unwrap_or((path, ""));
+    if part.is_empty() && rest.is_empty() {
+        return folder.is_file().then(|| folder.to_path_buf());
+    }
+    if matches!(part, "" | "." | "..") {
+        return find_ignoring_case(&folder.join(part), rest);
+    }
+    let name = part.to_lowercase();
+    let same = |entry: &std::ffi::OsStr| entry.to_str().is_some_and(|n| n.to_lowercase() == name);
+    let entries = std::fs::read_dir(folder).ok()?.flatten();
+    let mut names: Vec<_> = entries.map(|e| e.file_name()).filter(|n| same(n)).collect();
+    names.sort_by_key(|n| (n != part, n.clone()));
+    let mut found = names.iter();
+    found.find_map(|n| find_ignoring_case(&folder.join(n), rest))
+}
+
 /// A design with the files it was read from.
 #[derive(Debug, Clone, PartialEq, Default)]
 #[non_exhaustive]
@@ -66,7 +156,21 @@ pub struct Loaded {
     pub missing: Vec<String>,
 }
 
-/// A source that remembers what a reader asked for.
+/// A source that remembers what a reader asked for. It takes a source or borrows one:
+///
+/// ```
+/// use ecad_model::Design;
+/// use ecad_model::files::{Loaded, SourceFiles, Tracked};
+///
+/// fn read(files: &mut dyn SourceFiles) -> std::io::Result<Loaded> {
+///     let mut files = Tracked::new(files);
+///     files.read("main.kicad_pcb")?;
+///     Ok(files.loaded(Design::default()))
+/// }
+/// let loaded = read(&mut |_: &str| Ok(None))?;
+/// assert_eq!(loaded.missing, ["main.kicad_pcb"]);
+/// # Ok::<(), std::io::Error>(())
+/// ```
 #[derive(Debug)]
 pub struct Tracked<S> {
     source: S,
@@ -130,6 +234,40 @@ mod tests {
         let loaded = files.loaded(Design::default());
         assert_eq!(loaded.read, ["a.kicad_pcb"]);
         assert_eq!(loaded.missing, ["b.kicad_sch", "locked.kicad_sch"]);
+    }
+
+    #[test]
+    fn a_folder_is_a_source() {
+        // PV-JSON-5.3
+        let root = std::env::temp_dir().join(format!("ecad-model-folder-{}", std::process::id()));
+        for (file, text) in [
+            ("Sheets/Power.SchDoc", "power"),
+            ("sheets/io.SchDoc", "io"),
+            ("top.SchDoc", "top"),
+        ] {
+            let file = root.join(file);
+            std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+            std::fs::write(file, text).unwrap();
+        }
+        let read = |files: &mut Folder, path: &str| {
+            let bytes = files.read(path).unwrap();
+            bytes.map(|b| String::from_utf8(b.into_owned()).unwrap())
+        };
+        let is = |text: &str| Some(text.to_owned());
+        let mut exact = Folder::new(&root);
+        assert_eq!(read(&mut exact, "top.SchDoc"), is("top"));
+        assert_eq!(read(&mut exact, "none.SchDoc"), None);
+        // A file where the path has a folder.
+        assert_eq!(read(&mut exact, "top.SchDoc/x"), None);
+        // A folder is there, and is no file.
+        assert!(exact.read("Sheets").is_err());
+
+        let mut any = Folder::new(&root).ignoring_case();
+        assert_eq!(read(&mut any, "SHEETS/power.schdoc"), is("power"));
+        assert_eq!(read(&mut any, "SHEETS/IO.schdoc"), is("io"));
+        assert_eq!(read(&mut any, "./sheets/../TOP.SchDoc"), is("top"));
+        assert_eq!(read(&mut any, "Sheets/none.SchDoc"), None);
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]
