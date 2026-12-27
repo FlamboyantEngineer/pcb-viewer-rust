@@ -57,6 +57,117 @@ pub struct Schematic {
         serde(default, skip_serializing_if = "Option::is_none")
     )]
     pub higher_level_names_win: Option<bool>,
+    /// How the names on the sheets become nets. `None` (the default and older JSON): as the
+    /// source tool does it, [`NetRules::of`].
+    #[cfg_attr(
+        feature = "serde",
+        serde(default, skip_serializing_if = "Option::is_none")
+    )]
+    pub net_rules: Option<NetRules>,
+}
+
+/// How a tool makes nets of the names on its sheets, for a reader whose tool differs from those
+/// that [`NetRules::of`] knows. What a project can choose is on [`Schematic`] beside it.
+///
+/// ```
+/// use ecad_model::SourceFormat;
+/// use ecad_model::schematic::{NetRules, Schematic};
+///
+/// let rules = NetRules { ports_ignore_case: true, ..NetRules::of(SourceFormat::Other) };
+/// let schematic = Schematic { net_rules: Some(rules), ..Schematic::default() };
+/// assert_eq!(schematic.net_rules(SourceFormat::Other), rules);
+/// ```
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
+#[cfg_attr(feature = "serde", serde(default))]
+pub struct NetRules {
+    /// When the name of a local label has the path of its sheet in front.
+    pub local_path: LocalPath,
+    /// The names of nets that nothing on the sheets names.
+    pub generated: GeneratedNames,
+    /// Whether a sheet entry also meets a port that is written in another letter case, when that
+    /// match is unique.
+    pub ports_ignore_case: bool,
+    /// Whether a supply that is wired to a port of a child sheet is local to that sheet.
+    pub ported_supply_is_local: bool,
+    /// Whether a supply that is local to its sheet names a net before a local label does.
+    pub local_power_before_label: bool,
+    /// Whether the name on the sheet nearest the root wins among local names of one rank when
+    /// [`Schematic::higher_level_names_win`] is `None`. Otherwise the alphabet decides.
+    pub shallow_names_win: bool,
+    /// Whether a pin with nothing at its place is listed on a net of its own,
+    /// `unconnected-(U1-Pad4)`.
+    pub lone_pins_are_unconnected: bool,
+    /// Whether a net takes the spelling of the board net whose name differs only in letter case,
+    /// when there is one such net on each side.
+    pub board_spelling: bool,
+}
+
+/// When the name of a local net has the path of its sheet in front, as in `/io/SDA`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
+#[cfg_attr(feature = "serde", serde(rename_all = "snake_case"))]
+pub enum LocalPath {
+    /// Always.
+    Always,
+    /// Only when the name alone stands for several nets. A label on a sheet that is used several times first gets
+    /// the name of the sheet instance behind it, as in `SDA_CH1`.
+    WhenAmbiguous,
+}
+
+/// The form of the name of a net that nothing names.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
+#[cfg_attr(feature = "serde", serde(rename_all = "snake_case"))]
+pub enum GeneratedNames {
+    /// `Net-(U1A-IN)` by the name of a pin, or `Net-(R1-Pad2)` by its number.
+    #[cfg_attr(feature = "serde", serde(rename = "kicad"))]
+    KiCad,
+    /// `NetR1_2`.
+    Altium,
+    /// `Net-(R1-Pad2)`, always by the number of the first pin.
+    Plain,
+}
+
+impl NetRules {
+    /// The rules of a source tool.
+    pub fn of(format: crate::SourceFormat) -> Self {
+        let plain = Self {
+            local_path: LocalPath::WhenAmbiguous,
+            generated: GeneratedNames::Plain,
+            ports_ignore_case: false,
+            ported_supply_is_local: false,
+            local_power_before_label: true,
+            shallow_names_win: true,
+            lone_pins_are_unconnected: false,
+            board_spelling: false,
+        };
+        match format {
+            crate::SourceFormat::KiCad => Self {
+                local_path: LocalPath::Always,
+                generated: GeneratedNames::KiCad,
+                lone_pins_are_unconnected: true,
+                ..plain
+            },
+            crate::SourceFormat::Altium => Self {
+                generated: GeneratedNames::Altium,
+                ports_ignore_case: true,
+                ported_supply_is_local: true,
+                local_power_before_label: false,
+                shallow_names_win: false,
+                board_spelling: true,
+                ..plain
+            },
+            _ => plain,
+        }
+    }
+}
+
+impl Default for NetRules {
+    /// The rules of a tool that is not known.
+    fn default() -> Self {
+        Self::of(crate::SourceFormat::Other)
+    }
 }
 
 /// The path segment of a sheet that has neither an identifier nor a name.
@@ -159,6 +270,11 @@ impl std::fmt::Display for HierarchyTooLarge {
 impl std::error::Error for HierarchyTooLarge {}
 
 impl Schematic {
+    /// How the names of this schematic become nets: its own rules, or those of the tool it is from.
+    pub fn net_rules(&self, format: crate::SourceFormat) -> NetRules {
+        self.net_rules.unwrap_or_else(|| NetRules::of(format))
+    }
+
     /// Builds [`Schematic::instances`] by walking sheet symbols from the root, matching each
     /// symbol's file name against [`Sheet::file_name`]. A unique basename is accepted
     /// when the full path is absent. Cycles and missing files are skipped. File names that
@@ -1886,6 +2002,7 @@ mod tests {
             labels_name_nets_before_power: false,
             ports_name_nets: None,
             higher_level_names_win: None,
+            net_rules: None,
         };
         s.build_instances();
         let paths: Vec<&str> = s.instances.iter().map(|i| i.path.as_str()).collect();
@@ -1901,6 +2018,7 @@ mod tests {
             labels_name_nets_before_power: false,
             ports_name_nets: None,
             higher_level_names_win: None,
+            net_rules: None,
         };
         s.build_instances();
         let paths: Vec<&str> = s.instances.iter().map(|i| i.path.as_str()).collect();
@@ -1940,6 +2058,7 @@ mod tests {
             labels_name_nets_before_power: false,
             ports_name_nets: None,
             higher_level_names_win: None,
+            net_rules: None,
         };
         s.build_instances();
         // Neither A nor B is the root's child: both become roots of their own.
@@ -2190,6 +2309,7 @@ mod tests {
         s.labels_name_nets_before_power = true;
         s.ports_name_nets = Some(false);
         s.higher_level_names_win = Some(true);
+        s.net_rules = Some(NetRules::of(crate::SourceFormat::KiCad));
         let json = serde_json::to_string(&s).unwrap();
         let back: Schematic = serde_json::from_str(&json).unwrap();
         assert_eq!(back, s);
@@ -2209,6 +2329,7 @@ mod tests {
             "labels_name_nets_before_power",
             "ports_name_nets",
             "higher_level_names_win",
+            "net_rules",
         ] {
             assert!(!plain.contains(key), "{plain}");
         }

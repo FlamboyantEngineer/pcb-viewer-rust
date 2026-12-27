@@ -1,30 +1,30 @@
 //! Recognises power and ground rails by name.
 
+use crate::nets::is_ground;
+
 /// Rail words that must be followed by nothing, a digit or a separator.
-const WORDS: [&str; 27] = [
-    "GND", "AGND", "DGND", "PGND", "SGND", "CGND", "GNDA", "GNDD", "GROUND", "EARTH", "VSS", "VCC",
-    "VDD", "VEE", "VBAT", "VBATT", "VBUS", "VIN", "VSYS", "VMAIN", "VPP", "VIO", "VREF", "VSUPPLY",
-    "PWR", "POWER", "VCORE",
+const WORDS: [&str; 16] = [
+    "VCC", "VDD", "VEE", "VBAT", "VBATT", "VBUS", "VIN", "VSYS", "VMAIN", "VPP", "VIO", "VREF",
+    "VSUPPLY", "PWR", "POWER", "VCORE",
 ];
 
 /// Longest letter prefix before an open rail word in a first token (`A`VDD, `IO`VDD, `PLL`VDD).
 /// Longer prefixes are ordinary words that happen to end in a rail word.
 const RAIL_PREFIX: usize = 3;
 
-/// Rail words that take any suffix: VDDIO, VCCINT, VSSA, GNDA, GNDPWR.
-const OPEN: [&str; 5] = ["GND", "VCC", "VDD", "VSS", "VEE"];
+/// Rail words that take any suffix: VDDIO, VCCINT.
+const OPEN: [&str; 3] = ["VCC", "VDD", "VEE"];
 
 /// Whether a net is a power or ground rail, from its name and net class.
 ///
 /// A net is a rail when its class name contains `power`, `pwr`, `gnd`, `ground` or `supply`,
-/// or when its name, after dropping a sheet path (`/sub/`), a leading `+`, `-` or `~` and
-/// case, is or starts with a rail word followed by nothing, a digit or a separator:
-/// `GND`, `AGND`, `DGND`, `PGND`, `SGND`, `CGND`, `GNDA`, `GNDD`, `GROUND`, `EARTH`, `VSS`,
+/// when its name is that of a ground ([`is_ground`]), or when the name, after dropping a sheet path (`/sub/`), a
+/// leading `+`, `-` or `~` and case, is or starts with a rail word followed by nothing, a digit or a separator:
 /// `VCC`, `VDD`, `VEE`, `VBAT`, `VBUS`, `VIN`, `VSYS`, `VMAIN`, `VPP`, `VIO`, `VREF`, `VSUPPLY`,
 /// `PWR`, `POWER`, `VCORE`, `VBATT`, or it is a voltage such as `3V3`, `1V8`, `5V`, `12V`, `3.3V`,
-/// `+5V0`, `V3P3`, `P3V3`, optionally followed by a suffix (`3V3_AUX`, `VDD_IO`, `GND_ISO`).
-/// `GND`, `VCC`, `VDD`, `VSS` and `VEE` also count behind a prefix of at most three letters
-/// (`AVDD`, `DVSS`, `IOVDD_1V8`, `DVDD18`), and as a later token (`LCD_VCC`, `IO_AVDD`), as do
+/// `+5V0`, `V3P3`, `P3V3`, optionally followed by a suffix (`3V3_AUX`, `VDD_IO`).
+/// `VCC`, `VDD` and `VEE` also count behind a prefix of at most three letters
+/// (`AVDD`, `IOVDD_1V8`, `DVDD18`), and as a later token (`LCD_VCC`, `IO_AVDD`), as do
 /// `VBUS`, `VBAT`, `VBATT`, `VSYS`, `VIN` and `PWR` (`USB_VBUS`, `SYS_PWR`).
 pub fn is_power_net(name: &str, class: Option<&str>) -> bool {
     if let Some(class) = class {
@@ -35,6 +35,9 @@ pub fn is_power_net(name: &str, class: Option<&str>) -> bool {
         {
             return true;
         }
+    }
+    if is_ground(name) {
+        return true;
     }
     let base = name.rsplit('/').next().unwrap_or(name);
     let base = base
@@ -57,7 +60,7 @@ pub fn is_power_net(name: &str, class: Option<&str>) -> bool {
     {
         return true;
     }
-    // A short prefix before an open rail word: AVDD, DVSS, PVDD, IOVDD, AVDD_3V3, DVDD18.
+    // A short prefix before an open rail word: AVDD, PVDD, IOVDD, AVDD_3V3, DVDD18.
     if OPEN.iter().any(|w| {
         base.match_indices(w).any(|(at, _)| {
             (1..=RAIL_PREFIX).contains(&at)
@@ -68,7 +71,7 @@ pub fn is_power_net(name: &str, class: Option<&str>) -> bool {
         return true;
     }
     let tokens: Vec<&str> = base.split(['_', ' ']).filter(|t| !t.is_empty()).collect();
-    // A rail word as its own token: BATT_VDD, LCD_VCC, CHASSIS_GND, USB_VBUS, IO_AVDD, SYS_PWR.
+    // A rail word as its own token: BATT_VDD, LCD_VCC, USB_VBUS, IO_AVDD, SYS_PWR.
     let rail_token = |t: &str| {
         OPEN.iter().any(|w| t.starts_with(w) || t.ends_with(w))
             || ["VBUS", "VBAT", "VBATT", "VSYS", "VIN", "PWR"].contains(&t)
@@ -183,6 +186,8 @@ mod tests {
             "VBATT",
             "SYS_PWR",
             "VPH_PWR",
+            "SHIELDGND",
+            "0V",
         ] {
             assert!(is_power_net(n, None), "{n}");
         }
@@ -214,6 +219,9 @@ mod tests {
             "U1VDD",
             "AVDDX",
             "PWRGOOD",
+            // Signals about the ground.
+            "GND_SENSE",
+            "AGND_DET",
         ] {
             assert!(!is_power_net(n, None), "{n}");
         }

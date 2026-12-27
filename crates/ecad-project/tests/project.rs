@@ -181,15 +181,15 @@ fn duplicate_board_references_keep_each_footprint_and_its_pads() {
 
 #[test]
 fn damaged_saved_instance_indices_are_rebuilt_and_reported() {
-    use ecad_project::{LabelRef, child_instance, label_targets, schematic_nets};
+    use ecad_project::{LabelRef, child_instance, label_links, schematic_nets};
     let mut d = design();
     let expected = Project::analyze(&d, None);
     let sch = d.schematic.as_mut().unwrap();
     sch.instances[1].sheet = usize::MAX;
     sch.instances[2].parent = Some(2);
     assert_eq!(child_instance(sch, 0, 0), None);
-    assert_eq!(label_targets(sch, 1, LabelRef::Label { label: 0 }).len(), 0);
-    assert_eq!(schematic_nets(sch), expected.nets);
+    assert_eq!(label_links(&d, 1, LabelRef::Label { label: 0 }).len(), 0);
+    assert_eq!(schematic_nets(&d), expected.nets);
     let project = Project::analyze(&d, None);
     assert_eq!(codes(&project, "model.schematic.invalid-instance").len(), 1);
     assert_eq!(project.nets, expected.nets);
@@ -365,20 +365,19 @@ fn variant_drops_parts_from_the_bom() {
 
 #[test]
 fn hierarchical_labels_lead_to_sheet_pins_and_back() {
-    use ecad_project::{LabelRef, child_instance, label_targets};
+    use ecad_project::{LabelRef, child_instance, label_links};
     let d = design();
-    let mut sch = d.schematic.unwrap();
-    sch.build_instances();
+    let sch = d.schematic.as_ref().unwrap();
     // The first child instance is placed by sheet symbol 0 of the root.
-    let child = child_instance(&sch, 0, 0).expect("child instance");
+    let child = child_instance(sch, 0, 0).expect("child instance");
     let out_label = sch.sheets[sch.instances[child].sheet]
         .labels
         .iter()
         .position(|l| l.kind == LabelKind::Hierarchical)
         .expect("hierarchical label");
-    let up = label_targets(&sch, child, LabelRef::Label { label: out_label });
+    let up = label_links(&d, child, LabelRef::Label { label: out_label });
     assert_eq!(up, vec![(0, LabelRef::SheetPin { sheet: 0, pin: 0 })]);
-    let down = label_targets(&sch, 0, LabelRef::SheetPin { sheet: 0, pin: 0 });
+    let down = label_links(&d, 0, LabelRef::SheetPin { sheet: 0, pin: 0 });
     assert_eq!(down, vec![(child, LabelRef::Label { label: out_label })]);
 }
 
@@ -475,7 +474,7 @@ fn a_board_net_fed_by_two_schematic_nets_is_reported() {
         ("R2", "2", "Y"),
     ]);
     let project = Project::analyze(&flat(vec![s], Some(board)), None);
-    let found = codes(&project, "NET_MISMATCH");
+    let found = codes(&project, "NET_JOINED");
     assert_eq!(found.len(), 1, "{found:?}");
     assert!(found[0].contains("Board net AB"), "{found:?}");
 }
@@ -507,7 +506,7 @@ fn stacked_pins_under_a_no_connect_stay_apart() {
         ("U8", "11", "unconnected-(U8-GL-Pad11)"),
     ]);
     let project = Project::analyze(&flat(vec![s], Some(board)), None);
-    let mismatches = codes(&project, "NET_MISMATCH");
+    let mismatches = project.net_mismatches();
     assert!(mismatches.is_empty(), "{mismatches:?}");
     assert!(project.nets.is_empty(), "{:?}", project.nets);
     assert_eq!(project.pins.len(), 3);
@@ -943,7 +942,7 @@ fn group_buses_of_different_names_meet_member_by_member() {
         Some("/cm5/DPHY0_P.C_N")
     );
     assert_eq!(net_of(&project, "R1", "1"), net_of(&project, "R2", "1"));
-    let mismatches = codes(&project, "NET_MISMATCH");
+    let mismatches = project.net_mismatches();
     assert!(mismatches.is_empty(), "{mismatches:?}");
 }
 
@@ -1091,8 +1090,10 @@ fn a_selected_variant_changes_parts_bom_and_checks() {
             .iter()
             .any(|r| r.value == "4k7" && r.designators == ["R1"])
     );
-    // An unknown name analyses the design as drawn.
-    assert_eq!(Project::analyze(&d, Some("nope")), base);
+    // An unknown name analyses the design as drawn, and says so.
+    let mut unknown = Project::analyze(&d, Some("nope"));
+    assert_eq!(unknown.checks.remove(0).code, "UNKNOWN_VARIANT");
+    assert_eq!(unknown, base);
 }
 
 /// R8 (KS20): a sheet used twice can show a different unit in each instance; pins and nets
@@ -1871,39 +1872,34 @@ fn altium_sheet_entry_case_does_not_split_a_child_supply() {
 
 #[test]
 fn hierarchy_navigation_uses_the_same_unique_port_spelling_in_both_directions() {
-    use ecad_project::{LabelRef, label_targets, label_targets_for_format};
-    let mut sch = design().schematic.unwrap();
+    use ecad_project::{LabelRef, label_links};
+    let mut design = design();
+    let sch = design.schematic.as_mut().unwrap();
     sch.sheets[1].labels[0].text.text = "Out".into();
     let entry = LabelRef::SheetPin { sheet: 0, pin: 0 };
     let port = LabelRef::Label { label: 0 };
-    let exact = label_targets(&sch, 0, entry);
+    let exact = label_links(&design, 0, entry);
     assert!(exact.is_empty(), "{exact:?}");
-    let altium = SourceFormat::Altium;
-    assert_eq!(
-        label_targets_for_format(&sch, 1, port, altium),
-        [(0, entry)]
-    );
-    assert_eq!(
-        label_targets_for_format(&sch, 0, entry, altium),
-        [(1, port)]
-    );
+    design.source.format = SourceFormat::Altium;
+    assert_eq!(label_links(&design, 1, port), [(0, entry)]);
+    assert_eq!(label_links(&design, 0, entry), [(1, port)]);
 
     // Distinct spellings on either side cannot silently short signals.
     let alt = label(LabelKind::SheetPin, "out", p(50., 0.));
+    let sch = design.schematic.as_mut().unwrap();
     sch.sheets[0].sheet_symbols[0].pins.push(alt);
-    let ambiguous = label_targets_for_format(&sch, 1, port, altium);
+    let ambiguous = label_links(&design, 1, port);
     assert!(ambiguous.is_empty(), "{ambiguous:?}");
+    let sch = design.schematic.as_mut().unwrap();
     sch.sheets[0].sheet_symbols[0].pins.pop();
     sch.sheets[1]
         .labels
         .push(label(LabelKind::Hierarchical, "out", p(50., 0.)));
-    let ambiguous = label_targets_for_format(&sch, 0, entry, altium);
+    let ambiguous = label_links(&design, 0, entry);
     assert!(ambiguous.is_empty(), "{ambiguous:?}");
+    let sch = design.schematic.as_mut().unwrap();
     sch.sheets[1].labels[0].text.text = "OUT".into();
-    assert_eq!(
-        label_targets_for_format(&sch, 0, entry, altium),
-        [(1, port)]
-    );
+    assert_eq!(label_links(&design, 0, entry), [(1, port)]);
 }
 
 /// AS5-4: `labels_name_nets_before_power` decides between a local label and a power port on

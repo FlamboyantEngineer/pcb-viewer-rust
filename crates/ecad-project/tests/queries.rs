@@ -5,13 +5,13 @@ use std::collections::BTreeMap;
 use ecad_model::board::{Board, Component, Net, Pad, TestPoint, Track};
 use ecad_model::geometry::{Point, Text, TextStyle};
 use ecad_model::schematic::{
-    LabelKind, LabelShape, NetLabel, Pin, SchSymbol, Schematic, Sheet, SheetInstance, SheetSymbol,
-    Wire,
+    LabelKind, LabelShape, NetLabel, NetRules, Pin, SchSymbol, Schematic, Sheet, SheetInstance,
+    SheetSymbol, Wire,
 };
 use ecad_model::{Design, Owner, SourceFormat, Variant, VariantPart};
 use ecad_project::{
-    ChangedField, DesignIndex, Hit, LabelRef, Mention, PinRef, Project, compare, label_links,
-    label_targets,
+    ChangedField, DesignIndex, Hit, LabelRef, Mention, NetChange, PinRef, Project, bom_by, compare,
+    compare_designs, label_links, schematic_nets,
 };
 
 /// A fitted part with a part number, or none when it is empty.
@@ -370,10 +370,12 @@ fn the_net_check_sees_pins_of_test_points() {
         ..Board::default()
     });
     let project = Project::analyze(&design, None);
-    let found = project.checks.iter().filter(|c| c.code == "NET_MISMATCH");
+    let found = project.checks.iter().filter(|c| c.code == "NET_SPLIT");
     assert_eq!(
         found.map(|c| c.message.as_str()).collect::<Vec<_>>(),
-        ["Schematic net Net-(R1-Pad2) is split on the board between A, B."]
+        [
+            "Schematic net Net-(R1-Pad2) is split on the board between A, B. R1.2 is on A, R2.1 is on B."
+        ]
     );
 }
 
@@ -530,7 +532,7 @@ fn texts_name_parts_pins_and_nets() {
     // PV-PRJ-7.4
     let names = ["C1", "C10", "L7", "L8", "U1", "R?", "\u{b5}C1"];
     let design = design(Board {
-        nets: nets(&["/main/SDA", "SDA", "+3V3", "U1.9"]),
+        nets: nets(&["/main/SDA", "SDA", "+3V3", "U1.9", "/Power Supply/EN", "EN"]),
         components: names.iter().map(|d| part(d, "", "", "")).collect(),
         pads: vec![
             pad(4, "5", Some(0)),
@@ -568,6 +570,15 @@ fn texts_name_parts_pins_and_nets() {
     );
     check("\u{b5}C1 \u{2126}", &[("\u{b5}C1", part("\u{b5}C1"))]);
     check("R? \u{1f600} sda", &[]);
+    // A sheet can have a space in its name, and the nets below it have too.
+    check(
+        "see /Power Supply/EN now, not EN",
+        &[
+            ("/Power Supply/EN", net("/Power Supply/EN")),
+            ("EN", net("EN")),
+        ],
+    );
+    check("see /Power now", &[]);
     assert_eq!(DesignIndex::default().next_mention("U1"), None);
 }
 
@@ -603,8 +614,8 @@ fn a_label_leads_to_its_sheet_entry_by_the_rule_of_the_source() {
     let entry = LabelRef::SheetPin { sheet: 0, pin: 0 };
     assert_eq!(label_links(&design, 1, port), [(0, entry)]);
     assert_eq!(label_links(&design, 0, entry), [(1, port)]);
-    let schematic = design.schematic.as_ref().unwrap();
-    assert_eq!(label_targets(schematic, 1, port), []);
+    design.source.format = SourceFormat::KiCad;
+    assert_eq!(label_links(&design, 1, port), []);
     assert_eq!(label_links(&Design::default(), 0, port), []);
 }
 
@@ -647,6 +658,387 @@ fn parts_of_two_designs_are_compared_by_designator() {
         all.map(ChangedField::as_str),
         ["value", "footprint", "part-number", "fitted"]
     );
+}
+
+/// A board of parts with their pads, each pad `(number, net)`.
+fn wired(parts: &[(&str, &[(&str, &str)])]) -> Design {
+    let mut board = Board::default();
+    for (i, (designator, pads)) in parts.iter().enumerate() {
+        board.components.push(part(designator, "", "", ""));
+        for (number, net) in *pads {
+            let net = board.intern_net(net);
+            board.pads.push(pad(i, number, Some(net)));
+        }
+    }
+    design(board)
+}
+
+/// The changed nets as `left > right -removed +added`.
+fn net_changes(left: &Design, right: &Design) -> Vec<String> {
+    let (a, b) = (Project::analyze(left, None), Project::analyze(right, None));
+    let pins = |list: &[(String, String)], sign: &str| {
+        let pins = list
+            .iter()
+            .map(|(part, pin)| format!(" {sign}{part}.{pin}"));
+        pins.collect::<Vec<_>>().concat()
+    };
+    let row = |c: &NetChange| {
+        let [left, right] = [&c.left, &c.right].map(|n| n.as_deref().unwrap_or("none"));
+        format!(
+            "{left} > {right}{}{}",
+            pins(&c.removed, "-"),
+            pins(&c.added, "+")
+        )
+    };
+    let changes = compare_designs((left, &a), (right, &b));
+    changes.nets.iter().map(row).collect()
+}
+
+#[test]
+fn nets_of_two_designs_are_compared_by_their_pins() {
+    // PV-PRJ-8.3
+    let left = wired(&[
+        ("C1", &[("1", "A")]),
+        ("C2", &[("1", "A")]),
+        ("J1", &[("1", "B")]),
+        ("R1", &[("1", "A"), ("2", "B")]),
+    ]);
+    let mut right = left.clone();
+    assert_eq!(net_changes(&left, &right), [""; 0]);
+
+    // The two pins of R1 changed places.
+    let pads = &mut right.board.as_mut().unwrap().pads;
+    (pads[3].net, pads[4].net) = (pads[4].net, pads[3].net);
+    let swapped = ["A > A -R1.1 +R1.2", "B > B -R1.2 +R1.1"];
+    assert_eq!(net_changes(&left, &right), swapped);
+
+    // Another name is one change without pins, and a new part says itself that its pins are new.
+    right = left.clone();
+    let board = right.board.as_mut().unwrap();
+    board.nets[0].name = "SDA".into();
+    board.components.push(part("C9", "", "", ""));
+    board.pads.push(pad(4, "1", Some(0)));
+    assert_eq!(net_changes(&left, &right), ["A > SDA"]);
+
+    // A whole net is new or gone.
+    let more = wired(&[("C1", &[("1", "A"), ("2", "N")]), ("C2", &[("2", "N")])]);
+    let less = wired(&[("C1", &[("1", "A")]), ("C2", &[])]);
+    assert_eq!(net_changes(&less, &more), ["none > N +C1.2"]);
+    assert_eq!(net_changes(&more, &less), ["N > none -C1.2"]);
+}
+
+#[test]
+fn a_generated_net_name_that_moves_with_its_part_is_no_change() {
+    // PV-PRJ-8.3
+    let left = linked();
+    let mut right = left.clone();
+    for sheet in &mut right.schematic.as_mut().unwrap().sheets {
+        for symbol in sheet.symbols.iter_mut().filter(|s| s.designator == "R1") {
+            symbol.designator = "R7".into();
+        }
+    }
+    for part in &mut right.board.as_mut().unwrap().components {
+        if part.designator == "R1" {
+            part.designator = "R7".into();
+        }
+    }
+    let names = |design: &Design| -> Vec<String> {
+        schematic_nets(design).into_iter().map(|n| n.name).collect()
+    };
+    assert_ne!(names(&left), names(&right));
+    assert_eq!(net_changes(&left, &right), [""; 0]);
+    // A label on the same wire is a change.
+    let mut named = left.clone();
+    let sheet = &mut named.schematic.as_mut().unwrap().sheets[0];
+    sheet
+        .labels
+        .push(label(LabelKind::Global, "SDA", at(10, 0)));
+    assert_eq!(net_changes(&left, &named), ["Net-(R2-Pad1) > SDA"]);
+
+    // A board alone tells it by the form of the name.
+    let one = |net| wired(&[("R1", &[("2", net)]), ("R2", &[("1", net)])]);
+    assert_eq!(net_changes(&one("NetR1_2"), &one("NetR2_1")), [""; 0]);
+    assert_eq!(
+        net_changes(&one("NetR1_2"), &one("NetX")),
+        ["NetR1_2 > NetX"]
+    );
+}
+
+#[test]
+fn a_part_at_another_place_has_moved() {
+    // PV-PRJ-8.4
+    let left = wired(&[("D1", &[]), ("D2", &[]), ("D3", &[]), ("D4", &[])]);
+    let mut right = left.clone();
+    let parts = &mut right.board.as_mut().unwrap().components;
+    parts[0].position = at(1, 0);
+    parts[1].rotation = 90.0;
+    parts[2].side = ecad_model::Side::Bottom;
+    parts[3].rotation = 360.0;
+    parts[3].position = Point::new(3, 0);
+    let (a, b) = (
+        Project::analyze(&left, None),
+        Project::analyze(&right, None),
+    );
+    let changes = compare_designs((&left, &a), (&right, &b)).parts;
+    let moved: Vec<_> = changes.iter().map(|c| c.fields.as_slice()).collect();
+    let yes: &[ChangedField] = &[ChangedField::Moved];
+    assert_eq!(moved, [yes, yes, yes, &[]]);
+}
+
+#[test]
+fn a_bom_can_have_lines_by_another_field() {
+    // PV-PRJ-3.5
+    let capacitor = |designator: &str, voltage: &str| {
+        let mut part = part(designator, "100n", "C_0603", "");
+        part.properties.insert("Voltage".into(), voltage.into());
+        part
+    };
+    let mut open = capacitor("C3", "50V");
+    open.do_not_populate = true;
+    let project = analyze(Board {
+        components: vec![capacitor("C1", "50V"), capacitor("C2", "16V"), open],
+        ..Board::default()
+    });
+    assert_eq!(project.bom.len(), 1);
+    let lines = bom_by(&project.components, |c| {
+        (!c.dnp).then(|| (&c.value, c.properties.get("Voltage")))
+    });
+    let lines: Vec<_> = lines
+        .iter()
+        .map(|b| (b.designators.join(" "), b.quantity))
+        .collect();
+    assert_eq!(lines, [("C1".to_owned(), 1), ("C2".to_owned(), 1)]);
+
+    // A line has a part number only when all its parts have it.
+    let project = analyze(Board {
+        components: vec![part("R1", "1k", "", "A"), part("R2", "1k", "", "B")],
+        ..Board::default()
+    });
+    let lines = bom_by(&project.components, |c| Some(&c.value));
+    assert_eq!((lines[0].quantity, &lines[0].part_number), (2, &None));
+    assert_eq!(bom_by(&project.components, |_| None::<()>), []);
+}
+
+#[test]
+fn an_unknown_variant_is_an_error_and_says_what_there_is() {
+    // PV-PRJ-2.1
+    let mut design = linked();
+    design.variants = vec![Variant::new("Lite"), Variant::new("Prod")];
+    let found = |name| {
+        let project = Project::analyze(&design, Some(name));
+        let checks = project
+            .checks
+            .iter()
+            .filter(|c| c.code == "UNKNOWN_VARIANT");
+        let messages: Vec<_> = checks.map(|c| c.message.clone()).collect();
+        (project.variant, messages)
+    };
+    assert_eq!(found("lite"), (Some("Lite".into()), vec![]));
+    let text = "The design has no variant Lit. It has Lite, Prod. The parts are as drawn.";
+    assert_eq!(found("Lit"), (None, vec![text.to_owned()]));
+    assert_eq!(Project::analyze(&design, None).variant, None);
+}
+
+#[test]
+fn a_net_check_names_the_pins_that_are_astray() {
+    // PV-PRJ-5.6: R1 is turned round on the board.
+    let sheet = |parts: &[(&str, &[(&str, &str)])]| {
+        let mut sheet = Sheet::default();
+        for (y, (designator, pins)) in (0..).zip(parts) {
+            let places = (0..).zip(*pins);
+            let places: Vec<_> = places
+                .map(|(x, (pin, net))| (*pin, *net, at(x * 10, y * 10)))
+                .collect();
+            let pins: Vec<_> = places.iter().map(|(pin, _, at)| (*pin, *at)).collect();
+            sheet.symbols.push(symbol(designator, &pins));
+            let labels = places
+                .iter()
+                .map(|(_, net, at)| label(LabelKind::Global, net, *at));
+            sheet.labels.extend(labels);
+        }
+        sheet
+    };
+    let parts = |a, b| {
+        [
+            ("C1", vec![("1", "A")]),
+            ("C2", vec![("1", "A")]),
+            ("J1", vec![("1", "B")]),
+            ("R1", vec![("1", a), ("2", b)]),
+            ("U1", vec![("1", "B")]),
+        ]
+    };
+    let drawn = parts("A", "B");
+    let drawn: Vec<_> = drawn.iter().map(|(d, p)| (*d, p.as_slice())).collect();
+    let placed = parts("B", "A");
+    let placed: Vec<_> = placed.iter().map(|(d, p)| (*d, p.as_slice())).collect();
+    let mut design = wired(&placed);
+    design.schematic = Some(Schematic {
+        sheets: vec![sheet(&drawn)],
+        ..Schematic::default()
+    });
+    let project = Project::analyze(&design, None);
+    let r1 = project
+        .component("R1")
+        .and_then(|r| project.components.iter().position(|c| c == r));
+    let rows: Vec<_> = project
+        .checks
+        .iter()
+        .map(|c| {
+            let pins = c.pins.iter().map(|&i| project.pins[i].number.as_str());
+            assert_eq!(c.designator.as_deref(), Some("R1"), "{}", c.message);
+            assert_eq!(c.components, r1.into_iter().collect::<Vec<_>>());
+            (c.code.as_str(), c.nets.join(" "), pins.collect::<String>())
+        })
+        .collect();
+    let row = |code, nets: &str, pins: &str| (code, nets.to_owned(), pins.to_owned());
+    let expected = [
+        row("NET_SPLIT", "A A B", "1"),
+        row("NET_SPLIT", "B B A", "2"),
+        row("NET_JOINED", "A A B", "2"),
+        row("NET_JOINED", "B B A", "1"),
+    ];
+    assert_eq!(rows, expected);
+    assert_eq!(
+        project.checks[0].message,
+        "Schematic net A is split on the board between A, B. R1.1 is on B."
+    );
+}
+
+#[test]
+fn a_check_leads_to_its_parts_and_values() {
+    // PV-PRJ-5.6
+    let mut design = linked();
+    let sheets = &mut design.schematic.as_mut().unwrap().sheets;
+    sheets[0].symbols[2].value = "4k7".into();
+    sheets[1].symbols[0].value = "4k7".into();
+    design.board.as_mut().unwrap().components[1].value = "10k".into();
+    let project = Project::analyze(&design, None);
+    let of = |code: &str| project.checks.iter().find(|c| c.code == code).unwrap();
+    let r2 = project
+        .components
+        .iter()
+        .position(|c| c.designator == "R2")
+        .unwrap();
+    let value = of("VALUE_MISMATCH");
+    assert_eq!(
+        (&value.components, &value.items[..]),
+        (&vec![r2], &["4k7".to_owned(), "10k".to_owned()][..])
+    );
+    assert!(value.message.ends_with("4k7 and 10k."), "{}", value.message);
+    // Two footprints share R1, and the second has no symbol.
+    let shared = &of("AMBIGUOUS_REFERENCE").components;
+    let names: Vec<_> = shared
+        .iter()
+        .map(|&i| &project.components[i].designator[..])
+        .collect();
+    assert_eq!(names, ["R1", "R1"]);
+    let lone = &of("UNMATCHED_REFERENCE").components;
+    assert_eq!(project.components[lone[0]].board, Some(3));
+}
+
+#[test]
+fn a_board_net_of_another_schematic_net_is_not_taken_for_its_name() {
+    // PV-PRJ-7.2: the board is a step behind, and what is `Net-(R1-Pad2)` there is another net now.
+    let mut design = linked();
+    let board = design.board.as_mut().unwrap();
+    board.nets[1].name = "Net-(R1-Pad2)".into();
+    let index = DesignIndex::new(&design, &Project::analyze(&design, None));
+    assert_eq!(index.board_nets("Net-(R1-Pad2)"), [0]);
+    assert_eq!(index.board_nets("VCC"), [1]);
+    // A footprint that only the board has is on the net of its pad, not on the one of that name.
+    let row = |name: &str| index.net_rows().iter().find(|r| r.name == name).unwrap();
+    assert_eq!(
+        (row("VCC").pins.len(), &row("VCC").board_names[..]),
+        (2, &["Net-(R1-Pad2)".to_owned()][..])
+    );
+
+    // Either board name of a split net gives both.
+    let board = design.board.as_mut().unwrap();
+    board.pads[2].net = Some(2);
+    board.pads[3].net = None;
+    let index = DesignIndex::new(&design, &Project::analyze(&design, None));
+    for name in ["Net-(R1-Pad2)", "Net-(R2-Pad1)", "R3_NC"] {
+        assert_eq!(index.board_nets(name), [0, 2], "{name}");
+    }
+}
+
+#[test]
+fn a_tool_that_is_not_known_has_plain_net_names() {
+    // PV-NET-3.4, 3.9
+    let sheet = |file: &str, designator: &str| Sheet {
+        name: file.into(),
+        file_name: file.into(),
+        symbols: vec![symbol(designator, &[("1", at(0, 0))])],
+        labels: vec![label(LabelKind::Local, "SDA", at(0, 0))],
+        ..Sheet::default()
+    };
+    let mut design = Design::new(SourceFormat::Other, "a");
+    design.schematic = Some(Schematic {
+        sheets: vec![sheet("a", "R1")],
+        ..Schematic::default()
+    });
+    let names = |design: &Design| -> Vec<String> {
+        schematic_nets(design).into_iter().map(|n| n.name).collect()
+    };
+    assert_eq!(names(&design), ["SDA"]);
+    design.source.format = SourceFormat::KiCad;
+    assert_eq!(names(&design), ["/SDA"]);
+
+    // Its reader can say otherwise, whatever the tool.
+    let schematic = design.schematic.as_mut().unwrap();
+    schematic.net_rules = Some(NetRules::of(SourceFormat::Other));
+    assert_eq!(names(&design), ["SDA"]);
+
+    // Two nets of one name keep their sheets.
+    let schematic = design.schematic.as_mut().unwrap();
+    schematic.sheets.push(sheet("b", "R2"));
+    let two = names(&design);
+    assert_eq!(two.len(), 2);
+    assert!(
+        two.iter().all(|n| n.ends_with("/SDA")) && two[0] != two[1],
+        "{two:?}"
+    );
+}
+
+#[test]
+fn the_nets_alone_are_those_of_the_analysis() {
+    // PV-NET-5.5
+    let mut design = Design::new(SourceFormat::Altium, "a.PrjPcb");
+    let parent = Sheet {
+        name: "top".into(),
+        symbols: vec![symbol("R1", &[("1", at(0, 0))])],
+        labels: vec![label(LabelKind::Local, "Clock", at(0, 0))],
+        sheet_symbols: vec![SheetSymbol {
+            name: "io".into(),
+            file_name: "io".into(),
+            pins: vec![label(LabelKind::SheetPin, "Sda", at(0, 0))],
+            ..SheetSymbol::default()
+        }],
+        ..Sheet::default()
+    };
+    let child = Sheet {
+        name: "io".into(),
+        file_name: "io".into(),
+        symbols: vec![symbol("R2", &[("1", at(0, 0))])],
+        labels: vec![label(LabelKind::Hierarchical, "SDA", at(0, 0))],
+        ..Sheet::default()
+    };
+    design.schematic = Some(Schematic {
+        sheets: vec![parent, child],
+        ..Schematic::default()
+    });
+    design.board = Some(Board {
+        nets: nets(&["CLOCK"]),
+        ..Board::default()
+    });
+    let alone = schematic_nets(&design);
+    assert_eq!(alone, Project::analyze(&design, None).nets);
+    let names: Vec<_> = alone
+        .iter()
+        .map(|n| (n.name.as_str(), n.pins.len()))
+        .collect();
+    assert_eq!(names, [("CLOCK", 2)]);
+    assert_eq!(schematic_nets(&Design::default()), []);
 }
 
 #[test]

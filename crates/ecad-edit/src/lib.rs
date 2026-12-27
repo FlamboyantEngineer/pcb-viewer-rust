@@ -44,15 +44,19 @@
 mod after;
 mod change;
 mod check;
+pub mod fields;
 mod merge;
 mod plan;
 mod snapshot;
 mod target;
 
-pub use change::{Change, ChangeError, copper};
-pub use check::{Violation, ViolationKind};
+pub use change::{Change, ChangeError, ViaFinish, copper};
+pub use check::{Obstacle, Violation, ViolationKind};
 pub use ecad_model::rules::{NetRule, Rules};
 pub use merge::{Conflict, Detached, Merge, Reason, merge};
 pub use plan::{Plan, PlanError, Planned};
-pub use snapshot::{BoardIds, Content, ItemId, Snapshot};
-pub use target::{Access, Applied, ApplyError, Options, Report, RunError, Target, preview, run};
+pub use snapshot::{Area, BoardIds, Content, Difference, ItemId, Snapshot};
+pub use target::{
+    Access, Applied, ApplyError, Options, Report, RunError, Target, ToolCheck, preview, run,
+    run_with,
+};

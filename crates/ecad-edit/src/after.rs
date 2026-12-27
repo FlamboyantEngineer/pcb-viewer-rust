@@ -6,7 +6,7 @@ use ecad_model::geometry::{Coord, Point, Shape};
 
 use crate::change::{Lookup, Made};
 use crate::snapshot::Except;
-use crate::{Change, Snapshot};
+use crate::{Area, Change, Snapshot};
 
 /// How far a file or a tool may round what it was given, in nanometres.
 const ROUNDING: Coord = 100;
@@ -46,14 +46,11 @@ fn used_nets(on: &Snapshot) -> BTreeSet<&str> {
 }
 
 /// The areas in which `after` is not the board that `changes` make of `before`, apart from rounding.
-pub(crate) fn changed_after(
-    before: &Snapshot,
-    changes: &[Change],
-    after: &Snapshot,
-) -> Vec<&'static str> {
-    let Ok((expected, made)) = before.made(changes) else {
+pub(crate) fn changed_after(before: &Snapshot, changes: &[Change], after: &Snapshot) -> Vec<Area> {
+    let Ok(expected) = before.made(changes) else {
         return Vec::new();
     };
+    let (expected, made) = (expected.board, expected.made);
     let lookup = Lookup::new(after);
     let mut tracks: HashMap<_, Vec<usize>> = HashMap::new();
     for (i, t) in after.board.tracks.iter().enumerate() {
@@ -79,7 +76,7 @@ pub(crate) fn changed_after(
                 let list = tracks.get_mut(&(new.layer, expected.net(new.net)));
                 match take(list, same) {
                     Some(i) => drop(theirs.tracks.insert(i)),
-                    None => drop(changed.insert("tracks")),
+                    None => drop(changed.insert(Area::Tracks)),
                 }
             }
             Made::Via(i) => {
@@ -93,7 +90,7 @@ pub(crate) fn changed_after(
                 };
                 match take(vias.get_mut(&expected.net(new.net)), same) {
                     Some(i) => drop(theirs.vias.insert(i)),
-                    None => drop(changed.insert("vias")),
+                    None => drop(changed.insert(Area::Vias)),
                 }
             }
             Made::Component(i) => {
@@ -109,7 +106,7 @@ pub(crate) fn changed_after(
                     let turned = turned.min(360.0 - turned) > 0.001;
                     turned || c.side != part.side || !near(c.position, part.position)
                 }) {
-                    changed.extend(["components", "pads"]);
+                    changed.extend([Area::Components, Area::Pads]);
                 }
             }
         }
@@ -123,6 +120,7 @@ pub(crate) fn changed_after(
     let nets = nets.filter(|(_, net)| dropped(&net.name));
     ours.nets = nets.map(|(i, _)| i).collect();
     let ours = expected.content_except(&ours);
-    changed.extend(after.content_except(&theirs).differences(&ours));
+    let others = after.content_except(&theirs).differences(&ours);
+    changed.extend(others.iter().map(|d| d.area));
     changed.into_iter().collect()
 }

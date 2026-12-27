@@ -7,6 +7,9 @@ Many changes of a board at once, without talking to the design tool for each of 
 3. `run` merges the changes with the board as it is by then, has the parts that no longer fit planned again, and
    applies everything in one step.
 
+`run_with` can be stopped before anything is written, and `Snapshot::violations` checks changes without a merge. `fields`
+has the types for new texts in a schematic file.
+
 An autosave or a file in another order is no change. A new way into a design tool implements `Target`
 and nothing else.
 

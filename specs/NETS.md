@@ -25,31 +25,35 @@ Sources: `crates/ecad-project/src/connectivity.rs` and its neighbours. Tests:
   or port are global names too.
 - **2.3** A hierarchical label joins the sheet entry of the same name on the sheet symbol that places
   the instance. The members of a bus entry join only through such a label.
-- **2.4** Names match exactly. In an Altium design a sheet entry also matches a port in another
-  letter case when that match is unique.
-- **2.5** In an Altium design a supply wired to a port of a child sheet is local to that sheet.
+- **2.4** Names match exactly. With `NetRules::ports_ignore_case` (Altium) a sheet entry also matches a port
+  in another letter case when that match is unique.
+- **2.5** With `NetRules::ported_supply_is_local` (Altium) a supply wired to a port of a child sheet is local to that
+  sheet.
 - **2.6** A hidden pin joins the global net in `hidden_net`. Without one, a hidden power input joins the
   net of its pin name. Pins of supply symbols do neither.
 - **2.7** Harness members join by harness type and member name, without regard to case, along the
   trunk and through ports and sheet entries.
 - **2.8** A net without any pin, and a single pin without a name on its net, are not listed. A pin on a
   port that names no net is. Pins of supply symbols and of symbols whose designator starts with `#`
-  do not count here. [PROJECT.md](PROJECT.md) 4.3 names lone KiCad pins in the pin table.
+  do not count here. [PROJECT.md](PROJECT.md) 4.3 names lone pins in the pin table.
 
 ## PV-NET-3 Names
 
 - **3.1** The strongest name on a net wins, in this order: global label; local label when
-  `labels_name_nets_before_power` is set; supply and hidden supply pin; KiCad supply that is local to
-  its sheet; local label; hierarchical label; port when `ports_name_nets` is `Some(true)`.
+  `labels_name_nets_before_power` is set; supply and hidden supply pin; supply that is local to
+  its sheet with `NetRules::local_power_before_label` (all but Altium); local label; hierarchical label; port when `ports_name_nets` is `Some(true)`.
 - **3.2** Among equal local and hierarchical names the name on the sheet nearest the root wins, or the farthest when
-  `higher_level_names_win` is `Some(false)`; then the first in alphabetical order. Global labels and
+  `higher_level_names_win` is `Some(false)`. When it is `None`, the level counts only with
+  `NetRules::shallow_names_win` (all but Altium). Then the first in alphabetical order. Global labels and
   supplies have a level only when `higher_level_names_win` is set; otherwise the alphabet decides
   between them.
 - **3.3** With `ports_name_nets` `None` a port counts as a global label; with `Some(false)` it names
   nothing.
 - **3.4** Local and hierarchical names carry the readable path of their sheet instance: `/SDA` on the
-  root, `/child/SDA` below; a sheet without a name is `?`. In an Altium design the path is left out while the name is unique.
-- **3.5** A net without a name gets a name from its pins. Pins of supply symbols and flags (`#FLG1`)
+  root, `/child/SDA` below; a sheet without a name is `?`. With `LocalPath::WhenAmbiguous` (all but KiCad) the path is
+  left out while the name stands for one net. A label on a sheet that is used several times is then `SDA_CH1`, with the
+  name of the sheet instance.
+- **3.5** A net without a name gets a name from its pins, in the form that `NetRules::generated` says. Pins of supply symbols and flags (`#FLG1`)
   are passed over while there is another pin.
   - KiCad prefers a unique pin name over a numbered one, then the first candidate in alphabetical
     order. A named pin includes its unit letter on a multi-unit part (`Net-(U1A-IN)`; the units after
@@ -65,6 +69,11 @@ Sources: `crates/ecad-project/src/connectivity.rs` and its neighbours. Tests:
   member that this name does not have is named by the next one that has it.
 - **3.8** A sheet path longer than 4096 bytes, or beyond 64 MiB of paths, is written as the number of the
   sheet instance, `/#12/`, and reported (`SHEET_PATH_LIMIT`).
+- **3.9** `Schematic::net_rules` holds these rules as data, so that the reader of any tool can say how its names work.
+  Without it the rules are those of the source tool, `NetRules::of`. The options that a project can choose
+  (`labels_name_nets_before_power`, `ports_name_nets`, `higher_level_names_win`) stay beside it.
+- **3.10** With `NetRules::board_spelling` (Altium) a net takes the spelling of the board net whose name differs only in
+  letter case, when each side has one such net.
 
 ## PV-NET-4 Buses
 
@@ -107,12 +116,13 @@ Sources: `crates/ecad-project/src/connectivity.rs` and its neighbours. Tests:
 
 - **5.1** `label_links` lists where a label, port or sheet entry of a design leads on other sheets.
   A global label also leads to the supplies of its name, and back.
-  It uses the matching of the design's source format, as project analysis does. `label_targets_for_format`
-  takes the format apart from the schematic, and `label_targets` matches exactly.
+  It uses the rules of the design, as project analysis does.
 - **5.2** `child_instance` gives the sheet instance behind a sheet symbol.
 - **5.3** Each net lists its wires and labels with their sheet instance, so that a view can highlight
   it.
 - **5.4** `natural_cmp` sorts names with numbers by value: `R2` before `R10`.
+- **5.5** `schematic_nets` gives the nets of a design without the rest of the analysis. They are those of
+  `Project::nets`.
 
 ## PV-NET-6 Names of grounds
 

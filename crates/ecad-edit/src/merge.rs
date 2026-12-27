@@ -14,12 +14,17 @@ use crate::{Change, ChangeError, ItemId, Snapshot, Violation, ViolationKind};
 #[derive(Debug, Clone, PartialEq)]
 #[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
 #[cfg_attr(feature = "serde", serde(tag = "kind", rename_all = "snake_case"))]
+#[non_exhaustive]
 pub enum Reason {
-    /// The change did not go with the board it was planned for, its net is gone, or the target cannot make it
-    /// ([`Target::unsupported`](crate::Target::unsupported)).
+    /// The change did not go with the board it was planned for, or does not go with the board as it is now.
     Unusable {
         /// What is wrong.
         error: ChangeError,
+    },
+    /// The target cannot make it, see [`Target::unsupported`](crate::Target::unsupported).
+    Unsupported {
+        /// The target's reason.
+        why: String,
     },
     /// The part was moved or turned meanwhile.
     PartMoved,
@@ -42,10 +47,8 @@ pub enum Reason {
     },
     /// Something is in the way.
     Blocked {
-        /// The first place.
-        violation: Violation,
-        /// How many places there are.
-        count: usize,
+        /// Every place, at least one, in the order of the changes.
+        violations: Vec<Violation>,
     },
 }
 
@@ -54,6 +57,7 @@ impl std::fmt::Display for Reason {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::Unusable { error } => error.fmt(f),
+            Self::Unsupported { why } => f.write_str(why),
             Self::PartMoved => f.write_str("the part was moved or turned meanwhile"),
             Self::PartDeleted => f.write_str("the part was deleted or locked meanwhile"),
             Self::NetChanged => f.write_str("a pad, track or via of the net was changed meanwhile"),
@@ -185,13 +189,13 @@ impl Allowed {
         let usable = changes.iter().filter(|c| lookup.fits(c).is_ok());
         let usable: Vec<Change> = usable.cloned().collect();
         let mut out = Self::default();
-        let Ok((after, made)) = base.made(&usable) else {
+        let Ok(after) = base.made(&usable) else {
             return out;
         };
         for Found {
             violation,
             identity,
-        } in violations(&after, &made)
+        } in violations(base, &after)
         {
             let owner = owner(&usable[violation.change], base, &lookup);
             let gap = out.0.entry((violation.kind, owner, identity));
@@ -570,23 +574,25 @@ pub(crate) fn merge_with(
             .filter(|i| !left_out.contains_key(&group_of[*i]))
             .collect();
         out.changes = kept.iter().map(|i| current[i].clone()).collect();
-        let Ok((after, made)) = now.made(&out.changes) else {
-            // Each change was tried on this board before.
-            unreachable!("changes that fit one by one fit together");
+        let after = match now.made(&out.changes) {
+            Ok(after) => after,
+            Err((place, error)) => {
+                let group = group_of[kept[place]].clone();
+                left_out.insert(group, Reason::Unusable { error });
+                continue;
+            }
         };
         out.warnings.clear();
-        let mut blocked: BTreeMap<&Group, (Violation, usize)> = BTreeMap::new();
-        for mut found in violations(&after, &made) {
+        let mut blocked: BTreeMap<&Group, Vec<Violation>> = BTreeMap::new();
+        for mut found in violations(now, &after) {
             let change = kept[found.violation.change];
             found.violation.change = change;
             if allowed.has(&found, owner(&changes[change], base, &of_base)) {
                 out.warnings.push(found.violation);
                 continue;
             }
-            blocked
-                .entry(&group_of[change])
-                .and_modify(|(_, count)| *count += 1)
-                .or_insert((found.violation, 1));
+            let places = blocked.entry(&group_of[change]).or_default();
+            places.push(found.violation);
         }
         if blocked.is_empty() {
             let refused = refused(&out.changes).into_iter();
@@ -596,15 +602,14 @@ pub(crate) fn merge_with(
                 break kept;
             }
             for (change, why) in refused {
-                let error = ChangeError::Invalid { why };
                 left_out
                     .entry(group_of[change].clone())
-                    .or_insert(Reason::Unusable { error });
+                    .or_insert(Reason::Unsupported { why });
             }
             continue;
         }
-        for (group, (violation, count)) in blocked {
-            left_out.insert(group.clone(), Reason::Blocked { violation, count });
+        for (group, violations) in blocked {
+            left_out.insert(group.clone(), Reason::Blocked { violations });
         }
     };
 

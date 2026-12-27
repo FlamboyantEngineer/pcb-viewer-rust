@@ -47,24 +47,103 @@ pub struct Snapshot {
     pub rules: Rules,
 }
 
+/// A part of the [`Content`] of a board.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
+#[cfg_attr(feature = "serde", serde(rename_all = "snake_case"))]
+#[non_exhaustive]
+pub enum Area {
+    /// Outline, stack-up, plating and finish. One item.
+    Board,
+    /// Parts.
+    Components,
+    /// Drawings.
+    Graphics,
+    /// Holes that belong to no pad or via.
+    Holes,
+    /// Nets and their classes.
+    Nets,
+    /// Pads.
+    Pads,
+    /// The rules. One item.
+    Rules,
+    /// Texts.
+    Texts,
+    /// Tracks.
+    Tracks,
+    /// Vias.
+    Vias,
+    /// Zones, without their fill.
+    Zones,
+}
+
+impl Area {
+    /// The name in the JSON form, such as `tracks`.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Board => "board",
+            Self::Components => "components",
+            Self::Graphics => "graphics",
+            Self::Holes => "holes",
+            Self::Nets => "nets",
+            Self::Pads => "pads",
+            Self::Rules => "rules",
+            Self::Texts => "texts",
+            Self::Tracks => "tracks",
+            Self::Vias => "vias",
+            Self::Zones => "zones",
+        }
+    }
+}
+
+impl std::fmt::Display for Area {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+/// An area in which two boards differ, see [`Content::differences`]. A changed item is both gone and new.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
+#[non_exhaustive]
+pub struct Difference {
+    /// The area.
+    pub area: Area,
+    /// How many items of the earlier board are not on this one.
+    pub gone: usize,
+    /// How many items of this board are not on the earlier one.
+    pub new: usize,
+}
+
 /// What a board is, without what does not matter to the design: the order of items, names of
 /// layers, zone fills and routed lengths, which follow from the rest.
 ///
 /// Two of the same program can be compared; do not store one.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Content(BTreeMap<&'static str, Vec<u64>>);
+pub struct Content(BTreeMap<Area, Vec<u64>>);
+
+/// How many of `items` are not in `others`. Both are sorted, and an item can be there more than once.
+fn missing(items: &[u64], others: &[u64]) -> usize {
+    let mut others = others.iter().peekable();
+    let found = items.iter().filter(|item| {
+        while others.next_if(|other| other < item).is_some() {}
+        others.next_if(|other| other == item).is_some()
+    });
+    items.len() - found.count()
+}
 
 impl Content {
-    /// What differs, such as `tracks`.
-    pub fn differences(&self, other: &Self) -> Vec<&'static str> {
-        let mut out: Vec<_> = self
-            .0
-            .iter()
-            .filter(|(area, items)| other.0.get(*area) != Some(items))
-            .map(|(area, _)| *area)
-            .collect();
-        out.sort_unstable();
-        out
+    /// The areas in which this board is not the earlier one, and how many items are gone and new in each.
+    pub fn differences(&self, earlier: &Self) -> Vec<Difference> {
+        let areas = self.0.iter().filter_map(|(&area, items)| {
+            let before = earlier.0.get(&area)?;
+            (before != items).then(|| Difference {
+                area,
+                gone: missing(before, items),
+                new: missing(items, before),
+            })
+        });
+        areas.collect()
     }
 }
 
@@ -173,12 +252,12 @@ impl Snapshot {
             hashed(&(place, self.net(e.net)))
         });
         let plating = (sorted(edges), &b.plating);
-        add("board", vec![hashed(&(shape, look, stack, plating))]);
-        add("rules", vec![hashed(&(&self.rules, &b.length_rules))]);
+        add(Area::Board, vec![hashed(&(shape, look, stack, plating))]);
+        add(Area::Rules, vec![hashed(&(&self.rules, &b.length_rules))]);
         let nets = b.nets.iter().enumerate();
         let nets = nets.filter(|(i, _)| !except.nets.contains(i));
         let nets = nets.map(|(_, n)| hashed(&(&n.name, &n.class, &n.classes)));
-        add("nets", sorted(nets));
+        add(Area::Nets, sorted(nets));
         let components = b.components.iter().enumerate();
         let components = components.filter(|(i, _)| !except.has(Some(*i)));
         let components = components.map(|(_, c)| {
@@ -202,36 +281,36 @@ impl Snapshot {
             let shown = c.models.len();
             hashed(&(name, place, &c.properties, shown, models, flags))
         });
-        add("components", sorted(components));
+        add(Area::Components, sorted(components));
         let pads = b.pads.iter().enumerate();
         let pads = pads.filter(|(_, p)| !except.has(p.component));
         let pads = pads.map(|(i, p)| hashed(&(self.pad_key(i), &p.die)));
-        add("pads", sorted(pads));
+        add(Area::Pads, sorted(pads));
         let tracks = b.tracks.iter().enumerate();
         let tracks = tracks.filter(|(i, t)| !except.tracks.contains(i) && !except.has(t.component));
-        add("tracks", sorted(tracks.map(|(i, _)| self.track_key(i))));
+        add(Area::Tracks, sorted(tracks.map(|(i, _)| self.track_key(i))));
         let vias = (0..b.vias.len())
             .filter(|i| !except.vias.contains(i) && !except.has(self.via_part(*i)));
-        add("vias", sorted(vias.map(|i| self.via_key(i))));
+        add(Area::Vias, sorted(vias.map(|i| self.via_key(i))));
         let zones = b.zones.iter().filter(|z| !except.has(z.component));
         let zones = zones.map(|z| {
             let area = (z.layer, &z.outline, &z.holes, z.priority, z.keepout);
             hashed(&(area, &z.name, self.net(z.net), self.owner(z.component)))
         });
-        add("zones", sorted(zones));
+        add(Area::Zones, sorted(zones));
         let graphics = b.graphics.iter().filter(|g| !except.has(g.component));
         let graphics = graphics.map(|g| {
             let look = (g.layer, &g.shape, &g.stroke, g.filled, g.clear, g.keepout);
             hashed(&(look, self.net(g.net), self.owner(g.component)))
         });
-        add("graphics", sorted(graphics));
+        add(Area::Graphics, sorted(graphics));
         let texts = b.texts.iter().filter(|t| !except.has(t.component));
         let texts = texts.map(|t| {
             let look = (t.layer, &t.text, t.role, t.knockout, t.frame);
             hashed(&(look, self.owner(t.component)))
         });
-        add("texts", sorted(texts));
-        add("holes", sorted(b.holes.iter().map(hashed)));
+        add(Area::Texts, sorted(texts));
+        add(Area::Holes, sorted(b.holes.iter().map(hashed)));
         Content(out)
     }
 }

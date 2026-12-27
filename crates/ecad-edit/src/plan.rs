@@ -348,6 +348,7 @@ impl<'a> Plan<'a> {
                 to: span.from.max(span.to),
             },
             net: net.map(str::to_owned),
+            finish: None,
         });
         Ok(())
     }

@@ -3,14 +3,14 @@
 use std::collections::hash_map::Entry;
 use std::collections::{BTreeMap, HashMap, HashSet};
 
-use ecad_model::{Point, SourceFormat};
+use ecad_model::{Design, Point, SourceFormat};
 
 mod bus;
 mod harness;
 mod segments;
 use ecad_model::schematic::{
-    LabelKind, LabelShape, NetLabel, Pin, PinElectrical, SchAreaKind, SchSymbol, Schematic, Sheet,
-    SheetInstance, unit_letters,
+    GeneratedNames, LabelKind, LabelShape, LocalPath, NetLabel, NetRules, Pin, PinElectrical,
+    SchAreaKind, SchSymbol, Schematic, Sheet, SheetInstance, unit_letters,
 };
 use segments::Segments;
 
@@ -47,7 +47,8 @@ pub struct SchNet {
     pub labels: Vec<(usize, usize)>,
 }
 
-/// Computes nets for every sheet instance. Builds the instance list first when it is empty.
+/// The nets of a design's schematic, the same as [`Project::nets`](crate::Project::nets): over every sheet instance,
+/// by the rules of the schematic ([`NetRules`]). Builds the instance list first when it is empty.
 ///
 /// Label scope follows [`LabelKind`]: `Global` and `Power` names join across the design,
 /// `Local` names within one sheet instance (also on a power symbol that is local), and
@@ -65,8 +66,47 @@ pub struct SchNet {
 /// matches them (vectors by position, groups by member name), across bus wires and sheet
 /// pins, and a net carrying a bus member is named after the matching member of the bus
 /// chain's strongest driver.
-pub fn schematic_nets(schematic: &Schematic) -> Vec<SchNet> {
-    nets_for_format(schematic, SourceFormat::KiCad, &mut Notes::default())
+pub fn schematic_nets(design: &Design) -> Vec<SchNet> {
+    let nets = |s| nets_of(design, s, &mut Notes::default());
+    design.schematic.as_ref().map_or_else(Vec::new, nets)
+}
+
+/// [`schematic_nets`] of a design whose schematic has its instances by now.
+pub(super) fn nets_of(design: &Design, schematic: &Schematic, notes: &mut Notes) -> Vec<SchNet> {
+    let format = design.source.format;
+    let rules = schematic.net_rules(format);
+    let mut nets = nets_by(schematic, format, rules, notes);
+    if rules.board_spelling
+        && let Some(board) = &design.board
+    {
+        spell_like_board(&mut nets, board);
+    }
+    nets
+}
+
+/// Takes the spelling of the board, such as the upper case that Altium can write there. Only names that are unique
+/// without regard to case on both sides count: neither different names nor nets that differ by case may be mixed up.
+fn spell_like_board(nets: &mut [SchNet], board: &ecad_model::board::Board) {
+    let mut spellings = HashMap::new();
+    for n in &board.nets {
+        spellings
+            .entry(n.name.to_ascii_uppercase())
+            .and_modify(|v| *v = None)
+            .or_insert(Some(&n.name));
+    }
+    let mut seen = HashSet::new();
+    for n in nets.iter() {
+        let key = n.name.to_ascii_uppercase();
+        if !seen.insert(key.clone()) {
+            spellings.remove(&key);
+        }
+    }
+    for n in nets.iter_mut() {
+        if let Some(Some(name)) = spellings.get(&n.name.to_ascii_uppercase()) {
+            n.name.clone_from(name);
+        }
+    }
+    nets.sort_by(|a, b| natural_cmp(&a.name, &b.name));
 }
 
 /// What net building tells project analysis besides the nets.
@@ -177,12 +217,12 @@ struct NetName {
     name: String,
 }
 
-// A saved Altium sheet entry can differ in capitalization from its child
+// A sheet entry that Altium saved can differ in capitalization from its child
 // port. Resolve only unique spelling pairs within this one sheet boundary.
 // An exact name still works when there are several case-distinct signals.
 // Repeated contacts of the same port count as one spelling.
 fn port_aliases<'a>(
-    format: SourceFormat,
+    rules: NetRules,
     pins: &'a [NetLabel],
     child: &'a Sheet,
 ) -> HashMap<&'a str, &'a str> {
@@ -204,7 +244,7 @@ fn port_aliases<'a>(
         names
     }
 
-    if format != SourceFormat::Altium || pins.is_empty() {
+    if !rules.ports_ignore_case || pins.is_empty() {
         return HashMap::new();
     }
     let ports = spellings(
@@ -223,10 +263,10 @@ fn port_aliases<'a>(
         .collect()
 }
 
-/// Project analysis knows the source tool even when the schematic alone does not.
-pub(super) fn nets_for_format(
+fn nets_by(
     schematic: &Schematic,
     format: SourceFormat,
+    rules: NetRules,
     notes: &mut Notes,
 ) -> Vec<SchNet> {
     let built;
@@ -374,7 +414,7 @@ pub(super) fn nets_for_format(
             // A sheet used several times may show a different unit per instance.
             let mut unique = HashSet::new();
             for (pi, pin) in sym.pins_in(&inst.path).iter().enumerate() {
-                if format == SourceFormat::KiCad
+                if rules.generated == GeneratedNames::KiCad
                     && !pin.name.is_empty()
                     && !unique.insert(&pin.name)
                 {
@@ -429,7 +469,7 @@ pub(super) fn nets_for_format(
         // ports of that name to this sheet. Collect the physical connections
         // before joining any global power names, independent of file order.
         let mut local_supplies = HashSet::new();
-        if format == SourceFormat::Altium && inst.parent.is_some() {
+        if rules.ported_supply_is_local && inst.parent.is_some() {
             let mut sheet_ports = Vec::new();
             let mut power = Vec::new();
             for l in &sheet.labels {
@@ -524,7 +564,7 @@ pub(super) fn nets_for_format(
                     // LOCAL_POWER_PIN driver, KS6-8); Altium keeps its own order.
                     let prio = if labels_first && l.kind == LabelKind::Local {
                         1
-                    } else if format != SourceFormat::Altium
+                    } else if rules.local_power_before_label
                         && l.kind == LabelKind::Local
                         && l.shape.is_power()
                     {
@@ -556,7 +596,7 @@ pub(super) fn nets_for_format(
             .zip(&children)
             .map(|(s, child)| {
                 child
-                    .map(|id| port_aliases(format, &s.pins, &schematic.sheets[instances[id].sheet]))
+                    .map(|id| port_aliases(rules, &s.pins, &schematic.sheets[instances[id].sheet]))
                     .unwrap_or_default()
             })
             .collect();
@@ -617,16 +657,16 @@ pub(super) fn nets_for_format(
             uf.join(l, g);
         }
     }
-    // Altium prints a local label without a sheet path when it identifies
-    // just one compiled net. Preserve qualification for unrelated local homonyms.
+    // Without its path a local label has to identify just one net. Preserve qualification for unrelated local homonyms.
     let mut local_roots = HashMap::new();
-    if format == SourceFormat::Altium {
+    let short = rules.local_path == LocalPath::WhenAmbiguous;
+    if short {
         for (i, ii, raw) in &mut label_names {
             let inst = &instances[*ii];
             // Altium compares the compiled names, including physical room
             // suffixes. A deeper channel label can win over a parent alias. The project's
             // "Higher Level Names Take Priority" option, when read, decides by level instead.
-            if schematic.higher_level_names_win.is_none() {
+            if schematic.higher_level_names_win.is_none() && !rules.shallow_names_win {
                 names[*i].level = 0;
             }
             if matches!(names[*i].priority, 1 | 4) && uses[inst.sheet] > 1 && !inst.name.is_empty()
@@ -656,7 +696,7 @@ pub(super) fn nets_for_format(
             names[i].name = raw;
             continue;
         }
-        if format == SourceFormat::Altium {
+        if short {
             // Reused local names and global homonyms need a sheet path.
             // Prefer an unambiguous label, then a port, before either
             // qualified fallback. Keep the local/port order within each pair. A label that
@@ -724,7 +764,7 @@ pub(super) fn nets_for_format(
             if real < 2 && !silent.contains(&root) {
                 // KiCad exports a pin alone as unconnected even without a no-connect mark.
                 if let [pin] = pins[..]
-                    && format == SourceFormat::KiCad
+                    && rules.lone_pins_are_unconnected
                     && !wires_of.contains_key(&root)
                 {
                     notes.isolated.insert(pin);
@@ -733,7 +773,13 @@ pub(super) fn nets_for_format(
             }
             (
                 false,
-                auto_name(schematic, instances, &pins, format, &repeated_names),
+                auto_name(
+                    schematic,
+                    instances,
+                    &pins,
+                    rules.generated,
+                    &repeated_names,
+                ),
             )
         };
         nets.push(SchNet {
@@ -845,41 +891,15 @@ pub enum LabelRef {
     },
 }
 
-/// Where a label leads: for a hierarchical label, the matching pin on its sheet symbol in the
-/// parent; for a sheet pin, the hierarchical label in the child; for a global or power label,
-/// the same name in other instances. Each target is `(instance, label)`.
-/// Uses exact spelling, so it misses some targets in Altium projects. [`label_links`] uses the design's own rule.
-pub fn label_targets(
-    schematic: &Schematic,
-    instance: usize,
-    label: LabelRef,
-) -> Vec<(usize, LabelRef)> {
-    label_targets_for_format(schematic, instance, label, SourceFormat::KiCad)
-}
-
-/// Where a label, port or sheet entry leads, in sheet instance `instance` of the design: the same names that
-/// [`crate::Project::analyze`] joins into one net.
-pub fn label_links(
-    design: &ecad_model::Design,
-    instance: usize,
-    label: LabelRef,
-) -> Vec<(usize, LabelRef)> {
-    design
-        .schematic
-        .as_ref()
-        .map_or_else(Vec::new, |schematic| {
-            label_targets_for_format(schematic, instance, label, design.source.format)
-        })
-}
-
-/// Like [`label_targets`], using the source format's port matching rules from
-/// [`crate::Project::analyze`]. Pass `design.source.format` along with its schematic.
-pub fn label_targets_for_format(
-    schematic: &Schematic,
-    instance: usize,
-    label: LabelRef,
-    format: SourceFormat,
-) -> Vec<(usize, LabelRef)> {
+/// Where a label, port or sheet entry leads, in sheet instance `instance` of the design: for a hierarchical label the
+/// matching pin on its sheet symbol in the parent, for a sheet pin the hierarchical label in the child, for a global or
+/// power label the same name in other instances. These are the names that [`crate::Project::analyze`] joins into one
+/// net. Each target is `(instance, label)`.
+pub fn label_links(design: &Design, instance: usize, label: LabelRef) -> Vec<(usize, LabelRef)> {
+    let Some(schematic) = &design.schematic else {
+        return Vec::new();
+    };
+    let rules = schematic.net_rules(design.source.format);
     let Some(inst) = schematic.instances.get(instance) else {
         return Vec::new();
     };
@@ -902,7 +922,7 @@ pub fn label_targets_for_format(
                             .and_then(|p| schematic.sheets.get(p.sheet))
                             .and_then(|s| s.sheet_symbols.get(sym))
                     {
-                        let aliases = port_aliases(format, &ss.pins, sheet);
+                        let aliases = port_aliases(rules, &ss.pins, sheet);
                         for (pi, p) in ss.pins.iter().enumerate() {
                             let entry = p.text.text.as_str();
                             if aliases.get(entry).copied().unwrap_or(entry) == name {
@@ -949,7 +969,7 @@ pub fn label_targets_for_format(
             };
             if let Some(child) = child_instance(schematic, instance, si) {
                 let target = &schematic.sheets[schematic.instances[child].sheet];
-                let aliases = port_aliases(format, &sheet.sheet_symbols[si].pins, target);
+                let aliases = port_aliases(rules, &sheet.sheet_symbols[si].pins, target);
                 let entry = p.text.text.as_str();
                 let port = aliases.get(entry).copied().unwrap_or(entry);
                 for (li, l) in target.labels.iter().enumerate() {
@@ -1006,7 +1026,7 @@ fn auto_name(
     schematic: &Schematic,
     instances: &[SheetInstance],
     pins: &[PinRef],
-    format: SourceFormat,
+    form: GeneratedNames,
     repeated: &HashSet<(usize, usize, &str)>,
 ) -> String {
     // Supply symbols and flags are in no netlist, so they name a net only when alone on it.
@@ -1026,7 +1046,7 @@ fn auto_name(
             inst,
         )
     };
-    if format == SourceFormat::KiCad {
+    if form == GeneratedNames::KiCad {
         // KiCad gives unique pin names precedence, then compares the full
         // candidates lexically. A repeated name needs its logical pin number.
         return pins
@@ -1049,7 +1069,7 @@ fn auto_name(
         })
         .min_by(|a, b| natural_cmp(a.0, b.0).then_with(|| natural_cmp(a.1, b.1)))
         .unwrap_or_default();
-    if format == SourceFormat::Altium {
+    if form == GeneratedNames::Altium {
         format!("Net{r}_{n}")
     } else {
         format!("Net-({r}-Pad{n})")

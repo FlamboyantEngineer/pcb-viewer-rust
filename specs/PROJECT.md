@@ -24,7 +24,7 @@ Sources: `crates/ecad-project/src/`. Tests: `crates/ecad-project/tests/`.
 ## PV-PRJ-2 Variants
 
 - **2.1** The variant is chosen by its exact name, then without regard to case. An unknown name gives
-  the design as drawn.
+  the design as drawn and the error `UNKNOWN_VARIANT`. `Project::variant` is the name that was applied.
 - **2.2** A variant entry applies in this order: the alternate part (library id, footprint and fields),
   then changed fields, then the fitted, BOM and board states.
 - **2.3** Without a variant the parts are as drawn.
@@ -38,6 +38,8 @@ Sources: `crates/ecad-project/src/`. Tests: `crates/ecad-project/tests/`.
   prefix does not count. Parts without a part number do not join those with one.
 - **3.3** Designators in a line are in natural order.
 - **3.4** `BomRow::components` gives the parts of a line, which a designator such as `R?` does not.
+- **3.5** `bom_by` makes lines by any key of the caller, such as another field, and leaves out the parts without a key. Its
+  lines have a part number only when all their parts have the same.
 
 ## PV-PRJ-4 Pins and nets
 
@@ -46,9 +48,10 @@ Sources: `crates/ecad-project/src/`. Tests: `crates/ecad-project/tests/`.
   each net: equal names side by side, the others with the first net of the other side. Pins without a
   number have a row each.
 - **4.2** `net_rows` lists the nets with their pins, and the board's nets that no pin is on, in natural
-  order. A board net without pins joins the schematic net of its name. `net_mismatches` runs the net check of PV-PRJ-5 alone,
+  order. A board net without pins joins the schematic net of its name. A pad without a symbol pin is on the net that
+  its board net belongs to when another schematic net has the name of that board net. `net_mismatches` runs the net check of PV-PRJ-5 alone,
   `nets_of` gives the nets of one part, and `component` finds a row by designator.
-- **4.3** An isolated KiCad pin on an annotated part gets an `unconnected-` net name in the pin
+- **4.3** With `NetRules::lone_pins_are_unconnected` (KiCad) an isolated pin on an annotated part gets an `unconnected-` net name in the pin
   table, with or without a no-connect marker, unless a wire or a supply flag is on it. It adds no
   wired net. A named pin includes its unit
   letter on a multi-unit part (`unconnected-(U1B-IN-Pad4)`), an unnamed one omits the letter
@@ -61,21 +64,24 @@ Sources: `crates/ecad-project/src/`. Tests: `crates/ecad-project/tests/`.
 
 ## PV-PRJ-5 Checks
 
-`Project::checks` holds these, followed by the reader's own diagnostics:
+`Project::checks` holds these, followed by the reader's own diagnostics. The codes that analysis finds itself are constants
+in `ecad_project::codes`.
 
 | Code | Severity | Meaning |
 | --- | --- | --- |
 | `model.schematic.invalid-instance` | error | The saved sheet hierarchy has invalid indices. It is rebuilt from the sheets. |
 | `model.schematic.instance-limit` | error | The hierarchy was cut at a limit ([LIMITS.md](LIMITS.md)). |
+| `UNKNOWN_VARIANT` | error | The design has no variant of the name that was asked for. |
 | `AMBIGUOUS_REFERENCE` | warning | Symbols with one designator differ in library id or value, or several footprints use it. |
 | `DUPLICATE_REFERENCE` | warning | One unit of a part is placed by two symbols, on any sheets, or by one symbol of a reused sheet that names it in both uses. |
 | `BUS_MEMBER_LIMIT` | warning | A bus has too many members or an alias that contains itself; some members are not connected. |
 | `SHEET_PATH_LIMIT` | warning | Sheet paths are too long for the net names ([NETS.md](NETS.md), 3.8). |
 | `VALUE_MISMATCH` | warning | Schematic and board give different values. |
-| `NET_MISMATCH` | warning | A schematic net is split over several board nets, or a board net joins several schematic nets. |
+| `NET_SPLIT` | warning | A schematic net is split over several board nets. |
+| `NET_JOINED` | warning | A board net joins several schematic nets. |
 | `UNMATCHED_REFERENCE` | info | A part is only in the schematic or only on the board. |
 
-- **5.1** `UNMATCHED_REFERENCE` and `NET_MISMATCH` need both a schematic and a board. A schematic
+- **5.1** `UNMATCHED_REFERENCE`, `NET_SPLIT` and `NET_JOINED` need both a schematic and a board. A schematic
   with sheets but no parts counts. Parts excluded
   from the board are not reported as missing there.
 - **5.2** Checks run after the variant is applied, except `VALUE_MISMATCH`, which compares the saved
@@ -83,6 +89,10 @@ Sources: `crates/ecad-project/src/`. Tests: `crates/ecad-project/tests/`.
 - **5.3** Net names alone may differ between schematic and board; only the grouping of pins counts.
 - **5.4** Pins from test points count in the net check like pads.
 - **5.5** A diagnostic of the reader keeps its file, line, items, layer, place and count.
+- **5.6** A check gives the rows of its parts in `components`. A net check names the nets in `nets`, the one it is about
+  first, and in `pins` those pins of it that are not where most of the net is, or all when no side has more. `designator`
+  is the part of the first of these pins, and the message lists up to five. `VALUE_MISMATCH` has both values in
+  `items`, that of the schematic first.
 
 ## PV-PRJ-6 Features
 
@@ -95,9 +105,10 @@ Sources: `crates/ecad-project/src/`. Tests: `crates/ecad-project/tests/`.
 - **7.2** It gives the net of a drawn pin, wire or label and the shown name of a board net: the name of
   its schematic net, or its own. Of several schematic nets on one board net the first in the net list
   names it. An isolated pin names no board net. `board_nets` and `schematic_net` take either name.
+  A board net that has the name of one schematic net and belongs to another is not among the board nets of the first.
 - **7.3** `DesignIndex::net_rows` keeps the rows of 4.2, so that they are built once.
 - **7.4** `next_mention` finds the first part, pin or net that a text names. Names are whole and spelled as
-  in the design, and the longest wins. A pin follows its part after `.`, `:`, ` pin ` or ` pad `, and
+  in the design, spaces in them included, and the longest wins. A pin follows its part after `.`, `:`, ` pin ` or ` pad `, and
   must exist. A designator that is not final (1.3) is not found.
 - **7.5** `board_hit` and `sheet_hit` give the part and the net of an `Owner`, as the drawings name their
   objects, and `board_owners` and `sheet_owners` the objects to highlight for parts and nets. `board_pick`
@@ -108,3 +119,7 @@ Sources: `crates/ecad-project/src/`. Tests: `crates/ecad-project/tests/`.
 - **8.1** `compare` puts the parts of two designs side by side by designator and lists which of value,
   footprint name, part number and fitted differ.
 - **8.2** Of parts that share a designator, equal ones go together first and the rest in order.
+- **8.3** `compare_designs` also lists the nets that differ, with the pins that left and came. Nets that share the most pins
+  are one net, then those of one name, so a new name is one change without pins. Another generated name is no change.
+  Only pins of parts that both designs have count, and none of parts without a final designator.
+- **8.4** It marks a part as moved when its place differs by 10 nm or more, or its angle or side differs.

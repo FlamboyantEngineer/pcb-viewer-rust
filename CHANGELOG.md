@@ -352,6 +352,38 @@ With the feature `serde`, `ecad-field` writes and reads samples, grids, planes, 
 | `ContactFilter::list` gives indices into the pairs of a report | It gives the pairs |
 | `pairs` of a report sorted by the host | `Report::worst_first` |
 
+### Bulk edits
+
+| Before | Now |
+| --- | --- |
+| `Change::AddVia` without a finish | `finish: Option<ViaFinish>` has the mask, the hole protection and the lands. `None` is a plain via, and JSON without it still reads |
+| `Reason::Blocked { violation, count }` | `Reason::Blocked { violations }`, all of them. JSON that was kept before does not read |
+| `Violation::other: String` | `Obstacle`; `other.describe(&board)` gives the words. `Violation::at` is on the new or moved copper, at the nearest place |
+| `ViolationKind::Hole` | `HoleToHole` and `HoleToCopper` |
+| `Options::undo_on_errors: bool` | `Options::tool_check`: `ToolCheck::{TakeBack, Report, Skip}` |
+| What a target cannot make is `Reason::Unusable` | `Reason::Unsupported { why }` |
+| An id that is there twice, a layer that is not there and a track on a plane are `ChangeError::Invalid` | `AmbiguousItem`, `UnknownLayer` and `PlaneLayer` |
+| `Content::differences` and `Report::{changed_meanwhile, changed_after}` with strings | `Difference` with counts, and `Area`; `as_str()` gives the same names, and the JSON of a report is the same |
+
+`Reason`, `RunError`, `ChangeError` and `Area` are `#[non_exhaustive]`. New: `run_with`, which can be stopped before anything is
+written; `Report::written`, the board before the tool's own check; `Snapshot::violations`; `ecad_edit::fields`. An id that is
+there twice on the current board is a conflict, not a panic.
+
+### Nets, parts and missing connections
+
+| Before | Now |
+| --- | --- |
+| `schematic_nets(&Schematic)` | `schematic_nets(&Design)`, with the rules of its format or of `Schematic::net_rules` |
+| `label_targets`, `label_targets_for_format` | `label_links(&Design, instance, label)` |
+| `NET_MISMATCH` | `NET_SPLIT` and `NET_JOINED`. All codes are constants in `ecad_project::codes` |
+| A `match` or literal of `Check`, `ChangedField` or `ratsnest::Connection` | They are `#[non_exhaustive]`. `Check` has `components`, `pins` and `nets`, a `Connection` has `from_owner` and `to_owner` |
+| A variant that does not exist gives the design as drawn | `Project::analyze` adds the error `UNKNOWN_VARIANT` |
+| `length::is_power_net` takes `GND_SENSE` for a rail | It asks `nets::is_ground`, as the return path check does |
+
+New: `NetRules` for a reader whose tool names nets in another way; `Project::bom_by` and `footprint_name`; `compare_designs` for
+moved parts and changed nets; `ratsnest::copper_islands`; `length::compute_nets` for chosen nets. A reader no longer has to
+fill `Board::lengths`: `Board::update_lengths` does it when somebody needs them.
+
 ### New
 
 - **Without a window** (`ecad-scene`): `assembly::{AlignSession, AlignStage}` and
