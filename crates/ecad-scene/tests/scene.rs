@@ -1,12 +1,21 @@
 //! What a program without a window does with a scene (`specs/VIEW-3D.md`, `specs/ASSEMBLY.md`,
 //! `specs/MEASURE.md`, `specs/CONTACTS.md`).
 
+use std::sync::Arc;
+
 use ecad_model::Board;
 use ecad_scene::assembly::{Features, Pose};
 use ecad_scene::contact::clearances;
-use ecad_scene::measure::{BodyId, BodyPart};
-use ecad_scene::{InstanceLook, MemoryModels, OrbitCamera, Projection, Scene3dData, ray_box};
+use ecad_scene::measure::{
+    Annotations, BodyId, BodyPart, MeasureError, MeasureEvent, MeasureSession, MeasureSettings,
+    MeasureStage, Measurer, PickFilter, Quantity, Query, Subject,
+};
+use ecad_scene::{
+    InstanceLook, MemoryModels, OrbitCamera, Projection, Raycaster, Scene3dData, SceneState, Wake,
+    ray_box,
+};
 use pcb_scene3d::contact::{Class, Settings};
+use pcb_scene3d::loaders::LoadedModel;
 use pcb_scene3d::math::translate;
 use pcb_scene3d::mesh::Mesh;
 use pcb_scene3d::{Material, Scene};
@@ -236,6 +245,30 @@ fn clearances_leave_out_the_pairs_within_an_instance() -> Result<(), Failure> {
     Ok(())
 }
 
+/// PV-V3D-2.14
+#[test]
+fn a_model_file_is_a_scene_of_its_own() {
+    let paint = |name: &str, color| Material::from_srgb_f32(name, color, 0.25, 0.5);
+    let (red, blue) = ([1.0, 0.0, 0.0, 1.0], [0.0, 0.0, 1.0, 0.5]);
+    let meshes = [(1, 0.0), (0, 2.0), (9, 4.0)].map(|(material, x)| {
+        let mut mesh = Mesh::block("body", [x, 0.0, 0.0], [x + 1.0, 1.0, 1.0]);
+        mesh.material = material;
+        mesh
+    });
+    let model = LoadedModel {
+        materials: vec![paint("red", red), paint("copper_top", blue)],
+        meshes: meshes.to_vec(),
+    };
+    let scene = Scene3dData::from_model(model);
+    let shade = |color: [f32; 4]| color.map(|v| (v * 1e4).round());
+    let colors: Vec<_> = scene.meshes.iter().map(|m| shade(m.color)).collect();
+    assert_eq!(colors, [blue, red, [0.7, 0.7, 0.7, 1.0]].map(shade));
+    assert!(scene.meshes.iter().all(ecad_scene::CpuMesh::is_model));
+    assert_eq!(scene.bounds, ([0.0; 3], [5.0, 1.0, 1.0]));
+    let names: Vec<_> = scene.meshes.iter().map(|m| m.id.index).collect();
+    assert_eq!(names, [0, 1, 2]);
+}
+
 #[cfg(feature = "serde")]
 mod saved {
     use super::{Failure, row};
@@ -355,4 +388,128 @@ mod saved {
         );
         Ok(())
     }
+}
+
+/// A wavy sheet of `2 * n * n` triangles over the square from 0 to 60 mm.
+fn sheet(n: u32) -> Scene3dData {
+    let mut mesh = Mesh::new("sheet", 0);
+    let at = |i: u32, k: u32| {
+        let [x, y] = [i, k].map(|v| f64::from(v) * 60.0 / f64::from(n));
+        [x, y, (x * 0.7).sin() * (y * 0.5).cos()]
+    };
+    for i in 0..n {
+        for k in 0..n {
+            mesh.triangle(at(i, k), at(i + 1, k), at(i + 1, k + 1));
+            mesh.triangle(at(i, k), at(i + 1, k + 1), at(i, k + 1));
+        }
+    }
+    let metal = Material::from_srgb_f32("metal", [0.7; 4], 0.9, 0.3);
+    Scene3dData::from_meshes([(mesh, metal)])
+}
+
+/// PV-MEAS-7.12: a window of another kind measures large bodies without waiting for them.
+#[test]
+fn a_window_without_the_view_has_the_value_of_large_bodies_some_frames_later() -> Result<(), Failure>
+{
+    let mut scene = Scene3dData::default();
+    for (instance, z) in [(1, 0.0), (2, 5.0)] {
+        let place = Pose::at([0.0, 0.0, z]).transform()?;
+        scene.append(&sheet(40), &place, instance, 0)?;
+    }
+    let scene = Arc::new(scene);
+    let part = |i| BodyId::instance(&scene, i).map(Subject::Body);
+    let [Some(low), Some(high)] = [1, 2].map(part) else {
+        return Err("no bodies".into());
+    };
+    let (mut features, mut dimensions) = (Features::default(), Annotations::default());
+    let mut settings = MeasureSettings::default();
+    settings.quantity = Quantity::Clearance;
+    let mut session = MeasureSession::default();
+    let (say, woken) = std::sync::mpsc::channel();
+    let wake: Wake = Arc::new(move || {
+        // The test may be over when a thread that was told to stop ends.
+        let _ = say.send(());
+    });
+
+    let mut stage = MeasureStage::new(&scene, &mut features, &settings, &mut dimensions);
+    session.click(&mut stage, Ok(low));
+    session.hover(&mut stage, Ok(Some(high)));
+    let picture = session.picture(&[]);
+    assert_eq!((picture.picks, picture.hovered), (&[low][..], Some(high)));
+    let mut stage = MeasureStage::new(&scene, &mut features, &settings, &mut dimensions);
+    session.click(&mut stage, Ok(high));
+    assert_eq!(dimensions.all()[0].result, Err(MeasureError::Pending));
+    assert_eq!(
+        dimensions.take_events(),
+        [low, high].map(MeasureEvent::Picked)
+    );
+    let measured = loop {
+        if !dimensions.wants_frame() {
+            woken.recv()?;
+        }
+        dimensions.turn(&scene, &mut features, &wake);
+        let mut stage = MeasureStage::new(&scene, &mut features, &settings, &mut dimensions);
+        session.refresh(&mut stage);
+        if let Some(event) = dimensions.take_events().pop() {
+            break event;
+        }
+    };
+    let query = Query::new(Quantity::Clearance, [low, high]);
+    let measurement = Measurer::default().measure(&scene, &mut Features::default(), &query)?;
+    assert_eq!(measured, MeasureEvent::Measured { id: 1, measurement });
+    Ok(())
+}
+
+/// PV-MEAS-7.15
+#[test]
+fn what_can_be_measured_and_picked_is_listed_with_names() {
+    let quantities = Quantity::COMMON.map(|q| q.label());
+    let filters = PickFilter::ALL.map(PickFilter::label);
+    for names in [&quantities[..], &filters[..]] {
+        let different: std::collections::BTreeSet<_> = names.iter().collect();
+        assert_eq!(different.len(), names.len(), "{names:?}");
+        assert!(names.iter().all(|name| !name.is_empty()));
+    }
+}
+
+/// PV-V3D-2.23: a mesh without triangles before a lead takes neither its place nor its pin, and both are kept in a
+/// snapshot.
+#[test]
+fn a_click_on_a_lead_finds_its_pin() -> Result<(), Failure> {
+    let metal = Material::from_srgb_f32("lead", [0.7, 0.7, 0.7, 1.0], 0.9, 0.35);
+    let plastic = Material::from_srgb_f32("body", [0.1, 0.1, 0.1, 1.0], 0.0, 0.6);
+    let lead = |x: f64, pin: &str| Mesh {
+        pin: Some(pin.into()),
+        ..Mesh::block("lead", [x - 1.0, -1.0, 0.0], [x + 1.0, 1.0, 1.0])
+    };
+    let mut body = Mesh::block("body", [-2.0, 3.0, 0.0], [2.0, 5.0, 2.0]);
+    body.material = 1;
+    let missing = Mesh {
+        pin: Some("7".into()),
+        ..Mesh::new("lead", 0)
+    };
+    let model = LoadedModel {
+        materials: vec![metal, plastic],
+        meshes: vec![lead(-5.0, "1"), missing, lead(5.0, "A2"), body],
+    };
+    let scene = Scene3dData::from_model(model);
+    let mut rays = Raycaster::default();
+    let mut found = |scene: &Scene3dData, x: f64, y: f64| {
+        let hit = rays.pick(
+            scene,
+            &SceneState::default(),
+            None,
+            [x, y, 20.0],
+            [0.0, 0.0, -1.0],
+        );
+        let mesh = scene.mesh(hit?.mesh)?;
+        Some((mesh.pin.as_deref().map(str::to_owned), mesh.metallic > 0.5))
+    };
+    let restored = scene.snapshot()?.restore()?;
+    for scene in [&scene, &restored] {
+        assert_eq!(found(scene, -5.0, 0.0), Some((Some("1".into()), true)));
+        assert_eq!(found(scene, 5.0, 0.0), Some((Some("A2".into()), true)));
+        assert_eq!(found(scene, 0.0, 4.0), Some((None, false)));
+    }
+    Ok(())
 }

@@ -38,6 +38,9 @@ pub struct DesignIndex {
     pads: HashMap<NetId, Vec<usize>>,
     /// Longest name in bytes, of parts and nets.
     longest: usize,
+    /// Of the names with a space in them, such as those below a sheet `Power Supply`, the longest for each text up to the
+    /// first space.
+    spaced: HashMap<String, usize>,
 }
 
 /// A part, pin or net that a text names.
@@ -128,7 +131,13 @@ impl DesignIndex {
             .collect();
         let names = out.components.keys().chain(&out.names);
         let names = names.chain(out.board_nets.keys());
-        out.longest = names.map(String::len).max().unwrap_or(0);
+        for name in names {
+            out.longest = out.longest.max(name.len());
+            if let Some((start, _)) = name.split_once(char::is_whitespace) {
+                let longest = out.spaced.entry(start.to_owned()).or_default();
+                *longest = name.len().max(*longest);
+            }
+        }
         out
     }
 
@@ -209,14 +218,19 @@ impl DesignIndex {
         })
     }
 
-    /// The board nets that belong to a net, in order. More than one means that the board splits it.
+    /// The board nets that belong to a net, by its schematic name or by its name on the board, in order. More than one
+    /// means that the board splits it.
+    ///
+    /// A board that is behind can have a net of this name that belongs to another schematic net. That one is not in the
+    /// list.
     pub fn board_nets(&self, name: &str) -> Vec<NetId> {
-        let schematic = self.schematic_nets.get(name);
-        let mut nets = schematic
-            .and_then(|i| self.on_board.get(i))
-            .cloned()
-            .unwrap_or_default();
-        nets.extend(self.board_nets.get(name));
+        let same_name = self.board_nets.get(name).copied();
+        let Some(net) = self.schematic_net(name) else {
+            return same_name.into_iter().collect();
+        };
+        let mut nets = self.on_board.get(&net).cloned().unwrap_or_default();
+        let own = self.names.get(net).map(String::as_str);
+        nets.extend(same_name.filter(|id| self.shown_net(*id) == own));
         nets.sort_unstable();
         nets.dedup();
         nets
@@ -352,12 +366,15 @@ impl DesignIndex {
             let Some(tail) = text.get(start..) else {
                 continue;
             };
-            // Where a name can end: after each character up to a space, and no name is longer than the longest.
+            // Where a name can end: after each character up to a space, or further when a name with a space begins like
+            // this. No name is longer than the longest.
+            let word = tail.split(char::is_whitespace).next().unwrap_or(tail);
+            let spaced = self.spaced.get(word).copied().unwrap_or(0);
+            let most = word.len().min(self.longest).max(spaced);
             let ends: Vec<usize> = tail
                 .char_indices()
-                .take_while(|(_, c)| !c.is_whitespace())
                 .map(|(i, c)| i + c.len_utf8())
-                .take_while(|&n| n <= self.longest)
+                .take_while(|&n| n <= most)
                 .collect();
             for n in ends.into_iter().rev() {
                 let (Some(name), Some(rest)) = (tail.get(..n), tail.get(n..)) else {

@@ -5,7 +5,7 @@ panics. Constants named here are in the code of the crate given.
 
 | Area | Limit | At the limit |
 | --- | --- | --- |
-| Sheet hierarchy (`ecad-model`) | 65 536 instances, 64 MiB of paths, 8 million checks | each sheet once, `SHEET_INSTANCE_LIMIT` |
+| Sheet hierarchy (`ecad-model`) | 65 536 instances, 64 MiB of paths, 8 million checks | each sheet once, `model.schematic.instance-limit` |
 | Bus names (`ecad-project`) | 4096 members, 4096 aliases and groups opened, 1 MiB of members, depth 8; 2 097 152 members of all buses | the rest is not expanded, `BUS_MEMBER_LIMIT` |
 | Bus ranges (`ecad-project`) | 1024 steps, bounds of 32 digits, 1 MiB of members | a plain net name |
 | Sheet paths in net names (`ecad-project`) | 4096 bytes each, 64 MiB together | number of the sheet, `SHEET_PATH_LIMIT` |
@@ -18,8 +18,8 @@ panics. Constants named here are in the code of the crate given.
 | Clear items (`ecad-svg`) | 256 held for one mask | the next ones get a new mask |
 | Nested groups (`ecad-svg`) | `log2(n) + 2` for `n` runs of clear items in a layer | masks repeat items instead |
 | Fill check (`ecad-draw`) | 32 strip entries and 256 comparisons per point | the polygon is resolved by a boolean operation |
-| Captures (`ecad-raster`) | 6 images, 16 384 pixels per side, default 1568 | error `too_many_images`, `image_too_large` |
-| Size of captures (`ecad-raster`) | 16 megapixels each, 64 megapixels for one request, fixed scale 4096 px/mm | error `image_too_large` |
+| Captures (`ecad-raster`) | 16 384 pixels per side, default 1568; images as many as the host allows (`Limits`) | error `image_too_large`, `too_many_images` |
+| Size of captures (`ecad-raster`) | 16 megapixels each, 64 megapixels for the pictures and copper maps of one request, unless the host sets other `Limits`; fixed scale 4096 px/mm | error `image_too_large` |
 | Courtyard outlines (`ecad-raster`) | 8192 pixels per side and 16 megapixels at the frame's scale | filled on a coarser picture of 4096 pixels |
 | Report lists (`ecad-raster`) | 50 entries by default | cut, the total is given |
 | Embedded pictures (`ecad-draw`) | 8192 pixels per side, 64 MiB decoded | no pixels; `ecad-raster` draws a crossed frame |
@@ -35,13 +35,16 @@ panics. Constants named here are in the code of the crate given.
 | STEP coordinates (`pcb-scene3d`) | 1 km from the origin | face left out |
 | STEP assemblies (`pcb-scene3d`) | 200 000 placement steps, nesting 32, 10 million triangles | model not loaded |
 | Checks of edited models (`pcb-scene3d`) | 50 million pairs of triangles per body or pair of bodies, 256 places in a body | the check is `NotChecked`; the largest triangles are tried |
+| STEP in a process of its own (`pcb-scene3d`) | 128 MiB in, 256 MiB out, 45 s, or as chosen | `TooLarge` or `TimedOut` |
 | Decoded models (`pcb-scene3d`) | the bytes the caller allows | error, model not read |
 | Pictures of models (`pcb-scene3d`) | 8 views, 4096 pixels per side, 10 million triangles | error `Size` or `Triangles` |
 | Overlap tests on sheets (`ecad-egui`) | 1024 boxes compared one by one | their common box decides: more meshes, same picture |
 | Highlighted nets on the GPU (`ecad-egui`) | net ids below 2^24 | a net with a larger id is not lit |
 | Models kept decoded (`ecad-egui`) | the bytes the caller allows | the longest unused are decoded again |
 | Highlighted nets in 3D (`ecad-egui`) | 20 000 triangles per call, 8 nets cached | built over several frames |
-| Field grids (`ecad-field`) | 4096 samples per side | refused, `FieldError::Size` |
+| Field grids and volumes (`ecad-field`) | 268 435 456 samples (2^28) | refused, `FieldError::Size` |
+| Slices of volumes (`ecad-field`) | 16 777 216 places (2^24) | refused, `FieldError::Size` |
+| Field grids drawn in 3D (`ecad-egui`) | the largest texture side of the driver | not drawn, a warning in the log |
 | Isolines (`ecad-field`) | 1000 lines on one scale | refused, `FieldError::Range` |
 | Bounds of a colour scale (`ecad-field`) | ±4e37 | refused, `FieldError::Range` |
 

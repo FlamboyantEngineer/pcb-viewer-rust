@@ -7,14 +7,15 @@ use std::collections::BTreeSet;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
+use ecad_egui::assembly::LengthUnit;
 use ecad_egui::assembly::Pose;
 use ecad_egui::field::{Pin, Probe, ResultSurface, SampleId, SurfaceSamples};
 use ecad_egui::scene3d::{
     CubePlace, Scene3dData, Scene3dEvents, Scene3dView, ViewCube, ViewPreset,
 };
-use ecad_egui::section::{Facing, Section, SectionPlane, SectionView, layer_heights};
+use ecad_egui::section::{Facing, Section, SectionPlane, SectionTool, SectionView, layer_heights};
 use ecad_egui::{Clip, FieldPlane, MeshId, PlaneEvent, PlaneGrip, PlaneHandle};
-use ecad_egui::{Projection, Surroundings};
+use ecad_egui::{NavigationScheme, Projection, Surroundings, section_controls};
 use ecad_field::geometry::{length, sub};
 use ecad_field::{
     ColorScale, FieldError, FieldInfo, Grid2, Grid3, Interpolation, Plane, PlaneStack, Reading,
@@ -70,6 +71,7 @@ fn scene() -> Scene3dData {
             },
             net: None,
             component: None,
+            id: None,
         });
     }
     // The first part is under the cover, beside the block.
@@ -884,12 +886,55 @@ fn a_pin_keeps_its_place_while_the_plane_moves_on() {
     assert_ne!(flat.camera, camera, "another direction is fitted");
 }
 
+/// PV-FIELD-26.10
+#[test]
+fn a_view_is_cut_by_the_switch_of_the_host() {
+    let mut shown = Shown::new(Arc::new(scene()));
+    let mut tool = SectionTool::default();
+    shown.view.set_section(&tool);
+    assert!(shown.view.clip.is_none() && shown.view.plane_handle.is_none());
+    tool.toggle(shown.view.data(), &shown.view.camera);
+    let first = tool.section().unwrap();
+    shown.view.set_section(&tool);
+    shown.frame();
+    let at = shown.view.plane_handle_position(PlaneGrip::Move).unwrap();
+    let normal = first.plane().unwrap().normal();
+    let from = shown.view.project([0.0; 3]).unwrap();
+    let to = shown.view.project(normal.map(|v| v as f32 * 3.0)).unwrap();
+    shown.harness.hover(at.x, at.y);
+    shown.frame();
+    shown.harness.primary(at.x, at.y, true);
+    shown.frame();
+    let to = at + (to - from);
+    shown.harness.hover(to.x, to.y);
+    let mut follow = |shown: &mut Shown| {
+        let is_other = tool.follow(&shown.frame().plane);
+        shown.view.set_section(&tool);
+        (is_other, tool)
+    };
+    let (is_other, tool_now) = follow(&mut shown);
+    assert!(!is_other, "a drag is one change, at its end");
+    assert_ne!(tool_now.shown(), Some(first));
+    let there = tool_now.shown().unwrap().plane().unwrap();
+    assert_eq!(
+        shown.view.clip,
+        Some(Clip::new(there)),
+        "the cut goes along"
+    );
+    shown.harness.primary(to.x, to.y, false);
+    let (is_other, mut tool) = follow(&mut shown);
+    assert!(is_other && tool.section() == tool_now.shown());
+    tool.set_handles(false);
+    shown.view.set_section(&tool);
+    assert!(shown.view.clip.is_some() && shown.view.plane_handle.is_none());
+}
+
 #[test]
 fn the_handle_moves_the_plane_and_not_the_camera() {
     let data = Arc::new(scene());
     let mut shown = Shown::new(Arc::clone(&data));
     let heights = layer_heights(&data);
-    let labels: Vec<_> = heights.iter().map(|h| h.label.as_str()).collect();
+    let labels: Vec<_> = heights.iter().map(ToString::to_string).collect();
     assert_eq!(labels, ["Top copper", "Middle", "Bottom copper"]);
     let foil = data
         .meshes
@@ -1579,4 +1624,133 @@ fn a_solid_with_a_painted_face_shows_no_inside_when_it_is_cut() {
     });
     let probe = flat.probe_at(&content, plane.project([1.0, 0.0, 6.0]));
     assert!(probe.is_some_and(|p| p.cut_face));
+}
+
+/// PV-FIELD-26.11
+#[test]
+fn two_rows_of_section_controls_are_apart_and_speak_the_language_of_the_host() {
+    let data = scene();
+    let level = SectionPlane::default();
+    assert_eq!(level.facing, Facing::Xy);
+    let mut rows = [level; 2];
+    let mut h = Harness::new();
+    let mut show = |ui: &mut egui::Ui| {
+        for row in &mut rows {
+            section_controls(ui, row, &data, LengthUnit::Mm);
+        }
+    };
+    h.frame_only(&mut show);
+    let mut press = |h: &mut Harness, text: &str, nth: usize| {
+        let shapes = h.shapes(&mut show);
+        let found = shapes.iter().filter_map(|s| match &s.shape {
+            egui::Shape::Text(t) if t.galley.text() == text => {
+                Some(t.visual_bounding_rect().center())
+            }
+            _ => None,
+        });
+        let at = found.collect::<Vec<_>>()[nth];
+        h.click(at.x, at.y);
+        h.frame_only(&mut show);
+        h.frame_only(&mut show);
+        fixture::written(&h.shapes(&mut show))
+    };
+    let open = press(&mut h, "XY", 0);
+    assert_eq!(
+        open.iter().filter(|t| *t == "Tilted").count(),
+        1,
+        "{open:?}"
+    );
+    ecad_egui::translate(&h.ctx, |word| fixture::bracketed(word));
+    let texts = press(&mut h, "XZ", 0);
+    let units = ["mm", "XY", "XZ", "X", "Y", "Z"];
+    assert_eq!(fixture::untranslated(&texts, &units), [""; 0]);
+    let texts = press(&mut h, "<Layer>", 0);
+    assert!(
+        texts.iter().any(|t| t.starts_with("<Top copper>")),
+        "{texts:?}"
+    );
+    assert_eq!(rows.map(|r| r.facing), [Facing::Xz, Facing::Xy]);
+}
+
+/// PV-FIELD-27.11
+#[test]
+fn the_section_view_has_the_mouse_the_unit_and_the_words_of_the_host() {
+    let data = Arc::new(scene());
+    let plane = Plane::across([0.0, 0.0, 2.54], [0.0, 0.0, 1.0]).unwrap();
+    let mut above = Shown::new(Arc::clone(&data));
+    above.view.camera.preset(ViewPreset::Top);
+    above.frame();
+    let level = Plane::across([0.0, 0.0, 5.5], [0.0, 0.0, 1.0]).unwrap();
+    let field = Arc::new(formula_on(&data, &level));
+    above.view.set_field_planes(vec![field]);
+    above.frame();
+    let middle = above.view.project([0.0, 0.0, 5.5]).unwrap();
+    let mut probe = above.view.probe_at(middle).unwrap();
+    (probe.world, probe.reading) = ([0.0, 0.0, 2.54], Reading::None(Validity::Masked));
+    let pins = [Pin {
+        probe,
+        label: String::new(),
+    }];
+    let section = Section {
+        scene: &data,
+        plane: &plane,
+        field: None,
+        pins: &pins,
+    };
+    let mut flat = SectionView::default();
+    let mut h = Harness::new();
+    let read = |h: &mut Harness, flat: &mut SectionView| {
+        let shapes = h.shapes(|ui| {
+            flat.show(ui, &section);
+        });
+        fixture::written(&shapes)
+    };
+    let texts = read(&mut h, &mut flat);
+    let title = "z = 2.540 mm, seen from +Z";
+    assert!(texts.iter().any(|t| t == title), "{texts:?}");
+    flat.unit = LengthUnit::Mil;
+    flat.look.translate = |word| format!("<{word}>").into();
+    flat.navigation = NavigationScheme::SolidWorks;
+    let texts = read(&mut h, &mut flat);
+    assert!(
+        texts.iter().any(|t| t == "z = 100.0 mil, <seen from> +Z"),
+        "{texts:?}"
+    );
+    let units = ["mil", "X", "Y", "Z", "z"];
+    assert_eq!(fixture::untranslated(&texts, &units), [""; 0]);
+    assert!(
+        texts.iter().any(|t| t.starts_with('<') && t.ends_with('>')),
+        "the pin: {texts:?}"
+    );
+
+    // The left button of this scheme selects, and the middle one pans.
+    let mut drag = |button| {
+        let from = flat.camera.center;
+        for (at, pressed) in [(400.0, Some(true)), (440.0, None), (440.0, Some(false))] {
+            h.hover(at, 300.0);
+            if let Some(pressed) = pressed {
+                h.event(egui::Event::PointerButton {
+                    pos: egui::pos2(at, 300.0),
+                    button,
+                    pressed,
+                    modifiers: egui::Modifiers::NONE,
+                });
+            }
+            read(&mut h, &mut flat);
+        }
+        let to = flat.camera.center;
+        (to[0] - from[0]).hypot(to[1] - from[1]) > 0.0
+    };
+    assert!(!drag(egui::PointerButton::Primary));
+    assert!(drag(egui::PointerButton::Middle));
+    let scale = flat.camera.scale;
+    h.event(egui::Event::Key {
+        key: egui::Key::Plus,
+        physical_key: None,
+        pressed: true,
+        repeat: false,
+        modifiers: egui::Modifiers::NONE,
+    });
+    read(&mut h, &mut flat);
+    assert!(flat.camera.scale > scale, "the keys of the other views");
 }

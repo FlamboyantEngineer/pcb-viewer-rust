@@ -15,6 +15,7 @@ use pcb_scene3d::{SceneOptions, build_scene};
 
 use super::{SceneLayer, Surface, instance, picking};
 use crate::ParseNameError;
+use crate::assembly::AssemblyError;
 
 /// Names a mesh of a scene. Filtering, progressive loading and building the same board again with
 /// the same options and models keep it; its place in [`Scene3dData::meshes`] they do not.
@@ -73,6 +74,9 @@ pub struct CpuMesh {
     pub id: MeshId,
     /// The name it was built with, such as `copper_top`. Models have the names of their files.
     pub name: Arc<str>,
+    /// The number of the pin that it is the lead or the contact of, when the loader of its model knew that
+    /// ([`Mesh::pin`]). A click on it is then one on that pin: [`Hit::mesh`](super::Hit::mesh) names the mesh.
+    pub pin: Option<Arc<str>>,
     /// `x y z nx ny nz` per vertex.
     pub vertices: Arc<[f32]>,
     /// Triangles.
@@ -111,17 +115,15 @@ impl CpuMesh {
         self.color[3] > 0.0
     }
 
-    /// The layer of a board mesh, as [`Mesh::layer_id`] gives it; `None` for a component or another
-    /// body.
-    pub fn layer_id(&self) -> Option<&str> {
-        (self.id.component.is_none() && !self.is_model())
-            .then(|| pcb_scene3d::mesh::layer_id(&self.name))
+    /// The [`SceneLayer::id`] of a board mesh; `None` for a component or another body.
+    pub fn layer_id(&self) -> Option<&'static str> {
+        (self.id.component.is_none() && !self.is_model()).then(|| self.layer.id())
     }
 
-    /// The foil that must be shown too for this mesh to be shown ([`Mesh::requires_layer`]).
+    /// The [`SceneLayer::id`] of the foil that must be shown too for this mesh to be shown.
     pub fn requires_layer(&self) -> Option<&'static str> {
-        let own = self.id.component.is_none() && !self.is_model();
-        own.then(|| pcb_scene3d::mesh::requires_layer(&self.name))?
+        self.layer_id()?;
+        self.requires.map(SceneLayer::id)
     }
 
     /// Where the vertices are, in the mesh's own frame and in the order samples are given.
@@ -180,6 +182,7 @@ impl CpuMesh {
         Self {
             id,
             name: name.into(),
+            pin: None,
             vertices: vertices.into(),
             indices: indices.into(),
             color: [0.7, 0.7, 0.7, 1.0],
@@ -201,7 +204,8 @@ impl CpuMesh {
             vertices.extend_from_slice(n);
         }
         let material = materials.get(m.material);
-        let surface = if model {
+        let is_body = model || matches!(m.layer, SceneLayer::Models | SceneLayer::NotFitted);
+        let surface = if is_body {
             Surface::Model
         } else {
             material.map_or(Surface::Model, |m| Surface::from_name(&m.name))
@@ -209,6 +213,7 @@ impl CpuMesh {
         Self {
             id: MeshId::default(),
             name: Arc::from(m.name.as_str()),
+            pin: m.pin.as_deref().map(Arc::from),
             surface,
             metallic: material.map_or(0.0, |m| m.metallic),
             roughness: material.map_or(0.5, |m| m.roughness),
@@ -217,8 +222,8 @@ impl CpuMesh {
             color: material.map_or([0.7, 0.7, 0.7, 1.0], |m| to_srgb(m.color)),
             transform: m32(&pcb_scene3d::math::IDENTITY),
             component: None,
-            layer: if model { SceneLayer::Models } else { m.layer() },
-            requires: if model { None } else { m.requires() },
+            layer: if model { SceneLayer::Models } else { m.layer },
+            requires: if model { None } else { m.requires },
             bounds: EMPTY_BOX,
         }
     }
@@ -236,7 +241,7 @@ pub struct Scene3dData {
     pub meshes: Vec<CpuMesh>,
     /// Scene bounds.
     pub bounds: ([f32; 3], [f32; 3]),
-    /// Board point at the scene origin, millimetres.
+    /// Board point at the scene origin, millimetres. That of an added board is in [`Self::instance_board`].
     pub origin: [f32; 2],
     /// Board thickness, millimetres.
     pub thickness: f32,
@@ -446,15 +451,14 @@ impl Scene3dData {
     /// 0 and stay in place, so start from an empty scene to move every board.
     ///
     /// # Errors
-    /// [`FieldError`](ecad_field::FieldError) when the number is 0 or taken, or the transform is
-    /// not usable.
+    /// [`AssemblyError::InstanceTaken`] when the number is 0 or has an instance already.
     pub fn append(
         &mut self,
         other: &Self,
         placement: &ecad_field::Transform,
         instance: u32,
         first_component: usize,
-    ) -> Result<(), ecad_field::FieldError> {
+    ) -> Result<(), AssemblyError> {
         // Of meshes that a host put into the list itself nothing else tells the number.
         let is_taken = self.meshes.iter().any(|m| m.id.instance == instance);
         self.add(other, placement, instance, first_component, is_taken)?;
@@ -477,12 +481,9 @@ impl Scene3dData {
         instance: u32,
         first_component: usize,
         is_taken: bool,
-    ) -> Result<(), ecad_field::FieldError> {
+    ) -> Result<(), AssemblyError> {
         if instance == 0 || is_taken || self.instances.contains_key(&instance) {
-            return Err(ecad_field::FieldError::Index {
-                index: instance as usize,
-                len: self.meshes.len(),
-            });
+            return Err(AssemblyError::InstanceTaken);
         }
         if self.meshes.is_empty() && !other.meshes.is_empty() {
             self.bounds = EMPTY_BOX;
@@ -529,7 +530,17 @@ impl Scene3dData {
             parts: Arc::new(parts),
             sides: Arc::new(sides),
             bounds: other.bounds,
+            origin: other.origin,
+            thickness: other.thickness,
         };
+        for name in &other.missing_models {
+            if self.missing_models.contains(name) {
+                continue;
+            }
+            self.missing_models.push(name.clone());
+            let reason = other.missing_reason(name);
+            self.reasons.extend(reason.map(|r| (name.clone(), r)));
+        }
         self.arrangement = (self.arrangement).wrapping_add(added.place_number(instance));
         self.instances.insert(instance, added);
         Ok(())
@@ -543,7 +554,7 @@ impl Scene3dData {
     /// As [`Self::append`].
     pub fn assembled<'a>(
         parts: impl IntoIterator<Item = (u32, &'a Self, ecad_field::Transform)>,
-    ) -> Result<Self, ecad_field::FieldError> {
+    ) -> Result<Self, AssemblyError> {
         let mut scene = Self::default();
         let mut first = 0;
         for (instance, part, placement) in parts {
@@ -556,12 +567,13 @@ impl Scene3dData {
     }
 
     /// Converts a scene point to board millimetres (X, Y) and height above the board
-    /// midplane (Z).
+    /// midplane (Z), for the scene's own board, instance 0. [`Self::to_board_of`] does so for any board.
     pub fn to_board(&self, p: [f32; 3]) -> [f32; 3] {
         [p[0] + self.origin[0], p[1] + self.origin[1], p[2]]
     }
 
-    /// Converts board millimetres and height above the midplane to a scene point.
+    /// Converts board millimetres and height above the midplane to a scene point, for the scene's own
+    /// board, instance 0. [`Self::from_board_of`] does so for any board.
     pub fn from_board(&self, p: [f32; 3]) -> [f32; 3] {
         [p[0] - self.origin[0], p[1] - self.origin[1], p[2]]
     }
@@ -619,6 +631,7 @@ pub(super) mod tests {
         CpuMesh {
             id: MeshId::default(),
             name: "".into(),
+            pin: None,
             component,
             layer: component.map_or(SceneLayer::Board, |_| SceneLayer::Models),
             requires: None,
@@ -662,6 +675,7 @@ pub(super) mod tests {
         CpuMesh {
             id: MeshId::default(),
             name: "".into(),
+            pin: None,
             vertices: Arc::default(),
             indices: Arc::default(),
             color: [1.0; 4],

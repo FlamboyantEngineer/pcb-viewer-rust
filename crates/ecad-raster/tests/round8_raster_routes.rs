@@ -54,10 +54,7 @@ fn an_unconnected_pin_is_no_return_path() {
     let r = check(&b, &[1], FrameSpec::default());
     assert_eq!(r.pairs[0].reference_nets[0].id, 0);
     // A net named after a ground pin that is connected still counts.
-    b.nets[2] = Net {
-        name: "Net-(U1-AGND)".into(),
-        class: None,
-    };
+    b.nets[2] = Net::new("Net-(U1-AGND)");
     let r = check(&b, &[1], FrameSpec::default());
     assert_eq!(r.vias[0].nearest_return.as_ref().unwrap().pad, Some(0));
 }

@@ -4,6 +4,9 @@
 #[allow(dead_code, reason = "each test file uses a part of it")]
 #[path = "support/solid.rs"]
 mod solid;
+#[allow(dead_code, reason = "each test file uses a part of it")]
+#[path = "support/text.rs"]
+mod text;
 
 /// The text of a box, with blanks around `=` and after commas as many programs write them.
 fn box_step(w: f64, d: f64, h: f64) -> String {
@@ -19,7 +22,7 @@ fn box_step(w: f64, d: f64, h: f64) -> String {
 #[test]
 fn reads_a_box() {
     let text = box_step(2.0, 3.0, 4.0);
-    let model = pcb_scene3d::step::parse(&text).expect("box parses");
+    let model = text::parse(&text).expect("box parses");
     let tris: usize = model
         .meshes
         .iter()
@@ -59,7 +62,7 @@ fn reads_a_box() {
 
 #[test]
 fn rejects_garbage() {
-    assert!(pcb_scene3d::step::parse("not a step file").is_none());
+    assert!(text::parse("not a step file").is_none());
 }
 
 /// Two side walls of the embossed lettering of an inductor model (`WE-LQFS-4818_rev1.stp`,
@@ -247,7 +250,7 @@ END-ISO-10303-21;
 
 #[test]
 fn a_face_that_loses_its_trim_is_dropped_not_meshed_untrimmed() {
-    let model = pcb_scene3d::step::parse(LOST_TRIM).expect("the intact wall stays");
+    let model = text::parse(LOST_TRIM).expect("the intact wall stays");
     let mut hi = [f32::MIN; 3];
     let mut lo = [f32::MAX; 3];
     for m in &model.meshes {
@@ -314,7 +317,7 @@ fn a_degenerate_reference_direction_does_not_hang_the_tessellation() {
     let text = box_step(2.0, 3.0, 4.0);
     // The unchanged reference direction loads.
     let same = with_last_reference_direction(&text, |_| String::from("(1.0, 0.0, 0.0)"));
-    assert!(pcb_scene3d::step::parse(&same).is_some());
+    assert!(text::parse(&same).is_some());
     let variants: [Variant; 4] = [
         ("zero", |_| String::from("(0.0, 0.0, 0.0)")),
         ("tiny", |_| String::from("(1.0E-300, 0.0, 0.0)")),
@@ -332,7 +335,7 @@ fn a_degenerate_reference_direction_does_not_hang_the_tessellation() {
         let mutated = with_last_reference_direction(&text, direction);
         let (send, receive) = std::sync::mpsc::channel();
         std::thread::spawn(move || {
-            let tris = pcb_scene3d::step::parse(&mutated).map(|m| {
+            let tris = text::parse(&mutated).map(|m| {
                 m.meshes
                     .iter()
                     .map(pcb_scene3d::mesh::Mesh::triangle_count)
@@ -395,7 +398,7 @@ fn box_with_spline_edge(multiplicities: &str, knots: &str) -> String {
 #[test]
 fn a_spline_with_bad_knots_is_refused_without_a_panic() {
     let triangles = |text: &str| {
-        pcb_scene3d::step::parse(text).map(|m| {
+        text::parse(text).map(|m| {
             m.meshes
                 .iter()
                 .map(pcb_scene3d::mesh::Mesh::triangle_count)

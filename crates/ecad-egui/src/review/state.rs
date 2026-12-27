@@ -10,6 +10,11 @@ use crate::scene3d::{Clip, MeshId, Scene3dView, SceneState};
 
 /// What cuts the scene open.
 #[derive(Debug, Clone, PartialEq)]
+#[cfg_attr(
+    feature = "serde",
+    derive(serde::Serialize, serde::Deserialize),
+    serde(rename_all = "camelCase")
+)]
 pub struct SavedClip {
     /// One plane or two. [`SectionPlane::of`](crate::SectionPlane::of) gives the controls of one.
     pub planes: Vec<Plane>,
@@ -19,6 +24,11 @@ pub struct SavedClip {
 
 /// A field on surfaces.
 #[derive(Debug, Clone, PartialEq)]
+#[cfg_attr(
+    feature = "serde",
+    derive(serde::Serialize, serde::Deserialize),
+    serde(rename_all = "camelCase")
+)]
 pub struct SavedLayer {
     /// [`FieldInfo::id`](ecad_field::FieldInfo::id).
     pub id: String,
@@ -30,6 +40,11 @@ pub struct SavedLayer {
 
 /// A plane with values.
 #[derive(Debug, Clone, PartialEq)]
+#[cfg_attr(
+    feature = "serde",
+    derive(serde::Serialize, serde::Deserialize),
+    serde(rename_all = "camelCase")
+)]
 pub struct SavedPlane {
     /// [`FieldInfo::id`](ecad_field::FieldInfo::id).
     pub id: String,
@@ -41,6 +56,11 @@ pub struct SavedPlane {
 
 /// Arrows or lines.
 #[derive(Debug, Clone, PartialEq)]
+#[cfg_attr(
+    feature = "serde",
+    derive(serde::Serialize, serde::Deserialize),
+    serde(rename_all = "camelCase")
+)]
 pub struct SavedVectors {
     /// [`FieldInfo::id`](ecad_field::FieldInfo::id).
     pub id: String,
@@ -54,6 +74,11 @@ pub struct SavedVectors {
 
 /// The place of a pin. Its value is read again from the field.
 #[derive(Debug, Clone, PartialEq)]
+#[cfg_attr(
+    feature = "serde",
+    derive(serde::Serialize, serde::Deserialize),
+    serde(rename_all = "camelCase")
+)]
 pub struct SavedPin {
     /// Text before the value.
     pub label: String,
@@ -71,6 +96,11 @@ pub struct SavedPin {
 
 /// Where lines start, as arguments of the functions in [`ecad_field::trace`].
 #[derive(Debug, Clone, PartialEq)]
+#[cfg_attr(
+    feature = "serde",
+    derive(serde::Serialize, serde::Deserialize),
+    serde(rename_all = "camelCase")
+)]
 pub enum Seeds {
     /// At these points, as from clicks.
     Points(Vec<V3>),
@@ -159,7 +189,15 @@ pub enum Seeds {
 /// `show_components`, `show_board`, `show_copper` and `wireframe` that are not as in a new view. `part` has what
 /// is not as usual of the look of an instance: `visible`, `pickable`, `board`, `opacity`, and `without` its hidden
 /// components. Seeds are `points`, `line`, `plane` or `grid`.
+///
+/// With the feature `serde` it is saved in any other form too. What such a form lacks is as in a default state, and a
+/// scale or a plane that cannot be is refused.
 #[derive(Debug, Clone, PartialEq, Default)]
+#[cfg_attr(
+    feature = "serde",
+    derive(serde::Serialize, serde::Deserialize),
+    serde(default, rename_all = "camelCase")
+)]
 #[non_exhaustive]
 pub struct ReviewState {
     /// [`Scene3dData::revision`](crate::Scene3dData::revision). Pins and a clip of chosen meshes hold

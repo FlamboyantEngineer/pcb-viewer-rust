@@ -1,10 +1,17 @@
-//! Where a section through a scene lies.
+//! Where a section through a scene lies and what is in it.
+
+mod tool;
+
+use std::collections::BTreeSet;
+use std::sync::Arc;
 
 use ecad_field::geometry::{V3, add, dot, scaled, sub};
-use ecad_field::{FieldError, Plane};
+use ecad_field::{CutLine, FieldError, Plane};
 
 use crate::assembly::Axis;
-use crate::scene3d::{OrbitCamera, Scene3dData, cut};
+use crate::scene3d::{MeshId, OrbitCamera, Scene3dData, cut};
+
+pub use tool::SectionTool;
 
 /// What the handles of a plane did.
 ///
@@ -151,11 +158,11 @@ impl SectionPlane {
     }
 
     /// Goes along with the handles of [`Self::plane`]: where they move and turn it, and back when the drag is
-    /// cancelled. A level section goes to one of `heights` when that is near. Those are of level layers, so
-    /// other sections do not snap to them.
+    /// cancelled. A level section goes to one of `heights` when that is near: those of [`layer_heights`] or any
+    /// others that the host knows, in millimetres of the scene. Other sections do not snap to them.
     ///
     /// A commit changes nothing: the section is then where the last preview took it, or snapped.
-    pub fn follow(&mut self, event: &PlaneEvent, heights: &[LayerHeight]) {
+    pub fn follow(&mut self, event: &PlaneEvent, heights: &[f64]) {
         let (plane, reach) = match event {
             PlaneEvent::Previewed { plane, reach } => (plane, Some(*reach)),
             PlaneEvent::Cancelled { plane } => (plane, None),
@@ -173,7 +180,7 @@ impl SectionPlane {
         let at = dot(plane.origin(), self.axis());
         let near = (heights.iter())
             .filter(|_| is_moved && self.facing == Facing::Xy)
-            .map(|h| h.z)
+            .copied()
             .filter(|z| reach.is_some_and(|reach| (z - at).abs() <= reach))
             .min_by(|a, b| (a - at).abs().total_cmp(&(b - at).abs()));
         // A micrometre is less than anyone can see, and reads better. A turn keeps its place exactly, so
@@ -355,35 +362,147 @@ fn rounded(value: f64, digits: f64) -> f64 {
     (value * digits).round() / digits
 }
 
-/// A height that a level section snaps to.
+/// What a [`LayerHeight`] is the height of.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum HeightOf {
+    /// The middle of the board.
+    Middle,
+    /// The outer face of a copper layer, by its [`CpuMesh::layer_id`](crate::CpuMesh::layer_id), such as
+    /// `top_copper` or `inner_copper_2`.
+    Copper(Arc<str>),
+}
+
+impl std::fmt::Display for HeightOf {
+    /// In English, such as `Top copper`.
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Middle => f.write_str("Middle"),
+            Self::Copper(layer) => match &**layer {
+                "top_copper" => f.write_str("Top copper"),
+                "bottom_copper" => f.write_str("Bottom copper"),
+                other => match other.strip_prefix("inner_copper_") {
+                    Some(n) => write!(f, "Inner copper {n}"),
+                    None => f.write_str(other),
+                },
+            },
+        }
+    }
+}
+
+/// A height of a board, for a level section to be put on.
 #[derive(Debug, Clone, PartialEq)]
 #[non_exhaustive]
 pub struct LayerHeight {
-    /// The name of the layer.
-    pub label: String,
+    /// What is there.
+    pub of: HeightOf,
+    /// The instance of the board, 0 for the scene's own.
+    pub instance: u32,
     /// The height in the scene, millimetres.
     pub z: f64,
 }
 
-/// The outer face of every copper layer of the scene's own board, from the top down, and the middle
-/// of the board. Layers that are filtered out are not among them.
-pub fn layer_heights(scene: &Scene3dData) -> Vec<LayerHeight> {
-    let mut out = vec![LayerHeight {
-        label: "Middle".into(),
-        z: 0.0,
-    }];
-    for (layer, z) in cut::copper_heights(scene) {
-        let label = match layer {
-            "top_copper" => "Top copper".into(),
-            "bottom_copper" => "Bottom copper".into(),
-            other => other
-                .strip_prefix("inner_copper_")
-                .map_or_else(|| other.to_owned(), |n| format!("Inner copper {n}")),
-        };
-        out.push(LayerHeight { label, z });
+impl std::fmt::Display for LayerHeight {
+    /// In English, such as `Top copper` or, on a board that was added, `Top copper of instance 2`.
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        self.of.fmt(f)?;
+        if self.instance != 0 {
+            write!(f, " of instance {}", self.instance)?;
+        }
+        Ok(())
     }
+}
+
+/// The outer face of every copper layer and the middle of each board that lies level, where it is now, from
+/// the top down. Layers that are filtered out are not among them.
+pub fn layer_heights(scene: &Scene3dData) -> Vec<LayerHeight> {
+    let copper = cut::copper_heights(scene).into_iter();
+    let mut out: Vec<_> = copper
+        .map(|(instance, layer, z)| LayerHeight {
+            of: HeightOf::Copper(layer.into()),
+            instance,
+            z,
+        })
+        .collect();
+    let boards = scene.meshes.iter().filter(|m| !m.is_model());
+    let boards: BTreeSet<u32> = boards.map(|m| m.id.instance).collect();
+    out.extend(boards.into_iter().filter_map(|instance| {
+        let z = cut::level(&scene.instance_transform(instance), [0.0; 3])?;
+        Some(LayerHeight {
+            of: HeightOf::Middle,
+            instance,
+            z,
+        })
+    }));
     out.sort_by(|a, b| b.z.total_cmp(&a.z));
     out
+}
+
+/// What a plane leaves of a body, or of a part of it with one colour ([`cut_scene`]), in millimetres of
+/// the plane.
+#[derive(Debug, Clone, PartialEq)]
+#[non_exhaustive]
+pub struct SectionBody {
+    /// The mesh that it is of: [`Scene3dData::mesh`] has its component, layer and colour. Of a body in
+    /// several meshes it is the one with most of the outline.
+    pub mesh: MeshId,
+    /// Where the plane cuts the surface. Closed lines go around a solid body. A foil or a coating is one
+    /// face in the scene, which leaves open lines.
+    pub lines: Vec<CutLine>,
+    /// The inside as triangles that do not overlap, for a foil or a coating as thick as the scene says it is.
+    /// Empty for a surface that encloses nothing.
+    pub faces: Vec<[[f64; 2]; 3]>,
+}
+
+/// Cuts everything in a scene with a plane, for a drawing of the section. What is to be left out is left out of
+/// the scene ([`Scene3dData::filtered`]). What lies under others comes first: a laminate before the copper in
+/// it, so painted in this order the right one is seen.
+///
+/// `keep_going` is asked between steps of a few milliseconds and ends the work with `false`; there is no
+/// result then.
+///
+/// ```
+/// use ecad_scene::Scene3dData;
+/// use ecad_scene::section::{Facing, SectionPlane, cut_scene};
+/// # use pcb_scene3d::{Material, mesh::Mesh};
+/// # let block = Mesh::block("block", [0.0; 3], [20.0, 10.0, 4.0]);
+/// # let scene = Scene3dData::from_meshes([(block, Material::from_srgb_f32("metal", [0.7; 4], 0.9, 0.3))]);
+///
+/// let section = SectionPlane { facing: Facing::Xz, offset: 5.0, ..SectionPlane::default() };
+/// for body in cut_scene(&scene, &section.plane()?, &|| true).unwrap_or_default() {
+///     for line in &body.lines {
+///         println!("{} {:?} {}", body.mesh, line.points, line.closed);
+///     }
+/// }
+/// # Ok::<(), ecad_field::FieldError>(())
+/// ```
+pub fn cut_scene(
+    scene: &Scene3dData,
+    plane: &Plane,
+    keep_going: &dyn Fn() -> bool,
+) -> Option<Vec<SectionBody>> {
+    let mut cutter = cut::Cutter::default();
+    let bodies = loop {
+        if !keep_going() {
+            return None;
+        }
+        if let (bodies, true) = cutter.cut(scene, plane) {
+            break bodies;
+        }
+    };
+    let bodies = bodies.into_iter().filter_map(|(of, cut)| {
+        let cap = cut.cap.iter();
+        let triangles = cap.flat_map(|cap| {
+            let corners = cap.indices.as_chunks::<3>().0.iter();
+            corners.filter_map(|corners| cap.corners(*corners))
+        });
+        Some(SectionBody {
+            mesh: scene.meshes.get(of)?.id,
+            lines: cut.lines.clone(),
+            faces: triangles.map(|t| t.map(|[u, v, _]| [u, v])).collect(),
+        })
+    });
+    Some(bodies.collect())
 }
 
 #[cfg(test)]
@@ -452,10 +571,7 @@ mod tests {
 
     #[test]
     fn a_dragged_section_snaps_to_layers_in_reach_and_only_when_level() {
-        let heights = [0.79, 0.0, -0.79].map(|z| LayerHeight {
-            label: String::new(),
-            z,
-        });
+        let heights = [0.79, 0.0, -0.79];
         let dragged = |section: SectionPlane, by: f64, reach: f64| {
             let plane = section.plane().unwrap();
             let mut section = section;

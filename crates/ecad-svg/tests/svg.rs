@@ -7,7 +7,7 @@ use ecad_model::geometry::{
 };
 use ecad_model::layer::{Layer, LayerSpan, Side};
 use ecad_model::schematic::{Pin, SchSymbol, Sheet, Wire};
-use ecad_svg::{PcbOptions, View, render_board, render_sheet};
+use ecad_svg::{BoardOptions, PcbOptions, View, render_board, render_sheet};
 
 fn p(x: f64, y: f64) -> Point {
     Point::new(mm(x), mm(y))
@@ -62,6 +62,7 @@ fn board() -> Board {
         },
         net: Some(gnd),
         component: None,
+        id: None,
     });
     b.vias.push(Via {
         position: p(15.0, 5.0),
@@ -72,6 +73,8 @@ fn board() -> Board {
         mask: [ecad_model::board::ViaMask::Covered; 2],
         layer_diameters: Vec::new(),
         protection: ViaProtection::default(),
+        component: None,
+        id: None,
     });
     b.texts.push(BoardText {
         layer: Layer::Silkscreen(Side::Top),
@@ -80,6 +83,7 @@ fn board() -> Board {
         component: Some(0),
         knockout: false,
         frame: None,
+        id: None,
     });
     b
 }
@@ -149,7 +153,7 @@ fn a_board_shows_only_the_asked_layers_and_holes_on_request() {
 
 #[test]
 fn an_empty_contour_cannot_break_the_following_svg_path() {
-    use ecad_draw::board::{BoardOptions, board_drawing};
+    use ecad_draw::board::board_drawing;
     use ecad_draw::{Item, Prim};
     let mut drawing = board_drawing(&board(), &BoardOptions::default());
     drawing.layers[0].items = vec![Item::new(Prim::Fill {
@@ -165,7 +169,10 @@ fn the_bottom_view_is_mirrored() {
     let bottom = render_board(
         &board(),
         &PcbOptions {
-            view: View::Bottom,
+            board: BoardOptions {
+                side: View::Bottom,
+                ..BoardOptions::default()
+            },
             ..PcbOptions::default()
         },
     );
@@ -274,6 +281,7 @@ fn square(x: f64, y: f64, s: f64, clear: bool) -> ecad_model::board::Graphic {
         net: None,
         clear,
         keepout: None,
+        id: None,
     }
 }
 
@@ -616,11 +624,15 @@ fn reflected_outline_text_is_turned_over_about_its_anchor() {
             component: None,
             knockout: false,
             frame: None,
+            id: None,
         }];
         let svg = render_board(
             &b,
             &PcbOptions {
-                view,
+                board: BoardOptions {
+                    side: view,
+                    ..BoardOptions::default()
+                },
                 ..PcbOptions::default()
             },
         );

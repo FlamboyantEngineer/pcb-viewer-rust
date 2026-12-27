@@ -2,8 +2,9 @@
 
 Vectors at points as arrows, lines that follow a vector field, and paths a host has.
 
-Crates: `ecad-field` turns samples into arrows and lines, without a renderer. `ecad-egui` draws and
-picks them (`ecad_egui::field::vectors`). Tests: the test modules of `phasor.rs`, `arrows.rs` and
+Crates: `ecad-field` turns samples into arrows and lines, without a renderer. `ecad-scene` has
+the layers of them (`ecad_scene::field::vectors`). `ecad-egui` draws and picks them
+(`ecad_egui::field::vectors`). Tests: the test modules of `phasor.rs`, `arrows.rs` and
 `trace.rs`, `crates/ecad-egui/tests/vectors.rs`, and `field-viewer --verify` for the pixels.
 
 Points are in scene millimetres (PV-SCN-1). The numbers and units are those of the host; nothing here

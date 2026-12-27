@@ -41,10 +41,7 @@ fn board() -> Board {
         thickness: mm(1.6),
         copper_layer_count: 2,
         outlines: vec![Contour::rect(at(-20.0, -15.0), at(20.0, 15.0))],
-        nets: vec![Net {
-            name: "SIG".into(),
-            class: None,
-        }],
+        nets: vec![Net::new("SIG")],
         tracks: vec![Track {
             layer: Layer::TOP_COPPER,
             width: mm(0.3),
@@ -54,6 +51,7 @@ fn board() -> Board {
             },
             net: Some(0),
             component: None,
+            id: None,
         }],
         components: vec![Component {
             side: Side::Bottom,

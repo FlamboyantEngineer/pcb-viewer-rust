@@ -118,8 +118,8 @@ impl Window {
             x, 0.0, 0.0, 1.0,
         ]);
         let parts = self.board.components.len();
-        let added = turned.and_then(|turned| both.append(&once, &turned, 1, parts));
-        if added.is_ok() { both } else { once }
+        let is_added = turned.is_ok_and(|turned| both.append(&once, &turned, 1, parts).is_ok());
+        if is_added { both } else { once }
     }
 
     /// Gives the 3D view what the controls ask for, when that has changed.
@@ -225,7 +225,7 @@ impl Window {
         ui.label(format!(
             "{}: {}, {:.4} mm thick ({}), {:.6} mm³, z {:.4} to {:.4} mm. From {:?}.{}",
             solid.id,
-            report::role_name(solid.role),
+            solid.role,
             solid.thickness,
             report::source_name(solid),
             solid.volume(),
@@ -248,7 +248,7 @@ impl Window {
         let area = egui::ScrollArea::vertical().auto_shrink([false, true]);
         area.max_height(140.0).show(ui, |ui| {
             for finding in &self.analysis.findings {
-                let severity = report::severity_name(finding.severity());
+                let severity = finding.severity();
                 ui.label(format!("{severity}: {finding}"));
             }
         });

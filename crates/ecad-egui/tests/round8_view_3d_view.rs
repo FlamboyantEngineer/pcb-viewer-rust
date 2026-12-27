@@ -11,7 +11,7 @@ use ecad_model::Board;
 use ecad_model::board::{Component, Model3d, ModelFormat, ModelSource, Track};
 use ecad_model::geometry::{Contour, Point, Shape, mm};
 use ecad_model::layer::{Layer, Side};
-use pcb_scene3d::loaders::{LoadedModel, ModelKey, ModelLoader, NoModels};
+use pcb_scene3d::loaders::{LoadedModel, ModelError, ModelKey, ModelLoader, NoModels};
 use pcb_scene3d::mesh::Mesh;
 use pcb_scene3d::{SceneOptions, build_scene};
 
@@ -107,13 +107,17 @@ fn hover(h: &mut Harness, v: &mut Scene3dView, p: [f32; 3]) -> Option<usize> {
 struct OneTriangle;
 
 impl ModelLoader for OneTriangle {
-    fn load(&mut self, model: &Model3d) -> Option<LoadedModel> {
-        if ModelKey::new(model)?.name().starts_with("missing") {
-            return None;
+    fn try_load(&mut self, model: &Model3d) -> Result<LoadedModel, ModelError> {
+        if ModelKey::new(model)
+            .ok_or(ModelError::Unsupported)?
+            .name()
+            .starts_with("missing")
+        {
+            return Err(ModelError::NotFound);
         }
         let mut m = Mesh::new("t", 0);
         m.triangle([-1.0, -1.0, 0.0], [1.0, -1.0, 0.0], [0.0, 1.0, 0.0]);
-        Some(LoadedModel {
+        Ok(LoadedModel {
             meshes: vec![m],
             ..Default::default()
         })
@@ -207,6 +211,7 @@ fn shown_copper_hides_the_parts_behind_it() {
         },
         net: None,
         component: None,
+        id: None,
     });
     let mut v = Scene3dView::new(build(&b));
     v.camera.preset(ViewPreset::Top);
@@ -272,7 +277,7 @@ fn parts_loaded_on_threads_keep_the_order_of_the_scene() {
                 // anti-slop: allow(sleep-in-test) -- a slow model, until it is released
                 std::thread::sleep(Duration::from_millis(1));
             }
-            OneTriangle.load(m)
+            OneTriangle.try_load(m)
         },
         |d, done, _| {
             release.fetch_or(done >= 2, Ordering::AcqRel);

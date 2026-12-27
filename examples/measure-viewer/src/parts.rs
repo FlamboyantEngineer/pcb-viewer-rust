@@ -4,7 +4,7 @@ use std::f64::consts::PI;
 
 use ecad_egui::assembly::Pose;
 use ecad_egui::scene3d::Scene3dData;
-use ecad_field::{FieldError, Transform};
+use ecad_field::Transform;
 use pcb_scene3d::Material;
 use pcb_scene3d::math::{mul, rotate_y, rotate_z, translate};
 use pcb_scene3d::mesh::{Mesh, circle, rectangle};
@@ -78,7 +78,7 @@ fn ball() -> Mesh {
 ///
 /// # Errors
 /// None with the numbers above.
-pub fn bench() -> Result<Scene3dData, FieldError> {
+pub fn bench() -> Result<Scene3dData, Box<dyn std::error::Error>> {
     let half = SIDE / 2.0;
     let block = Mesh::block("block", [-half; 3], [half; 3]);
     let block = solid(block, [0.55, 0.65, 0.80, 1.0]);
@@ -100,12 +100,12 @@ pub fn bench() -> Result<Scene3dData, FieldError> {
     let plate = solid(plate, [0.75, 0.70, 0.55, 1.0]);
     let ball = solid(ball(), [0.80, 0.50, 0.45, 1.0]);
     let nut = solid(nut, [0.50, 0.72, 0.55, 1.0]);
-    Scene3dData::assembled([
+    Ok(Scene3dData::assembled([
         (BLOCKS[0], &block, at([-SIDE * 2.0, 0.0, 0.0])?),
         (BLOCKS[1], &block, at([0.0, 0.0, 0.0])?),
         (PLATE, &plate, at([30.0, 0.0, -half])?),
         (TIPPED, &block, Transform::new(mul(&up, &corner))?),
         (BALL, &ball, at([0.0, 20.0, ROUND - half])?),
         (NUT, &nut, at([-SIDE * 2.0, 20.0, -half])?),
-    ])
+    ])?)
 }

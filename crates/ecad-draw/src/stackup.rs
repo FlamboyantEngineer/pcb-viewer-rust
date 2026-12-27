@@ -3,14 +3,12 @@
 //! The drawing is a diagram. Its units are those of the text in it, not millimetres of the board: see
 //! [`StackOptions::true_scale`].
 
-use std::fmt::Write as _;
-
 use ecad_model::board::HoleFill;
-use ecad_model::geometry::{Coord, HAlign, TextMetrics, VAlign};
+use ecad_model::geometry::{HAlign, TextMetrics, VAlign};
 use ecad_model::layer::{Layer, StackEntry, StackMaterial};
 use ecad_model::stackup::{
-    DielectricKind, DielectricModel, EdgeConnector, KnownMaterial, Stackup, SurfaceFinish, ViaKind,
-    ViaType,
+    DielectricKind, FinishKind, KnownMaterial, Stackup, SurfaceFinish, TableOptions, ViaKind,
+    ViaType, summary, table, via_notes,
 };
 
 use crate::board::hole_color;
@@ -116,9 +114,10 @@ fn line(a: Pt, b: Pt, width: f32) -> Prim {
     }
 }
 
-fn text(text: impl Into<String>, position: Pt, h: HAlign) -> Prim {
+/// One line of text. A line break in it becomes a space, since what is written here has a row of its own.
+fn text(text: &str, position: Pt, h: HAlign) -> Prim {
     Prim::Text {
-        text: text.into(),
+        text: text.lines().collect::<Vec<_>>().join(" "),
         position,
         height: CAP,
         rotation: 0.0,
@@ -148,49 +147,15 @@ fn restyled(mut prim: Prim, make_bold: bool, make_italic: bool) -> Prim {
     prim
 }
 
+/// How wide `s` is as drawn, with the ink that bold letters have beyond their advance.
 fn width_of(s: &str, bold: bool) -> f32 {
-    let prim = restyled(text(s, [0.0; 2], HAlign::Left), bold, false);
-    let bounds = Item::new(prim).bounds();
-    if s.is_empty() { 0.0 } else { bounds.size()[0] }
-}
-
-/// A number without needless zeros.
-fn number(v: f64) -> String {
-    if v != 0.0 && !(1e-3..1e6).contains(&v.abs()) {
-        return format!("{v:.2e}");
-    }
-    let s = format!("{v:.4}");
-    s.trim_end_matches('0').trim_end_matches('.').to_owned()
-}
-
-/// A thickness or a diameter with its unit.
-fn length(v: Coord, mils: bool) -> String {
-    let nm = v as f64;
-    if mils {
-        format!("{} mil", number((nm / 25_400.0 * 100.0).round() / 100.0))
-    } else if v.abs() < 1_000_000 {
-        format!("{} µm", number((nm / 100.0).round() / 10.0))
-    } else {
-        format!("{} mm", number(nm / 1e6))
-    }
-}
-
-/// What a layer is, in words.
-fn material_name(e: &StackEntry) -> &'static str {
-    match e.material {
-        StackMaterial::Copper => "Copper",
-        StackMaterial::Dielectric => match e.kind {
-            Some(DielectricKind::Core) => "Core",
-            Some(DielectricKind::Prepreg) => "Prepreg",
-            None => "Dielectric",
-        },
-        StackMaterial::SolderMask => "Solder mask",
-        StackMaterial::Silkscreen => "Silkscreen",
-        StackMaterial::SolderPaste => "Solder paste",
-        StackMaterial::Coverlay => "Coverlay",
-        StackMaterial::Adhesive => "Adhesive",
-        StackMaterial::Stiffener => "Stiffener",
-    }
+    const BOLD: f32 = 1.06;
+    let prim = text(s, [0.0; 2], HAlign::Left);
+    let Prim::Text { text: line, .. } = &prim else {
+        return 0.0;
+    };
+    let width = crate::line_width(&prim, line).unwrap_or(0.0);
+    if bold { width * BOLD } else { width }
 }
 
 fn entry_color(e: &StackEntry, inks: &Inks) -> Rgba {
@@ -312,162 +277,6 @@ fn spread(wanted: &[f32], pitch: f32) -> Vec<f32> {
         .collect()
 }
 
-/// One cell of the table.
-#[derive(Clone, Default)]
-struct Cell {
-    text: String,
-    typical: bool,
-}
-
-struct Column {
-    title: String,
-    right: bool,
-    cells: Vec<Cell>,
-}
-
-fn figures(e: &StackEntry) -> Vec<(&'static str, f64, &'static str)> {
-    let mut out = Vec::new();
-    if e.material != StackMaterial::Copper {
-        out.extend(e.dielectric_constant.map(|v| ("Dk", v, "")));
-        out.extend(e.loss_tangent.map(|v| ("Df", v, "")));
-    }
-    out.extend(e.properties.figures());
-    out
-}
-
-fn words(e: &StackEntry) -> Vec<(&'static str, String)> {
-    let p = &e.properties;
-    let model = p.dielectric_model.map(|m| match m {
-        DielectricModel::Constant => "Constant".to_owned(),
-        DielectricModel::DjordjevicSarkar => "Djordjevic-Sarkar".to_owned(),
-    });
-    let named = [
-        ("Construction", p.construction.clone()),
-        ("Process", p.process.clone()),
-        ("Flammability", p.flammability.clone()),
-        ("Dk model", model),
-        ("Manufacturer", p.manufacturer.clone()),
-        ("Description", p.description.clone()),
-    ];
-    let mut out: Vec<_> = named
-        .into_iter()
-        .filter_map(|(name, value)| Some((name, value.filter(|v| !v.is_empty())?)))
-        .collect();
-    if !p.other.is_empty() {
-        let pairs: Vec<String> = p.other.iter().map(|(k, v)| format!("{k}: {v}")).collect();
-        out.push(("Other", pairs.join("; ")));
-    }
-    out
-}
-
-/// The order of the figures in the table.
-const FIGURES: [&str; 16] = [
-    "Dk",
-    "Df",
-    "Frequency",
-    "Resistivity",
-    "Dielectric strength",
-    "Resin content",
-    "Glass transition",
-    "Decomposition",
-    "Thermal conductivity",
-    "Expansion in plane",
-    "Expansion in Z",
-    "Density",
-    "Young's modulus",
-    "Poisson's ratio",
-    "Tensile strength",
-    "Water absorption",
-];
-
-const WORDS: [&str; 7] = [
-    "Construction",
-    "Process",
-    "Flammability",
-    "Dk model",
-    "Manufacturer",
-    "Description",
-    "Other",
-];
-
-/// The table: what is known of each layer, one column for each thing that at least one layer has.
-fn table(stack: &Stackup, options: &StackOptions) -> Vec<Column> {
-    let plain = |text: String| Cell {
-        text,
-        typical: false,
-    };
-    let entries: Vec<&StackEntry> = stack.layers.iter().map(|l| &l.entry).collect();
-    let column = |title: &str, right, cell: &dyn Fn(&StackEntry) -> String| Column {
-        title: title.to_owned(),
-        right,
-        cells: entries.iter().map(|e| plain(cell(e))).collect(),
-    };
-    let mut out = vec![
-        column("Type", false, &|e| material_name(e).to_owned()),
-        column("Material", false, &|e| e.substance.clone()),
-        column("Thickness", true, &|e| {
-            if e.thickness == 0 {
-                return String::new();
-            }
-            let lock = if e.thickness_locked { " (locked)" } else { "" };
-            format!("{}{lock}", length(e.thickness, options.mils))
-        }),
-        column("Weight", true, &|e| {
-            e.copper_ounces()
-                .map_or_else(String::new, |oz| format!("{oz:.1} oz"))
-        }),
-    ];
-    let known: Vec<_> = entries
-        .iter()
-        .map(|e| {
-            let material = e
-                .material_among(&options.materials)
-                .filter(|_| options.typical)?;
-            Some(figures(&StackEntry {
-                material: e.material,
-                dielectric_constant: material.dielectric_constant,
-                loss_tangent: material.loss_tangent,
-                properties: material.properties,
-                ..StackEntry::default()
-            }))
-        })
-        .collect();
-    for title in FIGURES {
-        let mut unit = "";
-        let cells = entries.iter().zip(&known).map(|(e, known)| {
-            let own = figures(e).into_iter().find(|f| f.0 == title);
-            let typical = own.is_none();
-            let found = own.or_else(|| known.iter().flatten().find(|f| f.0 == title).copied());
-            found.map_or_else(Cell::default, |(_, value, u)| {
-                unit = u;
-                Cell {
-                    text: number(value),
-                    typical,
-                }
-            })
-        });
-        let cells: Vec<Cell> = cells.collect();
-        let title = if unit.is_empty() {
-            title.to_owned()
-        } else {
-            format!("{title}\n{unit}")
-        };
-        out.push(Column {
-            title,
-            right: true,
-            cells,
-        });
-    }
-    for title in WORDS {
-        out.push(column(title, false, &|e| {
-            let found = words(e).into_iter().find(|w| w.0 == title);
-            found.map_or_else(String::new, |w| w.1)
-        }));
-    }
-    out.retain(|c| c.cells.iter().any(|cell| !cell.text.is_empty()));
-    out
-}
-
 /// The builder of the picture.
 struct View<'a> {
     stack: &'a Stackup,
@@ -489,62 +298,6 @@ fn via_size(via: &ViaType) -> (f32, f32) {
         2.0
     };
     (hole, hole * ratio.clamp(1.4, 2.4))
-}
-
-/// What is written below a via.
-fn via_notes(stack: &Stackup, via: &ViaType, mils: bool) -> Vec<String> {
-    let place = |layer: Layer| {
-        let copper = stack.copper();
-        let mut found = copper.iter();
-        let at = found.position(|&i| stack.layers[i].entry.layer == Some(layer));
-        at.map_or_else(|| "?".to_owned(), |n| (n + 1).to_string())
-    };
-    let mut out = vec![
-        via.kind.name().to_owned(),
-        format!("L{} to L{}", place(via.span.from), place(via.span.to)),
-    ];
-    if via.drill > 0 {
-        out.push(format!("Hole {}", length(via.drill, mils)));
-    }
-    if via.diameter > 0 {
-        out.push(format!("Pad {}", length(via.diameter, mils)));
-    }
-    let p = &via.protection;
-    let mut closed = Vec::new();
-    if p.filled {
-        closed.push("filled");
-    }
-    if p.capped {
-        closed.push("capped");
-    }
-    if p.plugged != [false; 2] {
-        closed.push("plugged");
-    }
-    if p.covered != [false; 2] {
-        closed.push("covered");
-    }
-    // The mask reaches only the ends on the outside.
-    let open =
-        [Layer::TOP_COPPER, Layer::BOTTOM_COPPER].map(|l| l == via.span.from || l == via.span.to);
-    let sides = [0, 1].map(|side| open[side].then_some(via.tented[side]));
-    if via.count > 0 {
-        closed.extend(match sides {
-            [None, None] => None,
-            [Some(true) | None, Some(true) | None] => Some("tented"),
-            [Some(true), Some(false)] => Some("tented on top"),
-            [Some(false), Some(true)] => Some("tented below"),
-            [Some(false) | None, Some(false) | None] => Some("open mask"),
-        });
-    }
-    // Two words fit below one via.
-    for pair in closed.chunks(2) {
-        out.push(pair.join(", "));
-    }
-    out.push(match via.count {
-        0 => "allowed, not used".to_owned(),
-        n => format!("{n} on the board"),
-    });
-    out
 }
 
 impl View<'_> {
@@ -774,7 +527,7 @@ impl View<'_> {
             } else {
                 self.inks.faint
             };
-            let prim = restyled(text(note, [x, y], HAlign::Center), n == 0, false);
+            let prim = restyled(text(&note, [x, y], HAlign::Center), n == 0, false);
             self.text
                 .push(Item::new(prim).owner(owner).color(Some(ink)));
         }
@@ -790,85 +543,11 @@ fn finish_color(finish: &SurfaceFinish) -> Rgba {
     if let Some(c) = finish.color {
         return Rgba([c.r, c.g, c.b, 255]);
     }
-    let name = finish.name.to_ascii_lowercase();
-    Rgba::hex(
-        if name.contains("gold") || name.contains("enig") || name.contains("enepig") {
-            0xe8_c33a
-        } else if name.contains("osp") {
-            0xd9_9a6c
-        } else {
-            0xc4_c9cf
-        },
-    )
-}
-
-/// What holds for the whole board, a line for each.
-fn summary(stack: &Stackup, mils: bool) -> Vec<String> {
-    let copper = stack.copper().len();
-    let mut first = format!(
-        "{} thick, {copper} copper layer{}",
-        length(stack.thickness(), mils),
-        if copper == 1 { "" } else { "s" }
-    );
-    if stack.assumed {
-        first.push_str(". The file has no stack-up: this is a usual one");
-    }
-    let mut out = vec![first];
-    let finish = |f: &SurfaceFinish| {
-        let mut s = if f.name.is_empty() {
-            "unnamed".to_owned()
-        } else {
-            f.name.clone()
-        };
-        if !f.material.is_empty() {
-            let _ = write!(s, " ({})", f.material);
-        }
-        if let Some(t) = f.thickness {
-            let _ = write!(s, ", {}", length(t, mils));
-        }
-        s
-    };
-    match &stack.finish {
-        [Some(a), Some(b)] if a == b => out.push(format!("Finish: {}", finish(a))),
-        sides => {
-            for (side, f) in ["Top", "Bottom"].into_iter().zip(sides) {
-                if let Some(f) = f {
-                    out.push(format!("{side} finish: {}", finish(f)));
-                }
-            }
-        }
-    }
-    let p = &stack.plating;
-    let mut plating = Vec::new();
-    for (what, t) in [("walls", p.hole_wall), ("caps", p.cap), ("edges", p.edge)] {
-        if let Some(t) = t {
-            plating.push(format!("{what} {}", length(t, mils)));
-        }
-    }
-    if !plating.is_empty() {
-        out.push(format!("Copper plating: {}", plating.join(", ")));
-    }
-    match p.fill {
-        Some(HoleFill::Insulating) => out.push("Filled holes: resin".to_owned()),
-        Some(HoleFill::Conductive) => out.push("Filled holes: conductive".to_owned()),
-        None => {}
-    }
-    let mut build = Vec::new();
-    if stack.build.impedance_controlled {
-        build.push("controlled impedance");
-    }
-    match stack.build.edge_connector {
-        EdgeConnector::None => {}
-        EdgeConnector::Plain => build.push("edge connector"),
-        EdgeConnector::Bevelled => build.push("bevelled edge connector"),
-    }
-    if stack.build.edge_plating {
-        build.push("plated edge");
-    }
-    if !build.is_empty() {
-        out.push(format!("Build: {}", build.join(", ")));
-    }
-    out
+    Rgba::hex(match finish.kind() {
+        FinishKind::Gold => 0xe8_c33a,
+        FinishKind::Copper => 0xd9_9a6c,
+        FinishKind::Tin | FinishKind::Unknown => 0xc4_c9cf,
+    })
 }
 
 /// Draws `stack` from the side with the makes of `vias` ([`ecad_model::Board::via_types`]). The layers are owned by
@@ -938,14 +617,19 @@ pub fn side_view(stack: &Stackup, vias: &[ViaType], options: &StackOptions) -> D
         let from = [body[0] - 4.0, lines[i]];
         view.write(line(from, to, 0.08), faint, None);
         let at = [body[0] - 5.0, lines[i]];
-        view.write(text(name, at, HAlign::Right), text_ink, owner);
+        view.write(text(&name, at, HAlign::Right), text_ink, owner);
     }
 
     // Figures at the right.
     let mut any_typical = false;
     let mut x = body[1] + 5.0;
     let columns = if options.table {
-        table(stack, options)
+        let options = TableOptions {
+            mils: options.mils,
+            typical: options.typical,
+            materials: &options.materials,
+        };
+        table(stack, &options)
     } else {
         Vec::new()
     };
@@ -957,7 +641,8 @@ pub fn side_view(stack: &Stackup, vias: &[ViaType], options: &StackOptions) -> D
     }
     let head = lines.first().map_or(0.0, |y| y.max(0.0)) + LINE * 1.3;
     for column in columns {
-        let title: Vec<&str> = column.title.lines().collect();
+        let mut title = vec![column.title];
+        title.extend(Some(column.unit).filter(|u| !u.is_empty()));
         let texts = column.cells.iter().map(|c| width_of(&c.text, false));
         let widest = texts.chain(title.iter().map(|t| width_of(t, true)));
         let width = widest.fold(0.0, f32::max);
@@ -969,7 +654,7 @@ pub fn side_view(stack: &Stackup, vias: &[ViaType], options: &StackOptions) -> D
         for (n, part) in title.iter().rev().enumerate() {
             let y = head + n as f32 * LINE;
             let bold = title.len() == 1 || n == 1;
-            view.write(restyled(text(*part, [at, y], h), bold, false), faint, None);
+            view.write(restyled(text(part, [at, y], h), bold, false), faint, None);
         }
         for (i, cell) in column.cells.into_iter().enumerate() {
             if cell.text.is_empty() {
@@ -977,7 +662,7 @@ pub fn side_view(stack: &Stackup, vias: &[ViaType], options: &StackOptions) -> D
             }
             any_typical |= cell.typical;
             let ink = if cell.typical { faint } else { text_ink };
-            let prim = restyled(text(cell.text, [at, lines[i]], h), false, cell.typical);
+            let prim = restyled(text(&cell.text, [at, lines[i]], h), false, cell.typical);
             view.write(prim, ink, Some(Owner::StackLayer(i)));
         }
         x += width + GAP;
@@ -1014,7 +699,7 @@ pub fn side_view(stack: &Stackup, vias: &[ViaType], options: &StackOptions) -> D
     for (n, note) in notes.into_iter().enumerate() {
         let y = start - n as f32 * LINE;
         let ink = if n == 0 { text_ink } else { faint };
-        view.write(text(note, [at, y], HAlign::Left), ink, None);
+        view.write(text(&note, [at, y], HAlign::Left), ink, None);
     }
 
     let layer = |key: &str, name: &str, kind, color, items| DrawLayer {

@@ -1,7 +1,7 @@
 //! Physical copper placement shared by tracks, artwork, pad stacks and via barrels.
 
 use ecad_model::Board;
-use ecad_model::layer::{Layer, Side, StackMaterial};
+use ecad_model::layer::{Layer, Side, StackEntry, StackMaterial};
 
 use crate::levels::Levels;
 
@@ -12,6 +12,22 @@ pub(super) struct Foil {
     /// The board face an outer foil forms in its section; `None` for an inner foil.
     pub face: Option<Side>,
     pub negative_plane: bool,
+    /// Whether the board has it. The bare face of a board with one copper layer stands in the list
+    /// too, for it bounds spans and carries mask and silkscreen; it has no copper and no thickness.
+    pub is_real: bool,
+}
+
+/// Whether a face of the board has no copper: a layer that the board does not count, its stack-up does not
+/// list and nothing is drawn on. A pad or via through all layers has no land there.
+pub(super) fn is_bare(board: &Board, side: Side) -> bool {
+    let layer = match side {
+        Side::Top => Layer::TOP_COPPER,
+        Side::Bottom => Layer::BOTTOM_COPPER,
+    };
+    let is_row = |r: &StackEntry| r.material == StackMaterial::Copper && r.layer == Some(layer);
+    // A count of 0 says nothing: most boards have two.
+    let is_counted = board.copper_layer_count == 0 || board.copper_layers().contains(&layer);
+    !is_counted && !board.stackup.iter().any(is_row) && board.items_on_copper(layer) == 0
 }
 
 /// Outer foils lie on the laminate faces of `levels`. Inner foils use their centres in the
@@ -59,6 +75,7 @@ pub(super) fn stack(board: &Board, levels: &Levels) -> Vec<Foil> {
                 z,
                 face: layer.side(),
                 negative_plane: ecad_draw::board::is_negative_plane(board, layer),
+                is_real: layer.side().is_none_or(|side| !is_bare(board, side)),
             }
         })
         .collect()

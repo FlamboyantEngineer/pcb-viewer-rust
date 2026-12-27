@@ -42,6 +42,7 @@ fn board_graphics_draw_their_arrowheads() {
         net: None,
         clear: false,
         keepout: None,
+        id: None,
     });
     let d = board_drawing(&b, &BoardOptions::default());
     let items: Vec<&Prim> = d

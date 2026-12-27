@@ -8,6 +8,7 @@ use super::{Projection, Scene3dView};
 use crate::legend::{
     LayerAction, LayerList, ListedLayer, OverlayLayer, overlay_rows, switch_overlays,
 };
+use crate::words::{ViewWord, say};
 
 /// Lists the layers that the scene of `view` has, as [`LayerList`] does: the eye and the name
 /// show or hide a layer, an Alt-click shows only that one, and the context menu has that,
@@ -38,7 +39,7 @@ pub fn scene_legend_with_overlays(
 ) -> bool {
     let rows = view.layer_rows();
     let layers = rows.iter().map(|row| ListedLayer {
-        key: row.layer.id().into_owned(),
+        key: row.layer.id().to_owned(),
         name: row.layer.label(board),
         color: row.color,
         shown: row.visible,
@@ -78,7 +79,8 @@ const CUBE: Glyph = Glyph::outline(
 /// [`Scene3dView::wireframe`]. The host lays them out in the row it wants and can add its own. Returns
 /// whether a switch changed, for a host that keeps them.
 pub fn scene_controls(ui: &mut Ui, view: &mut Scene3dView) -> bool {
-    let fit = Button::icon(Glyph::ZoomFit, "Fit to view").size(Size::Sm);
+    let name = say(ui.ctx(), ViewWord::FitToView);
+    let fit = Button::icon(Glyph::ZoomFit, name).size(Size::Sm);
     if ui.add(fit).clicked() {
         view.fit();
     }
@@ -88,8 +90,8 @@ pub fn scene_controls(ui: &mut Ui, view: &mut Scene3dView) -> bool {
     } else {
         Glyph::CubePerspective
     };
-    let about = "parallel edges stay parallel and sizes do not depend on the distance";
-    let turn = switch(ui, glyph, "Orthographic", about, is_parallel);
+    let words = [ViewWord::Orthographic, ViewWord::AboutOrthographic];
+    let turn = switch(ui, glyph, words, is_parallel);
     if turn {
         view.camera.projection = if is_parallel {
             Projection::Perspective
@@ -102,18 +104,21 @@ pub fn scene_controls(ui: &mut Ui, view: &mut Scene3dView) -> bool {
     } else {
         Glyph::SphereFaceted
     };
-    let about = "show the models as the edges of their triangles";
-    let lines = switch(ui, glyph, "Wireframe", about, view.wireframe);
+    let words = [ViewWord::Wireframe, ViewWord::AboutWireframe];
+    let lines = switch(ui, glyph, words, view.wireframe);
     if lines {
         view.wireframe = !view.wireframe;
     }
     turn || lines
 }
 
-fn switch(ui: &mut Ui, glyph: Glyph, name: &str, about: &str, is_on: bool) -> bool {
+/// A button with its name and, in the tooltip, what it is about.
+fn switch(ui: &mut Ui, glyph: Glyph, words: [ViewWord<'_>; 2], is_on: bool) -> bool {
+    let [name, about] = words.map(|word| say(ui.ctx(), word));
+    let tooltip = format!("{name}: {about}");
     let button = Button::icon(glyph, name)
         .size(Size::Sm)
         .selected(is_on)
-        .tooltip(format!("{name}: {about}"));
+        .tooltip(tooltip);
     ui.add(button).clicked()
 }

@@ -145,9 +145,9 @@ impl AlignSession {
         }
     }
 
-    /// The instance that moves and where it is to be shown: where it goes, or where it was while there
-    /// is no result.
-    #[doc(hidden)]
+    /// The instance that moves and where it is to be shown, as a transform and as a pose: where it goes, or where
+    /// it was while there is no result. Ask after each step, and before one: an instance that was shown elsewhere
+    /// and is not named any more goes back to where its [`MovingPick::from`] was.
     pub fn place(&self) -> Option<(u32, (Transform, Pose))> {
         let moving = self.moving()?;
         let goes = match self.picks {
@@ -364,8 +364,7 @@ impl AlignSession {
     }
 
     /// Another scene is shown. It decides where the instance was, unless it only carries the preview
-    /// along. Tells whether the instance still began where it did.
-    #[doc(hidden)]
+    /// along. Tells whether the instance still began where it did. [`Self::refresh`] comes after it.
     pub fn scene_replaced(&mut self, scene: &Scene3dData) -> bool {
         self.hovered = None;
         let shown = self.place().map(|(_, (_, pose))| pose);

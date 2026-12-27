@@ -3,20 +3,24 @@
 use std::fmt::Write as _;
 use std::time::{Duration, Instant};
 
-use pcb_scene3d::loaders::LoadedModel;
+use pcb_scene3d::loaders::{LoadedModel, ModelError};
 use pcb_scene3d::mesh::Mesh;
 use pcb_scene3d::vrml;
+
+fn parse(text: &str) -> Result<LoadedModel, ModelError> {
+    vrml::read(text.as_bytes(), vrml::UNIT_MM)
+}
 
 fn triangles(m: &LoadedModel) -> usize {
     m.meshes.iter().map(Mesh::triangle_count).sum()
 }
 
 /// Parses VRML on another thread and fails when that takes longer than `seconds`.
-fn vrml_within(seconds: u64, what: &str, text: String) -> Option<LoadedModel> {
+fn vrml_within(seconds: u64, what: &str, text: String) -> Result<LoadedModel, ModelError> {
     let (send, receive) = std::sync::mpsc::channel();
     std::thread::spawn(move || {
         let start = Instant::now();
-        let model = vrml::parse(&text);
+        let model = parse(&text);
         let _ = send.send((model, start.elapsed()));
     });
     let (model, time) = receive
@@ -38,7 +42,7 @@ fn face_set(fields: &str, points: &str, index: &str) -> String {
 fn vrml_reads_with_any_line_end() {
     let text = face_set("", "0 0 0, 1 0 0, 0 1 0", "0 1 2 -1");
     for end in ["\n", "\r\n", "\r"] {
-        let model = vrml::parse(&text.replace('\n', end)).unwrap();
+        let model = parse(&text.replace('\n', end)).unwrap();
         assert_eq!(triangles(&model), 1, "{end:?}");
     }
 }
@@ -60,7 +64,7 @@ fn vrml_materials_that_differ_in_shininess_stay_apart() {
             shape(order[1]),
             shape(order[0])
         );
-        let model = vrml::parse(&text).unwrap();
+        let model = parse(&text).unwrap();
         let roughness: Vec<f32> = model.materials.iter().map(|m| m.roughness).collect();
         assert_eq!(roughness.len(), 2, "{roughness:?}");
         for (got, shininess) in roughness.iter().zip(order) {
@@ -111,11 +115,10 @@ fn smoothing_many_faces_at_one_point_is_bounded() {
 fn faces_of_one_point_cost_nothing() {
     let mut text = face_set("creaseAngle 1", "0 0 0", &"0 0 0 -1 ".repeat(4_000));
     text.push_str(&"USE a\n".repeat(19));
-    let model = vrml_within(20, "one point", text).unwrap();
-    assert_eq!(triangles(&model), 0);
+    assert_eq!(vrml_within(20, "one point", text), Err(ModelError::Empty));
     // The faces around them keep their numbers and are still drawn.
     let text = face_set("", "0 0 0, 1 0 0, 0 1 0", "0 0 0 -1 0 1 0 1 -1 0 1 2 -1");
-    assert_eq!(triangles(&vrml::parse(&text).unwrap()), 1);
+    assert_eq!(triangles(&parse(&text).unwrap()), 1);
 }
 
 /// SM8-14: one tangled face of many corners ends in time.

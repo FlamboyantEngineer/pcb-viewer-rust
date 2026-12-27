@@ -4,6 +4,15 @@
 //! the plating and the via spans, and with the origin of each layer, so that a writer can tell a layer
 //! that was changed from a new one.
 
+mod edit;
+mod issues;
+mod support;
+mod table;
+
+pub use issues::{StackIssue, StackIssueKind};
+pub use support::{FinishSupport, KeptLayer, LayerField, Lost, StackupSupport};
+pub use table::{StackCell, StackColumn, TableOptions, length_text, summary, table, via_notes};
+
 use std::borrow::Cow;
 use std::collections::BTreeMap;
 
@@ -39,7 +48,7 @@ pub enum DielectricModel {
 /// Figures of a material beside its permittivity and loss tangent. `None` is unknown.
 #[derive(Debug, Clone, PartialEq, Default)]
 #[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
-#[cfg_attr(feature = "serde", serde(default, deny_unknown_fields))]
+#[cfg_attr(feature = "serde", serde(default))]
 pub struct MaterialProperties {
     /// Who makes it.
     #[cfg_attr(feature = "serde", serde(skip_serializing_if = "Option::is_none"))]
@@ -137,9 +146,67 @@ impl MaterialProperties {
         }
     }
 
+    /// What these figures have and `other` leaves out, whatever the values are.
+    #[must_use]
+    pub fn without(self, other: &Self) -> Self {
+        fn gap<T>(own: Option<T>, other: Option<&T>) -> Option<T> {
+            own.filter(|_| other.is_none())
+        }
+        let mut rest = self.other;
+        rest.retain(|name, _| !other.other.contains_key(name));
+        Self {
+            manufacturer: gap(self.manufacturer, other.manufacturer.as_ref()),
+            description: gap(self.description, other.description.as_ref()),
+            construction: gap(self.construction, other.construction.as_ref()),
+            process: gap(self.process, other.process.as_ref()),
+            flammability: gap(self.flammability, other.flammability.as_ref()),
+            resin_percent: gap(self.resin_percent, other.resin_percent.as_ref()),
+            frequency_hz: gap(self.frequency_hz, other.frequency_hz.as_ref()),
+            dielectric_model: gap(self.dielectric_model, other.dielectric_model.as_ref()),
+            resistivity_ohm_m: gap(self.resistivity_ohm_m, other.resistivity_ohm_m.as_ref()),
+            strength_kv_mm: gap(self.strength_kv_mm, other.strength_kv_mm.as_ref()),
+            glass_transition_c: gap(self.glass_transition_c, other.glass_transition_c.as_ref()),
+            decomposition_c: gap(self.decomposition_c, other.decomposition_c.as_ref()),
+            conductivity_w_mk: gap(self.conductivity_w_mk, other.conductivity_w_mk.as_ref()),
+            expansion_xy_ppm: gap(self.expansion_xy_ppm, other.expansion_xy_ppm.as_ref()),
+            expansion_z_ppm: gap(self.expansion_z_ppm, other.expansion_z_ppm.as_ref()),
+            density_g_cm3: gap(self.density_g_cm3, other.density_g_cm3.as_ref()),
+            modulus_gpa: gap(self.modulus_gpa, other.modulus_gpa.as_ref()),
+            poisson: gap(self.poisson, other.poisson.as_ref()),
+            tensile_mpa: gap(self.tensile_mpa, other.tensile_mpa.as_ref()),
+            moisture_percent: gap(self.moisture_percent, other.moisture_percent.as_ref()),
+            other: rest,
+        }
+    }
+
     /// Whether nothing is known.
     pub fn is_empty(&self) -> bool {
         *self == Self::default()
+    }
+
+    /// The figures that are words: name and value, for a table.
+    pub fn words(&self) -> Vec<(&'static str, String)> {
+        let model = self.dielectric_model.map(|m| match m {
+            DielectricModel::Constant => "Constant".to_owned(),
+            DielectricModel::DjordjevicSarkar => "Djordjevic-Sarkar".to_owned(),
+        });
+        let named = [
+            ("Construction", self.construction.clone()),
+            ("Process", self.process.clone()),
+            ("Flammability", self.flammability.clone()),
+            ("Dk model", model),
+            ("Manufacturer", self.manufacturer.clone()),
+            ("Description", self.description.clone()),
+        ];
+        let mut out: Vec<_> = named
+            .into_iter()
+            .filter_map(|(name, value)| Some((name, value.filter(|v| !v.is_empty())?)))
+            .collect();
+        if !self.other.is_empty() {
+            let pairs = self.other.iter().map(|(k, v)| format!("{k}: {v}"));
+            out.push(("Other", pairs.collect::<Vec<_>>().join("; ")));
+        }
+        out
     }
 
     /// The numeric figures that are known: name, value and unit, for a table.
@@ -327,10 +394,54 @@ pub fn known_materials() -> Vec<KnownMaterial> {
 /// The letters and digits of a name, by which materials are told apart.
 fn plain(name: &str) -> String {
     let kept = name.chars().filter(|c| c.is_alphanumeric());
-    kept.collect::<String>().to_lowercase()
+    kept.flat_map(char::to_lowercase).collect()
+}
+
+/// Whether two names mean the same material: without regard to case, spaces and signs.
+pub fn same_material(a: &str, b: &str) -> bool {
+    plain(a) == plain(b)
+}
+
+impl StackMaterial {
+    /// What a layer can be made of, for a menu: each material, and a dielectric as core, as prepreg and as neither.
+    pub const KINDS: [(Self, Option<DielectricKind>); 10] = [
+        (Self::Copper, None),
+        (Self::Dielectric, Some(DielectricKind::Core)),
+        (Self::Dielectric, Some(DielectricKind::Prepreg)),
+        (Self::Dielectric, None),
+        (Self::SolderMask, None),
+        (Self::Silkscreen, None),
+        (Self::SolderPaste, None),
+        (Self::Coverlay, None),
+        (Self::Adhesive, None),
+        (Self::Stiffener, None),
+    ];
+
+    /// The words for a layer of this material, such as `Prepreg`. `kind` says more about a dielectric only.
+    pub fn label(self, kind: Option<DielectricKind>) -> &'static str {
+        match self {
+            Self::Copper => "Copper",
+            Self::Dielectric => match kind {
+                Some(DielectricKind::Core) => "Core",
+                Some(DielectricKind::Prepreg) => "Prepreg",
+                None => "Dielectric",
+            },
+            Self::SolderMask => "Solder mask",
+            Self::Silkscreen => "Silkscreen",
+            Self::SolderPaste => "Solder paste",
+            Self::Coverlay => "Coverlay",
+            Self::Adhesive => "Adhesive",
+            Self::Stiffener => "Stiffener",
+        }
+    }
 }
 
 impl StackEntry {
+    /// What the layer is, in words, such as `Prepreg`.
+    pub fn kind_label(&self) -> &'static str {
+        self.material.label(self.kind)
+    }
+
     /// Published figures for the material of this layer, found by its name; copper needs none. These are figures of
     /// the material and not of the design: show them as such.
     pub fn known_material(&self) -> Option<KnownMaterial> {
@@ -353,8 +464,8 @@ impl StackEntry {
     /// leave a gap the published ones of [`Self::known_material`].
     pub fn material_among(&self, own: &[KnownMaterial]) -> Option<KnownMaterial> {
         let published = self.known_material();
-        let text = plain(&self.substance);
-        let named = |m: &&KnownMaterial| !text.is_empty() && plain(&m.name) == text;
+        let blank = plain(&self.substance).is_empty();
+        let named = |m: &&KnownMaterial| !blank && same_material(&m.name, &self.substance);
         let copper = self.material == StackMaterial::Copper;
         let Some(own) = own.iter().find(named).filter(|_| !copper).cloned() else {
             return published;
@@ -378,7 +489,7 @@ impl StackEntry {
 /// The finish on the bare copper of one side.
 #[derive(Debug, Clone, PartialEq, Default)]
 #[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
-#[cfg_attr(feature = "serde", serde(default, deny_unknown_fields))]
+#[cfg_attr(feature = "serde", serde(default))]
 pub struct SurfaceFinish {
     /// The process, such as `ENIG` or `HASL`.
     pub name: String,
@@ -388,6 +499,51 @@ pub struct SurfaceFinish {
     pub thickness: Option<Coord>,
     /// Display color.
     pub color: Option<Color>,
+}
+
+/// What a surface finish looks like, by its name.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum FinishKind {
+    /// Gold over nickel, such as ENIG.
+    Gold,
+    /// Solder, tin or silver: a bright grey.
+    Tin,
+    /// Bare copper, or copper under a clear coat as OSP.
+    Copper,
+    /// Nothing in the name says it.
+    Unknown,
+}
+
+impl FinishKind {
+    /// The kind that a name such as `ENIG`, `Lead-free HASL` or `Immersion tin` stands for, whatever the case.
+    /// Short names count as whole words only: `phosphorus` is not OSP.
+    pub fn of(name: &str) -> Self {
+        let name = name.to_ascii_lowercase();
+        let words: Vec<&str> = name
+            .split(|c: char| !c.is_alphanumeric())
+            .filter(|w| !w.is_empty())
+            .collect();
+        let has = |known: &[&str]| words.iter().any(|w| known.contains(w));
+        let is_bare = matches!(words[..], ["copper" | "cu"])
+            || (words.array_windows::<2>()).any(|w| matches!(w, ["bare", "copper" | "cu"]));
+        let is_part = |known: &[&str]| known.iter().any(|k| name.contains(k));
+        if is_part(&["hasl", "hot air", "silver"]) || has(&["tin", "sn", "hal", "snpb"]) {
+            Self::Tin
+        } else if is_bare || has(&["osp"]) {
+            Self::Copper
+        } else if is_part(&["gold", "enig", "enepig"]) {
+            Self::Gold
+        } else {
+            Self::Unknown
+        }
+    }
+}
+
+impl SurfaceFinish {
+    /// What it looks like, by its name. [`Self::color`] says more where the source has it.
+    pub fn kind(&self) -> FinishKind {
+        FinishKind::of(&self.name)
+    }
 }
 
 #[cfg(feature = "serde")]
@@ -412,7 +568,7 @@ pub enum EdgeConnector {
 /// What else the source says about how a board is built.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 #[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
-#[cfg_attr(feature = "serde", serde(default, deny_unknown_fields))]
+#[cfg_attr(feature = "serde", serde(default))]
 pub struct BuildOptions {
     /// The dielectrics have to be kept for controlled impedance (KiCad `dielectric_constraints`).
     pub impedance_controlled: bool,
@@ -529,23 +685,13 @@ pub struct Stackup {
     pub assumed: bool,
 }
 
-/// The largest thickness that makes sense for one layer. What is thicker comes from a mix-up of units.
-const THICKEST: Coord = 10_000_000;
+/// The most copper layers that [`Layer::Copper`] can number.
+const MOST_COPPER: usize = 256;
 
-/// The most copper layers that KiCad and Altium have.
-const MOST_COPPER: usize = 32;
-
-/// Something about a stack-up that is wrong or worth a look.
-#[derive(Debug, Clone, PartialEq, Eq)]
-#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
-pub struct StackIssue {
-    /// It cannot be built or written like this. Otherwise it only deserves a look.
-    pub error: bool,
-    /// The layer, by index.
-    pub layer: Option<usize>,
-    /// What it is.
-    pub text: String,
-}
+/// The usual thickness of an outer copper layer, one ounce per square foot.
+const FOIL: Coord = 35_000;
+/// The usual thickness of solder mask.
+const MASK: Coord = 10_000;
 
 fn coating(material: StackMaterial) -> bool {
     matches!(
@@ -559,10 +705,8 @@ fn coating(material: StackMaterial) -> bool {
 
 impl Stackup {
     /// The usual build of a rigid FR-4 board: 35 µm copper, 10 µm solder mask, and cores and prepregs of one
-    /// thickness in turn that make up the rest.
+    /// thickness in turn that make up the rest. It has at most 256 copper layers, which is as many as can be numbered.
     pub fn standard(copper_layers: usize, thickness: Coord) -> Self {
-        const FOIL: Coord = 35_000;
-        const MASK: Coord = 10_000;
         let count = copper_layers.clamp(1, MOST_COPPER);
         let gaps = (count - 1).max(1) as Coord;
         let rest = thickness - FOIL * count as Coord - 2 * MASK;
@@ -672,91 +816,6 @@ impl Stackup {
         Some((*copper.first()?, *copper.last()?))
     }
 
-    /// Looks for what cannot be built and for what is unusual.
-    pub fn issues(&self) -> Vec<StackIssue> {
-        let mut out = Vec::new();
-        let mut add = |error, layer, text: String| out.push(StackIssue { error, layer, text });
-        let copper = self.copper();
-        for (i, layer) in self.layers.iter().enumerate() {
-            let e = &layer.entry;
-            let name = if e.name.is_empty() {
-                format!("Layer {}", i + 1)
-            } else {
-                e.name.clone()
-            };
-            if e.thickness < 0 || (e.material.structural() && e.thickness == 0) {
-                add(true, Some(i), format!("{name} needs a thickness"));
-            } else if e.thickness > THICKEST {
-                add(true, Some(i), format!("{name} is thicker than 10 mm"));
-            }
-            let er = e.dielectric_constant;
-            if er.is_some_and(|v| !(1.0..=1000.0).contains(&v)) {
-                add(
-                    true,
-                    Some(i),
-                    format!("{name}: a permittivity is at least 1"),
-                );
-            }
-            if e.loss_tangent.is_some_and(|v| !(0.0..=1.0).contains(&v)) {
-                add(
-                    true,
-                    Some(i),
-                    format!("{name}: a loss tangent is between 0 and 1"),
-                );
-            }
-            if e.properties
-                .figures()
-                .iter()
-                .any(|(_, v, _)| !v.is_finite())
-            {
-                add(
-                    true,
-                    Some(i),
-                    format!("{name} has a figure that is not a number"),
-                );
-            }
-            if coating(e.material)
-                && let Some((first, last)) = self.outer()
-                && (first..=last).contains(&i)
-            {
-                add(
-                    true,
-                    Some(i),
-                    format!("{name} is a coating between copper layers"),
-                );
-            }
-        }
-        for pair in copper.windows(2) {
-            let between = &self.layers[pair[0] + 1..pair[1]];
-            let insulated = between.iter().any(|l| {
-                l.entry.material.structural() && l.entry.material != StackMaterial::Copper
-            });
-            if !insulated {
-                let text = format!(
-                    "Nothing insulates {} from {}",
-                    self.layers[pair[0]].entry.name, self.layers[pair[1]].entry.name
-                );
-                add(true, Some(pair[1]), text);
-            }
-        }
-        match copper.len() {
-            0 => add(true, None, "There is no copper layer".to_owned()),
-            1 => {}
-            n if n > MOST_COPPER => {
-                add(true, None, format!("{n} copper layers are more than 32"));
-            }
-            n if n % 2 == 1 => {
-                add(false, None, format!("{n} copper layers are an odd number"));
-            }
-            _ => {}
-        }
-        if copper.len() > 2 && !self.symmetric() {
-            let text = "The build is not symmetric about its middle, so the board can warp";
-            add(false, None, text.to_owned());
-        }
-        out
-    }
-
     /// Whether the layers from the top copper down are as thick, and of the same material, as those from the bottom up.
     pub fn symmetric(&self) -> bool {
         let Some((first, last)) = self.outer() else {
@@ -771,47 +830,6 @@ impl Stackup {
                 && a.material == b.material
                 && a.kind == b.kind
         })
-    }
-
-    /// Whether `self` can take the place of `old`, the stack-up of the same board as it is now. Faults that `old` has
-    /// already are none of the change.
-    ///
-    /// # Errors
-    /// The faults, each as a sentence for the user.
-    pub fn check_change(&self, old: &Stackup) -> Result<(), Vec<String>> {
-        let known: Vec<String> = old.issues().into_iter().map(|i| i.text).collect();
-        let issues = self.issues().into_iter();
-        let mut out: Vec<String> = issues
-            .filter(|i| i.error && !known.contains(&i.text))
-            .map(|i| i.text)
-            .collect();
-        let mut seen = std::collections::BTreeSet::new();
-        for layer in &self.layers {
-            let Some(was) = layer.was else { continue };
-            let Some(before) = old.layers.get(was) else {
-                out.push(format!("The board has no layer {was}"));
-                continue;
-            };
-            if !seen.insert(was) {
-                out.push(format!("{} is listed twice", before.entry.name));
-            }
-            let copper = |e: &StackEntry| e.material == StackMaterial::Copper;
-            if copper(&before.entry) != copper(&layer.entry) {
-                out.push(format!(
-                    "{} cannot turn from copper into something else or back: add a new layer",
-                    before.entry.name
-                ));
-            }
-        }
-        // The top and the bottom have fixed numbers in every tool, and pads belong to them.
-        let ends = |s: &Stackup| {
-            let ends = s.outer();
-            ends.map(|(a, b)| (s.layers[a].was, s.layers[b].was))
-        };
-        if ends(self) != ends(old) {
-            out.push("The top and the bottom copper layer have to stay the outer ones".to_owned());
-        }
-        if out.is_empty() { Ok(()) } else { Err(out) }
     }
 
     /// Where the copper layers of `old` go: pairs of the layer before and after. A layer that is gone has no second one.
@@ -848,7 +866,8 @@ fn copper_at(place: usize, count: usize) -> Layer {
     } else if place + 1 == count {
         Layer::BOTTOM_COPPER
     } else {
-        Layer::Copper(place as u8)
+        // What is beyond the last number is too much copper, which `Stackup::issues` tells.
+        Layer::Copper(u8::try_from(place).map_or(u8::MAX - 1, |n| n.min(u8::MAX - 1)))
     }
 }
 
@@ -976,5 +995,37 @@ impl Board {
             }
         }
         out
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// PV-BOARD-11.13
+    #[test]
+    fn a_finish_is_known_by_its_name() {
+        for (name, kind) in [
+            ("ENIG", FinishKind::Gold),
+            ("Hard gold", FinishKind::Gold),
+            ("ENEPIG", FinishKind::Gold),
+            ("Lead-free HASL", FinishKind::Tin),
+            ("Hot air levelled", FinishKind::Tin),
+            ("Immersion Tin", FinishKind::Tin),
+            ("Immersion silver", FinishKind::Tin),
+            ("OSP", FinishKind::Copper),
+            ("bare Cu", FinishKind::Copper),
+            ("Copper", FinishKind::Copper),
+            ("Nickel phosphorus", FinishKind::Unknown),
+            ("Settings", FinishKind::Unknown),
+            ("None", FinishKind::Unknown),
+            ("", FinishKind::Unknown),
+        ] {
+            let finish = SurfaceFinish {
+                name: name.to_owned(),
+                ..SurfaceFinish::default()
+            };
+            assert_eq!(finish.kind(), kind, "{name}");
+        }
     }
 }

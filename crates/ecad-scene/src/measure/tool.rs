@@ -208,16 +208,21 @@ impl Annotations {
         self.made.clear();
     }
 
-    /// Brings all of them up to date with a scene, and waits for the values that are pending.
+    /// Brings all of them up to date with a scene, and waits for the values that are pending. A click that
+    /// waited for its value has its [`MeasureEvent::Measured`] or [`MeasureEvent::Refused`] then.
     pub fn settle(&mut self, scene: &Arc<Scene3dData>, features: &mut Features) {
         self.measure_again((scene, features), true);
-        for annotation in &mut self.all {
+        let mut failed = Vec::new();
+        for place in 0..self.all.len() {
+            let annotation = &self.all[place];
             if annotation.result == Err(MeasureError::Pending) {
-                let query = &annotation.query;
-                annotation.result = (self.desk.measurer).measure(scene, features, query);
-                annotation.earlier = None;
+                let result = (self.desk.measurer).measure(scene, features, &annotation.query);
+                failed.extend(self.answer(place, result));
             }
         }
+        self.refuse(failed);
+        // Nothing is asked for any more.
+        self.desk.forget();
     }
 
     /// The value of a query now, however long it takes.
@@ -247,14 +252,14 @@ impl Annotations {
         }
     }
 
-    /// Begins a frame: takes the values that are ready and goes on with the others.
-    #[doc(hidden)]
+    /// Begins a frame: takes the values that are ready and goes on with the others, on a thread where there
+    /// are threads. [`MeasureSession::refresh`] then puts the values in place. `wake` is called when the thread
+    /// has one. A value that is not asked for between two turns, by a refresh or by the pointer, is dropped.
     pub fn turn(&mut self, scene: &Arc<Scene3dData>, features: &mut Features, wake: &Wake) {
         self.desk.turn(scene, features, wake);
     }
 
-    /// Whether the next frame has something to do that no thread does.
-    #[doc(hidden)]
+    /// Whether the next frame has something to do that no thread does, so that nothing calls for it.
     pub fn wants_frame(&self) -> bool {
         self.desk.wants_frame()
     }
@@ -271,7 +276,8 @@ impl Annotations {
         is_new_scene: bool,
     ) -> Option<MeasureError> {
         let mut failed = Vec::new();
-        for (annotation, made) in self.all.iter_mut().zip(&mut self.made) {
+        for place in 0..self.all.len() {
+            let (annotation, made) = (&self.all[place], &mut self.made[place]);
             let is_pending = annotation.result == Err(MeasureError::Pending);
             if !is_new_scene && !is_pending {
                 continue;
@@ -282,28 +288,41 @@ impl Annotations {
             }
             let result = (self.desk).ask(scene, features, &annotation.query, &stamp);
             made.stamp = Some(stamp);
+            failed.extend(self.answer(place, result));
+        }
+        self.refuse(failed)
+    }
+
+    /// Gives a dimension its value and tells a click that waits for it. The number of the dimension and the
+    /// reason come back when such a click has to be refused.
+    fn answer(
+        &mut self,
+        place: usize,
+        result: Result<Measurement, MeasureError>,
+    ) -> Option<(u64, MeasureError)> {
+        let (annotation, made) = (&mut self.all[place], &mut self.made[place]);
+        let mut refused = None;
+        if result == Err(MeasureError::Pending) {
+            if annotation.result != result {
+                annotation.earlier = annotation.result.clone().ok();
+            }
+        } else {
+            annotation.earlier = None;
             match (&result, std::mem::take(&mut made.is_awaited)) {
-                (Err(MeasureError::Pending), is_awaited) => {
-                    made.is_awaited = is_awaited;
-                    if !is_pending {
-                        annotation.earlier = annotation.result.clone().ok();
-                    }
-                }
-                (Ok(measurement), true) => {
-                    self.events.push(MeasureEvent::Measured {
-                        id: annotation.id,
-                        measurement: measurement.clone(),
-                    });
-                }
-                // The click that made it is refused as it would have been at once.
-                (Err(problem), true) => failed.push((annotation.id, *problem)),
+                (Ok(measurement), true) => self.events.push(MeasureEvent::Measured {
+                    id: annotation.id,
+                    measurement: measurement.clone(),
+                }),
+                (Err(problem), true) => refused = Some((annotation.id, *problem)),
                 (_, false) => {}
             }
-            annotation.result = result;
-            if annotation.result != Err(MeasureError::Pending) {
-                annotation.earlier = None;
-            }
         }
+        annotation.result = result;
+        refused
+    }
+
+    /// Refuses the clicks that made these dimensions, as it would have been done at once. Gives the last reason.
+    fn refuse(&mut self, failed: Vec<(u64, MeasureError)>) -> Option<MeasureError> {
         let last = failed.last().map(|(_, problem)| *problem);
         for (id, problem) in failed {
             self.remove(id);
@@ -364,6 +383,47 @@ impl Annotations {
 ///     dimensions.settle(scene, &mut features);
 ///     let last = dimensions.all().last().ok_or(MeasureError::Count)?;
 ///     Ok(last.result.clone()?.value)
+/// }
+/// ```
+///
+/// A window does not wait. In each frame it takes a turn, hands on what the pointer does and brings the
+/// dimensions up to date. Its next frame is wanted at once while [`Annotations::wants_frame`], and otherwise
+/// when `wake` was called:
+///
+/// ```
+/// # use std::sync::Arc;
+/// # use ecad_scene::{Scene3dData, Wake};
+/// # use ecad_scene::assembly::Features;
+/// use ecad_scene::measure::{
+///     Annotations, MeasureEvent, MeasureSession, MeasureSettings, MeasureStage, Subject,
+/// };
+///
+/// struct Tool {
+///     features: Features,
+///     settings: MeasureSettings,
+///     dimensions: Annotations,
+///     session: MeasureSession,
+/// }
+///
+/// impl Tool {
+///     /// `found` is what the pointer is on.
+///     fn frame(
+///         &mut self,
+///         scene: &Arc<Scene3dData>,
+///         found: Option<Subject>,
+///         is_click: bool,
+///         wake: &Wake,
+///     ) -> Vec<MeasureEvent> {
+///         let (features, dimensions) = (&mut self.features, &mut self.dimensions);
+///         dimensions.turn(scene, features, wake);
+///         let mut stage = MeasureStage::new(scene, features, &self.settings, dimensions);
+///         match found {
+///             Some(subject) if is_click => self.session.click(&mut stage, Ok(subject)),
+///             _ => self.session.hover(&mut stage, Ok(found)),
+///         }
+///         self.session.refresh(&mut stage);
+///         self.dimensions.take_events()
+///     }
 /// }
 /// ```
 #[derive(Debug, Default)]
@@ -532,8 +592,8 @@ impl MeasureSession {
         }
     }
 
-    /// What a click does with the subject that it found, and what the host is told of it.
-    #[doc(hidden)]
+    /// Takes a click on the subject that was found there, or why there is none. It does what [`Self::pick`]
+    /// does, and [`Annotations::take_events`] then has what came of it, now or in a later frame.
     pub fn click(&mut self, stage: &mut MeasureStage<'_>, found: Result<Subject, MeasureError>) {
         self.refresh(stage);
         let subject = match found {
@@ -556,8 +616,8 @@ impl MeasureSession {
         stage.dimensions.tell(picked);
     }
 
-    /// Takes what is under the pointer, and works out the value with it.
-    #[doc(hidden)]
+    /// Takes what is under the pointer, or why it cannot be picked, and works out the value with it.
+    /// [`Self::state`] and [`Self::picture`] have both.
     pub fn hover(
         &mut self,
         stage: &mut MeasureStage<'_>,
@@ -600,13 +660,12 @@ impl MeasureSession {
         });
     }
 
-    /// The picks, what is under the pointer and the value with it.
-    #[doc(hidden)]
-    pub fn picture(&self, dimensions: &[Annotation]) -> Picture<'_> {
+    /// What there is to draw beside the `dimensions` ([`Annotations::all`]).
+    pub fn picture(&self, dimensions: &[Annotation]) -> MeasurePicture<'_> {
         // Right after the last pick the pointer is still there and would give the same once more.
         let is_drawn = |q: &Query| dimensions.iter().any(|a| a.query == *q);
         let preview = self.preview.as_ref().filter(|p| !is_drawn(&p.query));
-        Picture {
+        MeasurePicture {
             picks: &self.picks,
             hovered: self.hovered.filter(|h| !self.picks.contains(h)),
             preview: preview.map(|p| p.result.as_ref().map_err(|e| *e)),
@@ -614,11 +673,16 @@ impl MeasureSession {
     }
 }
 
-/// What is drawn of a measurement under way.
-#[doc(hidden)]
-pub struct Picture<'a> {
+/// What is drawn of a measurement under way ([`MeasureSession::picture`]).
+#[derive(Debug, Clone)]
+#[non_exhaustive]
+pub struct MeasurePicture<'a> {
+    /// What was picked, in order.
     pub picks: &'a [Subject],
+    /// What is under the pointer, unless it was picked.
     pub hovered: Option<Subject>,
+    /// The value with what is under the pointer, or why there is none. `None` with too few subjects for one,
+    /// and when a dimension shows the same.
     pub preview: Option<Result<&'a Measurement, MeasureError>>,
 }
 
@@ -859,6 +923,39 @@ mod tests {
             let told = MeasureEvent::Measured { id: 1, measurement };
             assert_eq!(bench.dimensions.events, [told]);
         }
+    }
+
+    /// PV-MEAS-7.9, PV-MEAS-7.12
+    #[test]
+    fn a_click_whose_value_is_waited_for_is_told_like_any_other() {
+        let mut bench = Bench::new(40);
+        let bodies = [bench.body(1), bench.body(2)];
+        let click = |bench: &mut Bench| {
+            let (session, mut stage) = bench.parts();
+            for body in bodies {
+                session.click(&mut stage, Ok(body));
+            }
+            assert_eq!(bench.result(), Err(MeasureError::Pending));
+            bench.dimensions.take_events();
+        };
+        click(&mut bench);
+        (bench.dimensions).settle(&bench.scene, &mut bench.features);
+        let measurement = bench.result().unwrap();
+        let told = MeasureEvent::Measured { id: 1, measurement };
+        assert_eq!(bench.dimensions.take_events(), [told]);
+        bench.frame();
+        assert_eq!(bench.dimensions.take_events(), []);
+        assert!(!bench.dimensions.wants_frame());
+
+        bench.dimensions.clear();
+        // Elsewhere, so that nothing is known of the pair.
+        bench.move_to(2, 7.0);
+        click(&mut bench);
+        bench.scene = Arc::new(bench.scene.filtered(|m| m.id.instance != 2));
+        (bench.dimensions).settle(&bench.scene, &mut bench.features);
+        let gone = MeasureEvent::Refused(MeasureError::UnknownFeature);
+        assert_eq!(bench.dimensions.take_events(), [gone]);
+        assert_eq!(bench.dimensions.all(), []);
     }
 
     /// PV-MEAS-7.9

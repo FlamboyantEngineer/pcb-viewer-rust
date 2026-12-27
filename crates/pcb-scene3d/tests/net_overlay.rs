@@ -21,6 +21,7 @@ fn board() -> Board {
         },
         net: Some(net),
         component: None,
+        id: None,
     };
     let pad = |net, x| Pad {
         position: Point::from_mm(x, 2.0),
@@ -39,6 +40,8 @@ fn board() -> Board {
         mask: [ViaMask::Covered; 2],
         layer_diameters: Vec::new(),
         protection: ViaProtection::default(),
+        component: None,
+        id: None,
     };
     Board {
         thickness: mm(1.6),
@@ -94,7 +97,7 @@ fn pad_selection_follows_rotated_lands_without_following_the_net() {
     assert!(!covers(&selected, "copper_top", [-5.0, 0.0]));
     assert!(!covers(&selected, "copper_top", [-6.35, -2.0]));
     assert!(
-        selected.meshes.iter().all(|m| m.layer_id() == "top_copper"),
+        selected.meshes.iter().all(|m| m.layer.id() == "top_copper"),
         "{:?}",
         names(&selected)
     );
@@ -123,9 +126,14 @@ fn unconnected_pads_keep_only_the_selected_plated_holes() {
     }
     let mesh = |name| selected.meshes.iter().find(|m| m.name == name).unwrap();
     let plating = mesh("hole_plating");
-    assert_eq!(plating.layer_id(), "vias");
+    assert_eq!(plating.layer.id(), "vias");
     assert!(plating.positions.iter().all(|p| p[0] > 2.0));
-    assert_eq!(mesh("mask_relief_top").requires_layer(), Some("top_copper"));
+    assert_eq!(
+        mesh("mask_relief_top")
+            .requires
+            .map(pcb_scene3d::SceneLayer::id),
+        Some("top_copper")
+    );
     assert!(!names(&selected).contains(&"via_barrels"));
     let both = build_pad_overlay(&b, &options, &BTreeSet::from([0, 1]));
     assert!(covers(&both, "finish_top", [-3.4, 2.0]));
@@ -244,6 +252,7 @@ fn clear_artwork_still_erases_the_nets_copper() {
         net: None,
         clear: true,
         keepout: None,
+        id: None,
     });
     // The clear rectangle erases the net's track, drawn before it (S6-1).
     let net = build_net_overlay(&b, &SceneOptions::default(), &NetFilter::all(0));
@@ -296,6 +305,7 @@ fn a_negative_plane_belongs_to_the_net_of_its_zone() {
         keepout: None,
         component: None,
         name: None,
+        id: None,
     });
     let plane = build_net_overlay(&b, &SceneOptions::default(), &NetFilter::all(1));
     assert!(covers(&plane, "inner_copper_1", [0.0, 0.0]));
@@ -317,6 +327,7 @@ fn plane_zone(net: usize, from: [f64; 2], to: [f64; 2], priority: i32) -> Zone {
         keepout: None,
         component: None,
         name: None,
+        id: None,
     }
 }
 
@@ -338,6 +349,7 @@ fn the_overlay_of_a_negative_plane_loses_what_other_nets_draw_on_it() {
         },
         net,
         component: None,
+        id: None,
     };
     b.tracks.push(line(-4.0, None));
     b.tracks.push(line(4.0, Some(0)));
@@ -437,6 +449,8 @@ fn a_net_that_spans_the_board_costs_its_own_items_not_the_board() {
                     mask: [ViaMask::Covered; 2],
                     layer_diameters: Vec::new(),
                     protection: ViaProtection::default(),
+                    component: None,
+                    id: None,
                 });
             }
         }

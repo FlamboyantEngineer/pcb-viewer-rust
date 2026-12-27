@@ -39,6 +39,14 @@ pub enum Change {
         span: LayerSpan,
         /// Net.
         net: Option<String>,
+        /// What sets it apart from a plain via, or `None`: covered by the solder mask, with an open hole and one land
+        /// for all layers. A target that cannot write it says so in
+        /// [`Target::unsupported`](crate::Target::unsupported) or [`Applied::diagnostics`](crate::Applied::diagnostics).
+        #[cfg_attr(
+            feature = "serde",
+            serde(default, skip_serializing_if = "Option::is_none")
+        )]
+        finish: Option<ViaFinish>,
     },
     /// Removes a track.
     RemoveTrack {
@@ -59,6 +67,31 @@ pub enum Change {
         /// The new [`Component::rotation`](ecad_model::board::Component::rotation).
         rotation: f64,
     },
+}
+
+/// The solder mask, hole and lands of a via, as in [`Via`].
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
+#[cfg_attr(feature = "serde", serde(default))]
+pub struct ViaFinish {
+    /// [`Via::mask`].
+    pub mask: [ViaMask; 2],
+    /// [`Via::protection`].
+    pub protection: ViaProtection,
+    /// [`Via::layer_diameters`].
+    pub layer_diameters: Vec<(Layer, Coord)>,
+}
+
+impl ViaFinish {
+    /// That of a via, or `None` for a plain one.
+    pub fn of(via: &Via) -> Option<Self> {
+        let finish = Self {
+            mask: via.mask,
+            protection: via.protection,
+            layer_diameters: via.layer_diameters.clone(),
+        };
+        (finish != Self::default()).then_some(finish)
+    }
 }
 
 /// A track as pieces that [`Change::AddTrack`] takes: a ring becomes two halves.
@@ -82,8 +115,7 @@ fn pieces(shape: &Shape) -> Vec<Shape> {
     vec![half(start_angle), half(start_angle + 180.0)]
 }
 
-/// Tracks and vias of a board, such as the ones a router made for it, as changes that add them. The mask openings of a
-/// via, what fills or closes its hole and lands of other sizes on some layers are lost: [`Change::AddVia`] has none.
+/// Tracks and vias of a board, such as the ones a router made for it, as changes that add them.
 pub fn copper(board: &Board, tracks: &[Track], vias: &[Via]) -> Vec<Change> {
     let name = |net: Option<usize>| Some(board.nets.get(net?)?.name.clone());
     let tracks = tracks.iter().flat_map(|t| {
@@ -101,6 +133,7 @@ pub fn copper(board: &Board, tracks: &[Track], vias: &[Via]) -> Vec<Change> {
         drill: v.drill,
         span: v.span,
         net: name(v.net),
+        finish: ViaFinish::of(v),
     });
     tracks.chain(vias).collect()
 }
@@ -109,9 +142,15 @@ pub fn copper(board: &Board, tracks: &[Track], vias: &[Via]) -> Vec<Change> {
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
 #[cfg_attr(feature = "serde", serde(tag = "kind", rename_all = "snake_case"))]
+#[non_exhaustive]
 pub enum ChangeError {
     /// No track, via or part has this id.
     UnknownItem {
+        /// The id.
+        id: ItemId,
+    },
+    /// More than one item has this id.
+    AmbiguousItem {
         /// The id.
         id: ItemId,
     },
@@ -120,7 +159,17 @@ pub enum ChangeError {
         /// The name.
         net: String,
     },
-    /// The change makes no sense: a size of 0, a layer that the board does not have.
+    /// The board has no such copper layer.
+    UnknownLayer {
+        /// The layer.
+        layer: Layer,
+    },
+    /// A track on a plane layer would cut the plane.
+    PlaneLayer {
+        /// The layer.
+        layer: Layer,
+    },
+    /// The change makes no sense: a size of 0, a place too far away, an arc without a sweep, a new item without an id.
     Invalid {
         /// What is wrong.
         why: String,
@@ -131,7 +180,12 @@ impl std::fmt::Display for ChangeError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::UnknownItem { id } => write!(f, "nothing on the board has the id {id}"),
+            Self::AmbiguousItem { id } => write!(f, "more than one item has the id {id}"),
             Self::UnknownNet { net } => write!(f, "the board has no net {net}"),
+            Self::UnknownLayer { layer } => {
+                write!(f, "the board has no copper layer {}", layer.key())
+            }
+            Self::PlaneLayer { .. } => f.write_str("a track on a plane layer would cut the plane"),
             Self::Invalid { why } => f.write_str(why),
         }
     }
@@ -156,7 +210,7 @@ pub(crate) struct Lookup<'a> {
 fn find(ids: &HashMap<&str, Option<usize>>, id: &str) -> Result<usize, ChangeError> {
     match ids.get(id) {
         Some(Some(index)) => Ok(*index),
-        Some(None) => Err(invalid(format!("more than one item has the id {id}"))),
+        Some(None) => Err(ChangeError::AmbiguousItem { id: id.to_owned() }),
         None => Err(ChangeError::UnknownItem { id: id.to_owned() }),
     }
 }
@@ -214,7 +268,12 @@ impl<'a> Lookup<'a> {
     /// Whether a change can be made on this board: its items and net are there, and its places, sizes
     /// and layers make sense.
     pub(crate) fn fits(&self, change: &Change) -> Result<(), ChangeError> {
-        let known = |layer: Layer| self.layers.contains(&layer);
+        let known = |layer: Layer| {
+            let there = self.layers.contains(&layer);
+            there
+                .then_some(())
+                .ok_or(ChangeError::UnknownLayer { layer })
+        };
         let far = |p: Point| p.x.unsigned_abs().max(p.y.unsigned_abs()) > LARGEST as u64;
         let fail = |why: &str| Err(invalid(why));
         match change {
@@ -241,12 +300,9 @@ impl<'a> Lookup<'a> {
                 net,
             } => {
                 self.net(net.as_deref())?;
-                if !known(*layer) {
-                    let why = format!("the board has no copper layer {}", layer.key());
-                    return Err(invalid(why));
-                }
+                known(*layer)?;
                 if self.board.negative_planes.contains(layer) {
-                    return fail("a track on a plane layer would cut the plane");
+                    return Err(ChangeError::PlaneLayer { layer: *layer });
                 }
                 if *width <= 0 || *width > LARGEST {
                     return fail("a track needs a width");
@@ -284,9 +340,12 @@ impl<'a> Lookup<'a> {
                 drill,
                 span,
                 net,
+                ..
             } => {
                 self.net(net.as_deref())?;
-                if !known(span.from) || !known(span.to) || span.from == span.to {
+                known(span.from)?;
+                known(span.to)?;
+                if span.from == span.to {
                     return fail("a via joins two copper layers of the board");
                 }
                 if *drill <= 0 || diameter <= drill || *diameter > LARGEST {
@@ -310,6 +369,16 @@ pub(crate) enum Made {
     Nothing,
 }
 
+/// A board after changes.
+pub(crate) struct After {
+    pub(crate) board: Snapshot,
+    /// What each change made.
+    pub(crate) made: Vec<Made>,
+    /// The places that the first tracks and vias had before. The others are new.
+    pub(crate) was_track: Vec<usize>,
+    pub(crate) was_via: Vec<usize>,
+}
+
 impl Snapshot {
     /// Whether [`Snapshot::with`] can make these changes, without making them.
     ///
@@ -327,20 +396,22 @@ impl Snapshot {
     /// # Errors
     /// When a change does not go with this board. See [`ChangeError`].
     pub fn with(&self, changes: &[Change]) -> Result<Snapshot, ChangeError> {
-        self.made(changes).map(|(after, _)| after)
+        let after = self.made(changes).map_err(|(_, error)| error)?;
+        Ok(after.board)
     }
 
-    /// [`Snapshot::with`], and what each change made.
-    pub(crate) fn made(&self, changes: &[Change]) -> Result<(Snapshot, Vec<Made>), ChangeError> {
+    /// [`Snapshot::with`], and what each change made. The error has the place of its change in the list.
+    pub(crate) fn made(&self, changes: &[Change]) -> Result<After, (usize, ChangeError)> {
         let lookup = Lookup::new(self);
         let mut out = self.clone();
         let mut moves = HashMap::new();
         out.ids.components.resize(out.board.components.len(), None);
         let (mut tracks, mut vias) = (Vec::new(), Vec::new());
-        let mut gone = (Vec::new(), Vec::new());
+        let mut gone = (BTreeSet::new(), BTreeSet::new());
         let mut made = Vec::with_capacity(changes.len());
-        for change in changes {
-            lookup.fits(change)?;
+        for (place, change) in changes.iter().enumerate() {
+            let here = |error| (place, error);
+            lookup.fits(change).map_err(here)?;
             made.push(match change {
                 Change::AddTrack {
                     layer,
@@ -352,8 +423,9 @@ impl Snapshot {
                         layer: *layer,
                         width: *width,
                         shape: shape.clone(),
-                        net: lookup.net(net.as_deref())?,
+                        net: lookup.net(net.as_deref()).map_err(here)?,
                         component: None,
+                        id: None,
                     });
                     Made::Track(tracks.len() - 1)
                 }
@@ -363,25 +435,29 @@ impl Snapshot {
                     drill,
                     span,
                     net,
+                    finish,
                 } => {
+                    let finish = finish.clone().unwrap_or_default();
                     vias.push(Via {
                         position: *position,
                         diameter: *diameter,
                         drill: *drill,
                         span: *span,
-                        net: lookup.net(net.as_deref())?,
-                        mask: [ViaMask::Covered; 2],
-                        layer_diameters: Vec::new(),
-                        protection: ViaProtection::default(),
+                        net: lookup.net(net.as_deref()).map_err(here)?,
+                        mask: finish.mask,
+                        layer_diameters: finish.layer_diameters,
+                        protection: finish.protection,
+                        component: None,
+                        id: None,
                     });
                     Made::Via(vias.len() - 1)
                 }
                 Change::RemoveTrack { id } => {
-                    gone.0.push(lookup.track(id)?);
+                    gone.0.insert(lookup.track(id).map_err(here)?);
                     Made::Nothing
                 }
                 Change::RemoveVia { id } => {
-                    gone.1.push(lookup.via(id)?);
+                    gone.1.insert(lookup.via(id).map_err(here)?);
                     Made::Nothing
                 }
                 Change::MoveComponent {
@@ -389,7 +465,7 @@ impl Snapshot {
                     position,
                     rotation,
                 } => {
-                    let index = lookup.component(id)?;
+                    let index = lookup.component(id).map_err(here)?;
                     // The last of several moves of a part counts.
                     moves.insert(index, (*position, *rotation));
                     Made::Component(index)
@@ -397,9 +473,13 @@ impl Snapshot {
             });
         }
         move_components(&mut out, &moves);
-        remove(&mut out.board.tracks, &mut out.ids.tracks, gone.0);
-        keep(&mut out.ids.via_parts, &gone.1.iter().copied().collect());
-        remove(&mut out.board.vias, &mut out.ids.vias, gone.1);
+        remove(&mut out.board.tracks, &mut out.ids.tracks, &gone.0);
+        remove(&mut out.board.vias, &mut out.ids.vias, &gone.1);
+        let left = |count: usize, gone: &BTreeSet<usize>| {
+            (0..count).filter(|i| !gone.contains(i)).collect()
+        };
+        let was_track = left(self.board.tracks.len(), &gone.0);
+        let was_via = left(self.board.vias.len(), &gone.1);
         for made in &mut made {
             match made {
                 Made::Track(i) => *i += out.board.tracks.len(),
@@ -410,14 +490,16 @@ impl Snapshot {
         out.board.tracks.extend(tracks);
         out.board.vias.extend(vias);
         out.board.lengths = ecad_model::length::Lengths::default();
-        Ok((out, made))
+        Ok(After {
+            board: out,
+            made,
+            was_track,
+            was_via,
+        })
     }
 
     /// The changes that take `changes` back, for the board they were applied to. `added` has the ids that the
     /// new tracks and vias got, in the order of the changes that add them.
-    ///
-    /// A via that was removed comes back as [`Change::AddVia`] can describe it: covered by the mask, with an open hole and
-    /// one land for all layers.
     ///
     /// # Errors
     /// When a change does not go with this board, or an id is missing.
@@ -469,11 +551,10 @@ impl Snapshot {
     }
 }
 
-fn remove<T>(items: &mut Vec<T>, ids: &mut Vec<Option<ItemId>>, gone: Vec<usize>) {
+fn remove<T>(items: &mut Vec<T>, ids: &mut Vec<Option<ItemId>>, gone: &BTreeSet<usize>) {
     ids.resize(items.len(), None);
-    let gone: BTreeSet<usize> = gone.into_iter().collect();
-    keep(items, &gone);
-    keep(ids, &gone);
+    keep(items, gone);
+    keep(ids, gone);
 }
 
 /// Removes items by their places.
@@ -526,9 +607,17 @@ fn move_components(on: &mut Snapshot, moves: &HashMap<usize, (Point, f64)>) {
             pad.rotation = normalize_degrees(pad.rotation + turn);
         }
     }
-    for (via, part) in std::iter::zip(&mut board.vias, &on.ids.via_parts) {
-        if let Some((place, _)) = motion(*part) {
+    for via in &mut board.vias {
+        if let Some((place, _)) = motion(via.component) {
             via.position = place(via.position);
+        }
+    }
+    for hole in &mut board.holes {
+        if let Some((place, turn)) = motion(hole.component) {
+            // The drill of a hole has its angle and offset on the axes of the board.
+            hole.position = place(hole.position);
+            hole.drill.offset = hole.drill.offset.rotated(Point::ZERO, *turn);
+            hole.drill.slot_rotation = normalize_degrees(hole.drill.slot_rotation + turn);
         }
     }
     for track in &mut board.tracks {

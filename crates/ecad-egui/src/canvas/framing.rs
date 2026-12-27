@@ -6,6 +6,7 @@ use ecad_draw::{Bounds, LayerKind, Owner};
 use egui::Rect;
 
 use super::{DrawingView, Highlight, Pending};
+use crate::camera::Camera2d;
 
 /// The room around [`FitArea::Visible`], as a share of its longer side. It keeps
 /// the drawing clear of the controls along the edges of the view.
@@ -44,6 +45,32 @@ impl DrawingView {
         }
         let [width, height] = shown.size();
         shown.expand(width.max(height) * ROOM)
+    }
+
+    /// Fits the drawing in `rect`, as [`Self::fit`] asks for.
+    pub(super) fn fit_in(&mut self, rect: Rect) {
+        self.camera.fit(rect, &self.fit_frame());
+        self.fitted = Some((Pending::Fit, self.camera));
+    }
+
+    /// Fits `area` in the view, with a small border: a panel of parts, a region. The view does so when it
+    /// is shown next, as with [`Self::fit`], so its size need not be known. An empty area does nothing.
+    pub fn fit_to(&mut self, area: &Bounds) {
+        if !area.is_empty() {
+            self.pending = Pending::Area(*area);
+        }
+    }
+
+    /// With [`Self::keep_fit`], asks for the last fit again, unless the camera was moved since.
+    pub(super) fn fit_again(&mut self) {
+        let place = |c: &Camera2d| [c.center[0], c.center[1], c.scale].map(f32::to_bits);
+        if self.keep_fit
+            && self.pending == Pending::Nothing
+            && let Some((request, camera)) = &self.fitted
+            && place(camera) == place(&self.camera)
+        {
+            self.pending = *request;
+        }
     }
 
     /// Centres on `b` and zooms so it fills about a third of the view. Before the first frame

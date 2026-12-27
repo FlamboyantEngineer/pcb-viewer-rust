@@ -8,6 +8,8 @@ mod common;
 
 use std::collections::BTreeSet;
 use std::f64::consts::PI;
+use std::sync::Mutex;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use common::{
     CAP, EDGE, GND, HEIGHT, IN1, SIG, VCC, WALL, at, board, drilled_pad, track, via, zone,
@@ -19,10 +21,10 @@ use ecad_model::geometry::{Contour, Dash, Point, Polygon, Shape, Stroke, mm};
 use ecad_model::layer::{Layer, LayerSpan, Side, StackEntry, StackMaterial};
 use pcb_scene3d::analysis::{
     Analysis, AnalysisOptions, AnalysisSnapshot, AnalysisView, EdgeProblem, Finding, HoleRef,
-    Origin, Part, Role, Severity, Solid, SolidId, Thickness, build,
+    Origin, Part, Role, Severity, Solid, SolidId, Thickness, build, build_while,
 };
 use pcb_scene3d::math::{cross, dot};
-use pcb_scene3d::{SceneOptions, SnapshotError, build_scene};
+use pcb_scene3d::{SceneLayer, SceneOptions, SnapshotError, build_scene};
 
 const TOP: Layer = Layer::TOP_COPPER;
 const BOTTOM: Layer = Layer::BOTTOM_COPPER;
@@ -74,7 +76,12 @@ fn are_joined(analysis: &Analysis, a: Part, b: Part) -> bool {
 #[test]
 fn a_castellated_hole_keeps_the_half_of_its_wall_that_is_on_the_board() {
     let a = solids(&board());
-    let wall = only(&a, Part::HoleWall(HoleRef::Pad(0)));
+    let wall = only(
+        &a,
+        Part::HoleWall {
+            hole: HoleRef::Pad(0),
+        },
+    );
     assert_eq!(
         wall.role,
         Role::HoleWall {
@@ -96,22 +103,35 @@ fn a_castellated_hole_keeps_the_half_of_its_wall_that_is_on_the_board() {
     let (_, hi) = wall.mesh(0).bounds().unwrap();
     assert!(near(f64::from(hi[0]), 10.0, 1e-6), "{hi:?}");
     // Its land ends at the edge and touches the wall along the half circle.
-    let land = only(&a, Part::Foil(TOP, Some(SIG)));
+    let land = only(
+        &a,
+        Part::Foil {
+            layer: TOP,
+            net: Some(SIG),
+        },
+    );
     assert!(land.origins.contains(&Origin::Pad(0)) && land.origins.contains(&Origin::Track(0)));
     let shared = contact(
         &a,
-        Part::HoleWall(HoleRef::Pad(0)),
-        Part::Foil(TOP, Some(SIG)),
+        Part::HoleWall {
+            hole: HoleRef::Pad(0),
+        },
+        Part::Foil {
+            layer: TOP,
+            net: Some(SIG),
+        },
     );
     assert!(near(shared, PI * (0.5 + WALL) * 0.035, 1e-4), "{shared}");
-    assert!(a.findings.contains(&Finding::Castellated(HoleRef::Pad(0))));
+    assert!(a.findings.contains(&Finding::Castellated {
+        hole: HoleRef::Pad(0)
+    }));
 }
 
 /// PV-SOLID-3.3, PV-SOLID-3.4
 #[test]
 fn only_the_named_part_of_an_edge_is_plated() {
     let a = solids(&board());
-    let edge = only(&a, Part::Edge(0));
+    let edge = only(&a, Part::Edge { edge: 0 });
     assert_eq!((edge.role, edge.net), (Role::EdgePlating, Some(GND)));
     let volume = edge.volume();
     assert!(near(volume, 6.0 * EDGE * HEIGHT, 1e-6), "{volume}");
@@ -149,7 +169,7 @@ fn only_the_named_part_of_an_edge_is_plated() {
 #[test]
 fn a_plated_cut_out_has_a_closed_wall_of_even_thickness() {
     let a = solids(&board());
-    let wall = only(&a, Part::Edge(1));
+    let wall = only(&a, Part::Edge { edge: 1 });
     let section = 8.0 * EDGE + PI * EDGE * EDGE;
     let volume = wall.volume();
     assert!(near(volume, section * HEIGHT, 1e-4), "{volume} {section}");
@@ -161,9 +181,14 @@ fn a_plated_cut_out_has_a_closed_wall_of_even_thickness() {
 #[test]
 fn a_plane_joins_the_plating_it_reaches_and_no_other_net() {
     let a = solids(&board());
-    let plane = Part::Foil(IN1, Some(GND));
-    let (edge, cutout) = (Part::Edge(0), Part::Edge(1));
-    let hole = Part::HoleWall(HoleRef::Via(0));
+    let plane = Part::Foil {
+        layer: IN1,
+        net: Some(GND),
+    };
+    let (edge, cutout) = (Part::Edge { edge: 0 }, Part::Edge { edge: 1 });
+    let hole = Part::HoleWall {
+        hole: HoleRef::Via(0),
+    };
     let shared = contact(&a, plane, edge);
     // Along the plating and at its two ends.
     let around = 6.0 + 2.0 * EDGE;
@@ -178,7 +203,14 @@ fn a_plane_joins_the_plating_it_reaches_and_no_other_net() {
     assert_eq!(contact(&a, plane, hole), 0.0);
     assert!(!are_joined(&a, plane, hole));
     // VCC runs past the plated edge without reaching it.
-    assert!(!are_joined(&a, Part::Foil(BOTTOM, Some(VCC)), edge));
+    assert!(!are_joined(
+        &a,
+        Part::Foil {
+            layer: BOTTOM,
+            net: Some(VCC)
+        },
+        edge
+    ));
     let nets: Vec<_> = a.conductors.iter().map(|c| c.nets.clone()).collect();
     assert_eq!(
         nets,
@@ -199,10 +231,16 @@ fn a_filled_and_capped_via_is_a_tube_with_a_fill_between_two_caps() {
     let a = solids(&board());
     let hole = HoleRef::Via(0);
     let [wall, fill, top, bottom] = [
-        Part::HoleWall(hole),
-        Part::Fill(hole),
-        Part::Cap(hole, Side::Top),
-        Part::Cap(hole, Side::Bottom),
+        Part::HoleWall { hole },
+        Part::Fill { hole },
+        Part::Cap {
+            hole,
+            side: Side::Top,
+        },
+        Part::Cap {
+            hole,
+            side: Side::Bottom,
+        },
     ]
     .map(|p| only(&a, p));
     let disc = PI * 0.15 * 0.15;
@@ -221,7 +259,12 @@ fn a_filled_and_capped_via_is_a_tube_with_a_fill_between_two_caps() {
     }
     assert!(near(top.top, HEIGHT / 2.0, 1e-9) && top.layer == Some(TOP));
     assert!(near(fill.top, top.bottom, 1e-12));
-    assert_eq!(fill.role, Role::Fill(Some(HoleFill::Insulating)));
+    assert_eq!(
+        fill.role,
+        Role::Fill {
+            material: Some(HoleFill::Insulating)
+        }
+    );
     // Cap and wall meet around the hole, cap and fill over its section.
     let around = contact(&a, wall.id.part, top.id.part);
     assert!(near(around, 2.0 * PI * 0.15 * CAP, 2e-4), "{around}");
@@ -470,14 +513,23 @@ fn a_blind_via_reaches_from_the_top_to_its_inner_layer() {
     blind.span = LayerSpan { from: TOP, to: IN1 };
     b.vias.push(blind);
     let a = solids(&b);
-    let part = Part::HoleWall(HoleRef::Via(1));
+    let part = Part::HoleWall {
+        hole: HoleRef::Via(1),
+    };
     let wall = only(&a, part);
     assert!(
         near(wall.height(), 0.035 + 0.2 + 0.0175, 1e-9),
         "{}",
         wall.height()
     );
-    assert!(are_joined(&a, part, Part::Foil(IN1, Some(GND))));
+    assert!(are_joined(
+        &a,
+        part,
+        Part::Foil {
+            layer: IN1,
+            net: Some(GND)
+        }
+    ));
     let core = Part::Dielectric {
         below: Some(IN1),
         row: 0,
@@ -496,7 +548,14 @@ fn holes_that_run_into_each_other_leave_no_wall_in_the_opening() {
     b.pads.push(drilled_pad(VCC, at(6.6, -2.0)));
     let a = solids(&b);
     let walls: Vec<_> = (a.solids.iter())
-        .filter(|s| matches!(s.id.part, Part::HoleWall(HoleRef::Pad(1 | 2))))
+        .filter(|s| {
+            matches!(
+                s.id.part,
+                Part::HoleWall {
+                    hole: HoleRef::Pad(1 | 2)
+                }
+            )
+        })
         .collect();
     assert_eq!(walls.len(), 2);
     let count = |x: f64, y: f64| walls.iter().filter(|s| s.contains([x, y, 0.0])).count();
@@ -547,7 +606,7 @@ fn plated_edges_that_make_no_sense_are_refused_with_the_reason() {
             ..b.plated_edges[0].clone()
         };
         let volume = (solids(&b).solids.iter())
-            .filter(|s| s.id.part == Part::Edge(0))
+            .filter(|s| s.id.part == Part::Edge { edge: 0 })
             .map(Solid::volume)
             .sum::<f64>();
         (problem(&b, 0), volume)
@@ -613,7 +672,7 @@ fn plating_stays_off_a_part_of_the_contour_that_is_no_edge() {
         .push(Contour::rect(at(-4.0, -6.0), at(-2.0, -4.0)));
     let a = solids(&b);
     let volume: f64 = (a.solids.iter())
-        .filter(|s| s.id.part == Part::Edge(0))
+        .filter(|s| s.id.part == Part::Edge { edge: 0 })
         .map(Solid::volume)
         .sum();
     assert!(near(volume, 4.0 * EDGE * HEIGHT, 1e-6), "{volume}");
@@ -637,10 +696,17 @@ fn an_edge_can_be_plated_between_inner_layers() {
         to: Layer::Copper(2),
     };
     let a = solids(&b);
-    let edge = only(&a, Part::Edge(0));
+    let edge = only(&a, Part::Edge { edge: 0 });
     assert!(near(edge.height(), 1.0 + 2.0 * 0.0175, 1e-9));
     assert!(near(
-        contact(&a, Part::Edge(0), Part::Foil(IN1, Some(GND))),
+        contact(
+            &a,
+            Part::Edge { edge: 0 },
+            Part::Foil {
+                layer: IN1,
+                net: Some(GND)
+            }
+        ),
         (6.0 + 2.0 * EDGE) * 0.0175,
         1e-6
     ));
@@ -658,18 +724,23 @@ fn missing_dimensions_are_taken_from_the_options_and_named() {
         ..AnalysisOptions::default()
     };
     let a = build(&b, &options);
-    let wall = only(&a, Part::HoleWall(HoleRef::Pad(0)));
+    let wall = only(
+        &a,
+        Part::HoleWall {
+            hole: HoleRef::Pad(0),
+        },
+    );
     assert_eq!(
         (wall.thickness, wall.thickness_source),
         (0.018, ValueSource::Estimate)
     );
     for what in [
-        Thickness::Foil(TOP),
-        Thickness::Foil(IN1),
-        Thickness::Dielectric(TOP),
+        Thickness::Foil { layer: TOP },
+        Thickness::Foil { layer: IN1 },
+        Thickness::Dielectric { layer: TOP },
         Thickness::HoleWall,
         Thickness::Cap,
-        Thickness::Edge(0),
+        Thickness::Edge { edge: 0 },
     ] {
         let named =
             |f: &Finding| matches!(f, Finding::AssumedThickness { what: w, .. } if *w == what);
@@ -704,10 +775,10 @@ fn vias_and_zones_without_their_data_are_named() {
     b.plated_edges[1].net = None;
     let a = solids(&b);
     for finding in [
-        Finding::ViaWithoutDrill(1),
-        Finding::ViaSpan(2),
-        Finding::ZoneWithoutFill(0),
-        Finding::EdgeWithoutNet(1),
+        Finding::ViaWithoutDrill { via: 1 },
+        Finding::ViaSpan { via: 2 },
+        Finding::ZoneWithoutFill { zone: 0 },
+        Finding::EdgeWithoutNet { edge: 1 },
     ] {
         assert!(
             a.findings.contains(&finding),
@@ -768,7 +839,10 @@ fn copper_is_joined_across_the_border_of_a_stack_region() {
         bottom: mm(top - 0.1175),
     });
     let a = solids(&b);
-    let part = Part::Foil(IN1, Some(GND));
+    let part = Part::Foil {
+        layer: IN1,
+        net: Some(GND),
+    };
     let id = |region| SolidId {
         region,
         part,
@@ -806,14 +880,32 @@ fn a_negative_plane_keeps_its_clearance_around_other_nets() {
     b.zones[0].fill.clear();
     b.vias.push(via(GND, at(-6.0, 0.0)));
     let a = solids(&b);
-    let plane = Part::Foil(IN1, Some(GND));
-    assert_eq!(contact(&a, plane, Part::HoleWall(HoleRef::Via(0))), 0.0);
-    assert!(are_joined(&a, plane, Part::HoleWall(HoleRef::Via(1))));
+    let plane = Part::Foil {
+        layer: IN1,
+        net: Some(GND),
+    };
+    assert_eq!(
+        contact(
+            &a,
+            plane,
+            Part::HoleWall {
+                hole: HoleRef::Via(0)
+            }
+        ),
+        0.0
+    );
+    assert!(are_joined(
+        &a,
+        plane,
+        Part::HoleWall {
+            hole: HoleRef::Via(1)
+        }
+    ));
     assert_eq!(
         only(&a, plane).origins,
         [Origin::Zone(0), Origin::StackRow(2)]
     );
-    assert!(!a.findings.contains(&Finding::ZoneWithoutFill(0)));
+    assert!(!a.findings.contains(&Finding::ZoneWithoutFill { zone: 0 }));
 }
 
 /// PV-SOLID-7.1, PV-SOLID-7.2
@@ -880,14 +972,14 @@ fn stacked_filled_vias_have_a_whole_fill_each() {
             let hole = HoleRef::Via(i + 1);
             let own = volume_of(
                 &a,
-                |p| matches!(p, Part::Fill(h) | Part::Cap(h, _) if h == hole),
+                |p| matches!(p, Part::Fill { hole: h } | Part::Cap { hole: h, .. } if h == hole),
             );
             let expected = PI * 0.05 * 0.05 * depth;
             assert!(
                 near(own, expected, 0.02 * expected),
                 "{hole}: {own} {expected}"
             );
-            only(&a, Part::HoleWall(hole));
+            only(&a, Part::HoleWall { hole });
         }
         let least = a.solids.iter().map(Solid::volume).fold(1.0, f64::min);
         assert!(least > 1e-8, "{least}");
@@ -955,7 +1047,7 @@ fn a_hole_on_the_border_of_a_stack_region_is_whole() {
     let a = solids(&b);
     let hole = HoleRef::Via(0);
     let walls: Vec<_> = (a.solids.iter())
-        .filter(|s| s.id.part == Part::HoleWall(hole))
+        .filter(|s| s.id.part == Part::HoleWall { hole })
         .collect();
     let sections: BTreeSet<_> = walls.iter().map(|s| s.id.region).collect();
     assert_eq!(sections, BTreeSet::from([None, Some(0)]));
@@ -963,8 +1055,10 @@ fn a_hole_on_the_border_of_a_stack_region_is_whole() {
         is_castellated: false,
     };
     assert!(walls.iter().all(|s| s.role == whole));
-    assert!(!a.findings.contains(&Finding::Castellated(hole)));
-    assert!(a.findings.contains(&Finding::Castellated(HoleRef::Pad(0))));
+    assert!(!a.findings.contains(&Finding::Castellated { hole }));
+    assert!(a.findings.contains(&Finding::Castellated {
+        hole: HoleRef::Pad(0)
+    }));
     assert!(
         a.findings.contains(&Finding::FillMaterial { holes: 1 }),
         "{:?}",
@@ -1081,11 +1175,23 @@ fn the_assumed_foil_thickness_leaves_the_board_as_high_as_it_is() {
             ..AnalysisOptions::default()
         };
         let a = build(&b, &options);
-        let wall = only(&a, Part::HoleWall(HoleRef::Pad(0)));
+        let wall = only(
+            &a,
+            Part::HoleWall {
+                hole: HoleRef::Pad(0),
+            },
+        );
         // Less the two default coats of solder mask.
         assert!(near(wall.height(), 1.55, 1e-6), "{foil}: {}", wall.height());
         assert!(near(
-            only(&a, Part::Foil(TOP, Some(SIG))).height(),
+            only(
+                &a,
+                Part::Foil {
+                    layer: TOP,
+                    net: Some(SIG)
+                }
+            )
+            .height(),
             foil,
             1e-9
         ));
@@ -1106,6 +1212,7 @@ fn copper_without_a_width_is_named_and_not_built() {
         net: Some(VCC),
         component: None,
         keepout: None,
+        id: None,
     };
     let edge = |x| Shape::Line {
         start: at(x, 4.0),
@@ -1122,13 +1229,15 @@ fn copper_without_a_width_is_named_and_not_built() {
     let a = solids(&b);
     for origin in [Origin::Track(1), Origin::Graphic(0), Origin::Graphic(1)] {
         assert!(!a.solids.iter().any(|s| s.origins.contains(&origin)));
-        let finding = Finding::NoWidth(origin);
+        let finding = Finding::NoWidth { origin };
         assert!(a.findings.contains(&finding), "{:?}", a.findings);
         assert_eq!(finding.severity(), Severity::Missing);
     }
     let square = |s: &&Solid| s.origins.contains(&Origin::Graphic(2));
     assert!(a.solids.iter().any(|s| square(&s)));
-    assert!(!a.findings.contains(&Finding::NoWidth(Origin::Graphic(2))));
+    assert!(!a.findings.contains(&Finding::NoWidth {
+        origin: Origin::Graphic(2)
+    }));
 }
 
 /// PV-SOLID-3.3: a section with one layer of the span has plating over that layer alone.
@@ -1144,7 +1253,7 @@ fn an_inner_plated_edge_does_not_grow_over_a_tail_with_one_of_its_layers() {
     let edge = |region| {
         let id = SolidId {
             region,
-            part: Part::Edge(0),
+            part: Part::Edge { edge: 0 },
             piece: 0,
         };
         a.solid(id).unwrap().height()
@@ -1155,7 +1264,7 @@ fn an_inner_plated_edge_does_not_grow_over_a_tail_with_one_of_its_layers() {
     b.plated_edges[0].span = LayerSpan::THROUGH;
     let a = solids(&b);
     let tail = (a.solids.iter())
-        .find(|s| s.id.region == Some(0) && s.id.part == Part::Edge(0))
+        .find(|s| s.id.region == Some(0) && s.id.part == Part::Edge { edge: 0 })
         .unwrap();
     assert!(near(tail.height(), 0.4175, 1e-6), "{}", tail.height());
 }
@@ -1173,7 +1282,13 @@ fn a_cap_that_had_to_be_thinned_is_named() {
     b.vias.push(blind);
     let a = solids(&b);
     let hole = HoleRef::Via(1);
-    let cap = only(&a, Part::Cap(hole, Side::Top));
+    let cap = only(
+        &a,
+        Part::Cap {
+            hole,
+            side: Side::Top,
+        },
+    );
     let quarter = (0.035 + 0.06 + 0.0175) / 4.0;
     assert!(near(cap.thickness, quarter, 1e-9), "{}", cap.thickness);
     assert_eq!(cap.thickness_source, ValueSource::Estimate);
@@ -1184,7 +1299,13 @@ fn a_cap_that_had_to_be_thinned_is_named() {
         })
         .collect();
     assert_eq!(thinned, [(hole, cap.thickness)]);
-    let whole = only(&a, Part::Cap(HoleRef::Via(0), Side::Top));
+    let whole = only(
+        &a,
+        Part::Cap {
+            hole: HoleRef::Via(0),
+            side: Side::Top,
+        },
+    );
     assert_eq!(whole.thickness_source, ValueSource::File);
 }
 
@@ -1200,7 +1321,13 @@ fn equal_islands_keep_their_ids_when_the_board_is_turned() {
     let order = |degrees: f64| {
         let a = solids(&turned(&b, degrees));
         let mut pieces: Vec<_> = (a.solids.iter())
-            .filter(|s| s.id.part == Part::Foil(TOP, Some(GND)))
+            .filter(|s| {
+                s.id.part
+                    == Part::Foil {
+                        layer: TOP,
+                        net: Some(GND),
+                    }
+            })
             .collect();
         pieces.sort_by_key(|s| s.id.piece);
         let z = HEIGHT / 2.0 - 0.01;
@@ -1228,7 +1355,7 @@ fn a_damaged_analysis_is_refused_with_the_reason() {
         changed.restore().err()
     };
     assert_eq!(refused(|_| {}), None);
-    let schema = SnapshotError::Schema { found: 7, known: 1 };
+    let schema = SnapshotError::Schema { found: 7, known: 2 };
     assert_eq!(refused(|s| s.schema = 7), Some(schema));
 
     let index = refused(|s| s.analysis.contacts[0].solids[1] = 9999);
@@ -1246,7 +1373,7 @@ fn a_damaged_analysis_is_refused_with_the_reason() {
             "{i}: {found:?}"
         );
     }
-    let wrong: [fn(&mut AnalysisSnapshot); 9] = [
+    let wrong: [fn(&mut AnalysisSnapshot); 8] = [
         |s| s.analysis.solids.swap(0, 1),
         |s| s.analysis.solids[1].id = s.analysis.solids[0].id,
         |s| s.analysis.solids[2].top = s.analysis.solids[2].bottom,
@@ -1254,13 +1381,279 @@ fn a_damaged_analysis_is_refused_with_the_reason() {
         |s| s.analysis.solids[2].rings[0].truncate(2),
         |s| s.analysis.contacts[0].solids.reverse(),
         |s| s.analysis.contacts[1] = s.analysis.contacts[0],
-        // A conductor less, and copper that is not where it was.
+        // A conductor less.
         |s| drop(s.analysis.conductors.pop()),
-        |s| s.analysis.solids[2].top += 0.01,
     ];
+    let moved = refused(|s| s.analysis.solids[2].top += 0.01);
+    assert_eq!(moved, Some(SnapshotError::Revision));
     for (i, change) in wrong.into_iter().enumerate() {
         let found = refused(change);
         let is_wrong = matches!(found, Some(SnapshotError::Contradiction(_)));
         assert!(is_wrong, "{i}: {found:?}");
     }
+}
+
+/// PV-SOLID-1.4
+#[test]
+fn a_build_that_is_told_to_stop_ends_without_an_analysis() {
+    let options = AnalysisOptions::default();
+    let asked = AtomicUsize::new(0);
+    let stopped = build_while(&board(), &options, &|_| {
+        asked.fetch_add(1, Ordering::Relaxed) < 2
+    });
+    assert_eq!(stopped, None);
+    // Each thread asks once more at most.
+    assert!(asked.load(Ordering::Relaxed) <= 2 + 8);
+
+    let seen = Mutex::new(Vec::new());
+    let whole = build_while(&board(), &options, &|progress| {
+        seen.lock().unwrap().push(progress);
+        true
+    });
+    assert_eq!(whole, Some(build(&board(), &options)));
+    let seen = seen.into_inner().unwrap();
+    assert!(seen.iter().all(|p| p.done < p.total), "{seen:?}");
+    assert!(seen.iter().any(|p| p.done > 7), "beyond the seven layers");
+}
+
+/// PV-SOLID-3.9
+#[test]
+fn the_bare_side_of_a_board_has_no_copper() {
+    let mut b = Board {
+        copper_layer_count: 1,
+        thickness: mm(1.6),
+        outlines: vec![Contour::rect(at(-5.0, -5.0), at(5.0, 5.0))],
+        pads: vec![drilled_pad(GND, at(0.0, 0.0))],
+        nets: board().nets,
+        ..Board::default()
+    };
+    let a = solids(&b);
+    assert!(a.solids.iter().all(|s| s.layer != Some(BOTTOM)));
+    let bottom = Thickness::Foil { layer: BOTTOM };
+    let about_bottom =
+        |f: &Finding| matches!(f, Finding::AssumedThickness { what, .. } if *what == bottom);
+    assert!(!a.findings.iter().any(about_bottom), "{:?}", a.findings);
+    let hole = HoleRef::Pad(0);
+    let laminate = 1.6 - 0.035 - 2.0 * 0.025;
+    let wall = only(&a, Part::HoleWall { hole });
+    assert!(near(wall.height(), laminate + 0.035, 1e-9));
+    let core = Part::Dielectric {
+        below: Some(TOP),
+        row: 0,
+    };
+    let core = only(&a, core);
+    assert!(near(core.height(), laminate, 1e-9), "{}", core.height());
+    assert!(!core.contains([0.0, 0.0, 0.0]));
+    b.copper_layer_count = 2;
+    assert!(solids(&b).solids.iter().any(|s| s.layer == Some(BOTTOM)));
+}
+
+/// PV-SOLID-6.5
+#[test]
+fn an_outline_that_encloses_nothing_counts_as_none() {
+    let mut b = board();
+    b.plated_edges.clear();
+    let whole = solids(&b);
+    b.outlines.clear();
+    let expected = solids(&b);
+    assert!(expected.findings.contains(&Finding::NoOutline));
+    let line = Contour::from_points(&[at(0.0, 0.0), at(5.0, 0.0)]);
+    for outline in [Contour::default(), line.clone()] {
+        b.outlines = vec![outline];
+        let a = solids(&b);
+        assert!(a.findings.contains(&Finding::NoOutline));
+        let named = Finding::OutlineWithoutArea { outline: 0 };
+        assert!(a.findings.contains(&named), "{:?}", a.findings);
+        let sizes = |a: &Analysis| {
+            a.solids
+                .iter()
+                .map(|s| (s.id.part, s.volume()))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(sizes(&a).len(), sizes(&expected).len());
+        for ((part, volume), (other, wanted)) in sizes(&a).into_iter().zip(sizes(&expected)) {
+            assert_eq!(part, other);
+            assert!(near(volume, wanted, 1e-5), "{part:?} {volume} {wanted}");
+        }
+    }
+    // Beside one that does enclose the board it is named and changes nothing.
+    b.outlines = vec![board().outlines[0].clone(), line];
+    let a = solids(&b);
+    assert_eq!(a.revision, whole.revision);
+    assert!(!a.findings.contains(&Finding::NoOutline));
+    assert!(
+        a.findings
+            .contains(&Finding::OutlineWithoutArea { outline: 1 })
+    );
+}
+
+/// PV-SOLID-7.4
+#[test]
+fn a_host_can_give_the_solids_its_own_colours_and_switch_their_layers() {
+    let a = solids(&board());
+    let shade = |i: usize| ecad_model::geometry::Color::rgb((i % 3) as u8 * 40, 0, 0);
+    let scene = a.scene_with(|i, _| shade(i));
+    assert_eq!(scene.materials.len(), 3);
+    for (i, mesh) in scene.meshes.iter().enumerate() {
+        let own = pcb_scene3d::Material::srgb("", shade(i), 0.0, 0.6).color;
+        assert_eq!(scene.materials[mesh.material].color, own);
+    }
+    for (mesh, solid) in scene.meshes.iter().zip(&a.solids) {
+        let expected = match solid.role {
+            Role::Foil => SceneLayer::of(solid.layer.unwrap()).unwrap(),
+            // Resin in an inner copper layer goes with it.
+            Role::Dielectric => (solid.layer.and_then(SceneLayer::of)).unwrap_or(SceneLayer::Board),
+            _ => SceneLayer::Vias,
+        };
+        assert_eq!(mesh.layer, expected, "{}", mesh.name);
+    }
+}
+
+/// PV-SOLID-2.4
+#[test]
+fn the_area_of_a_solid_is_that_of_the_cells_of_a_grid() {
+    let a = solids(&board());
+    for solid in &a.solids {
+        let mut sum = 0.0;
+        for i in 0..7 {
+            for k in 0..5 {
+                let (x, y) = (-10.5 + 3.0 * f64::from(i), -5.1 + 2.1 * f64::from(k));
+                sum += solid.area_in([x, y], [x + 3.0, y + 2.1]);
+            }
+        }
+        assert!(near(sum, solid.area(), 1e-9), "{}: {sum}", solid.id);
+        assert!(near(solid.volume(), solid.area() * solid.height(), 1e-12));
+    }
+    let outside = a.solids[0].area_in([50.0, 50.0], [60.0, 60.0]);
+    assert!(outside == 0.0 && outside.is_sign_positive());
+}
+
+/// PV-SOLID-6.3, PV-SOLID-8.3
+#[cfg(feature = "serde")]
+#[test]
+fn every_finding_has_one_name_in_code_and_in_json() {
+    let (hole, layer) = (HoleRef::Via(4), IN1);
+    let findings = [
+        (Finding::NoOutline, vec![], None),
+        (Finding::OutlineWithoutArea { outline: 1 }, vec![], None),
+        (
+            Finding::AssumedThickness {
+                what: Thickness::Dielectric { layer },
+                value: 0.1,
+            },
+            vec![],
+            Some(layer),
+        ),
+        (
+            Finding::AssumedThickness {
+                what: Thickness::Edge { edge: 2 },
+                value: 0.1,
+            },
+            vec![Origin::PlatedEdge(2)],
+            None,
+        ),
+        (Finding::ResinInGaps { layer }, vec![], Some(layer)),
+        (Finding::LayersOverlap { layer }, vec![], Some(layer)),
+        (Finding::RegionNotBuilt { region: 0 }, vec![], None),
+        (Finding::Castellated { hole }, vec![Origin::Via(4)], None),
+        (Finding::FillMaterial { holes: 3 }, vec![], None),
+        (Finding::PlugDepth { hole }, vec![Origin::Via(4)], None),
+        (
+            Finding::CapThinned {
+                hole,
+                thickness: 0.01,
+            },
+            vec![Origin::Via(4)],
+            None,
+        ),
+        (Finding::CapWithoutFill { hole }, vec![Origin::Via(4)], None),
+        (
+            Finding::ViaWithoutDrill { via: 4 },
+            vec![Origin::Via(4)],
+            None,
+        ),
+        (Finding::ViaSpan { via: 4 }, vec![Origin::Via(4)], None),
+        (Finding::HoleSpan { hole: 5 }, vec![Origin::Hole(5)], None),
+        (
+            Finding::ZoneWithoutFill { zone: 6 },
+            vec![Origin::Zone(6)],
+            None,
+        ),
+        (
+            Finding::NoWidth {
+                origin: Origin::Track(7),
+            },
+            vec![Origin::Track(7)],
+            None,
+        ),
+        (
+            Finding::PlatedEdge {
+                edge: 1,
+                problem: EdgeProblem::OffContour { distance: 0.5 },
+            },
+            vec![Origin::PlatedEdge(1)],
+            None,
+        ),
+        (
+            Finding::EdgeWithoutNet { edge: 1 },
+            vec![Origin::PlatedEdge(1)],
+            None,
+        ),
+        (
+            Finding::CopperWithoutNet { layer, solids: 2 },
+            vec![],
+            Some(layer),
+        ),
+        (
+            Finding::NetsOverlap {
+                layer,
+                nets: [0, 1],
+                area: 0.3,
+            },
+            vec![],
+            Some(layer),
+        ),
+        (Finding::NetsJoined { nets: vec![0, 1] }, vec![], None),
+        (Finding::CoatingsNotBuilt, vec![], None),
+    ];
+    for (finding, origins, about) in findings {
+        let json = serde_json::to_value(&finding).unwrap();
+        assert_eq!(json["kind"], finding.name());
+        assert_eq!(serde_json::from_value::<Finding>(json).unwrap(), finding);
+        assert_eq!(finding.origins(), origins, "{finding}");
+        assert_eq!(finding.layer(), about, "{finding}");
+        let severity = finding.severity();
+        assert_eq!(serde_json::to_value(severity).unwrap(), severity.name());
+    }
+    for problem in [
+        EdgeProblem::NoContour,
+        EdgeProblem::OffContour { distance: 0.5 },
+        EdgeProblem::Ambiguous,
+        EdgeProblem::Empty,
+        EdgeProblem::Span,
+        EdgeProblem::NotOnEdge { length: 0.5 },
+    ] {
+        assert_eq!(
+            serde_json::to_value(problem).unwrap()["kind"],
+            problem.name()
+        );
+    }
+    let origin = serde_json::to_string(&Origin::PlatedEdge(3)).unwrap();
+    assert_eq!(origin, r#"{"kind":"plated_edge","index":3}"#);
+    for solid in &solids(&board()).solids {
+        let json = serde_json::to_value(solid).unwrap();
+        assert_eq!(json["role"]["kind"], solid.role.name());
+        assert_eq!(serde_json::from_value::<Solid>(json).unwrap(), *solid);
+    }
+}
+
+/// PV-SOLID-8.2: as when a number is read back with fewer digits than it was written with.
+#[test]
+fn a_number_that_lost_its_last_bit_is_told_from_damage() {
+    let mut saved = solids(&board()).snapshot().unwrap();
+    let x = &mut saved.analysis.solids[0].rings[0][0][0];
+    *x = f64::from_bits(x.to_bits() ^ 1);
+    let refused = saved.restore().unwrap_err();
+    assert_eq!(refused, SnapshotError::Revision);
+    assert!(refused.to_string().contains("float_roundtrip"));
 }

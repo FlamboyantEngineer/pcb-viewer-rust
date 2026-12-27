@@ -45,6 +45,9 @@ pub struct Outlines {
     /// Number of separate open chains those drawings form. A reader reports one diagnostic
     /// when `open_segments > 0`, quoting both counts.
     pub open_chains: usize,
+    /// The two ends of each open chain, which is where the outline has its gaps. Both ends are the same point for
+    /// a loop dropped because it encloses no area.
+    pub open: Vec<[Point; 2]>,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -587,8 +590,14 @@ fn root(parent: &mut [usize], mut i: usize) -> usize {
 /// How far the chords of a curve on a board edge may be from it: 1 µm, as in the area tests.
 const CURVE_TOLERANCE: f64 = 1000.0;
 
-fn ellipse_contour(center: Point, rx: Coord, ry: Coord, rotation: f64) -> Contour {
-    let steps = crate::geometry::arc_steps(rx.max(ry) as f64, 360.0, 1000.0).max(8);
+pub(crate) fn ellipse_contour(
+    center: Point,
+    rx: Coord,
+    ry: Coord,
+    rotation: f64,
+    tolerance: f64,
+) -> Contour {
+    let steps = crate::geometry::arc_steps(rx.max(ry) as f64, 360.0, tolerance).max(8);
     let (rs, rc) = finite_angle(rotation).to_radians().sin_cos();
     let points: Vec<Point> = (0..steps)
         .map(|i| {
@@ -684,7 +693,11 @@ pub fn assemble_counted(shapes: &[Shape], tolerance: Coord) -> (Outlines, usize)
                 radius_x,
                 radius_y,
                 rotation,
-            } => closed.push(ellipse_contour(*center, *radius_x, *radius_y, *rotation)),
+            } => {
+                let (rx, ry) = (*radius_x, *radius_y);
+                let around = ellipse_contour(*center, rx, ry, *rotation, CURVE_TOLERANCE);
+                closed.push(around);
+            }
         }
     }
     let shapes_given = closed.len();
@@ -710,17 +723,17 @@ pub fn assemble_counted(shapes: &[Shape], tolerance: Coord) -> (Outlines, usize)
             }
         }
     }
-    let (open_segments, open_chains) =
-        chain_edges(&edges, &repeat, &second, used, tolerance, &mut closed);
+    let (open_segments, open) = chain_edges(&edges, &repeat, &second, used, tolerance, &mut closed);
     dedup_closed(&mut closed, tolerance);
     let mut out = classify(closed);
     out.open_segments = open_segments;
-    out.open_chains = open_chains;
+    out.open_chains = open.len();
+    out.open = open;
     (out, flat)
 }
 
-/// Chains the edges that are not `used` into `closed`; returns the numbers of edges and of chains
-/// left open. `repeat` marks the second copies of drawings and `second` finds them.
+/// Chains the edges that are not `used` into `closed`; returns the number of edges left open and the
+/// two ends of each chain that they form. `repeat` marks the second copies of drawings and `second` finds them.
 fn chain_edges(
     edges: &[Edge],
     repeat: &[bool],
@@ -728,7 +741,7 @@ fn chain_edges(
     mut used: Vec<bool>,
     tolerance: Coord,
     closed: &mut Vec<Contour>,
-) -> (usize, usize) {
+) -> (usize, Vec<[Point; 2]>) {
     // A repeat is held back until the loops drawn once are found.
     let mut hidden = used.clone();
     for (h, r) in hidden.iter_mut().zip(repeat) {
@@ -762,21 +775,22 @@ fn chain_edges(
     }
     // The rest is open. A chain is followed both ways from the edge that comes first.
     let mut index = EndIndex::new(edges, &used, tolerance);
-    let (mut segments, mut chains) = (0, 0);
+    let (mut segments, mut chains) = (0, Vec::new());
     for first in 0..edges.len() {
         if used[first] {
             continue;
         }
         used[first] = true;
         segments += 1;
-        chains += 1;
-        for mut at in [edges[first].end, edges[first].start] {
-            while let Some((i, e)) = index.nearest(edges, &used, at) {
+        let mut ends = [edges[first].start, edges[first].end];
+        for at in ends.iter_mut().rev() {
+            while let Some((i, e)) = index.nearest(edges, &used, *at) {
                 used[i] = true;
                 segments += 1;
-                at = e.end;
+                *at = e.end;
             }
         }
+        chains.push(ends);
     }
     (segments, chains)
 }

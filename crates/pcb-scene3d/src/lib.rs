@@ -19,14 +19,14 @@
 //! use ecad_model::board::Board;
 //! use ecad_model::geometry::{Contour, Point};
 //!
-//! use pcb_scene3d::{SceneOptions, build_scene};
+//! use pcb_scene3d::{SceneLayer, SceneOptions, build_scene};
 //!
 //! let board = Board {
 //!     outlines: vec![Contour::rect(Point::ZERO, Point::from_mm(20.0, 10.0))],
 //!     ..Board::default()
 //! };
 //! let scene = build_scene(&board, &SceneOptions::default());
-//! assert!(scene.meshes.iter().any(|mesh| mesh.layer_id() == "board"));
+//! assert!(scene.meshes.iter().any(|mesh| mesh.layer == SceneLayer::Board));
 //! ```
 //!
 //! Specifications: [scene](https://github.com/FlamboyantEngineer/pcb-viewer-rust/blob/main/specs/SCENE.md), [component models](https://github.com/FlamboyantEngineer/pcb-viewer-rust/blob/main/specs/MODELS.md).
@@ -194,7 +194,7 @@ pub mod mat {
     pub const MASK: usize = 1;
     /// Copper seen through the mask.
     pub const COVERED_COPPER: usize = 2;
-    /// Exposed copper with its surface finish.
+    /// Exposed copper of the top with its surface finish.
     pub const FINISH: usize = 3;
     /// Silkscreen ink.
     pub const SILK: usize = 4;
@@ -216,6 +216,8 @@ pub mod mat {
     pub const FLEX: usize = 12;
     /// Resin in a filled or plugged hole.
     pub const VIA_FILL: usize = 13;
+    /// Exposed copper of the bottom with its surface finish.
+    pub const BOTTOM_FINISH: usize = 14;
 }
 
 /// What to put in the scene and how it looks.
@@ -426,7 +428,7 @@ struct Builder<'a> {
     options: &'a SceneOptions,
     scene: Scene,
     tol_nm: f64,
-    /// The outline's bounds; surface shapes entirely outside it (notes and drawings that
+    /// The bounds of the outlines that enclose something, `None` without one; surface shapes entirely outside it (notes and drawings that
     /// fabrication files often carry) are left out.
     limit: Option<BBox>,
     overlay: Option<Overlay<'a>>,
@@ -462,6 +464,7 @@ impl<'a> Builder<'a> {
         };
         let materials = surface::materials(board, options);
         let levels = levels::Levels::board(board, levels::DEFAULT_COPPER);
+        let tol_nm = finite_or(options.tolerance, SceneOptions::default().tolerance) * 1e6;
         Self {
             board,
             region: None,
@@ -476,14 +479,8 @@ impl<'a> Builder<'a> {
                 components: Vec::new(),
                 model_set: options.models,
             },
-            tol_nm: finite_or(options.tolerance, SceneOptions::default().tolerance) * 1e6,
-            limit: {
-                let mut b = BBox::EMPTY;
-                for o in &board.outlines {
-                    b.union(&o.bbox());
-                }
-                (!b.is_empty()).then_some(b)
-            },
+            tol_nm,
+            limit: drills::outline_box(board, tol_nm),
             overlay,
             for_analysis: false,
             plating: Plate {

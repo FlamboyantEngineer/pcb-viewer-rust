@@ -49,6 +49,8 @@ keeps the same lease and the files produced by its earlier stages.
 | Measure contact checks of large assemblies | `python scripts/clean-build.py run --locked --release -p pcb-scene3d --example contacts` |
 | Measure bodies of known dimensions, in a window or as a check | `python scripts/clean-build.py run --locked -p measure-viewer`, with `-- --check` for the check |
 | Compile for WebGL 2 | `python scripts/clean-build.py build --locked -p ecad-egui --all-features --target wasm32-unknown-unknown` |
+| Build the crates from their packages, without uploading | `python scripts/clean-build.py package --locked --workspace` with an `--exclude` for `ecad-egui` and each example, as in the workflow |
+| Check a crate's license texts and notices | `python scripts/check-packages.py` |
 | Build API documentation | `python scripts/clean-build.py doc --locked --workspace --no-deps --all-features` |
 
 The native interactive viewer and the WebGL 2 viewer are libraries. The application

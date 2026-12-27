@@ -1,13 +1,13 @@
 //! The layers of a 3D scene that a viewer can switch.
 
-use std::borrow::Cow;
+use std::sync::LazyLock;
 
 use ecad_model::Board;
 use ecad_model::layer::{Layer, Side};
 
 /// A part of a 3D board that is shown and hidden as one. Sorted from the component face down to
 /// the solder face, as a legend lists them.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[cfg_attr(
     feature = "serde",
     derive(serde::Serialize, serde::Deserialize),
@@ -19,6 +19,7 @@ pub enum SceneLayer {
     /// Models of the parts that are not fitted (do not populate).
     NotFitted,
     /// The laminate, and every mesh that belongs to no other layer.
+    #[default]
     Board,
     /// Solder paste on the top.
     TopPaste,
@@ -42,11 +43,14 @@ pub enum SceneLayer {
     Vias,
 }
 
+/// The names of the inner foils, by their number.
+static INNER: LazyLock<Vec<String>> =
+    LazyLock::new(|| (0..=u8::MAX).map(|n| format!("inner_copper_{n}")).collect());
+
 impl SceneLayer {
-    /// The layer's stable name: that of [`crate::mesh::Mesh::layer_id`], `models` or
-    /// `not_fitted`.
-    pub fn id(self) -> Cow<'static, str> {
-        Cow::Borrowed(match self {
+    /// The layer's stable name, such as `board`, `top_copper`, `inner_copper_1`, `vias` or `models`.
+    pub fn id(self) -> &'static str {
+        match self {
             Self::Models => "models",
             Self::NotFitted => "not_fitted",
             Self::Board => "board",
@@ -54,13 +58,13 @@ impl SceneLayer {
             Self::TopSilkscreen => "top_silkscreen",
             Self::TopMask => "top_soldermask",
             Self::TopCopper => "top_copper",
-            Self::InnerCopper(n) => return Cow::Owned(format!("inner_copper_{n}")),
+            Self::InnerCopper(n) => INNER.get(usize::from(n)).map_or("", String::as_str),
             Self::BottomCopper => "bottom_copper",
             Self::BottomMask => "bottom_soldermask",
             Self::BottomSilkscreen => "bottom_silkscreen",
             Self::BottomPaste => "bottom_paste",
             Self::Vias => "vias",
-        })
+        }
     }
 
     /// The layer that [`Self::id`] names.
@@ -99,6 +103,23 @@ impl SceneLayer {
         })
     }
 
+    /// The layer that shows a board layer, which [`Self::layer`] gives back. `None` for one that the scene does not
+    /// have, such as a courtyard.
+    pub fn of(layer: Layer) -> Option<Self> {
+        Some(match layer {
+            Layer::TOP_COPPER => Self::TopCopper,
+            Layer::BOTTOM_COPPER => Self::BottomCopper,
+            Layer::Copper(n) => Self::InnerCopper(n),
+            Layer::SolderPaste(Side::Top) => Self::TopPaste,
+            Layer::SolderPaste(Side::Bottom) => Self::BottomPaste,
+            Layer::Silkscreen(Side::Top) => Self::TopSilkscreen,
+            Layer::Silkscreen(Side::Bottom) => Self::BottomSilkscreen,
+            Layer::SolderMask(Side::Top) => Self::TopMask,
+            Layer::SolderMask(Side::Bottom) => Self::BottomMask,
+            _ => return None,
+        })
+    }
+
     /// Its name for a person. An inner foil has the name that `board` or its stack-up gives it.
     pub fn label(self, board: &Board) -> String {
         match self {
@@ -126,7 +147,7 @@ impl SceneLayer {
 #[cfg(feature = "serde")]
 impl From<SceneLayer> for String {
     fn from(layer: SceneLayer) -> Self {
-        layer.id().into_owned()
+        layer.id().to_owned()
     }
 }
 
@@ -166,11 +187,16 @@ mod tests {
             .into_iter()
             .chain([1, 30].map(SceneLayer::InnerCopper))
         {
-            assert_eq!(SceneLayer::from_id(&layer.id()), Some(layer));
+            assert_eq!(SceneLayer::from_id(layer.id()), Some(layer));
+            if let Some(shown) = layer.layer() {
+                assert_eq!(SceneLayer::of(shown), Some(layer));
+            }
         }
         for other in ["", "inner_copper_", "inner_copper_x", "Top copper"] {
             assert_eq!(SceneLayer::from_id(other), None, "{other}");
         }
+        assert_eq!(SceneLayer::of(Layer::BoardOutline), None);
+        assert_eq!(SceneLayer::InnerCopper(30).id(), "inner_copper_30");
         assert!(SceneLayer::TopCopper < SceneLayer::InnerCopper(1));
         assert!(SceneLayer::InnerCopper(2) < SceneLayer::BottomCopper);
         assert_eq!(SceneLayer::Vias.layer(), None);
@@ -192,11 +218,8 @@ mod tests {
             ..StackEntry::default()
         });
         assert_eq!(foil.label(&board), "GND plane");
-        board.layers.push(LayerInfo {
-            layer: Layer::Copper(1),
-            name: "In1.Cu".into(),
-            color: None,
-        });
+        let info = LayerInfo::new(Layer::Copper(1), "In1.Cu");
+        board.layers.push(info);
         assert_eq!(foil.label(&board), "In1.Cu");
         assert_eq!(SceneLayer::InnerCopper(2).label(&board), "Inner copper 2");
     }

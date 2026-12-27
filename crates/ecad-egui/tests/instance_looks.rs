@@ -157,6 +157,25 @@ fn hiding_another_part_leaves_the_drag_the_selection_and_the_scene() {
     assert_eq!(shown.hovered(TOP_2).unwrap().mesh.instance, 2);
 }
 
+/// PV-V3D-7.1
+#[test]
+fn a_faded_part_that_was_hidden_comes_back_as_it_was() {
+    let mut view = Scene3dView::new(Arc::new(pair(&block("a"))));
+    let faded = InstanceLook {
+        opacity: 0.3,
+        ..InstanceLook::default()
+    };
+    view.set_instance_look(1, faded.clone());
+    view.set_instance_visible(1, false);
+    assert!(!view.is_instance_visible(1) && view.is_instance_visible(2));
+    assert_eq!(drawn(&view), BTreeSet::from([2]));
+    view.set_instance_visible(1, true);
+    assert_eq!(view.instance_looks().get(&1), Some(&faded));
+    view.set_instance_visible(2, false);
+    view.set_instance_visible(2, true);
+    assert_eq!(view.instance_looks().len(), 1, "2 has no look of its own");
+}
+
 /// PV-V3D-7.2
 #[test]
 fn a_hidden_part_stays_selected_without_handles() {

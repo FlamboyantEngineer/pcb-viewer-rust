@@ -4,13 +4,13 @@ How `ecad-draw` lays out and draws text. Anchors, angles and mirroring are in PV
 
 Sources: `crates/ecad-draw/src/font.rs`, `crates/ecad-draw/src/font/`,
 `crates/ecad-draw/src/lettering.rs`, `crates/ecad-model/src/lettering.rs`, `crates/ecad-egui/src/fonts.rs`. Tests:
-`crates/ecad-draw/tests/board_text.rs`.
+`crates/ecad-draw/tests/board_text.rs`, `crates/ecad-draw/tests/host_fonts.rs`.
 
 ## PV-FONT-1 Stroke font
 
 - **1.1** The built-in stroke font is Newstroke, always available. It covers U+0020 to U+052F and
   U+2000 to U+23FF. Chinese, Japanese and Korean characters are not included. A missing character
-  draws as `?`.
+  draws as `?`, unless a font of the host has it (2.12). `StrokeFont::has` tells.
 - **1.2** The pen is `TextStyle::thickness`; when 0 or 1 nm (KiCad's "automatic"), an eighth of the
   height, or a fifth when bold. On sheets, KiCad text that is not bold takes the default line width
   instead of the eighth, at most a quarter of the height.
@@ -45,18 +45,26 @@ Sources: `crates/ecad-draw/src/font.rs`, `crates/ecad-draw/src/font/`,
   `glyf` outlines, character maps of formats 4 and 12, composite glyphs. It has no hinting,
   variations, CFF outlines or collections. Every glyph has the points and advance that `ttf-parser`
   0.25.1 gave, which a test pins.
-- **2.9** `lettering::Typeface::parse` reads a font of that kind supplied by the caller, and
-  `lettering::text_ink_in` sets monospace text in it.
+- **2.9** `lettering::Typeface::parse` reads a font of that kind supplied by the caller. `lettering::Fonts` holds such
+  fonts for one call, and `lettering::text_ink_with` sets monospace text in `Fonts::mono`.
 - **2.10** `lettering::set_mono` takes such a font once for the whole process. Every picture then sets
   monospace text in it, unless the call names another. The first font stays; one that cannot be read
   is refused. `lettering::mono` gives its bytes to a renderer that reads fonts itself.
+- **2.11** A character that the face of a text lacks is set in the first font of `Fonts::fallback` that has it, and is `?`
+  when none has. Altium board text with such a character stays text in the drawing instead of ink, so that a renderer
+  can do this. A knockout is ink in any case and keeps the `?`.
+- **2.12** Stroke text with a character that the stroke font lacks and a font of `Fonts::fallback` has is ink too: the
+  whole text is set in sans letters as high and wide as the strokes, on their baselines. Its pen and
+  a width to fill (`fit_width`) do not apply.
+- **2.13** Without `liberation-fonts` the fonts of the host work alone: the first of `Fonts::fallback` then sets sans and
+  serif text.
 
 ## PV-FONT-3 Who draws what
 
 | Output | Stroke text | Outline text with `liberation-fonts` | Without |
 | --- | --- | --- | --- |
-| `ecad-svg` | paths | filled paths for Altium board text, `<text>` for the rest | `<text>` |
-| `ecad-raster` | strokes | filled outlines (always bundled); monospace in the font of the caller or the process | does not apply |
+| `ecad-svg` | paths | filled paths for Altium board text and on request for all, `<text>` for the rest | `<text>`, or paths in the fonts of the host |
+| `ecad-raster` | strokes | filled outlines (on by default); monospace in the font of the caller or the process | strokes |
 | `ecad-egui` 2D | strokes | filled shapes for Altium board text, bundled fonts for the rest | egui's own font |
 | `pcb-scene3d` | ribbons | outlines | stroke font |
 

@@ -28,4 +28,4 @@ mod panel;
 
 pub use ecad_scene::contact::*;
 pub use look::PairLook;
-pub use panel::{ContactEvents, ContactFilter, ContactPanel, class_name, describe};
+pub use panel::{ContactEvents, ContactPanel};

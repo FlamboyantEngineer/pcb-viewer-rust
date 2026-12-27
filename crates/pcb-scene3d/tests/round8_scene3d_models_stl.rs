@@ -25,16 +25,16 @@ fn ascii_stl_reads_in_any_case_and_layout() {
         ),
         ("no name", TRIANGLE.replace("solid t", "solid")),
     ] {
-        let model = parse_stl(text.as_bytes()).unwrap_or_else(|| panic!("{what}"));
+        let model = parse_stl(text.as_bytes(), 1.0).unwrap_or_else(|_| panic!("{what}"));
         assert_eq!(triangles(&model), 1, "{what}");
     }
     let two = format!("{TRIANGLE}{TRIANGLE}");
     for text in [two.clone(), two.replace('\n', " ")] {
-        assert_eq!(triangles(&parse_stl(text.as_bytes()).unwrap()), 2);
+        assert_eq!(triangles(&parse_stl(text.as_bytes(), 1.0).unwrap()), 2);
     }
     // A facet with two vertices still spoils the file.
     let broken = TRIANGLE.replacen("vertex 1 0 0\n", "", 1);
-    assert!(parse_stl(broken.replace('\n', " ").as_bytes()).is_none());
+    assert!(parse_stl(broken.replace('\n', " ").as_bytes(), 1.0).is_err());
 }
 
 /// SM8-18: a header that starts with "solid" does not make a binary file ASCII.
@@ -52,7 +52,7 @@ fn binary_stl_with_a_solid_header_and_bytes_after_the_end_reads() {
         for extra in [0, 1] {
             let mut file = bytes.clone();
             file.extend(vec![0u8; extra]);
-            let model = parse_stl(&file).unwrap_or_else(|| panic!("{word:?} {extra}"));
+            let model = parse_stl(&file, 1.0).unwrap_or_else(|_| panic!("{word:?} {extra}"));
             assert_eq!(triangles(&model), 1);
         }
     }

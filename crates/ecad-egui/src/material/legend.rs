@@ -1,58 +1,62 @@
 //! The list of materials and interfaces beside a view.
 
+use std::borrow::Cow;
 use std::collections::BTreeSet;
 use std::sync::Arc;
 
-use egui::{Button, Color32, Rect, RichText, ScrollArea, Sense, TextStyle, Ui, vec2};
+use egui::{
+    Button, Color32, Context, Label, Rect, Response, RichText, ScrollArea, Sense, TextStyle, Ui,
+    Vec2, vec2,
+};
 
 use super::{
-    Channel, Checked, CheckedRegion, Coloring, Group, Interface, Mark, MaterialEvent, MaterialMap,
-    Others, Problem, RegionState, Sign, colors, interface_of, paint_sign,
+    Channel, Checked, CheckedRegion, Coloring, Group, Interface, Link, Mark, MaterialEvent,
+    MaterialMap, Others, Problem, RegionState, Sign, colors, interface_of, paint_sign,
 };
-use crate::scene3d::Scene3dView;
+use crate::scene3d::{Scene3dView, SceneWord};
+use crate::words::{MaterialWord as Word, ViewWord, say};
 
 /// Rows of a group that are in view at once. It has a list that scrolls when it has more.
 const ROWS: f32 = 12.0;
+/// Interfaces that are in view at once, each on three lines.
+const INTERFACES: f32 = 5.0;
+const SWATCH: Vec2 = vec2(24.0, 14.0);
 /// Problems listed at most. The rest is counted.
 const PROBLEMS: usize = 100;
 
-impl RegionState {
-    /// Its word in the legend. `None` for a region with a confirmed material.
-    fn word(self) -> Option<&'static str> {
-        match self {
-            Self::Assigned => None,
-            Self::Estimated => Some("estimated"),
-            Self::Missing => Some("no material"),
-            Self::Conflicting => Some("conflicting"),
-            Self::Stale => Some("out of date"),
-        }
+/// The word for a state after a name. Nothing for a region with a confirmed material.
+fn state_after(ctx: &Context, state: RegionState) -> String {
+    match state {
+        RegionState::Assigned => String::new(),
+        _ => format!(", {}", say(ctx, Word::State(state))),
     }
 }
 
 /// The name of a group.
-fn title(group: &Group, map: &MaterialMap) -> String {
-    match group {
+fn title(ctx: &Context, group: &Group, map: &MaterialMap) -> String {
+    let word = match group {
         Group::Material(id) => {
             let material = map.materials.iter().find(|m| m.id == *id);
-            material.map_or(id, |m| &m.name).as_ref().to_owned()
+            return material.map_or(id, |m| &m.name).as_ref().to_owned();
         }
-        Group::Missing => "No material".to_owned(),
-        Group::Conflicting => "Conflicting".to_owned(),
-        Group::Stale => "Out of date".to_owned(),
-    }
+        Group::Missing => Word::Missing,
+        Group::Conflicting => Word::Conflicting,
+        Group::Stale => Word::Stale,
+    };
+    say(ctx, word).into_owned()
 }
 
-fn counted(regions: &[usize], checked: &Checked) -> String {
+fn counted(ctx: &Context, regions: &[usize], checked: &Checked) -> String {
     let regions_of = regions.iter().filter_map(|at| checked.regions().get(*at));
     let estimated = regions_of.filter(|r| r.state == RegionState::Estimated);
     match estimated.count() {
         0 => regions.len().to_string(),
-        n => format!("{}, {n} estimated", regions.len()),
+        n => format!("{}, {}", regions.len(), say(ctx, Word::Estimated(n))),
     }
 }
 
 /// Where an assignment comes from, and why it does not hold.
-fn details(region: &CheckedRegion, checked: &Checked, map: &MaterialMap) -> String {
+fn details(ctx: &Context, region: &CheckedRegion, checked: &Checked, map: &MaterialMap) -> String {
     let mut lines = vec![region.region.id.to_string()];
     for assignment in region
         .assignments
@@ -72,19 +76,15 @@ fn details(region: &CheckedRegion, checked: &Checked, map: &MaterialMap) -> Stri
         | Problem::MaterialUnknown(i) = problem
             && region.assignments.contains(i)
         {
-            lines.push(problem.to_string());
+            lines.push(say(ctx, Word::Problem(problem)).into_owned());
         }
     }
     lines.join("\n")
 }
 
 /// A problem behind the name of what has it, where its own text has only a number.
-fn explained(problem: &Problem, checked: &Checked, map: &MaterialMap) -> String {
+fn explained(ctx: &Context, problem: &Problem, checked: &Checked, map: &MaterialMap) -> String {
     let name = match problem {
-        Problem::RegionNotFound(_)
-        | Problem::RegionStale(_)
-        | Problem::RegionNameTaken(_)
-        | Problem::RegionsOverlap(..) => None,
         Problem::AssignmentNotFound(i)
         | Problem::AssignmentStale(i)
         | Problem::MaterialChanged(i)
@@ -95,12 +95,23 @@ fn explained(problem: &Problem, checked: &Checked, map: &MaterialMap) -> String 
         Problem::SideNotFound(id, _) | Problem::SideStale(id, _) | Problem::PatchStale(id) => {
             interface_of(map, *id).map(|(_, i)| i.name.to_string())
         }
+        // The others name their regions.
+        _ => None,
     };
-    name.map_or_else(|| problem.to_string(), |name| format!("{name}: {problem}"))
+    let text = say(ctx, Word::Problem(problem));
+    name.map_or_else(|| text.to_string(), |name| format!("{name}: {text}"))
+}
+
+/// The sign of a region in a list of the host: a swatch with the colour of its material, or with the pattern that
+/// marks in the view that it has none, that it is estimated, in dispute or out of date.
+pub fn material_sign(ui: &mut Ui, state: RegionState, material: Option<Color32>) -> Response {
+    let place = ui.allocate_exact_size(SWATCH, Sense::hover());
+    paint_sign(ui.painter(), place.0, Sign::of(state), material);
+    place.1
 }
 
 fn swatch(ui: &mut Ui) -> Rect {
-    ui.allocate_exact_size(vec2(24.0, 14.0), Sense::hover()).0
+    ui.allocate_exact_size(SWATCH, Sense::hover()).0
 }
 
 /// Lists the materials that the scene of `view` has with the number of solids and faces of each, and
@@ -133,12 +144,13 @@ pub fn material_legend(ui: &mut Ui, view: &mut Scene3dView) -> Option<MaterialEv
     let problems = checked.problems();
     if !problems.is_empty() {
         ui.separator();
-        ui.label(RichText::new(format!("Does not fit the scene ({})", problems.len())).strong());
+        let heading = say(ui.ctx(), Word::DoesNotFit(problems.len()));
+        ui.label(RichText::new(heading).strong());
         for problem in problems.iter().take(PROBLEMS) {
-            ui.label(explained(problem, &checked, &map));
+            ui.label(explained(ui.ctx(), problem, &checked, &map));
         }
         if let Some(more) = problems.len().checked_sub(PROBLEMS).filter(|n| *n > 0) {
-            ui.weak(format!("{more} more"));
+            ui.weak(say(ui.ctx(), Word::More(more)));
         }
     }
     event
@@ -146,9 +158,10 @@ pub fn material_legend(ui: &mut Ui, view: &mut Scene3dView) -> Option<MaterialEv
 
 fn look(ui: &mut Ui, view: &mut Scene3dView) -> Option<MaterialEvent> {
     let now = &mut view.material_view;
-    let mut changed = ui.checkbox(&mut now.active, "Color by material").changed();
+    let name = say(ui.ctx(), Word::ColorByMaterial);
+    let mut changed = ui.checkbox(&mut now.active, name).changed();
     let mut given = now.coloring == Coloring::Given;
-    let own = ui.checkbox(&mut given, "Use the materials' own colors");
+    let own = ui.checkbox(&mut given, say(ui.ctx(), Word::OwnColors));
     if own.changed() {
         now.coloring = if given {
             Coloring::Given
@@ -181,7 +194,7 @@ impl Shown<'_> {
         regions: &[usize],
     ) -> Option<MaterialEvent> {
         let mut event = None;
-        let title = title(group, self.map);
+        let title = title(ui.ctx(), group, self.map);
         let of = self.checked.regions().get(*regions.first()?)?;
         let sign = match group {
             // One estimated solid among others has its own sign in the list below.
@@ -191,10 +204,10 @@ impl Shown<'_> {
         ui.horizontal(|ui| {
             let isolated = &mut view.material_view.isolated;
             let mut only = isolated.contains(group);
-            let name = format!("Isolate {title}");
-            let check = ui.checkbox(&mut only, "").on_hover_text(&name);
+            let name = say(ui.ctx(), Word::Isolate(&title));
+            let check = ui.checkbox(&mut only, "").on_hover_text(name.as_ref());
             check.widget_info(|| {
-                egui::WidgetInfo::selected(egui::Role::CheckBox, true, only, name.as_str())
+                egui::WidgetInfo::selected(egui::Role::CheckBox, true, only, name.as_ref())
             });
             if check.changed() {
                 if only {
@@ -206,7 +219,7 @@ impl Shown<'_> {
             }
             let place = swatch(ui);
             paint_sign(ui.painter(), place, sign, self.color(of));
-            let heading = format!("{title} ({})", counted(regions, self.checked));
+            let heading = format!("{title} ({})", counted(ui.ctx(), regions, self.checked));
             let list = egui::CollapsingHeader::new(heading).id_salt(group);
             list.show(ui, |ui| {
                 let text = ui.text_style_height(&TextStyle::Button);
@@ -240,10 +253,7 @@ impl Shown<'_> {
         } else {
             format!(" #{}", id.instance)
         };
-        let word = region
-            .state
-            .word()
-            .map_or(String::new(), |w| format!(", {w}"));
+        let word = state_after(ui.ctx(), region.state);
         let text = format!("{}{copy}{word}", region.region.name);
         let row = ui.horizontal(|ui| {
             let place = swatch(ui);
@@ -253,7 +263,7 @@ impl Shown<'_> {
             ui.add(Button::selectable(selected, text).truncate())
         });
         let row = row.inner.on_hover_ui(|ui| {
-            ui.label(details(region, self.checked, self.map));
+            ui.label(details(ui.ctx(), region, self.checked, self.map));
         });
         let additive = ui.input(|i| i.modifiers.command || i.modifiers.ctrl || i.modifiers.shift);
         let clicked = row.clicked();
@@ -262,20 +272,22 @@ impl Shown<'_> {
 }
 
 fn others(ui: &mut Ui, view: &mut Scene3dView) -> Option<MaterialEvent> {
+    let ctx = ui.ctx().clone();
     let mut changed = false;
     ui.horizontal(|ui| {
-        ui.label("Others:");
+        let word = |word| say(&ctx, word);
+        ui.label(word(Word::Others));
         let now = &mut view.material_view.others;
         let ghost = matches!(now, Others::Ghost(_));
-        if ui.radio(ghost, "see-through").clicked() && !ghost {
+        if ui.radio(ghost, word(Word::SeeThrough)).clicked() && !ghost {
             *now = Others::default();
             changed = true;
         }
-        if ui.radio(!ghost, "hidden").clicked() && ghost {
+        if ui.radio(!ghost, word(Word::Hidden)).clicked() && ghost {
             *now = Others::Hidden;
             changed = true;
         }
-        if ui.button("Show all").clicked() {
+        if ui.button(say(&ctx, ViewWord::ShowAll)).clicked() {
             view.material_view.isolated = BTreeSet::new();
             changed = true;
         }
@@ -291,36 +303,67 @@ fn interfaces(
 ) -> Option<MaterialEvent> {
     let mut event = None;
     let now = &mut view.material_view;
-    if ui
-        .checkbox(&mut now.interfaces, "Show interfaces")
-        .changed()
-    {
+    let name = say(ui.ctx(), Word::ShowInterfaces);
+    if ui.checkbox(&mut now.interfaces, name).changed() {
         event = Some(MaterialEvent::Look);
     }
     if !now.interfaces {
         return event;
     }
     ui.horizontal(|ui| {
-        ui.label("Color by:");
-        for (channel, text) in [
-            (Channel::Electrical, "electrical"),
-            (Channel::Thermal, "thermal"),
-        ] {
+        ui.label(say(ui.ctx(), Word::ColorBy));
+        for channel in [Channel::Electrical, Channel::Thermal] {
+            let text = say(ui.ctx(), Word::Channel(channel));
             if ui.radio_value(&mut now.channel, channel, text).changed() {
                 event = Some(MaterialEvent::Look);
             }
         }
     });
-    for (interface, state) in map.interfaces.iter().zip(checked.interfaces()) {
-        event = interface_row(ui, view, checked, interface, state.is_current()).or(event);
+    let line = |style| ui.text_style_height(&style);
+    let spacing = ui.spacing();
+    let (between, padding) = (spacing.item_spacing.y, spacing.button_padding.y);
+    let name = (line(TextStyle::Button) + 2.0 * padding).max(spacing.interact_size.y);
+    let row = name + 2.0 * (line(TextStyle::Body) + between);
+    let height = INTERFACES * (row + between);
+    // The last interface that the list was moved to, so that a person can scroll away from it.
+    let key = ui.scope_id().with("interface in view");
+    let area = ScrollArea::vertical().id_salt(key).max_height(height);
+    let area = area.min_scrolled_height(height);
+    area.show_rows(ui, row, map.interfaces.len(), |ui, rows| {
+        let looked_at = view.material_view.interface;
+        if ui.data(|d| d.get_temp(key)) != Some(looked_at) {
+            ui.data_mut(|d| d.insert_temp(key, looked_at));
+            let found = looked_at.and_then(|id| interface_of(map, id));
+            if let Some((at, _)) = found {
+                let left = ui.max_rect().left_top();
+                let down = (at as f32 - rows.start as f32) * (row + between);
+                let place = Rect::from_min_size(left + vec2(0.0, down), vec2(1.0, row));
+                ui.scroll_to_rect(place, None);
+            }
+        }
+        let shown = map.interfaces.iter().zip(checked.interfaces());
+        for (interface, state) in shown.skip(rows.start).take(rows.len()) {
+            ui.push_id(interface.id, |ui| {
+                ui.set_height(row);
+                event = interface_row(ui, view, interface, state.is_current()).or(event.take());
+            });
+        }
+        // One clicked is in view.
+        if matches!(event, Some(MaterialEvent::Interface(_))) {
+            ui.data_mut(|d| d.insert_temp(key, view.material_view.interface));
+        }
+    });
+    let looked_at = view.material_view.interface;
+    if let Some((_, interface)) = looked_at.and_then(|id| interface_of(map, id)) {
+        sides(ui, checked, interface);
     }
     event
 }
 
+/// A row of the list, which is as high as every other one.
 fn interface_row(
     ui: &mut Ui,
     view: &mut Scene3dView,
-    checked: &Checked,
     interface: &Interface,
     is_current: bool,
 ) -> Option<MaterialEvent> {
@@ -339,28 +382,51 @@ fn interface_row(
             place.left_bottom(),
         ];
         ui.painter().extend(Mark::from(link).fill(&corners));
-        let old = if is_current { "" } else { ", out of date" };
-        ui.selectable_label(looked_at, format!("{}{old}", interface.name))
+        let state = if is_current {
+            RegionState::Assigned
+        } else {
+            RegionState::Stale
+        };
+        let name = format!("{}{}", interface.name, state_after(ui.ctx(), state));
+        ui.add(Button::selectable(looked_at, name).truncate())
     });
     let mut row = row.inner;
     if let Some(from) = &interface.provenance {
         row = row.on_hover_text(from.as_ref());
     }
-    ui.indent(interface.id, |ui| {
-        ui.label(format!("Electrical: {}", interface.electrical));
-        ui.label(format!("Thermal: {}", interface.thermal));
-        if looked_at {
-            for (side, sign) in interface.sides.iter().zip([Sign::First, Sign::Second]) {
-                ui.horizontal(|ui| {
-                    let place = swatch(ui);
-                    paint_sign(ui.painter(), place, sign, None);
-                    let name = checked.shape(side.region).map(|r| r.name.to_string());
-                    ui.label(name.unwrap_or_else(|| side.region.to_string()));
-                });
-            }
+    ui.indent("links", |ui| {
+        for (kind, link) in [
+            (SceneWord::Electrical, &interface.electrical),
+            (SceneWord::Thermal, &interface.thermal),
+        ] {
+            let text = format!("{}: {}", say(ui.ctx(), kind), link_text(ui.ctx(), link));
+            ui.add(Label::new(text).truncate());
         }
     });
     let next = (!looked_at).then_some(interface.id);
     let clicked = row.clicked();
     clicked.then(|| now.look_at(next))?
+}
+
+/// How something passes an interface. A resistance has no word.
+fn link_text(ctx: &Context, link: &Link) -> Cow<'static, str> {
+    match SceneWord::of(link) {
+        Some(word) => say(ctx, word),
+        None => link.to_string().into(),
+    }
+}
+
+/// The two regions of the interface looked at, each with the sign that marks its surface.
+fn sides(ui: &mut Ui, checked: &Checked, interface: &Interface) {
+    ui.strong(interface.name.as_ref());
+    ui.indent("sides", |ui| {
+        for (side, sign) in interface.sides.iter().zip([Sign::First, Sign::Second]) {
+            ui.horizontal(|ui| {
+                let place = swatch(ui);
+                paint_sign(ui.painter(), place, sign, None);
+                let name = checked.shape(side.region).map(|r| r.name.to_string());
+                ui.label(name.unwrap_or_else(|| side.region.to_string()));
+            });
+        }
+    });
 }

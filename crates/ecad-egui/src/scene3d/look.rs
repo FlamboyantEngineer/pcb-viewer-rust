@@ -31,6 +31,12 @@ pub const NET_FADE: f32 = 0.5;
 /// The 2D view's net highlight colour.
 pub(super) const NET_COLOR: Color32 = Color32::from_rgb(0xff, 0x8b, 0x24);
 
+/// The colour of a selected component at first, and the light that it gives itself.
+pub(super) const SELECTED: Color32 = Color32::from_rgb(166, 77, 255);
+const SELECTED_GLOW: Color32 = Color32::from_rgb(48, 9, 76);
+/// How much of another colour of the host a selected component gives as light.
+const GLOW: f32 = 0.25;
+
 /// How the scene is drawn, with colours in sRGB.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(super) struct Look {
@@ -42,6 +48,8 @@ pub(super) struct Look {
     pub(super) wireframe: bool,
     /// The instance that is selected in assembly editing, with its tint and how much of that there is.
     pub(super) instance: Option<(u32, [f32; 4])>,
+    /// The colour of the components that the host has selected.
+    pub(super) selected: Color32,
 }
 
 /// How much of the accent replaces the colours of a selected instance: enough to tell it from a copy
@@ -70,6 +78,7 @@ impl Look {
             fade: [br, bg, bb, dim.map_or(0.0, |d| d.clamp(0.0, 1.0))],
             wireframe: false,
             instance: None,
+            selected: SELECTED,
         }
     }
 
@@ -140,12 +149,19 @@ const COPPER_FINISH: [f32; 2] = [0.84, 0.36];
 // Each selected placement gets its own diffuse and emissive colours in sRGB.
 // The source material can be shared by many placements. The alpha stays the material's own,
 // which also decides the pass it is drawn in: a lens stays a lens, an invisible model invisible.
-pub(super) fn material(mesh: &CpuMesh, selected: &BTreeSet<usize>) -> ([f32; 4], [f32; 3]) {
+pub(super) fn material(
+    mesh: &CpuMesh,
+    selected: &BTreeSet<usize>,
+    color: Color32,
+) -> ([f32; 4], [f32; 3]) {
     if mesh.component.is_some_and(|i| selected.contains(&i)) {
-        (
-            [166.0 / 255.0, 77.0 / 255.0, 1.0, mesh.color[3]],
-            [48.0 / 255.0, 9.0 / 255.0, 76.0 / 255.0],
-        )
+        let [r, g, b] = rgb(color);
+        let glow = if color == SELECTED {
+            rgb(SELECTED_GLOW)
+        } else {
+            [r, g, b].map(|v| v * GLOW)
+        };
+        ([r, g, b, mesh.color[3]], glow)
     } else {
         (mesh.color, [0.0; 3])
     }
@@ -189,7 +205,7 @@ mod tests {
         };
         let bytes = |mesh, selected: &[usize]| {
             let selected = selected.iter().copied().collect();
-            material(mesh, &selected)
+            material(mesh, &selected, SELECTED)
                 .0
                 .map(|v| (v * 255.0).round() as u8)
         };
@@ -307,7 +323,7 @@ mod tests {
         let one = mesh(Some(1), 1.0);
         let two = mesh(Some(2), 2.0);
         let selected = BTreeSet::from([1]);
-        let (purple, emission) = material(&one, &selected);
+        let (purple, emission) = material(&one, &selected, SELECTED);
         assert_eq!(
             purple.map(|c| (c * 255.0).round() as u8),
             [0xa6, 0x4d, 0xff, 0xff]
@@ -316,9 +332,26 @@ mod tests {
             emission.map(|c| (c * 255.0).round() as u8),
             [0x30, 0x09, 0x4c]
         );
-        assert_eq!(material(&two, &selected), (two.color, [0.0; 3]));
-        assert_eq!(material(&one, &BTreeSet::new()), (one.color, [0.0; 3]));
+        assert_eq!(material(&two, &selected, SELECTED), (two.color, [0.0; 3]));
+        assert_eq!(
+            material(&one, &BTreeSet::new(), SELECTED),
+            (one.color, [0.0; 3])
+        );
         let board = mesh(None, 0.0);
-        assert_eq!(material(&board, &selected), (board.color, [0.0; 3]));
+        assert_eq!(
+            material(&board, &selected, SELECTED),
+            (board.color, [0.0; 3])
+        );
+    }
+
+    /// PV-V3D-4.4
+    #[test]
+    fn a_selection_has_the_colour_of_the_host() {
+        let mut view = Scene3dView::new(Arc::default());
+        assert_eq!(view.frame_look().selected, SELECTED);
+        view.look.selected = Color32::from_rgb(0, 255, 0);
+        let part = mesh(Some(1), 0.0);
+        let (color, glow) = material(&part, &BTreeSet::from([1]), view.frame_look().selected);
+        assert_eq!((color, glow), ([0.0, 1.0, 0.0, 1.0], [0.0, 0.25, 0.0]));
     }
 }

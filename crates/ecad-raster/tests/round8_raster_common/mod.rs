@@ -14,13 +14,7 @@ use ecad_raster::checks::{ReturnPathReport, ReturnPathRequest, return_path};
 pub fn base(nets: &[&str]) -> Board {
     Board {
         copper_layer_count: 2,
-        nets: nets
-            .iter()
-            .map(|n| Net {
-                name: (*n).into(),
-                class: None,
-            })
-            .collect(),
+        nets: nets.iter().copied().map(Net::new).collect(),
         outlines: vec![Contour::rect(Point::ZERO, Point::from_mm(40.0, 20.0))],
         ..Board::default()
     }
@@ -39,6 +33,7 @@ pub fn zone(layer: Layer, net: usize, [x0, y0, x1, y1]: [f64; 4]) -> Zone {
         keepout: None,
         component: None,
         name: None,
+        id: None,
     }
 }
 
@@ -53,6 +48,7 @@ pub fn track(layer: Layer, net: usize, a: [f64; 2], b: [f64; 2]) -> Track {
         },
         net: Some(net),
         component: None,
+        id: None,
     }
 }
 
@@ -67,6 +63,8 @@ pub fn via(x: f64, y: f64, net: usize) -> Via {
         mask: Default::default(),
         layer_diameters: Vec::new(),
         protection: ViaProtection::default(),
+        component: None,
+        id: None,
     }
 }
 
@@ -103,6 +101,7 @@ pub fn graphic(layer: Layer, shape: Shape, width: f64, component: Option<usize>)
         net: None,
         clear: false,
         keepout: None,
+        id: None,
     }
 }
 

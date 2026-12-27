@@ -12,6 +12,8 @@ use std::collections::BinaryHeap;
 #[cfg(feature = "serde")]
 use serde::{Deserialize, Serialize};
 
+use crate::outline::{arc_points, bezier_steps, ellipse_contour, flatten_bezier};
+
 /// A length in nanometres.
 pub type Coord = i64;
 
@@ -361,9 +363,59 @@ impl Color {
         format!("#{:02x}{:02x}{:02x}", self.r, self.g, self.b)
     }
 
+    /// The color as `#rrggbb`, or as `#rrggbbaa` when it is not opaque. It reads back with [`str::parse`].
+    pub fn hex_alpha(&self) -> String {
+        let hex = self.hex();
+        if self.a == 255 {
+            hex
+        } else {
+            format!("{hex}{:02x}", self.a)
+        }
+    }
+
     /// Alpha as a fraction in `[0, 1]`.
     pub fn opacity(&self) -> f64 {
         f64::from(self.a) / 255.0
+    }
+}
+
+/// The text that [`Color`] cannot be read from.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ParseColorError(String);
+
+impl std::fmt::Display for ParseColorError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{:?} is no color such as #ff8000", self.0)
+    }
+}
+
+impl std::error::Error for ParseColorError {}
+
+impl std::str::FromStr for Color {
+    type Err = ParseColorError;
+
+    /// Reads `#rgb`, `#rrggbb` and `#rrggbbaa`, in any case.
+    ///
+    /// ```
+    /// use ecad_model::geometry::Color;
+    /// assert_eq!("#FF800080".parse(), Ok(Color::rgba(255, 128, 0, 128)));
+    /// assert!("ff8000".parse::<Color>().is_err());
+    /// ```
+    fn from_str(text: &str) -> Result<Self, Self::Err> {
+        let error = || ParseColorError(text.to_owned());
+        let digits = text.strip_prefix('#').ok_or_else(error)?;
+        let digits: Option<Vec<u8>> = digits
+            .chars()
+            .map(|c| u8::try_from(c.to_digit(16)?).ok())
+            .collect();
+        match digits.as_deref() {
+            Some(&[r, g, b]) => Ok(Self::rgb(r * 17, g * 17, b * 17)),
+            Some(&[r, s, g, h, b, c]) => Ok(Self::rgb(r * 16 + s, g * 16 + h, b * 16 + c)),
+            Some(&[r, s, g, h, b, c, a, d]) => {
+                Ok(Self::rgba(r * 16 + s, g * 16 + h, b * 16 + c, a * 16 + d))
+            }
+            _ => Err(error()),
+        }
     }
 }
 
@@ -1111,6 +1163,61 @@ impl Shape {
         }
     }
 
+    /// The lines along which the shape is drawn, with curves within `tolerance` nanometres of the true ones as in
+    /// [`Contour::flatten`]. A closed line ends where it begins; a polygon has one for each hole too.
+    pub fn lines(&self, tolerance: f64) -> Vec<Vec<Point>> {
+        let closed = |contour: &Contour| {
+            let mut ring = contour.flatten(tolerance);
+            ring.dedup();
+            ring.extend(ring.first().copied());
+            ring
+        };
+        match self {
+            Shape::Line { start, end } => vec![vec![*start, *end]],
+            Shape::Arc {
+                center,
+                radius,
+                start_angle,
+                sweep,
+            } => {
+                vec![arc_points(
+                    *center,
+                    *radius,
+                    *start_angle,
+                    *sweep,
+                    tolerance,
+                )]
+            }
+            Shape::Circle { center, radius } => vec![closed(&Contour::circle(*center, *radius))],
+            Shape::Ellipse {
+                center,
+                radius_x,
+                radius_y,
+                rotation,
+            } => {
+                let around = ellipse_contour(*center, *radius_x, *radius_y, *rotation, tolerance);
+                vec![closed(&around)]
+            }
+            Shape::Rect {
+                min,
+                max,
+                corner_radius,
+            } => {
+                let low = Point::new(min.x.min(max.x), min.y.min(max.y));
+                let high = Point::new(min.x.max(max.x), min.y.max(max.y));
+                vec![closed(&Contour::rounded_rect(low, high, *corner_radius))]
+            }
+            Shape::Polyline { points } => vec![points.clone()],
+            Shape::Polygon(polygon) => std::iter::once(&polygon.outline)
+                .chain(&polygon.holes)
+                .map(closed)
+                .collect(),
+            Shape::Bezier { points } => {
+                vec![flatten_bezier(points, bezier_steps(points, tolerance))]
+            }
+        }
+    }
+
     /// The shape moved by `delta`.
     #[must_use]
     pub fn translated(&self, delta: Point) -> Shape {
@@ -1492,6 +1599,7 @@ pub struct Stroke {
     /// Explicit color, or `None` for the layer or theme default.
     pub color: Option<Color>,
     /// Dash style.
+    #[cfg_attr(feature = "serde", serde(default))]
     pub dash: Dash,
     /// Line ending drawn at the start of an open shape (KiCad 11 `start_shape`), `None` for a
     /// plain end. See [`LineEnding`]. Ignored on closed shapes (circles, ellipses,
@@ -1673,6 +1781,7 @@ pub enum VAlign {
 /// Font and placement of a piece of text.
 #[derive(Debug, Clone, PartialEq)]
 #[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
+#[cfg_attr(feature = "serde", serde(default))]
 pub struct TextStyle {
     /// Text size. Its meaning is selected by [`TextStyle::metrics`]: for
     /// [`TextMetrics::KiCad`] it is the tool's text size (the nominal glyph height of KiCad's
@@ -1853,12 +1962,27 @@ pub struct Text {
     /// Rotation about the anchor, degrees counter-clockwise: the angle the text is drawn at.
     /// Readers resolve tool rules such as KiCad's keep-upright for footprint text; consumers
     /// draw this angle as is.
-    #[cfg_attr(feature = "serde", serde(with = "crate::serde_util::angle"))]
+    #[cfg_attr(feature = "serde", serde(default, with = "crate::serde_util::angle"))]
     pub rotation: f64,
     /// Font and alignment.
+    #[cfg_attr(feature = "serde", serde(default))]
     pub style: TextStyle,
     /// Whether the text is shown.
+    #[cfg_attr(feature = "serde", serde(default = "crate::serde_util::yes"))]
     pub visible: bool,
+}
+
+impl Text {
+    /// Visible text in the default style, not turned.
+    pub fn new(text: impl Into<String>, position: Point) -> Self {
+        Self {
+            text: text.into(),
+            position,
+            rotation: 0.0,
+            style: TextStyle::default(),
+            visible: true,
+        }
+    }
 }
 
 #[cfg(test)]
@@ -1884,6 +2008,24 @@ mod tests {
             max: Point::new(4, 9),
         };
         assert_eq!(b.center(), Point::new(0, 5));
+    }
+
+    #[test]
+    fn a_color_reads_back_from_its_text() {
+        // PV-CONV-1.10
+        let read = |text: &str| text.parse::<Color>();
+        assert_eq!(read("#f80"), Ok(Color::rgb(255, 136, 0)));
+        assert_eq!(read("#Ff8001"), Ok(Color::rgb(255, 128, 1)));
+        assert_eq!(read("#ff800140"), Ok(Color::rgba(255, 128, 1, 64)));
+        for color in [Color::rgb(1, 2, 3), Color::rgba(1, 2, 3, 0)] {
+            assert_eq!(read(&color.hex_alpha()), Ok(color));
+        }
+        assert_eq!(Color::rgb(1, 2, 3).hex_alpha(), "#010203");
+        for wrong in [
+            "", "#", "#12", "#+12345", "12345g", "#12345g", "#ff80é", "ff8000",
+        ] {
+            assert_eq!(read(wrong), Err(ParseColorError(wrong.into())));
+        }
     }
 
     /// D5-9: KiCad's ending sizes and body shortening.
@@ -2273,10 +2415,7 @@ mod tests {
             c.flatten(1.0),
             [Point::new(0, 0), Point::new(10, 0), Point::new(10, 10)]
         );
-        assert_eq!(
-            crate::outline::arc_points(center, 10, f64::NAN, 90.0, 1000.0),
-            [center]
-        );
+        assert_eq!(arc_points(center, 10, f64::NAN, 90.0, 1000.0), [center]);
 
         // The board and sheet boxes over such arcs finish.
         let mut board = crate::board::Board::default();
@@ -2289,6 +2428,7 @@ mod tests {
             net: None,
             clear: false,
             keepout: None,
+            id: None,
         });
         assert_eq!(board.bbox().min, center);
         let mut sheet = crate::schematic::Sheet::default();

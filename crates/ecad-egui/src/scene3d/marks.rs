@@ -32,10 +32,24 @@ fn side_of(camera: &OrbitCamera) -> Side {
     }
 }
 
+/// White, or black where white has a contrast of less than 2.5 to the colour, as WCAG 2 defines it.
+fn read_on(fill: Color32) -> Color32 {
+    let [r, g, b, _] = egui::Rgba::from(fill.to_opaque()).to_array();
+    let light = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+    if 1.05 / (light + 0.05) < 2.5 {
+        Color32::BLACK
+    } else {
+        Color32::WHITE
+    }
+}
+
 /// A marker on a face of the board, such as a review finding.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Overlay3d {
-    /// Where it is, in board millimetres as in the 2D view.
+    /// The instance whose board it is on, 0 for the scene's own. It goes along when that is moved, and is not
+    /// drawn when the scene has no such instance.
+    pub instance: u32,
+    /// Where it is, in millimetres of that board as in the 2D view.
     pub kind: OverlayKind,
     /// The side it is on: it is drawn and picked only while that side is seen. `None` for a
     /// marker of both sides.
@@ -48,20 +62,25 @@ pub struct Overlay3d {
     pub fill: Option<Color32>,
     /// Short label, such as a finding number.
     pub label: Option<String>,
+    /// Colour of the label and of the rim around the head. `None` for white, or black where white cannot be read on
+    /// the colour inside.
+    pub ink: Option<Color32>,
     /// Drawn emphasised.
     pub active: bool,
 }
 
 impl Overlay3d {
-    /// A marker of both sides without a label.
+    /// A marker of both sides without a label, on the scene's own board.
     pub fn new(kind: OverlayKind, color: Color32) -> Self {
         Self {
+            instance: 0,
             kind,
             side: None,
             height: None,
             color,
             fill: None,
             label: None,
+            ink: None,
             active: false,
         }
     }
@@ -92,6 +111,7 @@ impl Placed {
 
     pub fn paint(&self, painter: &Painter, o: &Overlay3d, hovered: bool) {
         let fill = o.fill.unwrap_or(o.color);
+        let ink = o.ink.unwrap_or_else(|| read_on(fill));
         if let Some(corners) = self.zone {
             let (opacity, width) = if o.active { (0.3, 3.0) } else { (0.15, 1.5) };
             painter.add(flat_polygon(
@@ -103,7 +123,7 @@ impl Placed {
         if o.active || hovered {
             painter.circle_stroke(self.center, RING, Stroke::new(2.0, o.color));
         }
-        painter.circle(self.center, HEAD, fill, Stroke::new(2.0, Color32::WHITE));
+        painter.circle(self.center, HEAD, fill, Stroke::new(2.0, ink));
         if let Some(label) = &o.label {
             // A long number becomes smaller rather than leaving the head.
             let size = 27.0 / label.chars().count().max(1) as f32;
@@ -112,38 +132,69 @@ impl Placed {
                 Align2::CENTER_CENTER,
                 label,
                 FontId::proportional(size.min(10.0)),
-                Color32::WHITE,
+                ink,
             );
         }
     }
 }
 
+/// Height of a face of a board above its middle.
+fn face(thickness: f32, side: Side) -> f32 {
+    match side {
+        Side::Top => thickness / 2.0,
+        Side::Bottom => -thickness / 2.0,
+    }
+}
+
 impl Scene3dView {
+    /// The width of the view in the last frame for each point of its height, at most 1: what is as wide as it is
+    /// high is framed from farther away where the view is narrow.
+    fn narrowness(&self) -> f32 {
+        let rect = self.picture.last.0;
+        if rect.is_positive() {
+            rect.aspect_ratio().min(1.0)
+        } else {
+            1.0
+        }
+    }
+
     /// The side of the board the camera looks at.
     pub fn viewed_side(&self) -> Side {
         side_of(&self.camera)
     }
 
-    /// Height of a face of the board above its middle.
-    fn face(&self, side: Side) -> f32 {
-        let half = self.data.thickness / 2.0;
-        match side {
-            Side::Top => half,
-            Side::Bottom => -half,
+    /// The side of the board of an instance that the camera looks at, as that board lies now.
+    fn seen_side(&self, instance: u32) -> Side {
+        let back = self.data.instance_transform(instance).inverse();
+        if back.direction(self.camera.direction().map(f64::from))[2] > 0.0 {
+            Side::Bottom
+        } else {
+            Side::Top
         }
     }
 
     /// The point of the board's face, in board millimetres, that a point of the view shows, and
     /// the side of that face. It is on the plane of the face also where a tall part or nothing is
     /// seen, so a place does not move with what stands on it. `None` outside the view of the last
-    /// frame and where the view looks past the plane.
+    /// frame, where the view looks past the plane, and in a scene without a board of its own
+    /// ([`Self::board_point_of`]).
     pub fn board_point_at(&self, pos: Pos2) -> Option<(Pt, Side)> {
+        self.board_point_of(0, pos)
+    }
+
+    /// [`Self::board_point_at`] for the board of an instance, where it is now. [`Hit::mesh`] tells which
+    /// one is under the pointer. `None` also for an instance that is not there.
+    pub fn board_point_of(&self, instance: u32, pos: Pos2) -> Option<(Pt, Side)> {
         let (rect, _) = self.picture.last;
         if !rect.is_positive() || !rect.contains(pos) {
             return None;
         }
-        let side = self.viewed_side();
+        let ([x, y], thickness) = self.data.instance_board(instance)?;
+        let side = self.seen_side(instance);
+        let back = self.data.instance_transform(instance).inverse();
         let (from, along) = self.ray_at(rect, pos);
+        let from = back.point(from.map(f64::from));
+        let along = back.direction(along.map(f64::from));
         let toward = match side {
             Side::Top => -along[2],
             Side::Bottom => along[2],
@@ -151,29 +202,27 @@ impl Scene3dView {
         if toward <= 1e-5 {
             return None;
         }
-        let z = self.face(side);
-        let t = (z - from[2]) / along[2];
+        let t = (f64::from(face(thickness, side)) - from[2]) / along[2];
         if !t.is_finite() || t <= 0.0 {
             return None;
         }
-        let at = [from[0] + t * along[0], from[1] + t * along[1], z];
-        let [x, y, _] = self.data.to_board(at);
-        Some(([x, y], side))
+        let at = [from[0] + t * along[0], from[1] + t * along[1]];
+        Some(([at[0] as f32 + x, at[1] as f32 + y], side))
     }
 
     /// Where a marker is seen in the last frame; `None` when it is not.
     pub(super) fn place_overlay(&self, o: &Overlay3d) -> Option<Placed> {
-        let viewed = self.viewed_side();
+        let viewed = self.seen_side(o.instance);
         if o.side.is_some_and(|side| side != viewed) {
             return None;
         }
-        let z = o.height.unwrap_or_else(|| self.face(viewed));
+        let (_, thickness) = self.data.instance_board(o.instance)?;
+        let z = o.height.unwrap_or_else(|| face(thickness, viewed));
         let project = |x: f32, y: f32| {
-            let p = [x, y, z];
+            let p = [x, y, z].map(f64::from);
             let finite = p.iter().all(|v| v.is_finite());
-            finite
-                .then(|| self.project(self.data.from_board(p)))
-                .flatten()
+            let at = finite.then(|| self.data.from_board_of(o.instance, p))??;
+            self.project(at.map(|v| v as f32))
         };
         match o.kind {
             OverlayKind::Point([x, y]) => Some(Placed {
@@ -253,7 +302,8 @@ impl Scene3dView {
         let size = [0, 1, 2]
             .map(|i| high[i] - low[i])
             .into_iter()
-            .fold(2.0, f32::max);
+            .fold(2.0, f32::max)
+            / self.narrowness();
         self.camera.distance = self.camera.distance.min(size * 8.0).max(size * 3.0);
         true
     }
@@ -286,17 +336,18 @@ impl Scene3dView {
             return;
         }
         let mut camera = self.camera;
-        camera.fit(self.data.bounds);
+        let narrowness = self.narrowness();
+        camera.fit_aspect(self.data.bounds, narrowness);
         match side {
             Some(Side::Top) => camera.preset(ViewPreset::Top),
             Some(Side::Bottom) => camera.preset(ViewPreset::Bottom),
             None => {}
         }
-        let z = self.face(side.unwrap_or(self.viewed_side()));
+        let z = face(self.data.thickness, side.unwrap_or(self.viewed_side()));
         let [x, y] = area.center();
         camera.target = self.data.from_board([x, y, z]);
         let width = (area.max[0] - area.min[0]).max(area.max[1] - area.min[1]);
-        camera.distance = camera.distance.min((width + AROUND) * 2.5);
+        camera.distance = (camera.distance).min((width + AROUND) * 2.5 / narrowness);
         // A turn goes on beside it when the direction stays.
         (self.camera, self.picture.fitted) = (camera, true);
     }

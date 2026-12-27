@@ -2,8 +2,8 @@
 
 use std::collections::HashMap;
 
-use ecad_field::Plane;
 use ecad_field::geometry::dot;
+use ecad_field::{Plane, Transform, V3};
 
 use super::Rank;
 use crate::scene3d::picking::padded;
@@ -97,19 +97,32 @@ fn outer(mesh: &CpuMesh) -> (f64, f64) {
     flat.map_or((0.0, 1.0), |v| (v[2].into(), f64::from(v[5]).signum()))
 }
 
-/// The layer and the outer height of each foil of the scene's own board, once each.
-pub(crate) fn copper_heights(scene: &Scene3dData) -> Vec<(&str, f64)> {
-    let mut out: Vec<(&str, f64)> = Vec::new();
-    let own = scene.meshes.iter().filter(|m| m.id.instance == 0);
-    for mesh in own.filter(|m| !m.is_model() && m.name.contains("copper_") && is_flat(m)) {
+/// The instance, the layer and the height in the scene of the outer face of each foil that lies level, once
+/// each.
+pub(crate) fn copper_heights(scene: &Scene3dData) -> Vec<(u32, &str, f64)> {
+    let mut out: Vec<(u32, &str, f64)> = Vec::new();
+    let boards = scene.meshes.iter().filter(|m| !m.is_model());
+    for mesh in boards.filter(|m| m.name.contains("copper_") && is_flat(m)) {
+        let instance = mesh.id.instance;
         let Some(layer) = mesh.layer_id().filter(|l| l.contains("copper")) else {
             continue;
         };
-        if out.iter().all(|(l, _)| *l != layer) {
-            out.push((layer, outer(mesh).0));
+        if out.iter().any(|(i, l, _)| (*i, *l) == (instance, layer)) {
+            continue;
         }
+        let own = scene
+            .place_in_instance(mesh)
+            .point([0.0, 0.0, outer(mesh).0]);
+        out.extend(level(&scene.instance_transform(instance), own).map(|z| (instance, layer, z)));
     }
     out
+}
+
+/// The height in the scene of a point of an instance. `None` when the board of the instance does not lie
+/// level, so that its layers have no height.
+pub(crate) fn level(place: &Transform, own: V3) -> Option<f64> {
+    let [x, y, z] = place.direction([0.0, 0.0, 1.0]);
+    (x.hypot(y) <= 1e-9 * z.abs()).then(|| place.point(own)[2])
 }
 
 /// Whether a mesh is a body that was added, such as a part of an enclosure, and no layer of a board,

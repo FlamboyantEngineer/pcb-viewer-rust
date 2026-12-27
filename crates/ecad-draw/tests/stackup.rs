@@ -1,11 +1,11 @@
 //! The side view of a stack-up.
 
 use ecad_draw::stackup::{LAYERS_KEY, StackOptions, TEXT_KEY, VIAS_KEY, side_view};
-use ecad_draw::{Bounds, Drawing, Owner, Prim};
+use ecad_draw::{Bounds, Drawing, Item, Owner, Prim};
 use ecad_model::board::{Board, Via, ViaMask, ViaProtection};
 use ecad_model::geometry::{Point, mm};
 use ecad_model::layer::{Layer, LayerSpan};
-use ecad_model::stackup::Stackup;
+use ecad_model::stackup::{Stackup, TableOptions, summary, table, via_notes};
 
 fn board() -> Board {
     let via = |from, to, filled| Via {
@@ -21,6 +21,8 @@ fn board() -> Board {
             capped: filled,
             ..ViaProtection::default()
         },
+        component: None,
+        id: None,
     };
     let stack = Stackup::standard(4, mm(1.6));
     Board {
@@ -41,14 +43,38 @@ fn draw(options: &StackOptions) -> Drawing {
     side_view(&b.stack(), &b.via_types(), options)
 }
 
+/// The extent of the letters, where the bundled faces give it.
+#[cfg(feature = "liberation-fonts")]
+fn ink(item: &Item) -> Bounds {
+    let mut out = Bounds::EMPTY;
+    let shapes = ecad_draw::lettering::text_ink(&item.prim).unwrap_or_default();
+    for p in shapes.iter().flatten().flatten() {
+        out.include(*p);
+    }
+    out
+}
+
+#[cfg(not(feature = "liberation-fonts"))]
+fn ink(item: &Item) -> Bounds {
+    item.bounds()
+}
+
 fn texts(d: &Drawing) -> Vec<(String, Bounds)> {
     let items = d.layer(TEXT_KEY).unwrap().items.iter();
     items
         .filter_map(|i| match &i.prim {
-            Prim::Text { text, .. } => Some((text.clone(), i.bounds())),
+            Prim::Text { text, .. } => Some((text.clone(), ink(i))),
             _ => None,
         })
         .collect()
+}
+
+fn assert_apart(texts: &[(String, Bounds)]) {
+    for (i, (a, box_a)) in texts.iter().enumerate() {
+        for (b, box_b) in &texts[i + 1..] {
+            assert!(!box_a.intersects(box_b), "{a} lies over {b}");
+        }
+    }
 }
 
 fn extent(d: &Drawing, key: &str, owner: Owner) -> Bounds {
@@ -120,11 +146,46 @@ fn texts_say_what_is_there_and_do_not_overlap() {
         ] {
             assert!(has(wanted), "{wanted} is missing");
         }
-        for (i, (a, box_a)) in texts.iter().enumerate() {
-            for (b, box_b) in &texts[i + 1..] {
-                assert!(!box_a.intersects(box_b), "{a} lies over {b}");
-            }
-        }
+        assert_apart(&texts);
+    }
+}
+
+/// PV-DRAW-8.4
+#[test]
+fn long_names_in_capitals_keep_clear_of_the_next_column() {
+    let mut stack = board().stack();
+    let dielectric = stack.copper()[0] + 1;
+    let e = &mut stack.layers[dielectric].entry;
+    e.substance = "TACONIC TLY-5 COPPER CLAD LAMINATE WOVEN GLASS".to_owned();
+    e.thickness_locked = true;
+    e.properties.description = Some("MADE FOR\nMMWAVE WWWW".to_owned());
+    e.properties.manufacturer = Some("WWW MMM WWW MMM WWW".to_owned());
+    let d = side_view(&stack, &board().via_types(), &StackOptions::default());
+    let texts = texts(&d);
+    assert!(texts.len() > 50);
+    for (text, _) in &texts {
+        assert!(!text.contains('\n'), "{text:?} takes two rows");
+    }
+    assert_apart(&texts);
+}
+
+/// PV-DRAW-8.4
+#[test]
+fn the_picture_has_every_cell_of_the_table_and_every_note() {
+    let texts = texts(&draw(&StackOptions::default()));
+    let has = |wanted: &str| texts.iter().any(|(t, _)| t == wanted);
+    let (b, stack) = (board(), board().stack());
+    let options = TableOptions {
+        typical: true,
+        ..TableOptions::default()
+    };
+    let columns = table(&stack, &options);
+    let cells = columns.iter().flat_map(|c| &c.cells);
+    let cells = cells.map(|c| c.text.clone()).filter(|t| !t.is_empty());
+    let notes = b.via_types();
+    let notes = notes.iter().flat_map(|v| via_notes(&stack, v, false));
+    for wanted in cells.chain(notes).chain(summary(&stack, false)) {
+        assert!(has(&wanted), "{wanted} is missing");
     }
 }
 
@@ -171,5 +232,5 @@ fn an_empty_stack_and_too_many_vias_draw() {
     });
     let texts = texts(&d);
     assert!(texts.iter().any(|(t, _)| t.starts_with("1 more make")));
-    assert!(texts.iter().any(|(t, _)| t == "Hole 11.81 mil"));
+    assert!(texts.iter().any(|(t, _)| t == "Hole 11.811 mil"));
 }

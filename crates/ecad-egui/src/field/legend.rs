@@ -1,10 +1,13 @@
 //! The colour bar.
 
-use ecad_field::{ColorScale, Mapping, Position, Stats};
+use ecad_field::{ColorScale, Mapping, Position, Stats, Validity};
 use egui::{
     Align2, Color32, FontId, Mesh, Pos2, Rect, Response, Sense, Shape, Stroke, StrokeKind, Ui,
     pos2, vec2,
 };
+
+use crate::scene3d::SceneWord;
+use crate::words::{FieldWord as Word, ViewWord, say};
 
 const BAR: f32 = 16.0;
 const LINE: f32 = 16.0;
@@ -38,7 +41,7 @@ fn bar(
     ui: &mut Ui,
     title: &str,
     scale: &ColorScale,
-    notes: Vec<(Sign, String)>,
+    notes: Vec<(Sign, ViewWord<'static>)>,
     height: f32,
 ) -> Response {
     let ink = ui.visuals().text_color();
@@ -54,7 +57,7 @@ fn bar(
         .map(|t| (t.position, layout(t.label)))
         .collect();
     let notes: Vec<_> = (notes.into_iter())
-        .map(|(sign, text)| (sign, layout(text)))
+        .map(|(sign, word)| (sign, layout(say(ui.ctx(), word).into_owned())))
         .collect();
     let wide = |list: &mut dyn Iterator<Item = f32>| list.fold(0.0_f32, f32::max);
     let width = (BAR + 10.0 + wide(&mut marks.iter().map(|(_, g)| g.size().x)))
@@ -137,15 +140,15 @@ pub(crate) enum Sign {
     NotFinite,
 }
 
-fn full_notes(scale: &ColorScale, stats: &Stats) -> Vec<(Sign, String)> {
+fn full_notes(scale: &ColorScale, stats: &Stats) -> Vec<(Sign, ViewWord<'static>)> {
     let mut notes = notes(scale, stats);
     if stats.missing > 0 {
-        notes.push((Sign::Missing, "no data".into()));
+        notes.push((Sign::Missing, SceneWord::NoValue(Validity::Missing).into()));
     }
     notes
 }
 
-fn notes(scale: &ColorScale, stats: &Stats) -> Vec<(Sign, String)> {
+fn notes(scale: &ColorScale, stats: &Stats) -> Vec<(Sign, ViewWord<'static>)> {
     let mut notes = Vec::new();
     if let Some((least, most)) = stats.bounds
         && !matches!(scale.mapping(), Mapping::Cyclic { .. })
@@ -157,24 +160,27 @@ fn notes(scale: &ColorScale, stats: &Stats) -> Vec<(Sign, String)> {
             least
         };
         if scale.position(most) == Position::Above {
-            notes.push((Sign::Above(scale.palette().color(1.0)), "above".into()));
+            notes.push((Sign::Above(scale.palette().color(1.0)), Word::Above.into()));
         }
         // A swing that gets down to 0 passes everything below a logarithmic scale.
         if matches!(
             scale.position(least),
             Position::Below | Position::NotPositive
         ) {
-            notes.push((Sign::Below(scale.palette().color(0.0)), "below".into()));
+            notes.push((Sign::Below(scale.palette().color(0.0)), Word::Below.into()));
         }
     }
     if scale.mapping() == Mapping::Log && stats.non_positive > 0 {
-        notes.push((Sign::NotPositive, "zero or less".into()));
+        notes.push((Sign::NotPositive, Word::NotPositive.into()));
     }
     if stats.masked > 0 {
-        notes.push((Sign::Masked, "masked".into()));
+        notes.push((Sign::Masked, SceneWord::NoValue(Validity::Masked).into()));
     }
     if stats.not_finite > 0 {
-        notes.push((Sign::NotFinite, "not a number".into()));
+        notes.push((
+            Sign::NotFinite,
+            SceneWord::NoValue(Validity::NotFinite).into(),
+        ));
     }
     notes
 }
@@ -236,14 +242,14 @@ impl Sign {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use ecad_field::{Cycle, Reading, Samples, TimeSign, Validity};
+    use ecad_field::{Cycle, Reading, Samples, TimeSign};
 
     #[test]
     fn a_legend_names_only_what_the_samples_have() {
         let stats = |v: Vec<f32>| Stats::of(Samples::new(v).iter());
         let texts = |scale: &ColorScale, v| {
             let list = notes(scale, &stats(v)).into_iter();
-            list.map(|(_, text)| text).collect::<Vec<_>>()
+            list.map(|(_, word)| word.to_string()).collect::<Vec<_>>()
         };
         let linear = ColorScale::linear(0.0, 1.0).unwrap();
         assert_eq!(texts(&linear, vec![0.0, 1.0]), [""; 0]);
@@ -255,7 +261,7 @@ mod tests {
         // PV-FIELD-2.7: at some moments of a swing there are values below the scale.
         let swings = Cycle::number(&Samples::new(vec![[5.0, 0.0]]), TimeSign::Plus);
         let list = notes(&log, &swings.stats()).into_iter();
-        let texts: Vec<_> = list.map(|(_, text)| text).collect();
+        let texts: Vec<_> = list.map(|(_, word)| word.to_string()).collect();
         assert_eq!(texts, ["below", "zero or less"]);
     }
 
@@ -267,7 +273,9 @@ mod tests {
         let stats = Stats::of(readings);
         assert_eq!(notes(&scale, &stats), []);
         let full = full_notes(&scale, &stats);
-        assert_eq!(full, [(Sign::Missing, "no data".to_owned())]);
+        assert_eq!(full.len(), 1);
+        assert_eq!(full[0].0, Sign::Missing);
+        assert_eq!(full[0].1.to_string(), "no data");
     }
 
     #[test]

@@ -3,8 +3,8 @@
 `ecad_model::board::Board`: everything on one printed circuit board. Units, frames, polarity and
 layer numbers are in [CONVENTIONS.md](CONVENTIONS.md). Track lengths are in [LENGTHS.md](LENGTHS.md).
 
-Sources: `crates/ecad-model/src/{board,layer,outline,geometry}.rs`. Tests: the test modules in those
-files.
+Sources: `crates/ecad-model/src/{board,footprint,layer,outline,geometry}.rs`. Tests: the test modules in those
+files and `crates/ecad-model/tests`.
 
 ## PV-BOARD-1 Board and stack-up
 
@@ -26,6 +26,13 @@ files.
   and only one that the board has. An exact source name wins. `Board::layer_name` gives the source's name, or the key,
   and always leads back to the layer. `Board::source_layer_name` gives only the source's name, from the layer list
   or else the stack-up; the 2D and 3D views use it before words of their own.
+- **1.8** `Board::new(copper_layers)` is an empty board with these layers and 1.6 mm. `Board::default()` has no thickness and
+  no bottom copper. `Net`, `Track`, `Via`, `Zone`, `Graphic`, `BoardText`, `Text` and `NetLabel` have a `new` with what the
+  thing cannot be without.
+
+- **1.9** `Board::layer_pairs` lists layers that are the two sides of one thing only in this design, such as paired mechanical
+  layers. `LayerInfo::function` says what a layer is for in the words of the source, such as `Vcut,Top` or `ROUT`,
+  where the `Layer` does not say it.
 
 ## PV-BOARD-2 Outline
 
@@ -52,6 +59,7 @@ files.
   outline and its fill.
 - **2.6** `Board::bbox_of` is the box around the copper of some parts and nets, and the positions of
   the parts, for looking at them. It is empty when the board has none of them.
+- **2.7** `Outlines::open` has the two ends of each open chain, where a view can mark the gap.
 
 ## PV-BOARD-3 Nets
 
@@ -60,7 +68,8 @@ files.
   constant time for readers. The first of two nets with one name wins, and an empty name gives `None`.
   `intern_net` has no `None` to give: for an empty name it stores nothing and returns `NetId::MAX`,
   which is no index into `nets`.
-- **3.3** `Net::class` is the net class name, when the source has one.
+- **3.3** `Net::class` is the net class name, when the source has one. A net in several classes has them all in `classes`, the
+  most important first, and that one in `class`. `all_classes` and `in_class` look at both fields.
 - **3.4** `Board::diff_pairs` are pairs the source defines (`ValueSource::File`) or pairs found from
   net names (`ValueSource::Inferred`, see [LENGTHS.md](LENGTHS.md)).
 - **3.5** `Board::test_points` are the pins that a fabrication data set names without a pad, with their part, net and place.
@@ -75,7 +84,7 @@ files.
 - **4.3** `do_not_populate`, `exclude_from_bom` and `board_only` are independent flags. A
   `board_only` part has no schematic symbol on purpose.
 - **4.4** `uid` links the part to `SchSymbol::uid`, when the source has such a link; otherwise it is
-  the part's own identifier.
+  the part's own identifier. Placements of a sheet that is used several times can share one.
 - **4.5** `height` is the body height, when the source states one.
 - **4.6** `models` may hold several 3D models. A source is a path with its variables left in, the
   bytes of an embedded file (shared between placements), or an extruded outline.
@@ -85,6 +94,10 @@ files.
 - **4.8** `models` are the simplified models that show the part. `analysis_models` are detailed ones of
   the same part for analysis, such as one with its lead frame and die, in the same frame. `models_of`
   gives the set a `ModelSet` names, and the models for rendering where a component has no others.
+- **4.9** `Component::id` and `Pad::id` are the source's own ids of the item, different for each and the same after a move or a
+  new designator. A reader that has none leaves them empty. `Track`, `Via`, `Zone`, `Graphic`, `BoardText` and `Hole`
+  have one too.
+- **4.10** `exclude_from_position` marks a part that a file for a placement machine leaves out.
 
 ## PV-BOARD-5 Pads
 
@@ -103,6 +116,8 @@ files.
 - **5.8** `Pad::default()` is a round pad of size 0 on all copper layers.
 - **5.9** `die` adds a length and delay inside the package, with its origin (`ValueSource`).
 - **5.10** `Board::pads_named` gives all pads of a part with one number, in the order of `Board::pads`.
+
+- **5.11** `function` is the name of the pin that the pad is for, when the board says it.
 
 ## PV-BOARD-6 Mask and paste
 
@@ -140,6 +155,8 @@ files.
   sides. That is how a footprint library holds one. A hole that is plated, ends inside the board or
   has no diameter has none.
 
+- **7.9** `Via::component` and `Hole::component` name the part that a via or a hole of a footprint belongs to.
+
 ## PV-BOARD-8 Zones
 
 - **8.1** `Zone::outline` and `holes` are the drawn boundary, `fill` the poured copper as polygons.
@@ -159,12 +176,17 @@ files.
 - **9.4** `text_bbox` estimates a box from the text height, the glyph width and the line spacing. It
   is for framing a view, not for measuring. `Board::bbox()` adds the plate of a framed knockout.
 
+- **9.5** `Shape::lines` gives the lines along which a shape is drawn, with curves as chords. A closed one ends where it begins.
+
 ## PV-BOARD-10 Rules and signals
 
 - **10.1** `length_rules` keeps length, matched length, skew and delay rules with the source's scope
   expression, and the nets the reader could resolve from it.
 - **10.2** `xsignals` are signals from pin to pin that may cross series parts.
-- **10.3** Clearance, width and other design rules are not part of the model.
+- **10.3** `rules::Rules` holds the clearance, the track width and the via sizes that new copper keeps, for all nets and by net
+  class, and the distances to the edge and between holes. `Rules::of` gives those for a net: of its classes, the first
+  that has a rule. `NetRule::pair` has the width and the gap of differential pairs, where the source has them. A `Board`
+  does not carry the rules; a reader gives them beside it.
 - **10.4** `Board::jumpers` lists pads that a part joins without copper on the board, and whether the source tool shows
   the wire. `Board::net_display` holds what a person chose in the source tool about the lines of the ratsnest: colours
   of nets, hidden nets, or all of it hidden. What is drawn from them is in [RATSNEST.md](RATSNEST.md).
@@ -175,12 +197,14 @@ files.
   sides, the plating, the build options and the spans that vias can have. `StackLayer::was` is the index that a layer
   had there, and `None` for a layer that was added since: a writer goes by it to tell a changed layer from a new one.
 - **11.2** Without a stack-up in the source it is `Stackup::standard` for the thickness and the number of copper layers, marked
-  `assumed`. A finish that the source only names is on both sides.
-- **11.3** `Stackup::issues` finds errors (structural layers without a thickness, a layer over 10 mm, a permittivity
-  below 1, a loss tangent outside 0 to 1, a coating between copper layers, two copper layers with nothing between them, no
-  copper or more than 32 layers of it) and warnings (an odd number of copper layers, a build that is not symmetric). `check_change`
-  refuses a change that brings a new error, that moves or removes an outer copper layer, that names a layer
-  twice or one that is not there, or that turns copper into something else. Errors that the board had before do not block.
+  `assumed`, with every copper layer that the board has. A finish that the source only names is on both sides.
+- **11.3** `Stackup::issues` finds errors (structural layers without a thickness, a permittivity below 1, a loss tangent
+  outside 0 to 1, a figure that is not a number, a coating between copper layers, two copper layers with nothing between
+  them, no copper or more than the 256 layers that can be numbered) and warnings (a layer over 10 mm, an odd number of copper layers, a
+  build that is not symmetric). Each has a `kind` for programs, its layer and a sentence. `check_change` refuses a change
+  that brings a new error, that moves or removes an outer copper layer, that names a layer twice or one that is
+  not there, or that turns copper into something else. An error does not block when the board had one of the same kind on
+  the same layer before, whatever the layer is called now and wherever it moved. An error on an added layer is new.
 - **11.4** After copper was added or removed, `renumber` numbers the copper layers from the top, `moved_copper` tells where
   the old ones went and `moved_span` where a via span goes. `Board::items_on_copper` counts what is in the way of
   removing a layer.
@@ -192,7 +216,23 @@ files.
   the other electrical, thermal and mechanical figures of the source in `MaterialProperties`; what has no field goes into `other`
   by its own name. `StackEntry::known_material` finds published figures by the name of the material. They are never
   part of the design. `StackEntry::material_among` takes a list of a program's own materials first, by the whole name
-  without regard to case, spaces and signs, and the published figures where those leave a gap.
+  without regard to case, spaces and signs (`same_material`), and the published figures where those leave a gap. A figure
+  that this version does not know is skipped when a board is read from JSON.
+- **11.7** `Stackup::insert` adds a layer like the nearest one of its kind, with a name that is free and no glass style, and
+  numbers the copper again. `Stackup::add_copper_pair` adds two copper layers around the middle, each with a dielectric. The
+  board stays as thick when the dielectric in the middle is thick enough and not locked, and cores and prepregs keep
+  taking turns.
+- **11.8** `StackupSupport` says what a file format stores of a layer of each material, of the finish, the plating and the build,
+  how many copper layers it has and which layers can be added and removed. The crate that writes the format gives the
+  value; the model has none for any format. `trimmed` gives a stack-up as it reads after it was written, `can_remove`
+  why a layer has to stay, and `issues` the errors that come from the format. `Stackup::lost_in` lists the figures of
+  materials that a file did not keep, by layer.
+- **11.9** `table` gives what is known of the layers as columns with a title, a unit and a cell for each layer, and marks
+  figures that are not from the design. `summary` describes the board and `via_notes` a make of vias, a line for each
+  thing. `StackEntry::kind_label` has the words for a layer and `length_text` those for a thickness: µm below 1 mm, mm from
+  there, or mil with three decimals.
+- **11.13** `SurfaceFinish::kind` sorts the finish by its name as gold, tin, bare copper or unknown, for programs that
+  colour it or choose a material. What it cannot tell is `FinishKind::Unknown` and not a guess.
 
 ## PV-BOARD-12 Plating
 
@@ -210,3 +250,15 @@ files.
 - Teardrops, dimensions and tables have no type of their own. Readers
   turn them into graphics, text and polygons.
 - There is no copper pour engine and no design rule check.
+
+## PV-BOARD-12 Footprints
+
+- **12.1** `Board::footprint_of` gives one part as a footprint: a board with that component at the origin, on the top side and
+  not turned, and all that belongs to it. What only the placed part has stays behind: designator, value, properties, nets, pin
+  names and ids. The text of an inscription stays as it is on the board.
+- **12.2** `Board::place_footprint` puts such a board on another one, at a place, an angle and a side. Taken off again, it is the
+  same footprint; at an angle that is no quarter turn points can be off by the rounding to a nanometre, and a rectangle
+  that is drawn becomes a polygon.
+- **12.3** On the bottom side mask, paste, corners, tapers, custom copper, holes, spans and texts are mirrored. An inner copper
+  layer counts from the other side of the board, and `Board::layer_pairs` change places. `Board::flipped_layer` gives
+  the other side of a layer; a layer without one stays.

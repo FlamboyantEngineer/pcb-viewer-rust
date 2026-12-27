@@ -150,7 +150,9 @@ impl Display for ScaleText<'_> {
             Mapping::Cyclic { period } => ("cyclic", period),
         };
         let palette = PALETTES.iter().find(|(p, _)| *p == scale.palette());
-        let palette = palette.map_or("", |(_, name)| name);
+        // The text does not hold colours of the host. A scale with this name is not understood when
+        // it is read, so the field keeps the one it has.
+        let palette = palette.map_or("custom", |(_, name)| name);
         write!(
             f,
             " scale={kind},{lo:?},{hi:?},{palette},{:?},",
@@ -228,7 +230,7 @@ impl Display for ReviewState {
         let mut words: Vec<_> = layers.map(|(layer, on)| (layer.id(), on)).collect();
         let changed = switches(&mut view).into_iter().zip(switches(&mut new));
         let changed = changed.filter(|((_, on), (_, usual))| on != usual);
-        words.extend(changed.map(|((name, on), _)| (name.into(), *on)));
+        words.extend(changed.map(|((name, on), _)| (name, *on)));
         if !(is_new && words.is_empty()) {
             write!(f, "\nshow others={}", switch(self.view.layers.others()))?;
             (words.iter()).try_for_each(|(name, on)| write!(f, " {name}={}", switch(*on)))?;

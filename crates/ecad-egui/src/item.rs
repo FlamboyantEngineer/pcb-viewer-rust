@@ -1,5 +1,6 @@
 //! The symbol, the footprint and the 3D model of a library part beside each other.
 
+use std::borrow::Cow;
 use std::collections::BTreeSet;
 use std::sync::Arc;
 
@@ -12,7 +13,8 @@ use egui::{Align, Label, Layout, Rect, RichText, Stroke, Ui, UiBuilder, vec2};
 use rusty_components::{Button, Size, Theme};
 
 use crate::canvas::{DrawingView, FitArea, Highlight, SelectionLook, ViewEvents, ViewPadLabels};
-use crate::scene3d::{Scene3dData, Scene3dEvents, Scene3dView, ViewPreset, triangles_text};
+use crate::scene3d::{Scene3dData, Scene3dEvents, Scene3dView, ViewPreset};
+use crate::words::{ViewWord, say};
 
 /// Shows the symbol, the footprint and the 3D model of a library part in panes beside each
 /// other. A symbol of several units shows one at a time, with buttons to the others.
@@ -37,7 +39,7 @@ pub struct ItemView {
     format: SourceFormat,
     units: Vec<Unit>,
     unit: usize,
-    footprint: Option<(String, DrawingView)>,
+    footprint: Option<(Option<String>, DrawingView)>,
     scene: Option<Scene3dView>,
     /// The pins selected in the last frame: only a new choice moves the view.
     selected: BTreeSet<String>,
@@ -149,7 +151,7 @@ impl ItemView {
         let part = board.components.first();
         view.origin = part.map(|c| pt(c.position));
         let name = part.map(|c| c.footprint.trim()).filter(|n| !n.is_empty());
-        self.footprint = Some((name.unwrap_or("Footprint").to_owned(), view));
+        self.footprint = Some((name.map(str::to_owned), view));
         self
     }
 
@@ -238,7 +240,10 @@ impl ItemView {
             if chosen {
                 view.reveal_owners(&highlight.selected);
             }
-            pane(ui, first, "footprint", name, |ui| {
+            let title = name
+                .clone()
+                .map_or_else(|| say(ui.ctx(), ViewWord::Footprint), Cow::Owned);
+            pane(ui, first, "footprint", &title, |ui| {
                 if let Some(add) = &mut panes.footprint {
                     add(ui, view);
                 }
@@ -286,9 +291,10 @@ impl ItemView {
             view.reveal_owners(&highlight.selected);
         }
         let title = if count > 1 {
-            format!("Symbol, unit {} of {count}", self.unit + 1)
+            let unit = self.unit + 1;
+            say(ui.ctx(), ViewWord::SymbolUnit { unit, count })
         } else {
-            "Symbol".to_owned()
+            say(ui.ctx(), ViewWord::Symbol)
         };
         pane(ui, area, "symbol", &title, |ui| {
             if let Some(add) = add {
@@ -306,12 +312,17 @@ impl ItemView {
             let bar = UiBuilder::new().id_salt("units").max_rect(bar);
             ui.scope_builder(bar, |ui| {
                 ui.horizontal(|ui| {
-                    let button = |name, on| Button::new(name).size(Size::Xs).enabled(on);
-                    if ui.add(button("Previous unit", self.unit > 0)).clicked() {
+                    let ctx = ui.ctx().clone();
+                    let button = |word, on| {
+                        let button = Button::new(say(&ctx, word));
+                        button.size(Size::Xs).enabled(on)
+                    };
+                    let previous = button(ViewWord::PreviousUnit, self.unit > 0);
+                    if ui.add(previous).clicked() {
                         self.unit -= 1;
                     }
                     let more = self.unit + 1 < count;
-                    if ui.add(button("Next unit", more)).clicked() {
+                    if ui.add(button(ViewWord::NextUnit, more)).clicked() {
                         self.unit += 1;
                     }
                 });
@@ -329,16 +340,18 @@ fn show_model(
     let missing = !data.missing_models.is_empty();
     // A scene can be built with or without boxes in the place of such models, so none is promised.
     let title = if missing {
-        "3D model (file not loaded)"
+        ViewWord::ModelNotLoaded
     } else {
-        "3D model"
+        ViewWord::Model
     };
+    let title = say(ui.ctx(), title);
     let count = data.model_triangle_count();
-    pane(ui, area, "model", title, |ui| {
+    pane(ui, area, "model", &title, |ui| {
         let free = show(ui);
         // Without all of the models the count says nothing about the part.
         if let Some(free) = free.filter(|_| count > 0 && !missing) {
-            note(ui, free, true, &triangles_text(count));
+            let count = say(ui.ctx(), ViewWord::Triangles(count));
+            note(ui, free, true, &count);
         }
     });
 }

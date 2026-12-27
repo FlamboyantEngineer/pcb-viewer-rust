@@ -7,6 +7,8 @@ use ecad_field::{FieldError, FrameCache, FrameId, LoopMode, Playback, Ticket};
 use egui::cache::ComputerMut;
 use egui::{Align2, Color32, ComboBox, FontId, Rect, Slider, Ui, vec2};
 
+use crate::words::{PlayWord as Word, say};
+
 /// How much of a sequence is loaded ahead and kept.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Prefetch {
@@ -104,7 +106,7 @@ pub struct FrameSequence<T> {
     playback: Playback,
     /// Where playing goes as soon as that frame is here.
     next: Option<Playback>,
-    /// When time last passed, on the clock of egui.
+    /// When time last passed, on the clock of [`Self::advance`].
     last: Option<f64>,
     ahead: usize,
     cache: FrameCache<T>,
@@ -239,12 +241,24 @@ impl<T> FrameSequence<T> {
     /// every frame of the window. Only while playing it asks for another one, at the time the next
     /// frame is due, or at once when the playback is smooth; while playing waits for a frame it asks for none.
     pub fn update(&mut self, ctx: &egui::Context) -> Vec<FrameRequest> {
-        self.pass(ctx.input(|i| i.time));
-        if self.last.is_some()
-            && let Some(left) = self.playback.until_next()
-        {
-            ctx.request_repaint_after(Duration::try_from_secs_f64(left).unwrap_or(Duration::MAX));
+        let (requests, next) = self.advance(ctx.input(|i| i.time));
+        if let Some(left) = next {
+            ctx.request_repaint_after(left);
         }
+        requests
+    }
+
+    /// [`Self::update`] on a clock of the host, for one without egui or without a window: `now` is in seconds from any
+    /// start. Gives what to load, and how long from now the next frame is due, which is `None` while nothing plays
+    /// or playing waits for a frame.
+    pub fn advance(&mut self, now: f64) -> (Vec<FrameRequest>, Option<Duration>) {
+        self.pass(now);
+        let left = self.last.and_then(|_| self.playback.until_next());
+        let due = left.map(|left| Duration::try_from_secs_f64(left).unwrap_or(Duration::MAX));
+        (self.wanted(), due)
+    }
+
+    fn wanted(&mut self) -> Vec<FrameRequest> {
         if self.cycle.is_some() {
             return Vec::new();
         }
@@ -406,10 +420,10 @@ impl<T> FrameSequence<T> {
         color: Color32,
     ) -> Option<Rect> {
         let waits = self.is_waiting();
-        let text = match self.state() {
+        let word = match self.state() {
             FrameState::Unavailable => {
                 self.waits_since = None;
-                "Not available"
+                Word::NotAvailable
             }
             FrameState::Ready(_) if !waits => {
                 self.waits_since = None;
@@ -422,11 +436,12 @@ impl<T> FrameSequence<T> {
                     (ui.ctx()).request_repaint_after(Duration::from_secs_f64(left));
                     return None;
                 }
-                "Loading"
+                Word::Loading
             }
         };
         let at = corner.pos_in_rect(&view.shrink2(vec2(10.0, 8.0)));
         let font = FontId::proportional(14.0);
+        let text = say(ui.ctx(), word);
         Some((ui.painter_at(view)).text(at, corner, text, font, color))
     }
 }
@@ -459,13 +474,21 @@ pub fn frame_controls(ui: &mut Ui, playback: &mut Playback, frames: &[FrameId]) 
         *cache.get((frames, before.smooth))
     });
     let last = playback.frames() - 1;
+    let ctx = ui.ctx().clone();
+    let word = |word: Word<'_>| say(&ctx, word);
+    // The lists of two rows in one place are apart.
+    let row = ui.next_auto_id();
     ui.horizontal_wrapped(|ui| {
         ui.add_enabled_ui(last > 0, |ui| {
-            if ui.button("<").on_hover_text("One frame back").clicked() {
+            if ui
+                .button("<")
+                .on_hover_text(word(Word::FrameBack))
+                .clicked()
+            {
                 playback.step(false);
             }
             let playing = playback.is_playing();
-            let text = if playing { "Pause" } else { "Play" };
+            let text = word(if playing { Word::Pause } else { Word::Play });
             // As wide as the longer word, so that nothing moves.
             let button = egui::Button::new(text).min_size(vec2(48.0, 0.0));
             if ui.add(button).clicked() {
@@ -475,11 +498,11 @@ pub fn frame_controls(ui: &mut Ui, playback: &mut Playback, frames: &[FrameId]) 
                     playback.play();
                 }
             }
-            if ui.button(">").on_hover_text("One frame on").clicked() {
+            if ui.button(">").on_hover_text(word(Word::FrameOn)).clicked() {
                 playback.step(true);
             }
             let mut speed = playback.speed();
-            ComboBox::from_id_salt("speed")
+            ComboBox::from_id_salt((row, "speed"))
                 .selected_text(format!("{speed}×"))
                 .width(48.0)
                 .show_ui(ui, |ui| {
@@ -488,15 +511,11 @@ pub fn frame_controls(ui: &mut Ui, playback: &mut Playback, frames: &[FrameId]) 
                     }
                 })
                 .response
-                .on_hover_text("Speed");
+                .on_hover_text(word(Word::Speed));
             // All of them are above 0.
             playback.set_speed(speed).unwrap_or_default();
-            let name = |mode| match mode {
-                LoopMode::Once => "Once",
-                LoopMode::Repeat => "Repeat",
-                LoopMode::Bounce => "Back and forth",
-            };
-            ComboBox::from_id_salt("loop")
+            let name = |mode| word(Word::Loop(mode));
+            ComboBox::from_id_salt((row, "loop"))
                 .selected_text(name(playback.mode))
                 .width(60.0)
                 .show_ui(ui, |ui| {
@@ -517,7 +536,7 @@ pub fn frame_controls(ui: &mut Ui, playback: &mut Playback, frames: &[FrameId]) 
             // Padded to the longest name, so that the row does not wrap in some frames only.
             let label = format!("{label:<widest$}");
             ui.monospace(label)
-                .on_hover_text(format!("{}, of {} frames", frame.exact(), last + 1));
+                .on_hover_text(word(Word::FrameOf(&frame.exact(), last + 1)));
         }
     });
     *playback != before

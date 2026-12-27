@@ -16,10 +16,7 @@ fn row(pieces: Coord, step: Coord, width: Coord) -> Board {
     let mut b = Board {
         thickness: mm(1.6),
         copper_layer_count: 4,
-        nets: vec![Net {
-            name: "SHIELD".into(),
-            class: None,
-        }],
+        nets: vec![Net::new("SHIELD")],
         ..Default::default()
     };
     for x in [0, pieces * step] {
@@ -47,6 +44,7 @@ fn row(pieces: Coord, step: Coord, width: Coord) -> Board {
             },
             net: Some(0),
             component: None,
+            id: None,
         });
     }
     b
@@ -74,6 +72,8 @@ fn a_stitched_net_is_measured_in_linear_time() {
             mask: [ViaMask::Covered; 2],
             layer_diameters: Vec::new(),
             protection: ViaProtection::default(),
+            component: None,
+            id: None,
         });
     }
     let lengths = timed(&b);

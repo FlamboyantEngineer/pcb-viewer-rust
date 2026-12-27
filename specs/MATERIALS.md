@@ -4,9 +4,9 @@ Which material each solid of a scene has and what was decided where two of them 
 it, shown in the [3D view](VIEW-3D.md). The view colours, isolates, selects and reports. It assigns
 nothing, joins nothing and reads no material from a colour.
 
-Sources: `material/region.rs` in `crates/ecad-scene/src/`, and `material.rs`, `material/` and
+Sources: `material/` in `crates/ecad-scene/src/`, and `material.rs`, `material/` and
 `scene3d/materials.rs` in `crates/ecad-egui/src/`. Tests:
-`crates/ecad-egui/tests/materials.rs`, the test module in `material/look.rs`, and
+`crates/ecad-scene/tests/materials.rs`, `crates/ecad-egui/tests/materials.rs`, the test module in `material/look.rs`, and
 `material-viewer --verify` for pixels and uploads.
 
 ## PV-MAT-1 Regions
@@ -14,6 +14,7 @@ Sources: `material/region.rs` in `crates/ecad-scene/src/`, and `material.rs`, `m
 - **1.1** A `RegionId` has the instance and the component of `MeshId` and a feature: a layer of the
   board, a mesh, or a solid or face with a number of the host. Two instances of one model are two
   regions, also when they share their buffers.
+  With the feature `serde` the name of a region and its `GeometryRevision` are saved.
 - **1.2** `Scene3dData::regions` gives the regions that a scene has without a host: one for each layer
   of a board, with all its meshes, and one for each mesh of a component and of an added body. A mesh
   that is not visible has none.
@@ -41,7 +42,7 @@ Sources: `material/region.rs` in `crates/ecad-scene/src/`, and `material.rs`, `m
   listed and has no effect.
 - **2.5** What takes the place and the name of a replaced solid does not get its material: it is out of
   date until the host assigns it again.
-- **2.6** `MaterialMap::check` answers without a view. `Checked::groups` has every region once: by
+- **2.6** `MaterialMap::check` answers without a view: it is in `ecad-scene`, which needs no user interface. `Checked::groups` has every region once: by
   material in the order of the map, then those without one by reason.
 
 ## PV-MAT-3 Material view
@@ -100,6 +101,9 @@ Sources: `material/region.rs` in `crates/ecad-scene/src/`, and `material.rs`, `m
   its region (3.9), in millimetres of the scene also for a model with a scale. Those of pieces beside each other meet.
 - **5.8** A patch is cut by the clip and put on the screen once for a frame, for painting and for the pointer. A
   part of it behind the eye is left out, and the rest stays. Its text stays within the view.
+- **5.9** The feature `serde` saves a `MaterialMap` with everything in it. A patch keeps where its sides were
+  (`ContactPatch::places`), so one that was out of date is so after it is read again. A map that is
+  read is not checked by that: `MaterialMap::check` lists what does not fit.
 
 ## PV-MAT-6 Legend
 
@@ -107,10 +111,14 @@ Sources: `material/region.rs` in `crates/ecad-scene/src/`, and `material.rs`, `m
   the view and a box that isolates it.
 - **6.2** The regions of a group open below it. A click selects one, with Shift, Ctrl or Cmd beside
   others. Its hover text has its assignments, where they come from and why one does not hold.
-- **6.3** Interfaces have both links as text. That of the one looked at also names its two sides.
+- **6.3** Interfaces have both links as text. Below the list are the two sides of the one looked at.
 - **6.4** Every control has a name for a screen reader, and what does not fit the scene is listed as
   text. At most 100 lines of these are shown and the rest is counted.
 - **6.5** An open group shows 12 rows at a time and scrolls. Only those in view are laid out.
+- **6.6** The list of interfaces shows five at a time and scrolls. Only those in view are laid out. When
+  `MaterialView::interface` changes elsewhere, as by a click in the view, its row comes into view.
+- **6.7** All that the legend writes is a `MaterialWord` or `SceneWord` that the host can put into its language (PV-V3D-4.17).
+  `material_sign` draws the sign of a state in a list that a host makes itself.
 
 ## Limits
 

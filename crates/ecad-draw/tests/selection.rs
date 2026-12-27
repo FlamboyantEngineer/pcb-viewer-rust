@@ -182,6 +182,16 @@ fn only_the_viewed_placement_is_pickable_even_for_through_pads() {
             assert!(!hits.contains(&Owner::Component(1 - i)));
         }
         assert!(d.owner_bounds(|_| true).contains_key(&Owner::Pad(1 - i)));
+        // PV-DRAW-4.5: the box cuts through what it touches, and a wide one encloses it.
+        let owners = d.owner_bounds(|_| true);
+        assert_eq!(d.enclosed_in(&owners, &area), []);
+        let wide = Bounds {
+            min: [-9.0, -9.0],
+            max: [9.0, 9.0],
+        };
+        let inside = d.enclosed_in(&owners, &wide);
+        assert_eq!(inside, d.intersecting(&wide, |_| true));
+        assert!(inside.contains(&Owner::Pad(i)) && !inside.contains(&Owner::Pad(1 - i)));
     }
 }
 

@@ -7,9 +7,9 @@ use std::sync::{Arc, Weak};
 use ecad_field::V3;
 use ecad_field::geometry::{add, cross, length, scaled, sub};
 
+use super::Filter;
 use super::clip::Equations;
 use super::fields::FieldFrame;
-use super::layers::Filter;
 use super::look::{Look, is_drawn_as_lines, material};
 use super::vectors::VectorFrame;
 use super::{
@@ -473,7 +473,7 @@ fn draw<'a>(
     let painted = piece.as_ref().map(|p| p.look);
     let (color, emission) = match painted {
         Some(look) => (look.color, [0.0; 3]),
-        None => material(mesh, frame.selected),
+        None => material(mesh, frame.selected, frame.look.selected),
     };
     // Materials are shown on faces.
     let has_lines = painted.is_none() || fields.materials.is_none();

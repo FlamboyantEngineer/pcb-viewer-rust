@@ -7,7 +7,7 @@ use ecad_field::geometry::{add, cross, dot, length, scaled, sub};
 use egui::{Color32, Painter, Pos2, Rect, Shape, Stroke, pos2};
 use pcb_scene3d::math::clip_convex;
 
-use super::{Coloring, Mark, Material, RegionState};
+use super::{Coloring, ContactPatch, Link, Material, RegionState};
 
 /// Colours that also differ for most people who are colour-blind: those of Okabe and Ito, and of Paul
 /// Tol. Grey, and red on white, are left to the signs.
@@ -73,10 +73,30 @@ pub(crate) fn colors(materials: &[Material], coloring: Coloring) -> Vec<Color32>
         let own = slot_color(slot(i, &m.id));
         match coloring {
             Coloring::Distinct => own,
-            Coloring::Given => m.color.map_or(own, Color32::to_opaque),
+            Coloring::Given => m.color.map_or(own, |[r, g, b]| Color32::from_rgb(r, g, b)),
         }
     };
     materials.iter().enumerate().map(of).collect()
+}
+
+/// How a [`Link`] is drawn, beside its text.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Mark {
+    Bonded,
+    Isolated,
+    Resistance,
+    Unresolved,
+}
+
+impl From<&Link> for Mark {
+    fn from(link: &Link) -> Self {
+        match link {
+            Link::Bonded => Self::Bonded,
+            Link::Isolated => Self::Isolated,
+            Link::Resistance { .. } => Self::Resistance,
+            _ => Self::Unresolved,
+        }
+    }
 }
 
 /// How a surface is filled. The numbers are those of `u_pattern` in `scene.frag`.
@@ -100,7 +120,7 @@ impl Sign {
             RegionState::Estimated => Self::Estimated,
             RegionState::Missing => Self::Missing,
             RegionState::Conflicting => Self::Conflicting,
-            RegionState::Stale => Self::Stale,
+            _ => Self::Stale,
         }
     }
 
@@ -262,6 +282,17 @@ pub(crate) fn period(area: f64) -> f32 {
     (area.max(0.0).sqrt() / 10.0) as f32
 }
 
+/// The distance between the stripes of a patch, in millimetres.
+pub(crate) fn patch_step(patch: &ContactPatch) -> f64 {
+    let corner = |p: &[f64; 3], a: &[f64; 3], b: &[f64; 3]| length(cross(sub(*a, *p), sub(*b, *p)));
+    let sizes = patch.polygons.iter().filter_map(|polygon| {
+        let (first, rest) = polygon.split_first()?;
+        let pairs = rest.iter().zip(rest.iter().skip(1));
+        Some(pairs.map(|(a, b)| corner(first, a, b)).sum::<f64>() / 2.0)
+    });
+    f64::from(period(sizes.sum()))
+}
+
 /// The share of a step that a stripe takes.
 const STRIPE: f64 = 0.25;
 
@@ -307,7 +338,7 @@ mod tests {
     #[test]
     fn a_given_colour_is_used_only_when_asked_for() {
         let mut list = materials(&["a".into(), "b".into()]);
-        list[0].color = Some(Color32::from_rgb(1, 2, 3));
+        list[0].color = Some([1, 2, 3]);
         let own = colors(&list, Coloring::Distinct);
         assert_ne!(own[0], Color32::from_rgb(1, 2, 3));
         let given = colors(&list, Coloring::Given);

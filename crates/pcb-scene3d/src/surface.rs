@@ -4,6 +4,7 @@
 use ecad_model::board::{Board, Pad, PadCopper, PadShape};
 use ecad_model::geometry::{Color, Dash, Point, Shape};
 use ecad_model::layer::{Layer, Side};
+use ecad_model::stackup::{FinishKind, SurfaceFinish};
 use i_overlay::core::{fill_rule::FillRule, overlay_rule::OverlayRule};
 use i_overlay::float::{clip::FloatClip, single::SingleFloatOverlay};
 use i_overlay::string::clip::ClipRule;
@@ -12,7 +13,7 @@ use crate::copper::Foil;
 use crate::drills::{Bore, widest_disc};
 use crate::edges::Band;
 use crate::mesh::{Mesh, Xy, ring_area};
-use crate::{Builder, Material, Overlay, SceneOptions, mat};
+use crate::{Builder, Material, Overlay, SceneLayer, SceneOptions, mat};
 
 pub(super) type Region = Vec<Vec<Vec<Xy>>>;
 
@@ -43,40 +44,28 @@ pub(super) fn materials(board: &Board, options: &SceneOptions) -> Vec<Material> 
         let lift = |v: u8| v.saturating_add((255 - v) / 13);
         Color::rgb(lift(c.r), lift(c.g), lift(c.b))
     };
-    let finish = board
-        .finish
-        .as_deref()
-        .unwrap_or_default()
-        .to_ascii_lowercase();
-    // Whole words: "phosphorus" is not OSP.
-    let words: Vec<&str> = finish
-        .split(|c: char| !c.is_alphanumeric())
-        .filter(|w| !w.is_empty())
-        .collect();
-    let bare = matches!(words[..], ["copper" | "cu"])
-        || words
-            .array_windows::<2>()
-            .any(|w| matches!(w, ["bare", "copper" | "cu"]));
     let copper = Color::rgb(0xc5, 0x76, 0x40);
-    let (name, tint, roughness) = if finish.contains("hasl")
-        || words
-            .iter()
-            .any(|word| matches!(*word, "tin" | "sn" | "hal" | "snpb"))
-        || finish.contains("hot air")
-        || finish.contains("silver")
-    {
-        ("tin", Color::rgb(0xd1, 0xd0, 0xca), 0.38)
-    } else if bare || words.contains(&"osp") {
-        ("copper", copper, 0.35)
-    } else {
-        // ENIG is the display default for unspecified finishes, including "None".
-        ("gold", Color::rgb(0xe6, 0xb7, 0x54), 0.27)
+    let finish = |side: Side| {
+        let own = board.finish_layers[side as usize].as_ref();
+        let named = own.filter(|f| f.kind() != FinishKind::Unknown);
+        let whole = || board.finish.as_deref().map(FinishKind::of);
+        let kind = named.map(SurfaceFinish::kind).or_else(whole);
+        let (name, tint, roughness) = match kind {
+            Some(FinishKind::Tin) => ("tin", Color::rgb(0xd1, 0xd0, 0xca), 0.38),
+            Some(FinishKind::Copper) => ("copper", copper, 0.35),
+            // ENIG is the display default for unspecified finishes, including "None".
+            Some(FinishKind::Gold | FinishKind::Unknown) | None => {
+                ("gold", Color::rgb(0xe6, 0xb7, 0x54), 0.27)
+            }
+        };
+        let color = options.finish_color.or(own.and_then(|f| f.color));
+        Material::srgb(name, color.unwrap_or(tint), 0.86, roughness)
     };
     vec![
         Material::srgb("laminate", options.laminate_color, 0.0, 0.8),
         Material::srgb("mask", mask(Side::Top), 0.0, 0.43),
         Material::srgb("covered_copper", raised(mask(Side::Top)), 0.0, 0.38),
-        Material::srgb(name, options.finish_color.unwrap_or(tint), 0.86, roughness),
+        finish(Side::Top),
         Material::srgb("silkscreen", silk(Side::Top), 0.0, 0.72),
         Material::srgb("hole", Color::rgb(0x18, 0x18, 0x18), 0.0, 1.0),
         Material::srgb("body", Color::rgb(0x2a, 0x2a, 0x2e), 0.0, 0.6),
@@ -97,6 +86,7 @@ pub(super) fn materials(board: &Board, options: &SceneOptions) -> Vec<Material> 
             0.65,
         ),
         Material::srgb("via_fill", Color::rgb(0xb9, 0xb4, 0xa6), 0.0, 0.7),
+        finish(Side::Bottom),
     ]
 }
 
@@ -150,6 +140,9 @@ fn enclosed(mut ring: Vec<Xy>) -> Region {
     }
     vec![vec![ring]]
 }
+
+/// More than the width that a stroke without one is drawn with, millimetres.
+const HAIRLINE: f64 = 0.1;
 
 /// The square of half-width `r` around `c`, as a box.
 pub(super) fn around([x, y]: Xy, r: f64) -> [f64; 4] {
@@ -236,6 +229,51 @@ fn foil_edges(mesh: &mut Mesh, artwork: &Region, holes: &Region, a: f64, b: f64)
     }
 }
 
+/// Where some artwork is, for asking whether something else can meet it.
+#[derive(Default)]
+struct Reach {
+    around: Option<[f64; 4]>,
+    boxes: Vec<[f64; 4]>,
+}
+
+impl Reach {
+    fn of(region: &Region) -> Self {
+        Self {
+            around: bounds_of(region),
+            boxes: region.iter().filter_map(|shape| bounds(shape)).collect(),
+        }
+    }
+
+    fn meets(&self, b: &[f64; 4]) -> bool {
+        self.around.is_some_and(|all| overlaps(&all, b))
+            && self.boxes.iter().any(|own| overlaps(own, b))
+    }
+}
+
+/// The box around all shapes of a region.
+fn bounds_of(region: &Region) -> Option<[f64; 4]> {
+    let boxes = region.iter().filter_map(|shape| bounds(shape));
+    boxes.reduce(|a, b| {
+        [
+            a[0].min(b[0]),
+            a[1].min(b[1]),
+            a[2].max(b[2]),
+            a[3].max(b[3]),
+        ]
+    })
+}
+
+#[cfg(test)]
+thread_local! {
+    /// How many clear shapes were taken from artwork on this thread.
+    static ERASED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+#[cfg(test)]
+fn count_erased(shapes: usize) {
+    ERASED.set(ERASED.get() + shapes);
+}
+
 impl Builder<'_> {
     /// Compose runs of positive and negative artwork before combining them
     /// with pads. Clear areas are empty even when the substrate is hidden.
@@ -279,6 +317,10 @@ impl Builder<'_> {
         }
         let mut run = Region::new();
         let mut clear = false;
+        // Clear artwork that meets nothing of an overlay leaves it as it is. A board has thousands of
+        // such shapes, and each net is an overlay for the analysis.
+        let is_part = self.overlay.is_some() && !every_net && layer.is_copper();
+        let mut reach = Reach::default();
         // Dark runs only add shapes (non-zero fill unites them later); clear runs subtract.
         let flush = |merged: &mut Region, run: &mut Region, clear| {
             if run.is_empty() {
@@ -286,6 +328,8 @@ impl Builder<'_> {
             }
             wind(run);
             if clear {
+                #[cfg(test)]
+                count_erased(run.len());
                 *merged = combine(merged, run, OverlayRule::Difference);
                 run.clear();
             } else {
@@ -306,6 +350,12 @@ impl Builder<'_> {
             if g.clear != clear {
                 flush(&mut merged, &mut run, clear);
                 clear = g.clear;
+                if clear && is_part {
+                    reach = Reach::of(&merged);
+                }
+            }
+            if clear && is_part && !reach.meets(&self.graphic_box(g)) {
+                continue;
             }
             run.extend(self.graphic_polygons(g));
         }
@@ -382,12 +432,33 @@ impl Builder<'_> {
                 if !erase_only {
                     merged = combine(&merged, &plate, OverlayRule::Union);
                 }
-                merged = combine(&merged, &glyphs, OverlayRule::Difference);
+                if !is_part || bounds_of(&glyphs).is_some_and(|b| Reach::of(&merged).meets(&b)) {
+                    #[cfg(test)]
+                    count_erased(glyphs.len());
+                    merged = combine(&merged, &glyphs, OverlayRule::Difference);
+                }
             } else if !erase_only {
                 merged.extend(glyphs);
             }
         }
         merged
+    }
+
+    /// A box around what a graphic can cover, with room for the endings of its lines and for the
+    /// width of a hairline.
+    fn graphic_box(&self, g: &ecad_model::board::Graphic) -> [f64; 4] {
+        if g.stroke.has_endings() {
+            return [
+                f64::NEG_INFINITY,
+                f64::NEG_INFINITY,
+                f64::INFINITY,
+                f64::INFINITY,
+            ];
+        }
+        let b = g.shape.bbox();
+        let ([x0, y0], [x1, y1]) = (self.xy(b.min), self.xy(b.max));
+        let r = g.stroke.width.max(0) as f64 / 1e6 + HAIRLINE;
+        [x0 - r, y0 - r, x1 + r, y1 + r]
     }
 
     /// The area a graphic covers. A plain one is [`Builder::shape_polygons`]; one with line
@@ -619,8 +690,9 @@ impl Builder<'_> {
         // enclosing layers stop. Artwork belongs to the physical face, while
         // foil, edge and plating visibility stay with the original copper ID.
         let side = foil.face;
-        let mut metal = if matches!(self.overlay, Some(Overlay::Pads(_))) {
-            // Pad lands are added after artwork. A plane has no individual lands.
+        let mut metal = if !foil.is_real || matches!(self.overlay, Some(Overlay::Pads(_))) {
+            // A bare face has no copper. Pad lands are added after artwork, and a plane has no
+            // individual lands.
             Region::new()
         } else if foil.negative_plane {
             self.negative_plane(layer, area)
@@ -628,7 +700,7 @@ impl Builder<'_> {
             self.artwork(layer)
         };
         // Edge plating runs over the outer foils it reaches.
-        if side.is_some() {
+        if side.is_some() && foil.is_real {
             let reaching = bands.iter().filter(|b| b.span.contains(layer));
             metal.extend(reaching.flat_map(|b| b.region.clone()));
         }
@@ -646,6 +718,8 @@ impl Builder<'_> {
             near.as_ref()
                 .is_some_and(|boxes| !boxes.iter().any(|n| overlaps(&b, n)))
         };
+        // A negative plane has none.
+        let has_lands = foil.is_real && !foil.negative_plane;
         let mut holes = Region::new();
         let mut windows = Region::new();
         let mut paste = Region::new();
@@ -657,8 +731,7 @@ impl Builder<'_> {
             } {
                 continue;
             }
-            // Negative planes have no lands.
-            if !foil.negative_plane && self.includes_pad(i, pad.net) {
+            if has_lands && self.includes_pad(i, pad.net) {
                 metal.extend(self.pad_land(pad, layer).unwrap_or_default());
             }
             if let Some(s) = side {
@@ -700,7 +773,7 @@ impl Builder<'_> {
             }
             if let Some(land) = via.land_on(layer)
                 && land > 0
-                && !foil.negative_plane
+                && has_lands
                 && self.on_net(via.net)
             {
                 metal.push(vec![self.via_disc(via, land)]);
@@ -716,8 +789,9 @@ impl Builder<'_> {
         // artwork boundary so it cannot duplicate a shaft wall, outside the drills only.
         let solid = clipped(metal, area, &Region::new());
         let metal = combine(&solid, &holes, OverlayRule::Difference);
+        let own_layer = SceneLayer::of(layer).unwrap_or_default();
         let Some(s) = side else {
-            let mut inner = Mesh::new(format!("inner_copper_{index}"), mat::COPPER);
+            let mut inner = Mesh::new(format!("inner_copper_{index}"), mat::COPPER).on(own_layer);
             face(&mut inner, &metal, foil.z, true);
             self.scene.meshes.push(inner);
             return;
@@ -725,15 +799,26 @@ impl Builder<'_> {
         let levels = self.levels;
         let base = levels.laminate(s);
         let up = s == Side::Top;
-        let (tag, mask_index, relief_index, silk_index) = if up {
-            ("top", mat::MASK, mat::COVERED_COPPER, mat::SILK)
+        let (tag, mask_index, relief_index, silk_index, finish_index) = if up {
+            (
+                "top",
+                mat::MASK,
+                mat::COVERED_COPPER,
+                mat::SILK,
+                mat::FINISH,
+            )
         } else {
             (
                 "bottom",
                 mat::BOTTOM_MASK,
                 mat::BOTTOM_COVERED_COPPER,
                 mat::BOTTOM_SILK,
+                mat::BOTTOM_FINISH,
             )
+        };
+        let coat = |name: &str, material, shows: Layer| {
+            let mesh = Mesh::new(format!("{name}_{tag}"), material);
+            mesh.on(SceneLayer::of(shows).unwrap_or_default())
         };
         let foil_name = |kind| {
             if layer.side().is_some() {
@@ -742,9 +827,9 @@ impl Builder<'_> {
                 format!("inner_copper_{index}")
             }
         };
-        let mut foil_mesh = Mesh::new(foil_name("copper"), mat::COPPER);
+        let mut foil_mesh = Mesh::new(foil_name("copper"), mat::COPPER).on(own_layer);
         face(&mut foil_mesh, &metal, foil.z, up);
-        let mut edges = Mesh::new(foil_name("copper_edges"), mat::COPPER);
+        let mut edges = Mesh::new(foil_name("copper_edges"), mat::COPPER).on(own_layer);
         foil_edges(&mut edges, &solid, &holes, base, foil.z);
 
         // Mask artwork opens the mask like a pad's opening.
@@ -775,13 +860,14 @@ impl Builder<'_> {
             let covered = combine(&metal, &mask, OverlayRule::Intersect);
             (mask, covered)
         };
-        let mut finish = Mesh::new(foil_name("finish"), mat::FINISH);
+        let mut finish = Mesh::new(foil_name("finish"), finish_index).on(own_layer);
         face(&mut finish, &plated, levels.finish(s), up);
         // The base coat is continuous wherever there is no aperture, including above a
         // tented via drill; over copper it is raised to the mask's full thickness.
-        let mut film = Mesh::new(format!("mask_{tag}"), mask_index);
+        let mut film = coat("mask", mask_index, Layer::SolderMask(s));
         face(&mut film, &mask, levels.film(s), up);
-        let mut relief = Mesh::new(format!("mask_relief_{tag}"), relief_index);
+        let mut relief = coat("mask_relief", relief_index, Layer::SolderMask(s));
+        relief.requires = Some(own_layer);
         face(&mut relief, &covered, levels.mask(s), up);
         walls(&mut relief, &covered, levels.film(s), levels.mask(s));
         if self.overlay.is_some() {
@@ -789,7 +875,7 @@ impl Builder<'_> {
             return;
         }
 
-        let mut stencil = Mesh::new(format!("paste_{tag}"), mat::PASTE);
+        let mut stencil = coat("paste", mat::PASTE, Layer::SolderPaste(s));
         if present(Layer::SolderPaste(s)) {
             paste.extend(self.artwork(Layer::SolderPaste(s)));
             face(
@@ -799,7 +885,7 @@ impl Builder<'_> {
                 up,
             );
         }
-        let mut silk = Mesh::new(format!("silkscreen_{tag}"), silk_index);
+        let mut silk = coat("silkscreen", silk_index, Layer::Silkscreen(s));
         if present(Layer::Silkscreen(s)) {
             let ink = self.artwork(Layer::Silkscreen(s));
             let substrate = if present(Layer::SolderMask(s)) {
@@ -817,5 +903,78 @@ impl Builder<'_> {
         self.scene
             .meshes
             .extend([foil_mesh, edges, finish, film, relief, stencil, silk]);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::num::NonZeroUsize;
+
+    use ecad_model::board::{Graphic, Track};
+    use ecad_model::geometry::{Contour, Stroke, mm};
+
+    use super::*;
+    use crate::analysis::{AnalysisOptions, Part, build};
+    use crate::jobs::with_limit;
+
+    /// PV-SCN-3.7, PV-SOLID-1.4: 60 nets with a line each and 180 clear circles, one of three on a line.
+    #[test]
+    fn a_net_is_cut_only_by_the_clear_artwork_that_meets_it() {
+        let line = |net: usize| Track {
+            layer: Layer::TOP_COPPER,
+            width: mm(0.2),
+            shape: Shape::Line {
+                start: Point::from_mm(0.0, net as f64),
+                end: Point::from_mm(10.0, net as f64),
+            },
+            net: Some(net),
+            component: None,
+            id: None,
+        };
+        let hole = |i: usize| Graphic {
+            layer: Layer::TOP_COPPER,
+            shape: Shape::Circle {
+                center: Point::from_mm(5.0, i as f64 / 3.0),
+                radius: mm(0.05),
+            },
+            stroke: Stroke::default(),
+            filled: true,
+            component: None,
+            net: None,
+            clear: true,
+            keepout: None,
+            id: None,
+        };
+        let board = Board {
+            copper_layer_count: 2,
+            outlines: vec![Contour::rect(
+                Point::from_mm(-1.0, -1.0),
+                Point::from_mm(11.0, 61.0),
+            )],
+            tracks: (0..60).map(line).collect(),
+            graphics: (0..180).map(hole).collect(),
+            ..Board::default()
+        };
+        ERASED.set(0);
+        let analysis = with_limit(NonZeroUsize::MIN, || {
+            build(&board, &AnalysisOptions::default())
+        });
+        assert_eq!(ERASED.get(), 60, "each net has one circle on it");
+        let round = std::f64::consts::PI / 4.0 * 0.04;
+        let cut = std::f64::consts::PI * 0.05_f64.powi(2);
+        for net in 0..60 {
+            let part = Part::Foil {
+                layer: Layer::TOP_COPPER,
+                net: Some(net),
+            };
+            let own: Vec<_> = analysis
+                .solids
+                .iter()
+                .filter(|s| s.id.part == part)
+                .collect();
+            assert_eq!(own.len(), 1, "{net}");
+            let area = own[0].area();
+            assert!((area - (2.0 + round - cut)).abs() < 1e-3, "{net}: {area}");
+        }
     }
 }

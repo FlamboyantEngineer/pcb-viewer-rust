@@ -47,6 +47,7 @@ fn track(layer: Layer, start: Point, end: Point) -> Track {
         shape: Shape::Line { start, end },
         net: Some(0),
         component: None,
+        id: None,
     }
 }
 
@@ -60,6 +61,8 @@ fn via(x: f64, y: f64, span: LayerSpan) -> Via {
         mask: [ViaMask::Covered; 2],
         layer_diameters: Vec::new(),
         protection: ViaProtection::default(),
+        component: None,
+        id: None,
     }
 }
 
@@ -81,14 +84,12 @@ fn pour(layer: Layer, fill: Vec<Polygon>) -> Zone {
         keepout: None,
         component: None,
         name: None,
+        id: None,
     }
 }
 
 fn board(pads: Vec<Pad>) -> Board {
-    let net = |name: &str| Net {
-        name: name.into(),
-        class: None,
-    };
+    let net = |name: &str| Net::new(name);
     Board {
         copper_layer_count: 4,
         nets: vec![net("A"), net("B")],
@@ -257,6 +258,7 @@ fn graphics_on_copper_join_too() {
         net: Some(0),
         clear: false,
         keepout: None,
+        id: None,
     };
     let circle = Shape::Circle {
         center: at(4.5, 0.0),
@@ -317,6 +319,8 @@ fn jumpers_join_their_pads_and_have_lines_of_their_own() {
         net,
         from: at(0.0, y),
         to: at(9.0, y),
+        from_owner: Owner::Pad(2 * net),
+        to_owner: Owner::Pad(2 * net + 1),
     };
     let lines = Ratsnest::of(&b);
     assert_eq!(lines.open, []);
@@ -390,7 +394,71 @@ fn empty_and_damaged_boards_have_no_lines() {
         net: Some(0),
         clear: false,
         keepout: None,
+        id: None,
     });
     let lines = open(&b);
     assert!(lines.iter().all(|(a, b)| a == b), "{lines:?}");
+}
+
+/// PV-RAT-1.8: the ends of a line are objects, also where only a via is missing.
+#[test]
+fn a_line_names_what_it_would_join() {
+    let owners = |b: &Board| -> Vec<(Owner, Owner)> {
+        let open = Ratsnest::of(b).open;
+        open.iter().map(|c| (c.from_owner, c.to_owner)).collect()
+    };
+    let mut b = board(vec![pad(TOP, 9.0, 0.0), pad(TOP, 0.0, 0.0)]);
+    assert_eq!(owners(&b), [(Owner::Pad(1), Owner::Pad(0))]);
+    // The track ends on the first pad, and that is what its end is named after.
+    b.tracks.push(track(TOP, at(9.0, 0.0), at(9.0, 5.0)));
+    assert_eq!(owners(&b), [(Owner::Pad(1), Owner::Pad(0))]);
+
+    let mut b = board(Vec::new());
+    b.tracks = vec![
+        track(TOP, at(0.0, 0.0), at(5.0, 5.0)),
+        track(BOTTOM, at(5.0, 5.0), at(9.0, 5.0)),
+    ];
+    let line = Ratsnest::of(&b).open[0];
+    assert_eq!((line.from, line.to), (at(5.0, 5.0), at(5.0, 5.0)));
+    assert_eq!(owners(&b), [(Owner::Track(0), Owner::Track(1))]);
+    b.tracks.swap(0, 1);
+    assert_eq!(owners(&b), [(Owner::Track(0), Owner::Track(1))]);
+}
+
+/// PV-RAT-1.9: what a pour joins hangs together.
+#[test]
+fn islands_list_the_copper_that_hangs_together() {
+    let mut b = board(vec![
+        pad(TOP, 0.0, 0.0),
+        pad(TOP, 9.0, 0.0),
+        pad(TOP, 30.0, 0.0),
+        pad(TOP, 0.0, 20.0),
+    ]);
+    b.pads[3].net = Some(1);
+    b.zones = vec![pour(
+        TOP,
+        vec![
+            square((-1.0, -1.0), (10.0, 1.0)),
+            square((40.0, 40.0), (45.0, 45.0)),
+        ],
+    )];
+    let islands = copper_islands(&b);
+    let islands: Vec<_> = islands.iter().map(|i| (i.net, &i.items[..])).collect();
+    let expected: [(usize, &[Owner]); 4] = [
+        (0, &[Owner::Pad(0), Owner::Pad(1), Owner::Zone(0)]),
+        (0, &[Owner::Pad(2)]),
+        (0, &[Owner::Zone(0)]),
+        (1, &[Owner::Pad(3)]),
+    ];
+    assert_eq!(islands, expected);
+}
+
+/// PV-RAT-1.10
+#[cfg(feature = "serde")]
+#[test]
+fn lines_are_json_with_their_ends() {
+    let lines = Ratsnest::of(&board(vec![pad(TOP, 0.0, 0.0), pad(TOP, 9.0, 0.0)]));
+    let json = serde_json::to_value(&lines).unwrap();
+    assert_eq!(json["open"][0]["to_owner"], "pad-1", "{json}");
+    assert_eq!(serde_json::from_value::<Ratsnest>(json).unwrap(), lines);
 }

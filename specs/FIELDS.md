@@ -1,13 +1,15 @@
 # Fields
 
 Numbers that something else computed, shown on the surfaces of a board and read back. `ecad-field` says
-what a sample means and has no renderer; `ecad-egui` draws and probes in the [3D view](VIEW-3D.md) and
+what a sample means and has no renderer; `ecad-scene` puts samples on a scene and reads them without a view;
+`ecad-egui` draws and probes in the [3D view](VIEW-3D.md) and
 the [2D view](VIEW-2D.md).
 
 Nothing here computes a field quantity, converts a unit or reads a file.
 
-Sources: `crates/ecad-field/src/`, `crates/ecad-egui/src/field/`, `scene3d/fields.rs` and
-`canvas/field.rs`. Tests: `crates/ecad-field/tests/`, `crates/ecad-egui/tests/fields.rs`, the test
+Sources: `crates/ecad-field/src/`, `crates/ecad-scene/src/field/`, and `field/`, `scene3d/fields.rs` and
+`canvas/field.rs` in `crates/ecad-egui/src/`. Tests: `crates/ecad-field/tests/`,
+`crates/ecad-scene/tests/fields.rs`, `crates/ecad-egui/tests/fields.rs`, the test
 modules in those files, and `field-viewer --verify` for the pixels.
 
 ## PV-FIELD-1 Values
@@ -23,6 +25,12 @@ modules in those files, and `field-viewer --verify` for the pixels.
 - **1.6** A `Cycle` keeps what a number or the length of a vector has of the cosine and of the sine.
   `Cycle::at` gives the samples of an angle without working them out, and they read as those that
   `phasor::instant` makes. All angles share one `Samples::stamp`. `Cycle::stats` holds every moment.
+- **1.8** The number of samples of a grid is bounded (LIMITS.md), not the length of a side. A renderer that
+  cannot hold a long side says so itself.
+- **1.9** With the feature `serde`, samples, `Grid2`, `Grid3`, `Plane`, `ColorScale`, `FrameId`, statistics, ticks,
+  hot spots and profiles are written and read, with names in snake_case. A sample without a value has its
+  reason and the number 0. What is read passes the checks of the constructors: data that they refuse is
+  an error. A moment of a `Cycle` is written as its numbers.
 
 ## PV-FIELD-2 Colour scale
 
@@ -39,9 +47,13 @@ modules in those files, and `field-viewer --verify` for the pixels.
   A value past a bound by no more than a millionth, as interpolation leaves it, is at the bound.
 - **2.5** Isolines are counted from 0, or as lines for each decade. A bound that is a level has its line,
   also far from 0.
-- **2.6** Viridis, a diverging and a cyclic palette are built in.
+- **2.6** Viridis, Magma, a diverging and a cyclic palette are built in. `Palette::Custom` takes the colours of
+  a host, in equal steps. The text of a review does not hold them (PV-FIELD-44.4). As JSON they are written
+  and not read.
 - **2.7** `color_legend` shows the bar, ticks, unit, isolines and each special case that the data has,
   for a `Cycle` at any moment.
+- **2.8** `color_legend`, `vector_legend`, `gap_list` and `profile_plot` write the words of the host (`FieldWord`, PV-V3D-4.17),
+  and the last two write lengths in the unit they are given.
 
 ## PV-FIELD-3 Layers
 
@@ -65,6 +77,11 @@ modules in those files, and `field-viewer --verify` for the pixels.
 - **3.8** `Sampler` takes a function to any meshes: a grid for what lies flat in the board, shared by all
   layers at one height, a divided surface for other large triangles, and else the vertices. It keeps the
   divided surfaces while the scene has the same revision.
+- **3.9** `FieldLayer::stats` reads the samples at the first call only. Clones and the same layer in other
+  colours share the counts, and samples that are added are counted at the next call.
+- **3.10** Layers, planes and `Difference` are in `ecad-scene`, which needs no user interface: a program
+  without a window reads hot spots, gaps, marks, profiles and differences. `ecad_egui::field` and
+  `ecad_egui::review` have the same types.
 
 ## PV-FIELD-4 Drawing
 

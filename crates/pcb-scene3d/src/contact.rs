@@ -35,12 +35,15 @@ mod overlap;
 mod pair;
 mod patch;
 
-pub use assembly::{Assembly, AssemblyError, Coverage, Progress, Report, Scope, Stale};
+pub use assembly::{Assembly, AssemblyError, Coverage, Report, Scope, Stale};
 pub use geometry::{Geometry, GeometryError, Surface, Validity};
 pub use overlap::{Overlap, OverlapVolume};
 pub use pair::check_pair;
 
+pub use crate::jobs::Progress;
 pub use crate::nearest::V3;
+
+use std::fmt;
 
 use patch::Placed;
 
@@ -53,6 +56,7 @@ pub type GroupId = u64;
 
 /// The distances that divide the classes, millimetres.
 #[derive(Debug, Clone, Copy, PartialEq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct Settings {
     /// Up to this distance, and up to this depth, surfaces touch. It covers rounding, not how well
     /// parts are made: 0.001 by default.
@@ -80,6 +84,11 @@ impl Settings {
 
 /// What the geometry of two bodies says.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+#[cfg_attr(
+    feature = "serde",
+    derive(serde::Serialize, serde::Deserialize),
+    serde(rename_all = "snake_case")
+)]
 pub enum Class {
     /// Farther apart than [`Settings::gap`].
     Separated,
@@ -94,8 +103,48 @@ pub enum Class {
     Unresolved,
 }
 
+impl Class {
+    /// All of them, what most needs a look first. This is the order of [`Report::worst_first`].
+    pub const WORST_FIRST: [Self; 5] = [
+        Self::Overlapping,
+        Self::Unresolved,
+        Self::Touching,
+        Self::WithinTolerance,
+        Self::Separated,
+    ];
+
+    /// A stable name, the one in the serde form, such as `within_tolerance`. [`fmt::Display`] has the words for
+    /// people.
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Separated => "separated",
+            Self::WithinTolerance => "within_tolerance",
+            Self::Touching => "touching",
+            Self::Overlapping => "overlapping",
+            Self::Unresolved => "unresolved",
+        }
+    }
+}
+
+impl fmt::Display for Class {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.pad(match self {
+            Self::Separated => "Apart",
+            Self::WithinTolerance => "Small gap",
+            Self::Touching => "Touching",
+            Self::Overlapping => "Overlap",
+            Self::Unresolved => "Unresolved",
+        })
+    }
+}
+
 /// Why a pair is [`Class::Unresolved`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[cfg_attr(
+    feature = "serde",
+    derive(serde::Serialize, serde::Deserialize),
+    serde(rename_all = "snake_case")
+)]
 pub enum Reason {
     /// A body near the other has edges with a triangle on one side only, so what is inside it is not
     /// known: they may touch or overlap.
@@ -105,8 +154,29 @@ pub enum Reason {
     Approximation,
 }
 
+impl Reason {
+    /// A stable name, the one in the serde form: `open_surface` or `approximation`. [`fmt::Display`] has the words for
+    /// people.
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::OpenSurface => "open_surface",
+            Self::Approximation => "approximation",
+        }
+    }
+}
+
+impl fmt::Display for Reason {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.pad(match self {
+            Self::OpenSurface => "a surface is open",
+            Self::Approximation => "fit finer than the triangles",
+        })
+    }
+}
+
 /// A surface of a body in one revision of its geometry.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct SurfaceRef {
     /// The body.
     pub body: BodyId,
@@ -120,6 +190,11 @@ pub struct SurfaceRef {
 
 /// How two bodies touch at one place.
 #[derive(Debug, Clone, PartialEq)]
+#[cfg_attr(
+    feature = "serde",
+    derive(serde::Serialize, serde::Deserialize),
+    serde(tag = "kind", rename_all = "snake_case")
+)]
 pub enum ContactShape {
     /// Over an area.
     Face {
@@ -144,6 +219,7 @@ pub enum ContactShape {
 
 /// A place where two bodies touch.
 #[derive(Debug, Clone, PartialEq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct Contact {
     /// The surfaces that meet, in the order of the bodies of the pair.
     pub surfaces: [SurfaceRef; 2],
@@ -170,6 +246,7 @@ impl Contact {
 
 /// What was found out about two bodies.
 #[derive(Debug, Clone, PartialEq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct PairResult {
     /// The bodies, the lower number first.
     pub bodies: [BodyId; 2],
@@ -203,7 +280,8 @@ impl PairResult {
             ContactShape::Face { area, .. } => area,
             ContactShape::Line { .. } | ContactShape::Point { .. } => 0.0,
         });
-        areas.sum()
+        // A sum of no `f64` is -0.
+        areas.fold(0.0, |all, area| all + area)
     }
 
     /// Whether the class is the same for every distance within [`Self::uncertainty`]. An unresolved

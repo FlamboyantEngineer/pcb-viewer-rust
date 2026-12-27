@@ -119,6 +119,7 @@ impl FlatRegion {
 /// A whole board.
 #[derive(Debug, Clone, PartialEq, Default)]
 #[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
+#[cfg_attr(feature = "serde", serde(default))]
 pub struct Board {
     /// Total finished thickness: the sum of every stack-up layer that has a thickness, outer
     /// copper and both solder masks included (copper, dielectric, adhesive, stiffener, solder
@@ -136,6 +137,13 @@ pub struct Board {
     pub stack_regions: Vec<StackRegion>,
     /// Layers used by the design, with their source names, in display order.
     pub layers: Vec<LayerInfo>,
+    /// Layers that take each other's place when a part changes sides, beside those that are a pair by themselves
+    /// ([`Layer::flipped`]), such as the mechanical layers that Altium Designer pairs. A layer is in one pair at most.
+    #[cfg_attr(
+        feature = "serde",
+        serde(default, skip_serializing_if = "Vec::is_empty")
+    )]
+    pub layer_pairs: Vec<[Layer; 2]>,
     /// Number of copper layers.
     pub copper_layer_count: u8,
     /// Copper layers stored as negative planes. Layer names alone carry no polarity.
@@ -151,6 +159,14 @@ pub struct Board {
         serde(default, skip_serializing_if = "Vec::is_empty")
     )]
     pub negative_planes: Vec<Layer>,
+    /// Clearance of the antipads on the [negative planes](Board::negative_planes), from the edge
+    /// of the hole to the plane, when the source sets one. The model has one value for the whole
+    /// board, not one per net or hole.
+    #[cfg_attr(
+        feature = "serde",
+        serde(default, skip_serializing_if = "Option::is_none")
+    )]
+    pub plane_clearance: Option<Coord>,
     /// Board outlines. Usually one; panels and multi-board files have several. An outline may
     /// lie inside a cut-out (a board island in a panel frame, nesting depth 2, 4, …): it is
     /// solid board again. Use [`crate::outline::board_regions`] to pair every outline with the
@@ -255,9 +271,8 @@ pub struct Board {
         serde(default, skip_serializing_if = "NetDisplay::is_plain")
     )]
     pub net_display: NetDisplay,
-    /// Routed lengths and delays, from [`crate::length::compute`]. Readers fill it after
-    /// reading; call [`Board::update_lengths`] after changing the board or a pad's
-    /// [`Pad::die`].
+    /// Routed lengths and delays, from [`crate::length::compute`]. Empty until a program that needs them calls
+    /// [`Board::update_lengths`], which it does again after changing the board or a pad's [`Pad::die`].
     #[cfg_attr(
         feature = "serde",
         serde(default, skip_serializing_if = "crate::length::Lengths::is_empty")
@@ -527,10 +542,7 @@ impl Board {
         if let Some(id) = self.net_by_name(name) {
             return id;
         }
-        self.nets.push(Net {
-            name: name.to_owned(),
-            class: None,
-        });
+        self.nets.push(Net::new(name));
         self.nets.len() - 1
     }
 
@@ -605,6 +617,17 @@ impl Board {
             z.include_bounds(&mut b);
         }
         b
+    }
+
+    /// An empty board with this many copper layers and the usual thickness
+    /// ([`DEFAULT_BOARD_THICKNESS`](crate::layer::DEFAULT_BOARD_THICKNESS)). [`Board::default`] has neither, and so
+    /// no bottom layer.
+    pub fn new(copper_layers: u8) -> Self {
+        Self {
+            thickness: crate::layer::DEFAULT_BOARD_THICKNESS,
+            copper_layer_count: copper_layers,
+            ..Self::default()
+        }
     }
 
     /// Recomputes [`Board::lengths`] with [`crate::length::compute`].
@@ -758,10 +781,7 @@ impl NetInterner {
         if let Some(&id) = self.ids.get(name) {
             return Some(id);
         }
-        board.nets.push(Net {
-            name: name.to_owned(),
-            class: None,
-        });
+        board.nets.push(Net::new(name));
         let id = board.nets.len() - 1;
         self.ids.insert(name.to_owned(), id);
         Some(id)
@@ -782,13 +802,47 @@ impl NetInterner {
 pub struct Net {
     /// Net name, as the source writes it; never empty.
     pub name: String,
-    /// Net class, when known.
+    /// Net class, when known: the one to show. Of several it is the most important.
+    #[cfg_attr(feature = "serde", serde(default))]
     pub class: Option<String>,
+    /// All classes of a net that is in several, the most important first. May be empty otherwise.
+    /// [`Net::all_classes`] works in either case.
+    #[cfg_attr(
+        feature = "serde",
+        serde(default, skip_serializing_if = "Vec::is_empty")
+    )]
+    pub classes: Vec<String>,
+}
+
+impl Net {
+    /// A net without a class.
+    pub fn new(name: impl Into<String>) -> Self {
+        Self {
+            name: name.into(),
+            class: None,
+            classes: Vec::new(),
+        }
+    }
+
+    /// Every class of the net once, the most important first.
+    pub fn all_classes(&self) -> impl Iterator<Item = &str> {
+        let shown = self.class.as_deref();
+        let others = self.classes.iter().map(String::as_str);
+        shown
+            .into_iter()
+            .chain(others.filter(move |c| Some(*c) != shown))
+    }
+
+    /// Whether the net is in the class of this name.
+    pub fn in_class(&self, name: &str) -> bool {
+        self.all_classes().any(|class| class == name)
+    }
 }
 
 /// A placed component (footprint instance).
 #[derive(Debug, Clone, PartialEq, Default)]
 #[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
+#[cfg_attr(feature = "serde", serde(default))]
 pub struct Component {
     /// Reference designator, such as `U1`.
     pub designator: String,
@@ -824,12 +878,23 @@ pub struct Component {
     pub height: Option<Coord>,
     /// Excluded from the bill of materials.
     pub exclude_from_bom: bool,
+    /// Left out of a file for a placement machine, such as a fiducial or a mechanical part.
+    #[cfg_attr(feature = "serde", serde(skip_serializing_if = "std::ops::Not::not"))]
+    pub exclude_from_position: bool,
     /// Not populated on the board (do not place).
     pub do_not_populate: bool,
     /// The id that links this part to its schematic symbol ([`crate::schematic::SchSymbol::uid`])
     /// when the source has one: KiCad, the last segment of the footprint's `(path …)`; Altium,
     /// `SOURCEUNIQUEID`. Otherwise the part's own stable id from the source file, if any.
+    /// Every placement of a sheet that is used several times can have the same; [`Component::id`] tells them apart.
     pub uid: Option<String>,
+    /// The source's own id of this placement, which no other part of the board has and which stays when the part is
+    /// moved or renamed, such as KiCad's footprint `uuid`. `None` when the reader gives none.
+    #[cfg_attr(
+        feature = "serde",
+        serde(default, skip_serializing_if = "Option::is_none")
+    )]
+    pub id: Option<String>,
     /// Exists on the board only and has no schematic symbol (KiCad `board_only`), such as a
     /// logo or a fiducial. Reconciliation with a schematic skips such parts.
     #[cfg_attr(feature = "serde", serde(default))]
@@ -1662,19 +1727,21 @@ pub struct Pad {
     /// Pad number or name, such as `1` or `A3`.
     pub number: String,
     /// Kind of pad.
+    #[cfg_attr(feature = "serde", serde(default))]
     pub kind: PadKind,
     /// Centre of the copper shape in board coordinates. The hole, if any, is at
     /// `position + rotate(drill.offset, rotation)`.
     pub position: Point,
     /// Rotation in degrees counter-clockwise, board frame (absolute, the component rotation
     /// included). Readers normalise it to `[0, 360)`.
-    #[cfg_attr(feature = "serde", serde(with = "crate::serde_util::angle"))]
+    #[cfg_attr(feature = "serde", serde(default, with = "crate::serde_util::angle"))]
     pub rotation: f64,
     /// Shape on the outer layers (and inner layers unless overridden).
     pub shape: PadShape,
     /// Size before rotation.
     pub size: Size,
     /// Different copper on specific layers (Altium top-middle-bottom or full stacks).
+    #[cfg_attr(feature = "serde", serde(default))]
     pub layer_overrides: Vec<(Layer, PadCopper)>,
     /// Copper layers the pad spans. SMD pads span one layer. `None`: the pad has no copper at
     /// all, such as a stencil-only aperture or an Altium pad on a non-copper layer (this
@@ -1686,8 +1753,10 @@ pub struct Pad {
     pub copper: Option<LayerSpan>,
     /// Solder mask openings on [top, bottom]: `true` means the mask is OPEN over the pad (the
     /// same sense as [`Via::mask_opening`] returning `Some`).
+    #[cfg_attr(feature = "serde", serde(default))]
     pub mask: [bool; 2],
     /// Solder paste on each side.
+    #[cfg_attr(feature = "serde", serde(default))]
     pub paste: [bool; 2],
     /// Effective solder mask expansion for this pad, after the tool's inheritance (pad, then
     /// footprint, then board rule). `None` means the source has no value anywhere; treat it
@@ -1718,6 +1787,18 @@ pub struct Pad {
         serde(default, skip_serializing_if = "Option::is_none")
     )]
     pub die: Option<PinLength>,
+    /// What the pin of this pad is called, such as `VCC`, when the board says it (KiCad `pinfunction`).
+    #[cfg_attr(
+        feature = "serde",
+        serde(default, skip_serializing_if = "Option::is_none")
+    )]
+    pub function: Option<String>,
+    /// The source's own id of the pad, as [`Component::id`] is that of a part. `None` when the reader gives none.
+    #[cfg_attr(
+        feature = "serde",
+        serde(default, skip_serializing_if = "Option::is_none")
+    )]
+    pub id: Option<String>,
 }
 
 /// Length of the path inside a part from its pad to the die or contact.
@@ -1779,6 +1860,8 @@ impl Default for Pad {
             drill: None,
             net: None,
             die: None,
+            function: None,
+            id: None,
         }
     }
 }
@@ -2110,6 +2193,26 @@ pub struct Track {
     pub net: Option<NetId>,
     /// Owning component, for tracks drawn inside a footprint.
     pub component: Option<ComponentId>,
+    /// The source's own id of the track, as [`Component::id`] is that of a part. `None` when the reader gives none.
+    #[cfg_attr(
+        feature = "serde",
+        serde(default, skip_serializing_if = "Option::is_none")
+    )]
+    pub id: Option<String>,
+}
+
+impl Track {
+    /// A track without a net.
+    pub fn new(layer: Layer, width: Coord, shape: Shape) -> Self {
+        Self {
+            layer,
+            width,
+            shape,
+            net: None,
+            component: None,
+            id: None,
+        }
+    }
 }
 
 /// A via.
@@ -2148,9 +2251,37 @@ pub struct Via {
         serde(default, skip_serializing_if = "ViaProtection::is_none")
     )]
     pub protection: ViaProtection,
+    /// The part it belongs to, for a via of a footprint.
+    #[cfg_attr(
+        feature = "serde",
+        serde(default, skip_serializing_if = "Option::is_none")
+    )]
+    pub component: Option<ComponentId>,
+    /// The source's own id of the via, as [`Component::id`] is that of a part. `None` when the reader gives none.
+    #[cfg_attr(
+        feature = "serde",
+        serde(default, skip_serializing_if = "Option::is_none")
+    )]
+    pub id: Option<String>,
 }
 
 impl Via {
+    /// A via through the whole board without a net, tented on both sides. `diameter` is that of the land.
+    pub fn new(position: Point, diameter: Coord, drill: Coord) -> Self {
+        Self {
+            position,
+            diameter,
+            drill,
+            span: LayerSpan::THROUGH,
+            net: None,
+            mask: [ViaMask::Covered; 2],
+            layer_diameters: Vec::new(),
+            protection: ViaProtection::default(),
+            component: None,
+            id: None,
+        }
+    }
+
     /// The land diameter on `layer`: `None` when the via does not span that copper layer,
     /// otherwise the `layer_diameters` entry for it or `diameter`. A result `<= drill` means
     /// no annular land there (only the barrel).
@@ -2526,9 +2657,11 @@ pub struct Zone {
     )]
     pub holes: Vec<Contour>,
     /// The computed fill, ready to draw. Empty when the source stored no fill.
+    #[cfg_attr(feature = "serde", serde(default))]
     pub fill: Vec<Polygon>,
     /// Fill priority: a higher value fills first and wins where pours overlap (KiCad's
     /// meaning; the Altium reader inverts its pour index to match).
+    #[cfg_attr(feature = "serde", serde(default))]
     pub priority: i32,
     /// `Some` for a rule area or keep-out rather than copper, saying what it restricts; `None`
     /// for copper. A closed keep-out area is a `Zone` with `keepout: Some(..)` on the layer it
@@ -2544,6 +2677,30 @@ pub struct Zone {
     pub component: Option<ComponentId>,
     /// Name in the source, if any.
     pub name: Option<String>,
+    /// The source's own id of the zone, as [`Component::id`] is that of a part. `None` when the reader gives none.
+    #[cfg_attr(
+        feature = "serde",
+        serde(default, skip_serializing_if = "Option::is_none")
+    )]
+    pub id: Option<String>,
+}
+
+impl Zone {
+    /// A copper area without a net, not filled yet.
+    pub fn new(layer: Layer, outline: Contour) -> Self {
+        Self {
+            layer,
+            net: None,
+            outline,
+            holes: Vec::new(),
+            fill: Vec::new(),
+            priority: 0,
+            keepout: None,
+            component: None,
+            name: None,
+            id: None,
+        }
+    }
 }
 
 /// A drawn shape on a layer.
@@ -2557,6 +2714,7 @@ pub struct Graphic {
     /// Outline stroke.
     pub stroke: Stroke,
     /// Whether the closed shape is filled.
+    #[cfg_attr(feature = "serde", serde(default))]
     pub filled: bool,
     /// Owning component.
     pub component: Option<ComponentId>,
@@ -2565,6 +2723,7 @@ pub struct Graphic {
     /// Clear polarity: the shape erases only what was drawn BEFORE it on the same layer, in
     /// [`Board::graphics`] order (Gerber `LPC`, Altium plane voids and cut-out regions).
     /// Consumers must honour that order; later shapes draw over the cleared area again.
+    #[cfg_attr(feature = "serde", serde(default))]
     pub clear: bool,
     /// `Some` when the shape is a keep-out (an open or closed keep-out line, arc or shape),
     /// saying what it restricts; it restricts `layer` (every copper layer when `layer` is
@@ -2575,6 +2734,29 @@ pub struct Graphic {
         serde(default, skip_serializing_if = "Option::is_none")
     )]
     pub keepout: Option<KeepOut>,
+    /// The source's own id of the drawing, as [`Component::id`] is that of a part. `None` when the reader gives none.
+    #[cfg_attr(
+        feature = "serde",
+        serde(default, skip_serializing_if = "Option::is_none")
+    )]
+    pub id: Option<String>,
+}
+
+impl Graphic {
+    /// An outline that is not filled and belongs to no part and no net.
+    pub fn new(layer: Layer, shape: Shape, stroke: Stroke) -> Self {
+        Self {
+            layer,
+            shape,
+            stroke,
+            filled: false,
+            component: None,
+            net: None,
+            clear: false,
+            keepout: None,
+            id: None,
+        }
+    }
 }
 
 /// What a text on the board represents.
@@ -2614,10 +2796,12 @@ pub struct BoardText {
     /// The text and its placement.
     pub text: Text,
     /// What it shows.
+    #[cfg_attr(feature = "serde", serde(default))]
     pub role: TextRole,
     /// Owning component.
     pub component: Option<ComponentId>,
     /// Knockout (inverted) text, drawn as a filled box with the glyphs removed.
+    #[cfg_attr(feature = "serde", serde(default))]
     pub knockout: bool,
     /// Fixed-size knockout rectangle, when specified by the author.
     #[cfg_attr(
@@ -2625,6 +2809,27 @@ pub struct BoardText {
         serde(default, skip_serializing_if = "Option::is_none")
     )]
     pub frame: Option<TextFrame>,
+    /// The source's own id of the text, as [`Component::id`] is that of a part. `None` when the reader gives none.
+    #[cfg_attr(
+        feature = "serde",
+        serde(default, skip_serializing_if = "Option::is_none")
+    )]
+    pub id: Option<String>,
+}
+
+impl BoardText {
+    /// Free text that belongs to no part.
+    pub fn new(layer: Layer, text: Text) -> Self {
+        Self {
+            layer,
+            text,
+            role: TextRole::default(),
+            component: None,
+            knockout: false,
+            frame: None,
+            id: None,
+        }
+    }
 }
 
 /// A hole that is not part of a pad or via, such as a mounting hole drawn as a hole.
@@ -2652,6 +2857,18 @@ pub struct Hole {
         serde(default, skip_serializing_if = "ViaProtection::is_none")
     )]
     pub protection: ViaProtection,
+    /// The part it belongs to, for a hole of a footprint.
+    #[cfg_attr(
+        feature = "serde",
+        serde(default, skip_serializing_if = "Option::is_none")
+    )]
+    pub component: Option<ComponentId>,
+    /// The source's own id of the hole, as [`Component::id`] is that of a part. `None` when the reader gives none.
+    #[cfg_attr(
+        feature = "serde",
+        serde(default, skip_serializing_if = "Option::is_none")
+    )]
+    pub id: Option<String>,
 }
 
 impl Hole {
@@ -2787,6 +3004,8 @@ mod model_tests {
             mask: [ViaMask::Covered; 2],
             layer_diameters: Vec::new(),
             protection: ViaProtection::default(),
+            component: None,
+            id: None,
         };
         assert_eq!(via.ipc4761(), Some(Ipc4761::Ia));
     }
@@ -2935,6 +3154,8 @@ mod model_tests {
             mask: [ViaMask::Covered; 2],
             layer_diameters: vec![(Layer::Copper(1), mm(1.4))],
             protection: ViaProtection::default(),
+            component: None,
+            id: None,
         });
         assert_eq!(board.bbox().max.x, mm(10.7));
     }
@@ -3004,6 +3225,7 @@ mod model_tests {
             component: None,
             knockout: false,
             frame: None,
+            id: None,
         });
         // A left/bottom-anchored text extends right and up from its anchor.
         let tb = t.bbox();
@@ -3074,6 +3296,8 @@ mod model_tests {
             ],
             layer_diameters: vec![(Layer::Copper(1), mm(0.3))],
             protection: ViaProtection::default(),
+            component: None,
+            id: None,
         };
         assert_eq!(v.diameter_on(Layer::TOP_COPPER), Some(mm(0.6)));
         assert_eq!(v.diameter_on(Layer::Copper(1)), Some(mm(0.3)));
@@ -3381,6 +3605,7 @@ mod model_tests {
             },
             net: None,
             component: None,
+            id: None,
         });
         let bb = b.bbox();
         assert_eq!(bb.min.x, -mm(0.5));
@@ -3402,6 +3627,7 @@ mod model_tests {
             component: None,
             knockout: false,
             frame: None,
+            id: None,
         });
         // Ten stroke-font characters of 0.6 mm, turned to run up from the anchor.
         let bb = t.bbox();
@@ -3426,6 +3652,7 @@ mod model_tests {
             component: None,
             knockout: false,
             frame: None,
+            id: None,
         };
         let mut b = Board::default();
         b.texts.push(text("R1", 0.0, true));
@@ -3583,6 +3810,7 @@ mod tests {
             net: None,
             clear: false,
             keepout: None,
+            id: None,
         });
         let json = serde_json::to_string(&board).unwrap();
         assert!(json.contains(r#""rotation":"inf""#), "{json}");
@@ -3681,6 +3909,7 @@ mod tests {
             }),
             component: None,
             name: None,
+            id: None,
         };
         let mut z = serde_json::to_value(&zone).unwrap();
         assert_eq!(serde_json::from_value::<Zone>(z.clone()).unwrap(), zone);
@@ -3706,8 +3935,10 @@ mod tests {
         };
         let previous = serde_json::to_value(&board).unwrap();
         assert!(previous.get("negative_planes").is_none());
+        assert!(previous.get("plane_clearance").is_none());
         assert_eq!(serde_json::from_value::<Board>(previous).unwrap(), board);
         board.negative_planes.push(Layer::Copper(2));
+        board.plane_clearance = Some(200_000);
         let stored = serde_json::to_value(&board).unwrap();
         assert_eq!(serde_json::from_value::<Board>(stored).unwrap(), board);
     }

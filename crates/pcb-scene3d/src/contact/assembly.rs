@@ -3,9 +3,9 @@
 use std::collections::BTreeMap;
 use std::fmt;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicU32, Ordering};
 
-use crate::jobs::run_indexed;
+use crate::jobs::{Progress, Watch, run_indexed, threads};
 use crate::math::{Mat4, rigid_inverse};
 use crate::nearest::{Box3, apart};
 use crate::sweep::{Flat, sweep};
@@ -15,11 +15,13 @@ use super::pair::{check, class_of};
 use super::patch::Placed;
 use super::{BodyId, Class, Geometry, GroupId, PairResult, Settings, SurfaceRef, Validity};
 
-/// Most threads a check uses.
-const THREADS: usize = 8;
-
 /// Why an assembly did not take a change.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(
+    feature = "serde",
+    derive(serde::Serialize, serde::Deserialize),
+    serde(rename_all = "snake_case")
+)]
 pub enum AssemblyError {
     /// There is a body with this number already.
     Taken(BodyId),
@@ -51,6 +53,11 @@ impl std::error::Error for AssemblyError {}
 
 /// Why a reference no longer names something.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(
+    feature = "serde",
+    derive(serde::Serialize, serde::Deserialize),
+    serde(rename_all = "snake_case")
+)]
 pub enum Stale {
     /// The body is not in the assembly.
     Body,
@@ -75,18 +82,14 @@ impl fmt::Display for Stale {
 
 impl std::error::Error for Stale {}
 
-/// How far a check is.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Progress {
-    /// Pairs done, with those kept from an earlier check.
-    pub done: usize,
-    /// Pairs near enough to be looked at.
-    pub total: usize,
-}
-
 /// Which pairs a check looks at. Two bodies of one group are never among them.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 #[non_exhaustive]
+#[cfg_attr(
+    feature = "serde",
+    derive(serde::Serialize, serde::Deserialize),
+    serde(tag = "kind", content = "group", rename_all = "snake_case")
+)]
 pub enum Scope {
     /// All others.
     #[default]
@@ -133,6 +136,7 @@ fn pairs_of(bodies: usize) -> usize {
 /// What a check knew about a body.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct Coverage {
     /// The body.
     pub body: BodyId,
@@ -141,12 +145,14 @@ pub struct Coverage {
     /// The revision of the geometry looked at.
     pub revision: u64,
     /// Whether it is closed; or why there is no geometry, for a body that was not checked at all.
+    #[cfg_attr(feature = "serde", serde(with = "saved::geometry"))]
     pub geometry: Result<Validity, String>,
 }
 
 /// The answer for a whole assembly.
 #[derive(Debug, Clone, PartialEq)]
 #[non_exhaustive]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct Report {
     /// The distances it was made with.
     pub settings: Settings,
@@ -157,6 +163,7 @@ pub struct Report {
     /// The pairs asked for whose boxes come within [`Settings::gap`] of each other, in the order of
     /// their numbers. The others asked for are [`Class::Separated`]. A result that stays is shared
     /// with the assembly and with its later reports.
+    #[cfg_attr(feature = "serde", serde(with = "saved::pairs"))]
     pub pairs: Vec<Arc<PairResult>>,
     /// Pairs asked for that are separated by their boxes alone.
     pub separated_by_box: usize,
@@ -169,7 +176,116 @@ pub struct Report {
     pub pending: Vec<[BodyId; 2]>,
 }
 
+/// The JSON of what has another form in memory.
+#[cfg(feature = "serde")]
+mod saved {
+    /// A [`Validity`](super::Validity) as it is, or `{"kind":"unavailable","reason":"..."}`.
+    pub mod geometry {
+        use serde::{Deserialize, Deserializer, Serialize, Serializer};
+
+        use crate::contact::Validity;
+
+        #[derive(Serialize, Deserialize)]
+        #[serde(tag = "kind", rename_all = "snake_case")]
+        enum Form {
+            Closed,
+            Rewound,
+            Open { edges: usize },
+            Unavailable { reason: String },
+        }
+
+        pub fn serialize<S: Serializer>(
+            geometry: &Result<Validity, String>,
+            to: S,
+        ) -> Result<S::Ok, S::Error> {
+            let form = match geometry {
+                Ok(Validity::Closed) => Form::Closed,
+                Ok(Validity::Rewound) => Form::Rewound,
+                Ok(Validity::Open { edges }) => Form::Open { edges: *edges },
+                Err(reason) => Form::Unavailable {
+                    reason: reason.clone(),
+                },
+            };
+            form.serialize(to)
+        }
+
+        pub fn deserialize<'de, D: Deserializer<'de>>(
+            from: D,
+        ) -> Result<Result<Validity, String>, D::Error> {
+            Ok(match Form::deserialize(from)? {
+                Form::Closed => Ok(Validity::Closed),
+                Form::Rewound => Ok(Validity::Rewound),
+                Form::Open { edges } => Ok(Validity::Open { edges }),
+                Form::Unavailable { reason } => Err(reason),
+            })
+        }
+    }
+
+    /// Results without the pointers to them.
+    pub mod pairs {
+        use std::sync::Arc;
+
+        use serde::{Deserialize, Deserializer, Serializer};
+
+        use crate::contact::PairResult;
+
+        pub fn serialize<S: Serializer>(
+            pairs: &[Arc<PairResult>],
+            to: S,
+        ) -> Result<S::Ok, S::Error> {
+            to.collect_seq(pairs.iter().map(Arc::as_ref))
+        }
+
+        pub fn deserialize<'de, D: Deserializer<'de>>(
+            from: D,
+        ) -> Result<Vec<Arc<PairResult>>, D::Error> {
+            let pairs = Vec::<PairResult>::deserialize(from)?;
+            Ok(pairs.into_iter().map(Arc::new).collect())
+        }
+    }
+}
+
+/// What a pair is listed by, worked out once for each.
+struct Rank {
+    class: usize,
+    thickness: f64,
+    area: f64,
+    separation: f64,
+    bodies: [BodyId; 2],
+}
+
+impl Rank {
+    fn of(pair: &PairResult) -> Self {
+        let order = Class::WORST_FIRST;
+        let class = order.iter().position(|c| *c == pair.class);
+        Self {
+            class: class.unwrap_or(order.len()),
+            thickness: pair.overlap.as_ref().map_or(0.0, |o| o.thickness),
+            area: pair.area(),
+            separation: pair.separation,
+            bodies: pair.bodies,
+        }
+    }
+
+    fn order(&self, other: &Self) -> std::cmp::Ordering {
+        (self.class.cmp(&other.class))
+            .then_with(|| other.thickness.total_cmp(&self.thickness))
+            .then_with(|| other.area.total_cmp(&self.area))
+            .then_with(|| self.separation.total_cmp(&other.separation))
+            .then_with(|| self.bodies.cmp(&other.bodies))
+    }
+}
+
 impl Report {
+    /// The pairs in the order in which they need a look: overlaps from the thickest, so that a body
+    /// buried in another comes before one that dips into it, then unresolved ones, contacts
+    /// from the largest and gaps from the smallest.
+    pub fn worst_first(&self) -> Vec<&Arc<PairResult>> {
+        let mut pairs: Vec<_> = self.pairs.iter().map(|p| (Rank::of(p), p)).collect();
+        pairs.sort_by(|(a, _), (b, _)| a.order(b));
+        pairs.into_iter().map(|(_, pair)| pair).collect()
+    }
+
     /// Whether every pair was looked at that could be.
     pub fn is_finished(&self) -> bool {
         self.pending.is_empty()
@@ -513,7 +629,8 @@ impl Assembly {
     /// neither body changed since they were last checked keep their result.
     ///
     /// `keep_going` is asked again and again, from these threads; when it says no the check ends soon
-    /// with what it has. Results are the same whatever the number of threads.
+    /// with what it has. [`Progress`] counts pairs that are near enough to be looked at, those kept from an
+    /// earlier check among the done ones. Results are the same whatever the number of threads.
     pub fn check(&mut self, keep_going: &(dyn Fn(Progress) -> bool + Sync)) -> Report {
         let near = self.candidates();
         let asked = self.scope.count(self.usable().map(|(_, body)| body.group));
@@ -528,18 +645,7 @@ impl Assembly {
             .copied()
             .collect();
 
-        let done = AtomicUsize::new(near.len() - open.len());
-        let is_stopped = AtomicBool::new(false);
-        let go = || {
-            let progress = Progress {
-                done: done.load(Ordering::Relaxed),
-                total: near.len(),
-            };
-            if !is_stopped.load(Ordering::Relaxed) && !keep_going(progress) {
-                is_stopped.store(true, Ordering::Relaxed);
-            }
-            !is_stopped.load(Ordering::Relaxed)
-        };
+        let watch = Watch::new(keep_going, near.len() - open.len(), near.len());
         // Large bodies first, so that no thread is left with one at the end.
         let size = |id: &BodyId| {
             let geometry = self.bodies.get(id).and_then(|b| b.geometry.as_ref().ok());
@@ -547,14 +653,10 @@ impl Assembly {
         };
         let mut order: Vec<usize> = (0..open.len()).collect();
         order.sort_by_key(|&i| std::cmp::Reverse(open[i].iter().map(size).sum::<usize>()));
-        let threads = std::thread::available_parallelism().map_or(1, std::num::NonZero::get);
-        let results = run_indexed(&order, threads.min(THREADS), |i| {
+        let results = run_indexed(&order, threads(), |i| {
             let [a, b] = open[i];
-            let result = go()
-                .then(|| check(self.placed(a)?, self.placed(b)?, &self.settings, &go))
-                .flatten();
-            done.fetch_add(usize::from(result.is_some()), Ordering::Relaxed);
-            result
+            let go = || watch.go();
+            watch.try_step(|| check(self.placed(a)?, self.placed(b)?, &self.settings, &go))
         });
 
         let mut pending = Vec::new();

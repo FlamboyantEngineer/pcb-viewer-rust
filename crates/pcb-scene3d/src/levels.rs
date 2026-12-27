@@ -62,7 +62,7 @@ fn coat<'a>(rows: impl IntoIterator<Item = &'a StackEntry>, side: Side) -> Optio
 
 impl Levels {
     /// The heights of the uniform board, with this thickness for outer copper that the stack-up
-    /// gives none, mm.
+    /// gives none, mm. A face without copper has none.
     pub(crate) fn board(board: &Board, default_copper: f64) -> Self {
         let total = mm(if board.thickness > 0 {
             board.thickness
@@ -74,7 +74,14 @@ impl Levels {
                 r.material == StackMaterial::Copper && r.layer.and_then(Layer::side) == Some(side)
             }))
         };
-        let copper = [Side::Top, Side::Bottom].map(|s| outer(s).unwrap_or(default_copper));
+        let copper = [Side::Top, Side::Bottom].map(|s| {
+            let fallback = if crate::copper::is_bare(board, s) {
+                0.0
+            } else {
+                default_copper
+            };
+            outer(s).unwrap_or(fallback)
+        });
         let mask = [Side::Top, Side::Bottom].map(|s| {
             coat(
                 board

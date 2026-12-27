@@ -52,7 +52,7 @@ fn copper_covers_the_plated_part_of_an_edge_and_laminate_the_rest() {
     // The outer copper runs over the plating to the edge.
     let foil = facing(mesh(&scene, "copper_edges_top"), [0.0, -1.0, 0.0], front);
     assert!((foil - 6.0 * 0.035).abs() < 1e-4, "{foil}");
-    assert_eq!(mesh(&scene, "edge_plating").layer_id(), "vias");
+    assert_eq!(mesh(&scene, "edge_plating").layer.id(), "vias");
 }
 
 /// PV-SCN-3.17

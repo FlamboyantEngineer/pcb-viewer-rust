@@ -16,6 +16,7 @@ pub const MAX_SLICE: usize = 1 << 24;
 
 /// What a volume says about a point.
 #[derive(Debug, Clone, Copy, PartialEq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct VolumeHit<T = f32> {
     /// The value there, or why there is none.
     pub reading: Reading<T>,
@@ -146,6 +147,14 @@ fn margin(interpolation: Interpolation) -> f64 {
 /// Samples at `origin + i * step[0] + j * step[1] + k * step[2]`, `i` running first and `k`
 /// last. The steps need not be perpendicular or equal.
 #[derive(Debug, Clone)]
+#[cfg_attr(feature = "serde", derive(serde::Deserialize))]
+#[cfg_attr(
+    feature = "serde",
+    serde(
+        try_from = "crate::json::RawGrid<T, 3>",
+        bound(deserialize = "T: Value + serde::Deserialize<'de>")
+    )
+)]
 pub struct Grid3<T = f32> {
     size: [usize; 3],
     /// From sample numbers to the scene.
@@ -628,8 +637,7 @@ impl<T: Value> Volume<T> for PlaneStack<T> {
 ///
 /// # Errors
 /// [`FieldError::Range`] when the box is empty or not finite, [`FieldError::Size`] when a side of
-/// `size` is below 2 or above [`crate::grid::MAX_SIDE`] or there are more than [`MAX_SLICE`]
-/// places, [`FieldError::Transform`] when the places are too close to tell apart.
+/// `size` is below 2 or there are more than [`MAX_SLICE`] places, [`FieldError::Transform`] when the places are too close to tell apart.
 pub fn slice<T: Value, S: Volume<T> + ?Sized>(
     volume: &S,
     plane: &Plane,

@@ -24,6 +24,11 @@ Sources: `crates/ecad-model/src/ratsnest/`, `crates/ecad-draw/src/board/ratsnest
   the jumper is `drawn`.
 - **1.7** A net without copper has no line, and copper without a net is left out. Copper on two layers that ends at one place
   without a via gives a line whose ends are one point.
+- **1.8** A `Connection` names what each end is on, `from_owner` and `to_owner`. Of several objects of one piece at a point it
+  is the pad, then the track, the via, the zone and the graphic, each the first in the board.
+- **1.9** `copper_islands` lists the pieces of each net with all objects on them, those made of nothing but pours too. A zone
+  with several islands, or a pad whose lands are pieces of their own, can be in several.
+- **1.10** With the feature `serde` the lines and the pieces are JSON.
 
 ## PV-RAT-2 Layers
 

@@ -2,8 +2,8 @@
 
 use std::collections::BTreeMap;
 
-use ecad_model::board::{Drill, Via, ViaProtection};
-use ecad_model::geometry::{Contour, Point};
+use ecad_model::board::{Board, Drill, Via, ViaProtection};
+use ecad_model::geometry::{BBox, Contour, Point};
 use ecad_model::layer::{Layer, LayerSpan, Side};
 use i_overlay::core::{fill_rule::FillRule, overlay_rule::OverlayRule};
 use i_overlay::float::{clip::FloatClip, single::SingleFloatOverlay};
@@ -14,9 +14,9 @@ use crate::copper::Foil;
 use crate::edges::Band;
 use crate::levels::Levels;
 use crate::mesh::{Mesh, Xy, circle, ring_area};
-use crate::surface::{Region, around, bounds, clipped, face};
+use crate::surface::{Region, around, bounds, clipped, face, filled_area};
 use crate::sweep::sweep;
-use crate::{Builder, mat};
+use crate::{Builder, SceneLayer, mat};
 
 pub(super) struct Bore {
     /// What it was drilled for.
@@ -137,6 +137,29 @@ pub(super) fn ccw(mut ring: Vec<Xy>) -> Vec<Xy> {
         ring.reverse();
     }
     ring
+}
+
+/// Smallest area that an outline has to enclose, mm²: less is what rounding leaves of a line.
+const LEAST_BOARD: f64 = 1e-6;
+
+/// Whether an outline encloses a board. One that was not closed or that runs back on itself does not.
+pub(super) fn encloses(outline: &Contour, tolerance: f64) -> bool {
+    let ring = outline.flatten(tolerance);
+    let first = ring.first().copied().unwrap_or_default();
+    let ring = ring.into_iter().map(|p| crate::scene_xy(p, first));
+    let area = filled_area(vec![ring.collect()]);
+    area.iter().flatten().map(|r| ring_area(r)).sum::<f64>() > LEAST_BOARD
+}
+
+/// The box around the outlines that enclose a board. `None` when there are none: the board is taken as
+/// one without an outline.
+pub(super) fn outline_box(board: &Board, tolerance: f64) -> Option<BBox> {
+    let mut all = BBox::EMPTY;
+    let outlines = board.outlines.iter().filter(|o| encloses(o, tolerance));
+    for outline in outlines {
+        all.union(&outline.bbox());
+    }
+    (!all.is_empty()).then_some(all)
 }
 
 impl Builder<'_> {
@@ -308,11 +331,12 @@ impl Builder<'_> {
     /// Board material before drilling, with CCW outlines and CW holes. Each outline loses
     /// the cut-outs nested directly in it, so a board island inside a cut-out (a board in
     /// its panel frame) stays solid. Boolean subtraction also handles cut-outs that cross
-    /// an edge or another cut-out; a cut-out that no outline contains is taken out of all.
+    /// an edge or another cut-out; a cut-out that no outline contains is taken out of all. Without
+    /// an outline that encloses anything it is the box around everything.
     pub(super) fn board_area(&self) -> Vec<Vec<Vec<Xy>>> {
         let board = self.board;
-        if board.outlines.is_empty() {
-            let b = board.bbox();
+        if self.limit.is_none() {
+            let b = content_box(board);
             if b.is_empty() {
                 return Vec::new();
             }
@@ -396,7 +420,7 @@ impl Builder<'_> {
         bands: &[Band],
         area: &Region,
     ) {
-        let mut plating = Mesh::new("edge_plating", mat::COPPER);
+        let mut plating = Mesh::new("edge_plating", mat::COPPER).on(SceneLayer::Vias);
         let holes: Region = bores.iter().map(|b| vec![b.ring.clone()]).collect();
         for band in bands {
             if let Some((bottom, top)) = self.band_depths(band, stack) {
@@ -409,8 +433,8 @@ impl Builder<'_> {
     }
 
     pub(super) fn barrels(&mut self, stack: &[Foil], bores: &[Bore], area: &[Vec<Vec<Xy>>]) {
-        let mut plated = Mesh::new("hole_plating", mat::COPPER);
-        let mut barrels = Mesh::new("via_barrels", mat::COPPER);
+        let mut plated = Mesh::new("hole_plating", mat::COPPER).on(SceneLayer::Vias);
+        let mut barrels = Mesh::new("via_barrels", mat::COPPER).on(SceneLayer::Vias);
 
         // A hole that runs into another one (the chords of a routed arc, nibbled slots) has
         // no wall inside it. Only those holes go through the extra clip.
@@ -530,13 +554,32 @@ impl Builder<'_> {
                 add(bottom + depth / 3.0, true);
             }
         }
-        let mut fill = Mesh::new("via_fill", mat::VIA_FILL);
+        let mut fill = Mesh::new("via_fill", mat::VIA_FILL).on(SceneLayer::Vias);
         let area = area.to_vec();
         for ((_, up), (z, discs)) in faces {
             face(&mut fill, &clipped(discs, &area, &Vec::new()), z, up);
         }
         self.scene.meshes.push(fill);
     }
+}
+
+/// The box around all that a board has beside its outlines.
+fn content_box(board: &Board) -> BBox {
+    if board.outlines.iter().all(Contour::is_empty) {
+        return board.bbox();
+    }
+    let without = Board {
+        cutouts: board.cutouts.clone(),
+        texts: board.texts.clone(),
+        holes: board.holes.clone(),
+        pads: board.pads.clone(),
+        tracks: board.tracks.clone(),
+        vias: board.vias.clone(),
+        graphics: board.graphics.clone(),
+        zones: board.zones.clone(),
+        ..Board::default()
+    };
+    without.bbox()
 }
 
 /// A body given as its sections from the bottom up: walls into `edges`, the rest into `faces`.

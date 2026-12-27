@@ -1,7 +1,9 @@
 //! The copper of one net and which of it touches.
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
+use super::span::Place;
+use crate::Owner;
 use crate::board::{Board, Graphic, NetId, Pad, Via, Zone};
 use crate::geometry::{BBox, Contour, Point, Polygon, Shape, bezier_point, flatten_arc_into};
 use crate::layer::Layer;
@@ -91,7 +93,8 @@ struct Ink {
 /// What is known of the copper of a net while its objects are added.
 #[derive(Default)]
 struct Objects {
-    count: usize,
+    /// What on the board each object is, or is part of.
+    owners: Vec<Owner>,
     ink: Vec<Ink>,
     /// The places where a connection may end, each with its object.
     places: Vec<(Point, usize)>,
@@ -104,9 +107,9 @@ fn at(p: Point) -> [f64; 2] {
 }
 
 impl Objects {
-    fn object(&mut self) -> usize {
-        self.count += 1;
-        self.count - 1
+    fn object(&mut self, owner: Owner) -> usize {
+        self.owners.push(owner);
+        self.owners.len() - 1
     }
 
     fn add(&mut self, object: usize, layer: Layer, half: f64, form: Form) {
@@ -138,7 +141,7 @@ impl Objects {
         self.add(object, layer, 0.0, Form::Area(area));
     }
 
-    fn pad(&mut self, board: &Board, pad: &Pad) -> Vec<usize> {
+    fn pad(&mut self, board: &Board, index: usize, pad: &Pad) -> Vec<usize> {
         let plated = pad.has_plated_hole();
         let mut objects = Vec::new();
         for layer in board.copper_layers() {
@@ -153,7 +156,7 @@ impl Objects {
             let object = match objects.last() {
                 Some(&object) if plated => object,
                 _ => {
-                    let object = self.object();
+                    let object = self.object(Owner::Pad(index));
                     objects.push(object);
                     self.places.push((pad.position, object));
                     object
@@ -175,8 +178,8 @@ impl Objects {
         objects
     }
 
-    fn via(&mut self, board: &Board, via: &Via) {
-        let object = self.object();
+    fn via(&mut self, board: &Board, index: usize, via: &Via) {
+        let object = self.object(Owner::Via(index));
         self.places.push((via.position, object));
         for layer in board.copper_layers() {
             if via.span.contains(layer) {
@@ -192,7 +195,7 @@ impl Objects {
     }
 
     /// A pour. Its islands are pieces of their own.
-    fn zone(&mut self, board: &Board, zone: &Zone) {
+    fn zone(&mut self, board: &Board, index: usize, zone: &Zone) {
         let plane;
         let fill = if zone.fill.is_empty() && board.negative_planes.contains(&zone.layer) {
             plane = [Polygon {
@@ -204,7 +207,7 @@ impl Objects {
             &zone.fill[..]
         };
         for island in fill {
-            let object = self.object();
+            let object = self.object(Owner::Zone(index));
             self.islands.push(object);
             let corners = island.outline.flatten(TOLERANCE);
             self.places.extend(corners.into_iter().map(|p| (p, object)));
@@ -212,8 +215,8 @@ impl Objects {
         }
     }
 
-    fn graphic(&mut self, graphic: &Graphic) {
-        let object = self.object();
+    fn graphic(&mut self, index: usize, graphic: &Graphic) {
+        let object = self.object(Owner::Graphic(index));
         let width = half(graphic.stroke.width);
         let (rings, closed) = rings(&graphic.shape);
         let corners = rings.first().into_iter().flatten();
@@ -295,20 +298,19 @@ fn track_points(shape: &Shape) -> Vec<Point> {
 }
 
 impl NetCopper {
-    /// The places where a connection of this net may end, each with the number of the piece of
-    /// copper it is on. Places on one number hang together.
-    pub(super) fn pieces(&self, board: &Board) -> Vec<(Point, usize)> {
+    /// The objects of this net, and which of them hang together.
+    fn joined(&self, board: &Board) -> (Objects, Sets) {
         let mut all = Objects::default();
         let mut pads: HashMap<usize, Vec<usize>> = HashMap::new();
         for &i in &self.pads {
-            pads.insert(i, all.pad(board, &board.pads[i]));
+            pads.insert(i, all.pad(board, i, &board.pads[i]));
         }
         for &i in &self.vias {
-            all.via(board, &board.vias[i]);
+            all.via(board, i, &board.vias[i]);
         }
         for &i in &self.tracks {
             let track = &board.tracks[i];
-            let object = all.object();
+            let object = all.object(Owner::Track(i));
             let points = track_points(&track.shape);
             let ends = [points.first(), points.last()];
             all.places
@@ -317,15 +319,12 @@ impl NetCopper {
             all.add(object, track.layer, half(track.width), line);
         }
         for &i in &self.zones {
-            all.zone(board, &board.zones[i]);
+            all.zone(board, i, &board.zones[i]);
         }
         for &i in &self.graphics {
-            all.graphic(&board.graphics[i]);
+            all.graphic(i, &board.graphics[i]);
         }
-        if all.count < 2 {
-            return Vec::new();
-        }
-        let mut sets = Sets::new(all.count);
+        let mut sets = Sets::new(all.owners.len());
         for jumper in &board.jumpers {
             let mut joined = jumper.pads.iter().filter_map(|i| pads.get(i)).flatten();
             if let Some(&first) = joined.next() {
@@ -335,17 +334,43 @@ impl NetCopper {
             }
         }
         join(&mut all.ink, &mut sets);
+        (all, sets)
+    }
+
+    /// What hangs together, as lists of objects of the board.
+    pub(super) fn islands(&self, board: &Board) -> Vec<Vec<Owner>> {
+        let (all, mut sets) = self.joined(board);
+        let mut islands: BTreeMap<usize, BTreeSet<Owner>> = BTreeMap::new();
+        for (object, owner) in all.owners.into_iter().enumerate() {
+            islands.entry(sets.find(object)).or_default().insert(owner);
+        }
+        let islands = islands
+            .into_values()
+            .map(|items| items.into_iter().collect());
+        let mut islands: Vec<Vec<Owner>> = islands.collect();
+        islands.sort_unstable();
+        islands
+    }
+
+    /// The places where a connection of this net may end, each with the number of the piece of
+    /// copper it is on. Places on one number hang together.
+    pub(super) fn pieces(&self, board: &Board) -> Vec<Place> {
+        let (all, mut sets) = self.joined(board);
+        let count = all.owners.len();
+        if count < 2 {
+            return Vec::new();
+        }
         // Pours that touch nothing else are there on purpose, as KiCad has it, and miss no
         // connection.
         let poured: HashSet<usize> = all.islands.iter().copied().collect();
-        let others = (0..all.count).filter(|object| !poured.contains(object));
+        let others = (0..count).filter(|object| !poured.contains(object));
         let wired: HashSet<usize> = others.map(|object| sets.find(object)).collect();
-        let mut places = all.places;
-        for (_, object) in &mut places {
-            *object = sets.find(*object);
-        }
-        places.retain(|(_, piece)| wired.contains(piece));
-        places
+        let places = all.places.into_iter().filter_map(|(at, object)| {
+            let owner = *all.owners.get(object)?;
+            let piece = sets.find(object);
+            wired.contains(&piece).then_some(Place { at, owner, piece })
+        });
+        places.collect()
     }
 }
 

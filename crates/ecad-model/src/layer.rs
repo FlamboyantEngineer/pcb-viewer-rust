@@ -394,6 +394,25 @@ pub struct LayerInfo {
     pub name: String,
     /// Display color the source file gives the layer, if any.
     pub color: Option<crate::geometry::Color>,
+    /// What the layer is for, in the words of the source, where [`LayerInfo::layer`] does not say it: the X2 file
+    /// function of a Gerber file (`Vcut,Top`), or the type of an ODB++ row (`ROUT`).
+    #[cfg_attr(
+        feature = "serde",
+        serde(default, skip_serializing_if = "Option::is_none")
+    )]
+    pub function: Option<String>,
+}
+
+impl LayerInfo {
+    /// A layer with its name, without a colour or a function.
+    pub fn new(layer: Layer, name: impl Into<String>) -> Self {
+        Self {
+            layer,
+            name: name.into(),
+            color: None,
+            function: None,
+        }
+    }
 }
 
 /// The default board thickness, 1.6 mm.

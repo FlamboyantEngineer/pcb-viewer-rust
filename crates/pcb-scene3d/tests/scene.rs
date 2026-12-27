@@ -93,6 +93,7 @@ fn board() -> Board {
         },
         net: None,
         component: None,
+        id: None,
     });
     b
 }
@@ -234,6 +235,7 @@ fn draws_silkscreen_text() {
         component: Some(0),
         knockout: false,
         frame: None,
+        id: None,
     });
     let scene = build_scene(&b, &SceneOptions::default());
     let silk = scene
@@ -297,6 +299,7 @@ fn rotated_bottom_pad_and_stencil_align_in_both_views() {
         net: None,
         clear: false,
         keepout: None,
+        id: None,
     });
     let scene = build_scene(&b, &SceneOptions::default());
     let mesh = |name: &str| scene.meshes.iter().find(|m| m.name == name).unwrap();
@@ -484,15 +487,22 @@ fn bodies_of_one_colour_share_one_material() {
 #[test]
 fn meshes_name_their_layer_and_the_one_they_lie_on() {
     let scene = build_scene(&board(), &SceneOptions::default());
-    for mesh in &scene.meshes {
-        assert_eq!(mesh.layer().id(), mesh.layer_id(), "{}", mesh.name);
+    let layers: std::collections::BTreeSet<_> = scene.meshes.iter().map(|m| m.layer).collect();
+    for layer in [SceneLayer::Board, SceneLayer::TopCopper, SceneLayer::Vias] {
+        assert!(layers.contains(&layer), "{layer:?} in {layers:?}");
     }
-    let relief = pcb_scene3d::mesh::Mesh::new("mask_relief_bottom", 0);
-    assert_eq!(relief.layer(), SceneLayer::BottomMask);
-    assert_eq!(relief.requires(), Some(SceneLayer::BottomCopper));
-    let foil = pcb_scene3d::mesh::Mesh::new("inner_copper_2", 0);
-    assert_eq!(foil.layer(), SceneLayer::InnerCopper(2));
-    assert_eq!(foil.requires(), None);
+    for mesh in &scene.meshes {
+        let is_relief = mesh.name.starts_with("mask_relief_");
+        assert_eq!(mesh.requires.is_some(), is_relief, "{}", mesh.name);
+    }
+    let relief = scene.meshes.iter().find(|m| m.name == "mask_relief_top");
+    let relief = relief.unwrap();
+    assert_eq!(relief.layer, SceneLayer::TopMask);
+    assert_eq!(relief.requires, Some(SceneLayer::TopCopper));
+    // What a host makes is where the host puts it, whatever its name.
+    let own = pcb_scene3d::mesh::Mesh::new("mask_top", 0);
+    assert_eq!(own.layer, SceneLayer::Board);
+    assert_eq!(own.on(SceneLayer::Models).layer, SceneLayer::Models);
 }
 
 /// PV-SCN-4.4
@@ -518,4 +528,77 @@ fn models_used_most_are_loaded_first_and_equal_parts_follow_each_other() {
     scene.repeated_models_first(&b);
     let order: Vec<usize> = scene.components.iter().map(|c| c.component).collect();
     assert_eq!(order, [2, 3, 5, 1, 4, 0, 6]);
+}
+
+/// PV-SCN-2.5: the only land of a hole through a board with one copper layer is on that layer.
+#[test]
+fn a_board_with_one_copper_layer_has_a_bare_side() {
+    let mut b = Board {
+        copper_layer_count: 1,
+        thickness: mm(1.6),
+        outlines: vec![Contour::rect(
+            Point::from_mm(-5.0, -5.0),
+            Point::from_mm(5.0, 5.0),
+        )],
+        pads: vec![Pad {
+            size: Size::new(mm(2.0), mm(2.0)),
+            drill: Some(Drill {
+                diameter: mm(1.0),
+                ..Default::default()
+            }),
+            copper: Some(LayerSpan::THROUGH),
+            mask: [true; 2],
+            ..Pad::default()
+        }],
+        ..Board::default()
+    };
+    let scene = build_scene(&b, &SceneOptions::default());
+    let on = |scene: &pcb_scene3d::Scene, layer| scene.meshes.iter().any(|m| m.layer == layer);
+    assert!(on(&scene, SceneLayer::TopCopper) && on(&scene, SceneLayer::BottomMask));
+    assert!(!on(&scene, SceneLayer::BottomCopper));
+    let body = scene
+        .meshes
+        .iter()
+        .find(|m| m.name == "board_edges")
+        .unwrap();
+    let heights = || body.positions.iter().map(|p| f64::from(p[2]));
+    let height = heights().fold(f64::MIN, f64::max) - heights().fold(f64::MAX, f64::min);
+    assert!(
+        (height - (1.6 - 0.035 - 2.0 * 0.025)).abs() < 1e-6,
+        "{height}"
+    );
+    // Copper drawn there makes the layer real, whatever the count says.
+    b.tracks.push(Track {
+        layer: Layer::BOTTOM_COPPER,
+        width: mm(0.2),
+        shape: Shape::Line {
+            start: Point::from_mm(-3.0, 3.0),
+            end: Point::from_mm(3.0, 3.0),
+        },
+        net: None,
+        component: None,
+        id: None,
+    });
+    let scene = build_scene(&b, &SceneOptions::default());
+    assert!(on(&scene, SceneLayer::BottomCopper));
+}
+
+/// PV-SCN-3.19
+#[test]
+fn a_board_whose_outline_encloses_nothing_is_built_as_one_without() {
+    let mut b = board();
+    b.outlines.clear();
+    let names = |b: &Board| -> Vec<String> {
+        let scene = build_scene(b, &SceneOptions::default());
+        scene.meshes.into_iter().map(|m| m.name).collect()
+    };
+    let expected = names(&b);
+    assert!(expected.iter().any(|n| n == "board_faces"));
+    b.outlines = vec![Contour::default()];
+    assert_eq!(names(&b), expected);
+    b.outlines = vec![Contour::from_points(&[
+        Point::from_mm(0.0, 0.0),
+        Point::from_mm(8.0, 0.0),
+    ])];
+    assert_eq!(names(&b), expected);
 }

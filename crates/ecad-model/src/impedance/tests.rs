@@ -286,20 +286,10 @@ fn a_large_pour_makes_a_plane() {
     };
     let area = |width: f64| Contour::rect(Point::ZERO, Point::from_mm(width, 10.0));
     board.outlines.push(area(20.0));
-    board.nets.push(Net {
-        name: "GND".into(),
-        class: None,
-    });
+    board.nets.push(Net::new("GND"));
     let pour = |layer, width, net| Zone {
-        layer,
         net,
-        outline: area(width),
-        holes: Vec::new(),
-        fill: Vec::new(),
-        priority: 0,
-        keepout: None,
-        component: None,
-        name: None,
+        ..Zone::new(layer, area(width))
     };
     board.zones = vec![
         pour(INNER, 19.0, Some(0)),

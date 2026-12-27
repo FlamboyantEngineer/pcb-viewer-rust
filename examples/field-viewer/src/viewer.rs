@@ -14,7 +14,7 @@ use ecad_egui::section::{
     Facing, Section, SectionPlane, SectionView, layer_heights, section_controls,
 };
 use ecad_egui::{FieldPlane, PlaneEvent, PlaneHandle};
-use ecad_field::{FieldInfo, FrameId, Grid2, Reading, Stats, Volume};
+use ecad_field::{FieldInfo, FrameId, Grid2, Reading, Volume};
 use ecad_model::layer::Side;
 use eframe::egui::{self, Color32, RichText, Ui};
 
@@ -233,7 +233,7 @@ pub struct Viewer {
     drawings: [Arc<Drawing>; 2],
     state: State,
     built: Option<Built>,
-    heatmap: Option<(Arc<FieldLayer>, Stats)>,
+    heatmap: Option<Arc<FieldLayer>>,
     /// The view of the section.
     pub section: SectionView,
     laid: Option<Laid>,
@@ -382,7 +382,7 @@ impl Viewer {
             self.lay(wanted);
         }
         let data = Data {
-            layer: self.heatmap.as_ref().map(|(layer, _)| layer),
+            layer: self.heatmap.as_ref(),
             plane: self.plane.as_ref(),
             volume: self.volume.as_ref(),
         };
@@ -392,7 +392,7 @@ impl Viewer {
     /// Has the field show its data as the state asks for. No sample is computed again.
     fn inspect(&mut self) {
         let wanted = self.state.checks.inspect;
-        let Some((layer, _)) = &mut self.heatmap else {
+        let Some(layer) = &mut self.heatmap else {
             return;
         };
         if layer.inspect == wanted {
@@ -422,10 +422,7 @@ impl Viewer {
     /// Shows a field on the surfaces in the first 3D view and the 2D view.
     fn give(&mut self, layer: Option<Arc<FieldLayer>>) {
         let layers: Vec<_> = layer.iter().map(Arc::clone).collect();
-        self.heatmap = layer.map(|layer| {
-            let stats = layer.stats();
-            (layer, stats)
-        });
+        self.heatmap = layer;
         self.scene.set_fields(layers.clone());
         self.drawing.set_fields(&self.board.data, layers);
         // The plane follows, and the pin is read again.
@@ -504,7 +501,7 @@ impl Viewer {
             self.volume = volume.ok().flatten();
         }
         let made = match (&self.volume, &self.heatmap) {
-            (_, Some((layer, _))) if let Some(moment) = moment => {
+            (_, Some(layer)) if let Some(moment) = moment => {
                 let from = Laid { frame: 0, ..wanted };
                 let of = (from, self.state.field, self.state.gaps);
                 if self.swing.as_ref().is_none_or(|(made, _)| *made != of) {
@@ -524,7 +521,7 @@ impl Viewer {
                     })
             }
             // The volume is of the field alone.
-            (Some(volume), Some((layer, _))) if self.state.compare != Compare::Difference => {
+            (Some(volume), Some(layer)) if self.state.compare != Compare::Difference => {
                 planes::plane(data, &self.state, volume, layer.scale())
             }
             _ => Ok(None),
@@ -670,7 +667,7 @@ impl Viewer {
             egui::Panel::bottom("readout").show(ui, |ui| self.readout(ui));
         }
         if self.checked.has_plot() {
-            let layer = self.heatmap.as_ref().map(|(layer, _)| layer);
+            let layer = self.heatmap.as_ref();
             egui::Panel::bottom("profile").show(ui, |ui| {
                 let width = ui.available_width();
                 self.checked.plot(ui, layer, width);
@@ -809,6 +806,7 @@ impl Viewer {
     /// Takes the plane in the hand to where it is dragged.
     fn drag(&mut self, event: &PlaneEvent) {
         let heights = layer_heights(&self.board.data);
+        let heights: Vec<f64> = heights.iter().map(|height| height.z).collect();
         let moved = match &mut self.state.plane {
             Sampled::Own(own) => Some(own),
             Sampled::Linked | Sampled::Off => self.state.cut.as_mut(),
@@ -931,13 +929,6 @@ impl Viewer {
         }
         self.pin_probe(ui);
         self.state.orbit = camera_of(&self.scene);
-        if self.scene.unavailable() {
-            let at = ui.max_rect().center();
-            let text = "3D needs OpenGL 3 or WebGL 2";
-            let font = egui::FontId::proportional(14.0);
-            ui.painter()
-                .text(at, egui::Align2::CENTER_CENTER, text, font, Color32::WHITE);
-        }
     }
 
     /// Puts the second 3D view in the place of the first, for a check of its picture. The same again
@@ -982,7 +973,7 @@ impl Viewer {
             let font = egui::FontId::proportional(14.0);
             (ui.painter()).text(at, egui::Align2::LEFT_BOTTOM, why, font, Color32::ORANGE);
         }
-        let Some((layer, all)) = &self.heatmap else {
+        let Some(layer) = &self.heatmap else {
             return;
         };
         let frame = (self.frames.sequence.as_ref())
@@ -1005,8 +996,8 @@ impl Viewer {
                     }
                     let on_plane = self.plane.as_ref().map(|p| p.stats());
                     let stats = on_plane.filter(|_| self.state.on == Covered::Nothing);
-                    let stats = stats.as_ref().unwrap_or(all);
-                    color_legend(ui, title, layer.scale(), Some(stats), height);
+                    let stats = stats.unwrap_or_else(|| layer.stats());
+                    color_legend(ui, title, layer.scale(), Some(&stats), height);
                 });
             });
         // Its shadow too.
@@ -1241,19 +1232,15 @@ impl Viewer {
         }
         let scene = &self.board.data;
         if let Some(cut) = &mut state.cut {
-            ui.push_id("cut", |ui| {
-                ui.horizontal_wrapped(|ui| {
-                    ui.label("Cut");
-                    section_controls(ui, cut, scene, self.scene.unit);
-                });
+            ui.horizontal_wrapped(|ui| {
+                ui.label("Cut");
+                section_controls(ui, cut, scene, self.scene.unit);
             });
         }
         if let Sampled::Own(own) = &mut state.plane {
-            ui.push_id("plane", |ui| {
-                ui.horizontal_wrapped(|ui| {
-                    ui.label("Values");
-                    section_controls(ui, own, scene, self.scene.unit);
-                });
+            ui.horizontal_wrapped(|ui| {
+                ui.label("Values");
+                section_controls(ui, own, scene, self.scene.unit);
             });
         }
         if keep && (self.loaded.is_some() || !review::has_frames(&self.state)) {

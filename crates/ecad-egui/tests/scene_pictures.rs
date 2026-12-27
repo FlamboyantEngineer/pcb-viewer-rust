@@ -66,6 +66,7 @@ fn two_sided() -> Scene3dData {
             },
             net: None,
             component: None,
+            id: None,
         });
     }
     let mut data = Scene3dData::build(&board, &SceneOptions::default(), &mut NoModels);

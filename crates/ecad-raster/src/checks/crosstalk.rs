@@ -2,16 +2,15 @@
 
 use std::collections::{BTreeSet, HashMap};
 
-use ecad_draw::Pt;
+use ecad_draw::{Item, Pt};
 use ecad_model::{Board, Layer};
 
 use super::axes::Points;
-use super::{Canvas, NetRef, palette};
+use super::{Canvas, NetRef, not_checked};
 use crate::capture::{check_choice, check_length, check_net_choice};
-use crate::frame::check_count;
-use crate::raster::{ItemKind, net_map_in};
+use crate::raster::{ItemKind, board_mask_in, is_run, net_map_of, nets_on};
 use crate::renderer::BoardRenderer;
-use crate::{Error, Frame, FrameSpec, Image, Mask, NetMap, Result, board_mask, copper_stack};
+use crate::{Error, ErrorCode, Frame, FrameSpec, Image, Mask, NetMap, Result, copper_stack};
 
 /// Largest coupling distance, in pixels of the frame.
 pub const MAX_DISTANCE_PX: f32 = 32.0;
@@ -32,8 +31,8 @@ pub struct CrosstalkRequest {
     pub layers: Option<Vec<Layer>>,
     /// Only pairs where one side is one of these nets. `None`: all nets.
     pub nets: Option<BTreeSet<usize>>,
-    /// Kinds of copper compared. `None`: tracks only (broadside coupling of traces; planes
-    /// would overlap everything).
+    /// Kinds of copper compared. `None`: tracks, and lines with a net that a file without tracks
+    /// draws for them (broadside coupling of traces; planes would overlap everything).
     pub kinds: Option<Vec<ItemKind>>,
     /// Also count copper that is this close sideways, not only straight over, millimetres.
     /// At most 32 pixels of the frame.
@@ -84,13 +83,19 @@ pub struct CheckedPair {
 
 /// What [`crosstalk`] found.
 #[derive(Debug, Clone, PartialEq)]
-#[cfg_attr(feature = "serde", derive(serde::Serialize))]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[cfg_attr(feature = "serde", serde(rename_all = "camelCase"))]
+#[non_exhaustive]
 pub struct CrosstalkReport {
     /// Frame.
     pub frame: Frame,
     /// The layer pairs checked.
     pub layer_pairs: Vec<CheckedPair>,
+    /// The nets that were asked for and of which nothing was compared, for want of copper of the
+    /// compared kinds on a checked layer in the frame. When no net was asked for, those with
+    /// other copper than pads and vias on the layers.
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub not_checked: Vec<NetRef>,
     /// Largest overlap first.
     pub pairs: Vec<CrosstalkPair>,
     /// Pairs before `limit`.
@@ -189,15 +194,10 @@ impl NetRuns {
 ///
 /// Fails on an unknown net, a value that cannot be used (`invalid_request`), a distance over 32
 /// pixels, a frame that cannot be made, or, before anything is drawn, on more layer pairs than
-/// one request may have pictures ([`MAX_IMAGES`](crate::MAX_IMAGES), not with `no_images`) or
-/// pixels ([`MAX_TOTAL_PIXELS`](crate::MAX_TOTAL_PIXELS)).
+/// the [`Limits`](crate::Limits) allow pictures (not with `no_images`) or pixels.
 pub fn crosstalk(board: &Board, request: &CrosstalkRequest) -> Result<CrosstalkReport> {
     crosstalk_in(&BoardRenderer::new(board), request)
 }
-
-/// What the colours of the pictures mean.
-pub(super) const LEGEND: &str = "Upper copper red, lower copper blue, coupled copper white; when \
-     nets are chosen, the copper of others dark red and dark blue";
 
 pub(super) fn crosstalk_in(
     on: &BoardRenderer<'_>,
@@ -208,20 +208,22 @@ pub(super) fn crosstalk_in(
     check_choice("layers", request.layers.as_deref())?;
     check_choice("kinds", request.kinds.as_deref())?;
     check_length("distanceMm", Some(request.distance_mm), true)?;
-    let frame = Frame::for_board(board, &request.frame)?;
+    let frame = on.frame(&request.frame)?;
     let r_px = request.distance_mm * frame.px_per_mm;
     if r_px > MAX_DISTANCE_PX {
         return Err(Error::new(
-            "distance_too_large",
+            ErrorCode::DistanceTooLarge,
             format!(
-                "distanceMm is {r_px:.0} px at this scale; at most {MAX_DISTANCE_PX} px. Use a smaller image or distance"
+                "The distance of {} mm is {r_px:.0} px at this scale, more than {MAX_DISTANCE_PX}",
+                request.distance_mm
             ),
-        ));
+        )
+        .at("distanceMm"));
     }
-    let kinds = request
-        .kinds
-        .clone()
-        .unwrap_or_else(|| vec![ItemKind::Track]);
+    let compared = |it: &Item| match &request.kinds {
+        Some(kinds) => kinds.contains(&ItemKind::of(it)),
+        None => is_run(it),
+    };
     let stack: Vec<Layer> = copper_stack(board).into_iter().map(|(l, _)| l).collect();
     let pairs: Vec<(Layer, Layer)> = stack
         .windows(2)
@@ -233,8 +235,18 @@ pub(super) fn crosstalk_in(
                 .is_none_or(|ls| ls.contains(a) || ls.contains(b))
         })
         .collect();
-    check_count(&frame, pairs.len(), !request.no_images)?;
+    on.limits.check(&frame, pairs.len(), !request.no_images)?;
     let d = on.layers();
+    let copper = |l| net_map_of(d, &frame, l, None, compared, |_| true);
+    let on_layers: Vec<Layer> = pairs.iter().flat_map(|&(a, b)| [a, b]).collect();
+    let looked = nets_on(d, &frame, &on_layers, compared);
+    let asked = request.nets.clone().unwrap_or_else(|| {
+        let layers = request.layers.clone();
+        let layers = layers.unwrap_or_else(|| board.copper_layers());
+        nets_on(d, &frame, &layers, |it| {
+            !matches!(ItemKind::of(it), ItemKind::Pad | ItemKind::Via)
+        })
+    });
     let wanted = |a: Option<usize>, b: Option<usize>| -> bool {
         match (a, b) {
             (Some(a), Some(b)) if a != b => request
@@ -244,7 +256,7 @@ pub(super) fn crosstalk_in(
             _ => false,
         }
     };
-    let board_area = (!request.no_images).then(|| board_mask(board, &frame));
+    let board_area = (!request.no_images).then(|| board_mask_in(board, &frame));
     let reach = reach(r_px);
     let w = frame.width as usize;
     let mut found: Vec<CrosstalkPair> = Vec::new();
@@ -255,9 +267,9 @@ pub(super) fn crosstalk_in(
     for (la, lb) in pairs {
         let a = match previous.take() {
             Some((layer, map)) if layer == la => map,
-            _ => net_map_in(d, &frame, la, Some(&kinds)),
+            _ => copper(la),
         };
-        let b = net_map_in(d, &frame, lb, Some(&kinds));
+        let b = copper(lb);
         let mut acc: HashMap<(usize, usize), Acc> = HashMap::new();
         let mut hit = board_area.as_ref().map(|_| Mask::new(&frame));
         let upper = NetRuns::new(&a);
@@ -304,20 +316,19 @@ pub(super) fn crosstalk_in(
             });
         }
         let image = board_area.as_ref().zip(hit.as_ref()).map(|(area, hit)| {
-            let mut c = Canvas::new(&frame, palette::BACKGROUND);
-            c.mask(area, palette::BOARD);
+            let mut c = Canvas::new(&frame, on.colors.background);
+            c.mask(area, on.colors.board);
             let involved = |m: &NetMap| -> Mask {
                 match &request.nets {
                     Some(n) => m.mask_of(n),
                     None => m.copper(),
                 }
             };
-            let dim = |c: [u8; 3]| c.map(|v| v / 2);
-            c.mask(&a.copper(), dim(palette::A));
-            c.mask(&b.copper(), dim(palette::B));
-            c.mask(&involved(&a), palette::A);
-            c.mask(&involved(&b), palette::B);
-            c.mask(hit, palette::BOTH);
+            c.mask(&a.copper(), on.colors.first_other);
+            c.mask(&b.copper(), on.colors.second_other);
+            c.mask(&involved(&a), on.colors.first);
+            c.mask(&involved(&b), on.colors.second);
+            c.mask(hit, on.colors.both);
             images.push(c.finish());
             images.len() - 1
         });
@@ -342,6 +353,7 @@ pub(super) fn crosstalk_in(
     Ok(CrosstalkReport {
         frame,
         layer_pairs: checked,
+        not_checked: not_checked(board, &asked, &looked),
         pairs: found,
         total,
         images,
@@ -459,10 +471,7 @@ mod tests {
     #[test]
     fn crossing_and_parallel_tracks() {
         let mut b = slot_board();
-        b.nets.push(Net {
-            name: "OTHER".into(),
-            class: None,
-        });
+        b.nets.push(Net::new("OTHER"));
         // Runs under SIG for 10 mm (x 10..20 at y 10), 0.2 mm wide.
         b.tracks.push(Track {
             layer: Layer::BOTTOM_COPPER,
@@ -473,6 +482,7 @@ mod tests {
             },
             net: Some(2),
             component: None,
+            id: None,
         });
         let req = CrosstalkRequest {
             frame: FrameSpec {

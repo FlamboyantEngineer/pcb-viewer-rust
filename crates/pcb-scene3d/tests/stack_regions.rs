@@ -58,6 +58,7 @@ fn sample() -> Board {
             net: None,
             clear: false,
             keepout: None,
+            id: None,
         })
         .into();
     Board {
@@ -205,12 +206,12 @@ fn exposed_inner_foil_keeps_its_toggle_and_physical_bottom_coating() {
         !scene
             .meshes
             .iter()
-            .any(|m| m.layer_id() == "bottom_copper" && extends_onto_tail(m))
+            .any(|m| m.layer.id() == "bottom_copper" && extends_onto_tail(m))
     );
-    assert!(scene.meshes.iter().any(|m| m.layer_id() == "inner_copper_1"
+    assert!(scene.meshes.iter().any(|m| m.layer.id() == "inner_copper_1"
         && extends_onto_tail(m)
         && m.normals.iter().any(|normal| normal[2] < -0.99)));
-    assert!(scene.meshes.iter().any(|m| m.layer_id() == "inner_copper_1"
+    assert!(scene.meshes.iter().any(|m| m.layer.id() == "inner_copper_1"
         && extends_onto_tail(m)
         && m.normals.iter().any(|normal| normal[2].abs() < 0.01)));
 }
@@ -281,6 +282,8 @@ fn through_drills_reach_sections_that_lack_some_of_their_layers() {
         mask: [ViaMask::Covered; 2],
         layer_diameters: Vec::new(),
         protection: ViaProtection::default(),
+        component: None,
+        id: None,
     };
     let pad = |x: f64| Pad {
         position: Point::from_mm(x, 0.0),
