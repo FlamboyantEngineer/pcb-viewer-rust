@@ -35,8 +35,8 @@ impl Board {
     /// A part of this board as a footprint: a board with this one component at the origin, on the top side and not
     /// turned, and with all that belongs to it. `None` when there is no such component.
     ///
-    /// Of the component it has what a footprint has: its name and library, the 3D models, the height and what it is
-    /// left out of. Designator, value, properties, nets, pin names and ids are those of the placed part and stay
+    /// Of the component it has what a footprint has: its name and library, the 3D models, the height, what it is
+    /// left out of and its net ties. Designator, value, properties, nets, pin names and ids are those of the placed part and stay
     /// behind. The text of an inscription is as on the board, also for a [designator](crate::board::TextRole). The
     /// layers are those of the board. A drawing of a bottom part on a layer that
     /// [does not change](Board::flipped_layer) with the side stays there.
@@ -61,6 +61,7 @@ impl Board {
             exclude_from_bom: part.exclude_from_bom,
             exclude_from_position: part.exclude_from_position,
             board_only: part.board_only,
+            net_ties: part.net_ties.clone(),
             ..Component::default()
         };
         way.bodies(&mut own);

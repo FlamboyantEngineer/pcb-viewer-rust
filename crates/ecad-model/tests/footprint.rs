@@ -59,6 +59,7 @@ fn footprint() -> Board {
         models: vec![body],
         height: Some(mm(1.0)),
         exclude_from_position: true,
+        net_ties: vec![vec!["1".into(), "2".into()]],
         ..Component::default()
     };
     let slot = Drill {
@@ -196,6 +197,8 @@ fn a_placed_footprint_comes_off_the_board_as_it_was() {
 /// Compares a footprint with [`footprint`]. Angles of arcs are worked out from their ends.
 fn assert_library(mut back: Board) {
     let library = footprint();
+    // PV-BOARD-4.11
+    assert_eq!(back.components[0].net_ties, [["1", "2"]]);
     for (new, old) in back.tracks.iter_mut().zip(&library.tracks) {
         same_arc(&mut new.shape, &old.shape);
     }

@@ -98,6 +98,8 @@ files and `crates/ecad-model/tests`.
   new designator. A reader that has none leaves them empty. `Track`, `Via`, `Zone`, `Graphic`, `BoardText` and `Hole`
   have one too.
 - **4.10** `exclude_from_position` marks a part that a file for a placement machine leaves out.
+- **4.11** `net_ties` groups pads, by number, that copper of the part joins on purpose although each has a net of its own, such
+  as the two ends of a printed coil. Pads of different groups are not joined.
 
 ## PV-BOARD-5 Pads
 
