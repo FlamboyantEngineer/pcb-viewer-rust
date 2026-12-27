@@ -78,6 +78,8 @@ mod plate;
 pub mod review;
 pub mod scene3d;
 pub mod section;
+#[cfg(feature = "legend")]
+mod words;
 
 /// The scene, the camera, alignment and measuring without a window. Its types are here under their old paths
 /// too.
@@ -94,7 +96,7 @@ pub use field::{FieldLayer, FieldPlane, Pin, Probe, SurfaceMesh, Surroundings, c
 #[cfg(feature = "legend")]
 pub use item::{FootprintControls, ItemEvents, ItemModel, ItemPanes, ItemView};
 #[cfg(feature = "legend")]
-pub use legend::{layer_legend, navigation_legend};
+pub use legend::{NavigationLegend, drawing_controls, layer_legend, navigation_legend};
 pub use material::{MaterialMap, MaterialView, material_legend};
 pub use navigation::{Gesture, GestureInput, Gestures, NavigationScheme, ViewKind};
 pub use scene3d::{
@@ -113,6 +115,8 @@ pub use scene3d::{scene_controls, scene_legend, scene_legend_with_overlays, scen
 pub use section::{
     AxisSection, Section, SectionEvents, SectionPlane, SectionView, section_controls,
 };
+#[cfg(feature = "legend")]
+pub use words::{Translation, ViewWord, translate};
 
 /// Whether a view takes the keys pressed: the one under the pointer and the one that has the
 /// keyboard focus do, never what is typed in a text field or meant as a shortcut of the

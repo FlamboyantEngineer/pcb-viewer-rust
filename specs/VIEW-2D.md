@@ -3,8 +3,8 @@
 `ecad_egui::DrawingView` shows a `Drawing` ([DRAWING.md](DRAWING.md)), a board or a sheet, in an egui
 application.
 
-Sources: `crates/ecad-egui/src/{canvas,camera,fonts,item,legend,navigation}.rs` and `crates/ecad-egui/src/canvas/`.
-Tests: `crates/ecad-egui/tests/{view_output,origin,covered_view,idle,view_speed,view_api,navigation,legend,item}.rs`.
+Sources: `crates/ecad-egui/src/{canvas,camera,fonts,item,legend,navigation,words}.rs` and `crates/ecad-egui/src/canvas/`.
+Tests: `crates/ecad-egui/tests/{view_output,drawing_pictures,origin,covered_view,idle,view_speed,view_api,navigation,legend,item}.rs`.
 
 ## PV-V2D-1 The view
 
@@ -14,6 +14,8 @@ Tests: `crates/ecad-egui/tests/{view_output,origin,covered_view,idle,view_speed,
   camera, in the next frame when the view has not been shown yet; the last call wins.
   With `FitArea::Visible` a fit frames what the visible layers draw, with a tenth of its longer side around it, in place of the
   frame of the drawing. A view that shows nothing keeps that frame. The footprint of an `ItemView` is fitted so.
+  `fit_to` fits a region that the host names. With `keep_fit` a view that was fitted and not moved since is fitted
+  again when its size changes; without it, the default, the view keeps its centre and its zoom.
 - **1.3** `visible` holds the visible layers; `active_layer` is drawn on top.
 - **1.4** An idle view asks for no repaint.
 - **1.5** `ViewEvents` reports what was clicked, double-clicked, boxed, hovered or right-clicked, the
@@ -29,7 +31,7 @@ Tests: `crates/ecad-egui/tests/{view_output,origin,covered_view,idle,view_speed,
   return false, without moving, when they draw none of it. A net is found by its tracks, vias and zones too.
   `reveal_owners` fits the drawing only when an owner is outside the view. `follow_camera` takes over the
   place and zoom of the view of the other side.
-- **1.10** `state` gives the camera, the layer visibility and the active layer, `restore` applies them to
+- **1.10** `state` gives the camera, the layer visibility, the layers that a person switched (1.11) and the active layer, `restore` applies them to
   another drawing of the same document: layers that are gone are left out, new ones keep their visibility.
   A view that was never shown has no camera to restore and fits. With the feature `serde` states, cameras,
   layer styles and navigation schemes can be saved; missing fields have their defaults.
@@ -37,6 +39,9 @@ Tests: `crates/ecad-egui/tests/{view_output,origin,covered_view,idle,view_speed,
   its place at its zoom, layers that a person switched stay as they are, also when the board is turned
   back, and the others follow the side. Only the layers whose colour changes, the outer copper, are
   prepared again.
+- **1.12** With `boxed`, the owners that a finished selection box touches, comes `box_area`: the box in the drawing and
+  whether it was drawn to the left on the screen. `Drawing::enclosed_in` lists what lies wholly inside it, for a
+  host that selects so with a box to the right.
 
 ## PV-V2D-2 Navigation
 
@@ -59,7 +64,9 @@ The same schemes in the 3D view (PV-V3D-3.2):
 | `Fusion` | wheel | middle drag | Shift and middle drag |
 
 - **2.1** Pinch zooms in every scheme, also where Ctrl and the wheel do something else. Zooming keeps the
-  point under the pointer, a zooming drag the point where it began.
+  point under the pointer, a zooming drag the point where it began. Two fingers on a touch screen zoom about their
+  middle and pan with it, in the 3D view too. Until both are up no drag pans, turns the board or draws a box, although
+  egui takes the first finger for the left button.
 - **2.2** Home fits, the arrow keys pan by 40 points, plus and minus zoom by a quarter. The keys act
   on the view under the pointer and on the view that has the keyboard focus, without Ctrl, Cmd or Alt,
   and not while a text field has the focus. `takes_keys` tells a host the same for keys of its own.
@@ -72,14 +79,21 @@ The same schemes in the 3D view (PV-V3D-3.2):
 - **2.5** Picking (PV-DRAW-4) allows 3 screen points of distance.
 - **2.6** The views and the legend read one table (`NavigationScheme::drag` and `wheel`).
   `NavigationScheme::bindings` names for each motion the gesture with the fewest modifiers, and
-  `legend::navigation_legend` (feature `legend`) shows them and offers the schemes.
+  `legend::navigation_legend` (feature `legend`) shows them and offers the schemes. A `Gesture` is data, the keys held
+  and the wheel or a button, and `Display` names it. `NavigationLegend::within` puts the gestures on one line where it
+  is no wider than that and one under the other where it is. `NavigationLegend::acting` names those of the
+  scheme that the host shows the view with, where that is not the one chosen; the menu marks the one chosen.
+- **2.7** `gestures` turns off the drags, the wheel with the pinch, or the keys of a view, for a host that uses them
+  itself, such as an editor. Clicks, the pointer and the response of the view are reported all the same, and the
+  arrow keys still do not move the focus out of the view.
 
 ## PV-V2D-3 Selection and nets
 
 - **3.1** `Highlight` names the selected owners and the highlighted nets. `dim_others` dims the rest. Net ids
   are board nets: on a sheet they neither light nor dim anything.
-- **3.2** `SelectionLook` is `Markers` (default), `KiCad` or `Altium`. The last two draw a selection the way
-  the named tool does; `for_format` picks by source. A selection never hides what lies on or in the
+- **3.2** `SelectionLook` is `Markers` (default), `KiCad`, `Altium` or `Outline`. `KiCad` and `Altium` draw a selection
+  the way the named tool does; `for_format` picks by source. `Outline` is one line around each selected object of any
+  kind, with nothing on its artwork. A selection never hides what lies on or in the
   selected object: on sheets the body is lit in its place in the drawing order, on boards clear items
   still cut the selected artwork. A pad or via is marked on its foremost visible layer only, and a dashed
   wire has grips on its vertices, not on its dashes.
@@ -98,13 +112,17 @@ The same schemes in the 3D view (PV-V3D-3.2):
   under the overlays. They belong to the active copper layer, otherwise to the face looked at, and are
   left out while that layer is hidden or the text would be smaller than 9 points. A net name that does
   not fit is left out before the number. They are not picked.
+- **3.8** `look` (`DrawingLook`) has the colours of `Markers` and `Outline`, of what is under the pointer, of the box that
+  is drawn and of the origin. `KiCad` and `Altium` keep the colours of those tools for a selection.
 
 ## PV-V2D-4 Drawing
 
 - **4.1** With `set_gpu` layers are drawn by OpenGL, with GLSL 1.30 or ES 3.00. When that fails the view
   goes back to egui triangles by itself, also when the driver refuses a buffer or the offscreen target,
   and stays there until `retry_gpu`. `use_gpu(ctx, true)` makes the GPU the default of every view in the
-  context for which the host did not call `set_gpu`.
+  context for which the host did not call `set_gpu`. Both take `GpuLayers` or a `bool`. `true` is `Auto`: a board with six
+  or more copper layers, shown or hidden, is left to the CPU, because each copper layer costs a pass over the
+  whole view in every frame. `On` has no such limit. The board looks the same either way, but for the edges.
 - **4.2** Text needs a font (PV-FONT-2). The host supplies egui's fonts.
 - **4.3** Pictures on a sheet are shown with the feature `images`: PNG, JPEG and BMP. Without it, or for
   other formats, a frame names the type.
@@ -118,10 +136,20 @@ The same schemes in the 3D view (PV-V3D-3.2):
   `layer_legend_with_overlays` adds a row above the layers for each kind of marker that the host draws over the
   view (`OverlayLayer`). The eye and the name show or hide it, `Show only this layer`, `Show all` and `Hide all` treat it as a
   layer, `Defaults` sets it to its own default and `Copper` leaves it as it is.
-- **4.5** Views on the same OpenGL context share one offscreen layer target per pixel size.
+- **4.5** Views on the same OpenGL context share one offscreen layer target per pixel size. Each context has its own
+  buffers and targets, also when several take turns.
   When a view changes size, switches to CPU layers or closes, the next layer target request,
   or the next paint of a 3D view, frees any sizes that no view still uses. `free_dropped` does so
   for the buffers and targets of both kinds of view when no view is left to paint.
+- **4.6** The layers go into the framebuffer that is bound when egui is painted, the window's or the host's own, and it
+  is bound again afterwards.
+- **4.7** `prepare` makes what the first `show` needs of the visible layers. A view can be made and prepared in a
+  background thread.
+- **4.8** `legend::drawing_controls` (feature `legend`) are the buttons `Zoom out`, `Zoom in` and `Fit to view` of a drawing. They
+  zoom by the step of the plus and minus keys, and their tooltips tell the zoom.
+- **4.9** `translate(ctx, words)` (feature `legend`) puts the words of the host in place of the English ones in the layer
+  lists, the navigation legend, the buttons of both kinds of view and `ItemView`, for the screen reader too. Each is a
+  `ViewWord`. The names of layers come from the drawing and the scene.
 
 ## PV-V2D-5 Library parts
 
