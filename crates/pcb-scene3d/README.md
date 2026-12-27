@@ -17,4 +17,4 @@ Features, all off by default: `step` (STEP models, pulls in the `truck` crates),
   [CONTACTS](../../specs/CONTACTS.md)
 - Part of [PCB Viewer Rust](../../README.md), which has pictures, examples and the build steps.
 
-Licensed under [MIT](../../LICENSE-MIT) or [Apache-2.0](../../LICENSE-APACHE), at your option.
+Licensed under [MIT](LICENSE-MIT) or [Apache-2.0](LICENSE-APACHE), at your option.

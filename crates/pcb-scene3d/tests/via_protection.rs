@@ -48,6 +48,8 @@ fn via(span: LayerSpan, protection: ViaProtection) -> Board {
         mask: [ViaMask::Open { diameter: mm(1.2) }; 2],
         layer_diameters: Vec::new(),
         protection,
+        component: None,
+        id: None,
     });
     board
 }
@@ -218,6 +220,8 @@ fn a_filled_hole_of_a_fabrication_file_stays_under_the_mask() {
             },
             span: None,
             protection,
+            component: None,
+            id: None,
         });
         scene(&board)
     };

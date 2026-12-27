@@ -36,6 +36,7 @@ fn pictures(font: &str) -> [Image; 3] {
             component: None,
             knockout: false,
             frame: None,
+            id: None,
         }],
         ..Board::default()
     };

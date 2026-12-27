@@ -510,6 +510,7 @@ mod tests {
             component: None,
             knockout: false,
             frame: None,
+            id: None,
         });
         let drawn = capture(&b, &req(vec![ImageSpec::default()])).unwrap();
         let f = drawn.frame;

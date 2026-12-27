@@ -5,6 +5,7 @@
 
 use std::path::PathBuf;
 
+use ecad_model::Diagnostic;
 #[cfg(feature = "serde")]
 use serde::{Deserialize, Serialize};
 
@@ -63,6 +64,9 @@ pub struct FieldsChanged {
     pub already: Vec<usize>,
     /// The changes that were left out, and why.
     pub conflicts: Vec<(usize, FieldConflict)>,
+    /// What to know about the changes that were made.
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub diagnostics: Vec<Diagnostic>,
     /// Where the file was kept as the user left it. `None` when nothing was written.
     pub backup: Option<PathBuf>,
 }

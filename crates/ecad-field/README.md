@@ -8,4 +8,4 @@ The feature `serde` (off) writes and reads samples, grids, planes, colour scales
 - Specification: [FIELDS](../../specs/FIELDS.md)
 - Part of [PCB Viewer Rust](../../README.md).
 
-Licensed under [MIT](../../LICENSE-MIT) or [Apache-2.0](../../LICENSE-APACHE), at your option.
+Licensed under [MIT](LICENSE-MIT) or [Apache-2.0](LICENSE-APACHE), at your option.

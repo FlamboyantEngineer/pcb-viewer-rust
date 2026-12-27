@@ -33,6 +33,7 @@ pub fn zone(layer: Layer, net: usize, [x0, y0, x1, y1]: [f64; 4]) -> Zone {
         keepout: None,
         component: None,
         name: None,
+        id: None,
     }
 }
 
@@ -47,6 +48,7 @@ pub fn track(layer: Layer, net: usize, a: [f64; 2], b: [f64; 2]) -> Track {
         },
         net: Some(net),
         component: None,
+        id: None,
     }
 }
 
@@ -61,6 +63,8 @@ pub fn via(x: f64, y: f64, net: usize) -> Via {
         mask: Default::default(),
         layer_diameters: Vec::new(),
         protection: ViaProtection::default(),
+        component: None,
+        id: None,
     }
 }
 
@@ -97,6 +101,7 @@ pub fn graphic(layer: Layer, shape: Shape, width: f64, component: Option<usize>)
         net: None,
         clear: false,
         keepout: None,
+        id: None,
     }
 }
 

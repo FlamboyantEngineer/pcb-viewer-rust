@@ -45,6 +45,8 @@ mod after;
 mod change;
 mod check;
 pub mod fields;
+#[cfg(not(target_family = "wasm"))]
+pub mod file;
 mod merge;
 mod plan;
 mod snapshot;

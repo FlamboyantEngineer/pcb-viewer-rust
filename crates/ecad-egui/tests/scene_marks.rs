@@ -294,6 +294,7 @@ fn a_part_and_a_net_are_framed_together() {
             start: Point::from_mm(104.0, 6.0),
             end: Point::from_mm(108.0, 6.0),
         },
+        id: None,
     });
     let mut v = view();
     frame(&mut h, &mut v, &[]);
@@ -328,6 +329,7 @@ fn markers_and_points_belong_to_the_board_of_their_instance() {
         },
         net: None,
         component: None,
+        id: None,
     };
     let mut b = board();
     b.tracks.push(track(104.0));

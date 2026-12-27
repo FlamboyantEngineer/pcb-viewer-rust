@@ -328,6 +328,7 @@ fn an_empty_contour_does_not_count_in_the_board_box() {
         keepout: None,
         component: None,
         name: None,
+        id: None,
     };
     let filled = Board {
         zones: vec![zone],
@@ -380,6 +381,7 @@ fn board_text(text: &str, style: TextStyle, frame: Option<TextFrame>) -> BoardTe
         component: None,
         knockout: frame.is_some(),
         frame,
+        id: None,
     }
 }
 

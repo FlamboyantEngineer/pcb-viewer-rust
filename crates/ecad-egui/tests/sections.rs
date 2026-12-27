@@ -70,6 +70,7 @@ fn scene() -> Scene3dData {
             },
             net: None,
             component: None,
+            id: None,
         });
     }
     // The first part is under the cover, beside the block.

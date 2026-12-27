@@ -19,6 +19,7 @@
 
 mod align;
 pub(crate) mod aligning;
+pub mod expression;
 pub(crate) mod feature;
 mod infer;
 mod outline;

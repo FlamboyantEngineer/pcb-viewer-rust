@@ -30,6 +30,7 @@ fn text(at: Point, component: Option<usize>) -> BoardText {
         component,
         knockout: false,
         frame: None,
+        id: None,
     }
 }
 
@@ -49,6 +50,7 @@ fn line(y: f64, component: Option<usize>) -> Graphic {
         net: None,
         clear: false,
         keepout: None,
+        id: None,
     }
 }
 
@@ -107,6 +109,8 @@ fn antipads_keep_the_clearance_of_the_board() {
         mask: [ViaMask::Covered; 2],
         layer_diameters: Vec::new(),
         protection: ViaProtection::default(),
+        component: None,
+        id: None,
     });
     for (clearance, radius) in [(None, 0.658), (Some(mm(0.2)), 0.35), (Some(-mm(1.0)), 0.15)] {
         board.plane_clearance = clearance;

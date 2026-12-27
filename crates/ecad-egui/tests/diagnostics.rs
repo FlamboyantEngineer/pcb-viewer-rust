@@ -55,6 +55,7 @@ fn scene() -> Arc<Scene3dData> {
         },
         net: None,
         component: None,
+        id: None,
     };
     let board = Board {
         thickness: mm(1.6),

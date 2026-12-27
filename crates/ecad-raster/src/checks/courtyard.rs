@@ -744,6 +744,7 @@ mod tests {
                 net: None,
                 clear: false,
                 keepout: None,
+                id: None,
             });
         }
         let mut request = CourtyardRequest {
@@ -781,6 +782,7 @@ mod tests {
             }),
             component: None,
             name: None,
+            id: None,
         });
         let mut request = KeepoutRequest {
             frame: frame(),
@@ -824,6 +826,7 @@ mod tests {
                 net: None,
                 clear: false,
                 keepout: None,
+                id: None,
             });
         }
         let request = CourtyardRequest {
@@ -868,6 +871,7 @@ mod tests {
                     net: None,
                     clear: false,
                     keepout: Some(KeepOut::ALL),
+                    id: None,
                 });
             }
         };

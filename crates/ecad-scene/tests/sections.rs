@@ -44,6 +44,7 @@ fn board() -> Scene3dData {
         },
         net: None,
         component: None,
+        id: None,
     };
     let corner = |x, y| Point::from_mm(x, y);
     let board = Board {

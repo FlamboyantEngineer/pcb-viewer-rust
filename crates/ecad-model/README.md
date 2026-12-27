@@ -8,4 +8,4 @@ Features: `serde` (on by default) for saving designs as JSON. No other dependenc
 - Specification: [CONVENTIONS](../../specs/CONVENTIONS.md), [BOARD](../../specs/BOARD.md), [SCHEMATIC](../../specs/SCHEMATIC.md), [LENGTHS](../../specs/LENGTHS.md), [JSON](../../specs/JSON.md)
 - Part of [PCB Viewer Rust](../../README.md), which has pictures, examples and the build steps.
 
-Licensed under [MIT](../../LICENSE-MIT) or [Apache-2.0](../../LICENSE-APACHE), at your option.
+Licensed under [MIT](LICENSE-MIT) or [Apache-2.0](LICENSE-APACHE), at your option.

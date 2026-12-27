@@ -929,6 +929,7 @@ mod tests {
             },
             net: Some(net),
             component: None,
+            id: None,
         };
         let hole = |i: usize| Graphic {
             layer: Layer::TOP_COPPER,
@@ -942,6 +943,7 @@ mod tests {
             net: None,
             clear: true,
             keepout: None,
+            id: None,
         };
         let board = Board {
             copper_layer_count: 2,

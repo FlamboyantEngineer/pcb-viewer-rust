@@ -48,6 +48,7 @@ fn rect(layer: Layer, half_width: f64, clear: bool) -> Graphic {
         net: None,
         clear,
         keepout: None,
+        id: None,
     }
 }
 
@@ -155,6 +156,7 @@ fn mask_and_paste_graphics_open_the_coat_like_pad_openings() {
         shape: line(-8.0, -4.0),
         net: None,
         component: None,
+        id: None,
     });
     let square = |x: f64| Shape::Rect {
         min: Point::from_mm(x - 1.0, -1.0),
@@ -173,6 +175,7 @@ fn mask_and_paste_graphics_open_the_coat_like_pad_openings() {
         net: None,
         clear: false,
         keepout: None,
+        id: None,
     };
     b.graphics = vec![
         graphic(top_mask, line(-8.0, -6.0), mm(1.0), false),
@@ -293,6 +296,8 @@ fn bare_board_has_only_drilled_laminate() {
         mask: [ecad_model::board::ViaMask::Covered; 2],
         layer_diameters: Vec::new(),
         protection: ViaProtection::default(),
+        component: None,
+        id: None,
     });
     let scene = build_scene(
         &b,
@@ -318,6 +323,8 @@ fn tenting_suppresses_the_via_window_but_keeps_independent_pad_openings() {
         mask: [ecad_model::board::ViaMask::Covered; 2],
         layer_diameters: Vec::new(),
         protection: ViaProtection::default(),
+        component: None,
+        id: None,
     });
     b.pads.push(Pad {
         mask: [true, false],
@@ -354,6 +361,7 @@ fn mask_region_preserves_holes_and_applies_only_to_its_own_face() {
         keepout: None,
         component: None,
         name: None,
+        id: None,
     });
     b.graphics.push(rect(Layer::BOTTOM_COPPER, 8.0, false));
     let scene = build_scene(&b, &SceneOptions::default());
@@ -409,6 +417,7 @@ fn silk_text(text: &str, rotation: f64, mirrored: bool, knockout: bool) -> Board
         component: None,
         knockout,
         frame: None,
+        id: None,
     }
 }
 
@@ -445,6 +454,7 @@ fn knockout_silkscreen_text_is_a_plate_with_the_glyphs_removed_in_both_views() {
             net: None,
             clear: false,
             keepout: None,
+            id: None,
         });
         b.texts.push(t);
         let scene = build_scene(&b, &SceneOptions::default());
@@ -574,6 +584,8 @@ fn vias_open_the_mask_by_their_opening_and_have_per_layer_lands() {
             (Layer::BOTTOM_COPPER, mm(0.6)),
         ],
         protection: ViaProtection::default(),
+        component: None,
+        id: None,
     });
     let scene = build_scene(&b, &SceneOptions::default());
     // Top: copper out to r = 0.8, mask open out to r = 1.0.
@@ -607,6 +619,7 @@ fn a_zone_hole_leaves_no_plane_copper() {
         keepout: None,
         component: None,
         name: None,
+        id: None,
     });
     let scene = build_scene(&b, &SceneOptions::default());
     assert!(covers(&scene, "inner_copper_1", 0.0));
@@ -658,6 +671,7 @@ fn every_exposed_copper_gets_the_finish() {
         },
         net: None,
         component: None,
+        id: None,
     });
     b.vias.push(Via {
         position: Point::from_mm(5.0, 0.0),
@@ -668,6 +682,8 @@ fn every_exposed_copper_gets_the_finish() {
         mask: [ViaMask::Open { diameter: mm(1.1) }; 2],
         layer_diameters: Vec::new(),
         protection: ViaProtection::default(),
+        component: None,
+        id: None,
     });
     let scene = build_scene(&b, &SceneOptions::default());
     let hit = |name: &str, p| covers_xy(&scene, name, p);
@@ -706,6 +722,7 @@ fn line_endings_sit_at_the_end_of_their_line() {
         net: None,
         clear: false,
         keepout: None,
+        id: None,
     };
     // A 0.15 mm line from (2, 2) to (4, 2) with an arrow of the automatic size (0.75 mm) at
     // its end: the arrow's tip is the end point, and the shortened body ends under it.

@@ -376,13 +376,7 @@ pub fn board() -> Board {
         thickness: stackup.iter().map(|e| e.thickness).sum(),
         layers: stackup
             .iter()
-            .filter_map(|e| {
-                Some(LayerInfo {
-                    layer: e.layer?,
-                    name: e.name.clone(),
-                    color: None,
-                })
-            })
+            .filter_map(|e| Some(LayerInfo::new(e.layer?, &e.name)))
             .collect(),
         stackup,
         copper_layer_count: 4,
@@ -408,6 +402,7 @@ pub fn board() -> Board {
         net: None,
         clear: false,
         keepout: None,
+        id: None,
     });
     let mut nets = NetInterner::new(&board);
     for part in parts() {
@@ -422,6 +417,8 @@ pub fn board() -> Board {
             },
             span: None,
             protection: ViaProtection::default(),
+            component: None,
+            id: None,
         });
     }
     silk_text(&mut board, "SENSOR NODE", [14.4, 3.0], 1.5, None);
@@ -443,6 +440,7 @@ pub fn board() -> Board {
                 shape: line(pair[0], pair[1]),
                 net,
                 component: None,
+                id: None,
             });
         }
     }
@@ -456,6 +454,8 @@ pub fn board() -> Board {
             mask: [ViaMask::Covered; 2],
             layer_diameters: Vec::new(),
             protection: ViaProtection::default(),
+            component: None,
+            id: None,
         });
     }
     for (layer, net) in [
@@ -480,6 +480,7 @@ pub fn board() -> Board {
             keepout: None,
             component: None,
             name: None,
+            id: None,
         });
     }
     board.update_lengths();
@@ -512,6 +513,7 @@ fn silk_text(board: &mut Board, text: &str, at: [f64; 2], height: f64, component
         component,
         knockout: false,
         frame: None,
+        id: None,
     });
 }
 
@@ -618,6 +620,7 @@ fn place(board: &mut Board, nets: &mut NetInterner, part: Part) {
             net: None,
             clear: false,
             keepout: None,
+            id: None,
         });
     }
     // Designators read upright: the label is moved with the part, never turned.

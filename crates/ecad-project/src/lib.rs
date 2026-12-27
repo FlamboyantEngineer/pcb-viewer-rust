@@ -44,6 +44,8 @@ mod compare;
 pub mod connectivity;
 mod index;
 mod mismatch;
+mod named;
+mod same;
 
 use std::borrow::Cow;
 use std::collections::btree_map::Entry;
@@ -61,6 +63,8 @@ pub use connectivity::{
     LabelRef, PinRef, SchNet, child_instance, label_links, natural_cmp, schematic_nets,
 };
 pub use index::{DesignIndex, Hit, Mention};
+pub use named::Named;
+pub use same::{FootprintChange, compare_footprints};
 
 /// Net name to the names of the nets it meets on the other side.
 type NetMap<'a> = BTreeMap<&'a str, Vec<String>>;

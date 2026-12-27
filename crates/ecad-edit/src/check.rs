@@ -761,8 +761,7 @@ pub(crate) fn violations(before: &Snapshot, after: &After) -> Vec<Found> {
         let hole = Some(Form::circle(v.position, v.drill));
         let was = named(after.was_via.get(i), Owner::Via, &before.ids.vias);
         let was = was.unwrap_or(Obstacle::NewVia);
-        let part = now.via_part(i);
-        Item::new(Kind::Via, was, v.net, part, lands.collect(), hole)
+        Item::new(Kind::Via, was, v.net, v.component, lands.collect(), hole)
     }));
     let first_pad = items.len();
     let pads = board.pads.iter().enumerate();
@@ -774,7 +773,7 @@ pub(crate) fn violations(before: &Snapshot, after: &After) -> Vec<Found> {
             Kind::Hole,
             obstacle,
             None,
-            None,
+            h.component,
             Vec::new(),
             Some(form),
         ))

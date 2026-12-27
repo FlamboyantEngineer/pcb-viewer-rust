@@ -7,8 +7,8 @@ use ecad_edit::{
 };
 use ecad_model::Owner;
 use ecad_model::board::{
-    Board, BoardText, Component, EdgeContour, Graphic, KeepOut, Model3d, ModelSource, Net, Pad,
-    PadCopper, PadShape, PlatedEdge, TextRole, Track, Via, ViaMask, ViaProtection, Zone,
+    Board, BoardText, Component, Drill, EdgeContour, Graphic, Hole, KeepOut, Model3d, ModelSource,
+    Net, Pad, PadCopper, PadShape, PlatedEdge, TextRole, Track, Via, ViaMask, ViaProtection, Zone,
 };
 use ecad_model::geometry::{Contour, Point, Polygon, Shape, Size, Stroke, Text, TextStyle, mm};
 use ecad_model::layer::{Layer, LayerSpan, Side};
@@ -91,6 +91,7 @@ fn track(s: &mut Snapshot, id: &str, net: Option<usize>, a: Point, b: Point) {
         shape: line(a, b),
         net,
         component: None,
+        id: None,
     });
 }
 
@@ -218,14 +219,28 @@ fn a_move_takes_the_pads_along() {
         mask: [ViaMask::Covered; 2],
         layer_diameters: Vec::new(),
         protection: ViaProtection::default(),
+        component: Some(0),
+        id: None,
     };
     let free = Via {
         position: at(2.0, 2.0),
+        component: None,
         ..via.clone()
     };
     s.board.vias = vec![free, via];
     s.ids.vias = vec![Some("free".into()), None];
-    s.ids.via_parts = vec![None, Some(0)];
+    let slot = |component| Hole {
+        position: at(5.0, 11.0),
+        drill: Drill {
+            diameter: mm(0.3),
+            slot_length: Some(mm(0.5)),
+            offset: at(1.0, 0.0),
+            ..Drill::default()
+        },
+        component,
+        ..Hole::default()
+    };
+    s.board.holes = vec![slot(Some(0)), slot(None)];
     let changes = [
         Change::RemoveVia { id: "free".into() },
         Change::MoveComponent {
@@ -237,7 +252,25 @@ fn a_move_takes_the_pads_along() {
     let after = s.with(&changes).unwrap();
     assert_eq!(after.board.vias.len(), 1);
     assert_eq!(after.board.vias[0].position, at(6.0, 6.0));
-    assert_eq!(after.ids.via_parts, [Some(0)]);
+    assert_eq!(after.board.vias[0].component, Some(0));
+    let was = &s.board.components[0];
+    let (was, turn) = (was.position, -was.rotation);
+    let [hole, other] = &after.board.holes[..] else {
+        panic!("two holes")
+    };
+    let expected = s.board.holes[0]
+        .drill
+        .contour(s.board.holes[0].position, 0.0);
+    let place = |p: Point| at(6.0, 5.0) + (p - was).rotated(Point::ZERO, turn);
+    let expected = expected.mapped(place, false);
+    assert!(
+        hole.drill
+            .contour(hole.position, 0.0)
+            .start
+            .distance(expected.start)
+            < 3.0
+    );
+    assert_eq!(other, &s.board.holes[1]);
     assert_eq!(merge(&s, &s, &changes).conflicts, []);
 }
 
@@ -433,6 +466,8 @@ fn vias_keep_away_from_holes_edges_and_keepouts() {
         mask: [ViaMask::Covered; 2],
         layer_diameters: Vec::new(),
         protection: ViaProtection::default(),
+        component: None,
+        id: None,
     });
     assert_eq!(kind(&now, via(10.7, 5.0)), Some(ViolationKind::Clearance));
     assert_eq!(kind(&now, via(10.9, 5.0)), None);
@@ -456,6 +491,7 @@ fn vias_keep_away_from_holes_edges_and_keepouts() {
         }),
         component: None,
         name: None,
+        id: None,
     });
     assert_eq!(kind(&now, via(10.0, 5.0)), Some(ViolationKind::KeepOut));
     assert_eq!(kind(&now, add("A", at(9.5, 5.0), at(10.5, 5.0))), None);
@@ -515,7 +551,7 @@ impl Target for Memory {
         self.now = now;
         Ok(Applied {
             added,
-            notes: Vec::new(),
+            diagnostics: Vec::new(),
         })
     }
 
@@ -621,6 +657,7 @@ fn drawing(shape: Shape, pen: f64, filled: bool, net: Option<usize>) -> Graphic 
         net,
         clear: false,
         keepout: None,
+        id: None,
     }
 }
 
@@ -634,6 +671,8 @@ fn free_via(net: Option<usize>) -> Via {
         mask: [ViaMask::Covered; 2],
         layer_diameters: Vec::new(),
         protection: ViaProtection::default(),
+        component: None,
+        id: None,
     }
 }
 
@@ -722,6 +761,7 @@ fn places_and_arcs_that_no_tool_can_hold_are_refused() {
         },
         net: None,
         component: None,
+        id: None,
     };
     let halves = copper(&base.board, &[ring], &[]);
     assert_eq!(base.with(&halves).unwrap().board.tracks.len(), 2);
@@ -874,6 +914,7 @@ fn copper_texts_are_in_the_way() {
         component: None,
         knockout: false,
         frame: None,
+        id: None,
     };
     // Planned over the text: it is applied, and says so.
     let mut with_text = base.clone();
@@ -1014,6 +1055,7 @@ fn holes_of_areas_are_free() {
         keepout: None,
         component: None,
         name: None,
+        id: None,
     };
     let keepout = Zone {
         net: None,
@@ -1469,7 +1511,7 @@ fn what_was_removed_comes_back_as_it_was() {
         let report = run(&mut target, &base, plan, &Options::default(), |_, _| vec![]).unwrap();
         assert!(report.taken_back);
         assert_eq!(target.now.board.vias, base.board.vias);
-        assert_eq!(report.notes, Vec::<String>::new());
+        assert_eq!(report.diagnostics, []);
     }
 
     // What is removed twice comes back once.

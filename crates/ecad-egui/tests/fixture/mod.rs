@@ -88,6 +88,7 @@ pub fn board(cols: usize, rows: usize) -> Board {
                 },
                 net: Some(net),
                 component: None,
+                id: None,
             });
             if c % 3 == 0 {
                 b.vias.push(Via {
@@ -99,6 +100,8 @@ pub fn board(cols: usize, rows: usize) -> Board {
                     mask: [ecad_model::board::ViaMask::Covered; 2],
                     layer_diameters: Vec::new(),
                     protection: ViaProtection::default(),
+                    component: None,
+                    id: None,
                 });
             }
             b.texts.push(BoardText {
@@ -108,6 +111,7 @@ pub fn board(cols: usize, rows: usize) -> Board {
                 component: Some(ci),
                 knockout: false,
                 frame: None,
+                id: None,
             });
             b.texts.push(BoardText {
                 layer: Layer::Silkscreen(Side::Top),
@@ -116,6 +120,7 @@ pub fn board(cols: usize, rows: usize) -> Board {
                 component: Some(ci),
                 knockout: false,
                 frame: None,
+                id: None,
             });
         }
     }

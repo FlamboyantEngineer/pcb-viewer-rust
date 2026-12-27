@@ -137,6 +137,13 @@ pub struct Board {
     pub stack_regions: Vec<StackRegion>,
     /// Layers used by the design, with their source names, in display order.
     pub layers: Vec<LayerInfo>,
+    /// Layers that take each other's place when a part changes sides, beside those that are a pair by themselves
+    /// ([`Layer::flipped`]), such as the mechanical layers that Altium Designer pairs. A layer is in one pair at most.
+    #[cfg_attr(
+        feature = "serde",
+        serde(default, skip_serializing_if = "Vec::is_empty")
+    )]
+    pub layer_pairs: Vec<[Layer; 2]>,
     /// Number of copper layers.
     pub copper_layer_count: u8,
     /// Copper layers stored as negative planes. Layer names alone carry no polarity.
@@ -864,6 +871,9 @@ pub struct Component {
     pub height: Option<Coord>,
     /// Excluded from the bill of materials.
     pub exclude_from_bom: bool,
+    /// Left out of a file for a placement machine, such as a fiducial or a mechanical part.
+    #[cfg_attr(feature = "serde", serde(skip_serializing_if = "std::ops::Not::not"))]
+    pub exclude_from_position: bool,
     /// Not populated on the board (do not place).
     pub do_not_populate: bool,
     /// The id that links this part to its schematic symbol ([`crate::schematic::SchSymbol::uid`])
@@ -1770,6 +1780,12 @@ pub struct Pad {
         serde(default, skip_serializing_if = "Option::is_none")
     )]
     pub die: Option<PinLength>,
+    /// What the pin of this pad is called, such as `VCC`, when the board says it (KiCad `pinfunction`).
+    #[cfg_attr(
+        feature = "serde",
+        serde(default, skip_serializing_if = "Option::is_none")
+    )]
+    pub function: Option<String>,
     /// The source's own id of the pad, as [`Component::id`] is that of a part. `None` when the reader gives none.
     #[cfg_attr(
         feature = "serde",
@@ -1837,6 +1853,7 @@ impl Default for Pad {
             drill: None,
             net: None,
             die: None,
+            function: None,
             id: None,
         }
     }
@@ -2169,6 +2186,12 @@ pub struct Track {
     pub net: Option<NetId>,
     /// Owning component, for tracks drawn inside a footprint.
     pub component: Option<ComponentId>,
+    /// The source's own id of the track, as [`Component::id`] is that of a part. `None` when the reader gives none.
+    #[cfg_attr(
+        feature = "serde",
+        serde(default, skip_serializing_if = "Option::is_none")
+    )]
+    pub id: Option<String>,
 }
 
 impl Track {
@@ -2180,6 +2203,7 @@ impl Track {
             shape,
             net: None,
             component: None,
+            id: None,
         }
     }
 }
@@ -2220,6 +2244,18 @@ pub struct Via {
         serde(default, skip_serializing_if = "ViaProtection::is_none")
     )]
     pub protection: ViaProtection,
+    /// The part it belongs to, for a via of a footprint.
+    #[cfg_attr(
+        feature = "serde",
+        serde(default, skip_serializing_if = "Option::is_none")
+    )]
+    pub component: Option<ComponentId>,
+    /// The source's own id of the via, as [`Component::id`] is that of a part. `None` when the reader gives none.
+    #[cfg_attr(
+        feature = "serde",
+        serde(default, skip_serializing_if = "Option::is_none")
+    )]
+    pub id: Option<String>,
 }
 
 impl Via {
@@ -2234,6 +2270,8 @@ impl Via {
             mask: [ViaMask::Covered; 2],
             layer_diameters: Vec::new(),
             protection: ViaProtection::default(),
+            component: None,
+            id: None,
         }
     }
 
@@ -2632,6 +2670,12 @@ pub struct Zone {
     pub component: Option<ComponentId>,
     /// Name in the source, if any.
     pub name: Option<String>,
+    /// The source's own id of the zone, as [`Component::id`] is that of a part. `None` when the reader gives none.
+    #[cfg_attr(
+        feature = "serde",
+        serde(default, skip_serializing_if = "Option::is_none")
+    )]
+    pub id: Option<String>,
 }
 
 impl Zone {
@@ -2647,6 +2691,7 @@ impl Zone {
             keepout: None,
             component: None,
             name: None,
+            id: None,
         }
     }
 }
@@ -2682,6 +2727,12 @@ pub struct Graphic {
         serde(default, skip_serializing_if = "Option::is_none")
     )]
     pub keepout: Option<KeepOut>,
+    /// The source's own id of the drawing, as [`Component::id`] is that of a part. `None` when the reader gives none.
+    #[cfg_attr(
+        feature = "serde",
+        serde(default, skip_serializing_if = "Option::is_none")
+    )]
+    pub id: Option<String>,
 }
 
 impl Graphic {
@@ -2696,6 +2747,7 @@ impl Graphic {
             net: None,
             clear: false,
             keepout: None,
+            id: None,
         }
     }
 }
@@ -2750,6 +2802,12 @@ pub struct BoardText {
         serde(default, skip_serializing_if = "Option::is_none")
     )]
     pub frame: Option<TextFrame>,
+    /// The source's own id of the text, as [`Component::id`] is that of a part. `None` when the reader gives none.
+    #[cfg_attr(
+        feature = "serde",
+        serde(default, skip_serializing_if = "Option::is_none")
+    )]
+    pub id: Option<String>,
 }
 
 impl BoardText {
@@ -2762,6 +2820,7 @@ impl BoardText {
             component: None,
             knockout: false,
             frame: None,
+            id: None,
         }
     }
 }
@@ -2791,6 +2850,18 @@ pub struct Hole {
         serde(default, skip_serializing_if = "ViaProtection::is_none")
     )]
     pub protection: ViaProtection,
+    /// The part it belongs to, for a hole of a footprint.
+    #[cfg_attr(
+        feature = "serde",
+        serde(default, skip_serializing_if = "Option::is_none")
+    )]
+    pub component: Option<ComponentId>,
+    /// The source's own id of the hole, as [`Component::id`] is that of a part. `None` when the reader gives none.
+    #[cfg_attr(
+        feature = "serde",
+        serde(default, skip_serializing_if = "Option::is_none")
+    )]
+    pub id: Option<String>,
 }
 
 impl Hole {
@@ -2926,6 +2997,8 @@ mod model_tests {
             mask: [ViaMask::Covered; 2],
             layer_diameters: Vec::new(),
             protection: ViaProtection::default(),
+            component: None,
+            id: None,
         };
         assert_eq!(via.ipc4761(), Some(Ipc4761::Ia));
     }
@@ -3074,6 +3147,8 @@ mod model_tests {
             mask: [ViaMask::Covered; 2],
             layer_diameters: vec![(Layer::Copper(1), mm(1.4))],
             protection: ViaProtection::default(),
+            component: None,
+            id: None,
         });
         assert_eq!(board.bbox().max.x, mm(10.7));
     }
@@ -3143,6 +3218,7 @@ mod model_tests {
             component: None,
             knockout: false,
             frame: None,
+            id: None,
         });
         // A left/bottom-anchored text extends right and up from its anchor.
         let tb = t.bbox();
@@ -3213,6 +3289,8 @@ mod model_tests {
             ],
             layer_diameters: vec![(Layer::Copper(1), mm(0.3))],
             protection: ViaProtection::default(),
+            component: None,
+            id: None,
         };
         assert_eq!(v.diameter_on(Layer::TOP_COPPER), Some(mm(0.6)));
         assert_eq!(v.diameter_on(Layer::Copper(1)), Some(mm(0.3)));
@@ -3520,6 +3598,7 @@ mod model_tests {
             },
             net: None,
             component: None,
+            id: None,
         });
         let bb = b.bbox();
         assert_eq!(bb.min.x, -mm(0.5));
@@ -3541,6 +3620,7 @@ mod model_tests {
             component: None,
             knockout: false,
             frame: None,
+            id: None,
         });
         // Ten stroke-font characters of 0.6 mm, turned to run up from the anchor.
         let bb = t.bbox();
@@ -3565,6 +3645,7 @@ mod model_tests {
             component: None,
             knockout: false,
             frame: None,
+            id: None,
         };
         let mut b = Board::default();
         b.texts.push(text("R1", 0.0, true));
@@ -3722,6 +3803,7 @@ mod tests {
             net: None,
             clear: false,
             keepout: None,
+            id: None,
         });
         let json = serde_json::to_string(&board).unwrap();
         assert!(json.contains(r#""rotation":"inf""#), "{json}");
@@ -3820,6 +3902,7 @@ mod tests {
             }),
             component: None,
             name: None,
+            id: None,
         };
         let mut z = serde_json::to_value(&zone).unwrap();
         assert_eq!(serde_json::from_value::<Zone>(z.clone()).unwrap(), zone);

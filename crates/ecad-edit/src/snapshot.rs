@@ -24,9 +24,6 @@ pub struct BoardIds {
     pub tracks: Vec<Option<ItemId>>,
     /// Ids of [`Board::vias`].
     pub vias: Vec<Option<ItemId>>,
-    /// The parts that [`Board::vias`] belong to, as indices into [`Board::components`]. Such a via moves with
-    /// its part.
-    pub via_parts: Vec<Option<usize>>,
     /// Whether ids of tracks and vias stay with their item when the source is saved again. When not,
     /// such as for a place in a file, items are found again by what they are.
     pub stable: bool,
@@ -188,11 +185,6 @@ impl Snapshot {
         Self { board, ids, rules }
     }
 
-    /// The part a via belongs to.
-    pub(crate) fn via_part(&self, via: usize) -> Option<usize> {
-        self.ids.via_parts.get(via).copied().flatten()
-    }
-
     /// The name of a net.
     pub(crate) fn net(&self, net: Option<NetId>) -> Option<&str> {
         Some(self.board.nets.get(net?)?.name.as_str())
@@ -277,7 +269,8 @@ impl Snapshot {
             let models: Vec<_> = models.collect();
             let name = (&c.designator, &c.value, &c.footprint, &c.library, &c.uid);
             let place = (c.position, c.rotation, c.side, c.height);
-            let flags = (c.exclude_from_bom, c.do_not_populate, c.board_only);
+            let left_out = (c.exclude_from_bom, c.exclude_from_position);
+            let flags = (left_out, c.do_not_populate, c.board_only);
             let shown = c.models.len();
             hashed(&(name, place, &c.properties, shown, models, flags))
         });
@@ -290,7 +283,7 @@ impl Snapshot {
         let tracks = tracks.filter(|(i, t)| !except.tracks.contains(i) && !except.has(t.component));
         add(Area::Tracks, sorted(tracks.map(|(i, _)| self.track_key(i))));
         let vias = (0..b.vias.len())
-            .filter(|i| !except.vias.contains(i) && !except.has(self.via_part(*i)));
+            .filter(|i| !except.vias.contains(i) && !except.has(b.vias[*i].component));
         add(Area::Vias, sorted(vias.map(|i| self.via_key(i))));
         let zones = b.zones.iter().filter(|z| !except.has(z.component));
         let zones = zones.map(|z| {
@@ -310,7 +303,12 @@ impl Snapshot {
             hashed(&(look, self.owner(t.component)))
         });
         add(Area::Texts, sorted(texts));
-        add(Area::Holes, sorted(b.holes.iter().map(hashed)));
+        let holes = b.holes.iter().filter(|h| !except.has(h.component));
+        let holes = holes.map(|h| {
+            let look = (h.position, h.drill, h.span, h.protection);
+            hashed(&(look, self.owner(h.component)))
+        });
+        add(Area::Holes, sorted(holes));
         Content(out)
     }
 }

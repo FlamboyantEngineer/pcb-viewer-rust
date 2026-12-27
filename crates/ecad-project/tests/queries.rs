@@ -456,6 +456,7 @@ fn a_click_selects_a_part_or_a_net_in_every_view() {
         shape: line.clone(),
         net: Some(net),
         component,
+        id: None,
     };
     board.tracks = vec![track(0, None), track(3, Some(0))];
     let loose = Pad {

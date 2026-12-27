@@ -21,6 +21,8 @@ fn via(from: Layer, to: Layer, drill: f64) -> Via {
         mask: [ViaMask::Covered; 2],
         layer_diameters: Vec::new(),
         protection: ViaProtection::default(),
+        component: None,
+        id: None,
     }
 }
 

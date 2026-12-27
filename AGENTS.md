@@ -34,6 +34,8 @@ cargo clean against shared outputs. No automatic retries after a safety error.
 - Follow the [code quality rules](docs/code-quality.md): finished work, comments that give reasons, no hidden
   failures, no copied blocks. Run `python3 scripts/check-slop.py` before every commit; CI runs it too.
 - For a change of that script run `python3 -B scripts/test_check_slop.py`, and run the script on the other six libraries.
+- The license texts in each crate are copies of those at the root. After a change of them, or of what a crate takes from others, run
+  `python3 scripts/check-packages.py`.
 - A behaviour change updates its specification in [specs/](specs/README.md) in the same pull request.
 
 ## Local storage

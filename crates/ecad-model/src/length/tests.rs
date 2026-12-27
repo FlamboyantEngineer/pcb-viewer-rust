@@ -34,6 +34,7 @@ fn line(board: &mut Board, layer: Layer, a: Point, b: Point) {
         shape: Shape::Line { start: a, end: b },
         net: Some(0),
         component: None,
+        id: None,
     });
 }
 
@@ -74,6 +75,8 @@ fn stacked_microvias_share_only_their_common_copper_layer() {
         mask: [ViaMask::Covered; 2],
         layer_diameters: Vec::new(),
         protection: ViaProtection::default(),
+        component: None,
+        id: None,
     };
     b.vias = vec![via(top, Layer::Copper(1)), via(Layer::Copper(2), bottom)];
     assert_eq!(compute(&b).nets[0].unrouted.len(), 1);
@@ -125,6 +128,8 @@ fn a_via_overlapping_the_side_of_a_trace_connects() {
         mask: [ViaMask::Covered; 2],
         layer_diameters: Vec::new(),
         protection: ViaProtection::default(),
+        component: None,
+        id: None,
     });
     assert_eq!(compute(&b).nets[0].pairs.len(), 1);
     b.vias[0].layer_diameters.push((top, mm(0.4)));
@@ -179,6 +184,7 @@ fn invalid_arcs_do_not_create_graph_edges() {
             start_angle: 0.0,
             sweep: 90.0,
         },
+        id: None,
     });
     assert_eq!(track_length(&b.tracks[0]).to_bits(), 0.0_f64.to_bits());
     assert_eq!(compute(&b).nets[0].unrouted.len(), 1);
@@ -255,6 +261,8 @@ fn via_adds_vertical_travel_and_stub_is_reported() {
         mask: [ViaMask::Covered; 2],
         layer_diameters: Vec::new(),
         protection: ViaProtection::default(),
+        component: None,
+        id: None,
     });
     line(
         &mut b,
@@ -324,6 +332,8 @@ fn unused_via_barrel_is_a_stub_and_die_length_counts() {
             mask: [ViaMask::Covered; 2],
             layer_diameters: Vec::new(),
             protection: ViaProtection::default(),
+            component: None,
+            id: None,
         });
     }
     let nets = compute(&b).nets;
@@ -381,6 +391,7 @@ fn arc_length_and_skip() {
         },
         net: Some(0),
         component: None,
+        id: None,
     });
     let nets = compute(&b).nets;
     assert_eq!(
@@ -816,6 +827,8 @@ fn vias_meet_only_the_track_ends_around_them() {
             mask: [ViaMask::Covered; 2],
             layer_diameters: Vec::new(),
             protection: ViaProtection::default(),
+            component: None,
+            id: None,
         });
     }
     near::TESTED.with(|n| n.set(0));

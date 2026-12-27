@@ -218,11 +218,8 @@ mod tests {
             ..StackEntry::default()
         });
         assert_eq!(foil.label(&board), "GND plane");
-        board.layers.push(LayerInfo {
-            layer: Layer::Copper(1),
-            name: "In1.Cu".into(),
-            color: None,
-        });
+        let info = LayerInfo::new(Layer::Copper(1), "In1.Cu");
+        board.layers.push(info);
         assert_eq!(foil.label(&board), "In1.Cu");
         assert_eq!(SceneLayer::InnerCopper(2).label(&board), "Inner copper 2");
     }

@@ -43,6 +43,8 @@ Sources: `crates/ecad-model/src/schematic.rs`. Tests: the test module in that fi
   and Altium. A valid list stays. What was wrong is a diagnostic:
   `model.schematic.invalid-instance`, `model.schematic.instance-limit`.
 - **2.7** `Design::variant` finds a variant by its exact name, then without regard to case.
+- **2.8** `Schematic::instance_titles` names every use of every sheet for a list. Names that several uses have get those of the
+  sheets above in front (`Main / Left / Port`), and a number when they are still the same. No two are equal.
 
 ## PV-SCH-3 Symbols
 

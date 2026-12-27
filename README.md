@@ -58,21 +58,37 @@ All pictures come from the demo designs in `examples/`; see [how to make them](d
 
 ## Install
 
-The crates are not on crates.io. Clone this repository and
-[`rusty-components`](https://github.com/FlamboyantEngineer/rusty-components) side by side:
+The crates are not on crates.io, and Cargo cannot fetch them from Git: the repository uses SHA-256 objects, which
+Cargo does not read yet. A Git submodule works only in a repository that uses SHA-256 too. What works today is a checkout beside
+your own, under these folder names. Git 2.29 or newer can clone it.
 
 ```text
 work/
   pcb-viewer-rust/
   rusty-components/     needed to resolve the workspace, used by the feature `legend`
+  kicad-tools-rust/     a reader, if you need one: also altium-tools-rust and gerbers-tools-rust
   your-project/
+```
+
+```sh
+git clone https://github.com/FlamboyantEngineer/pcb-viewer-rust
+git clone https://github.com/FlamboyantEngineer/rusty-components
+git clone https://github.com/FlamboyantEngineer/kicad-tools-rust
 ```
 
 ```toml
 [dependencies]
 ecad-model = { path = "../pcb-viewer-rust/crates/ecad-model" }
 ecad-svg = { path = "../pcb-viewer-rust/crates/ecad-svg" }
+kicad-tools = { path = "../kicad-tools-rust" }
 ```
+
+The readers look for `../pcb-viewer-rust`, so the names matter, and all of them share one copy of `ecad-model`. There are no
+releases yet: every crate has version 0.1.0 whatever changed. Note the commit of each checkout, check out the same ones in
+your CI, and read the [changes](CHANGELOG.md) before you take newer ones. Take the same branch of all of them (`dev` or `main`).
+
+Each crate carries its license texts and packs with `cargo package`, all but `ecad-egui`, which waits for
+`rusty-components`.
 
 Rust 1.95 or newer is needed.
 

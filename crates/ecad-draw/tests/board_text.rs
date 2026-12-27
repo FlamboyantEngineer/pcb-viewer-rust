@@ -28,6 +28,7 @@ fn board_text(layer: Layer, rotation: f64, h: HAlign, v: VAlign, mirrored: bool)
         component: None,
         knockout: false,
         frame: None,
+        id: None,
     }
 }
 

@@ -44,6 +44,7 @@ fn non_finite_and_overflowing_values_build_a_finite_scene() {
             net: None,
             clear: false,
             keepout: None,
+            id: None,
         });
         b.tracks.push(Track {
             layer: Layer::TOP_COPPER,
@@ -54,6 +55,7 @@ fn non_finite_and_overflowing_values_build_a_finite_scene() {
             },
             net: None,
             component: None,
+            id: None,
         });
         let mut loaded = Model3d::from_path("a.wrl");
         loaded.rotation = [v, 0.0, v];

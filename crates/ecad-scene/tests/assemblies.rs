@@ -33,6 +33,7 @@ fn board() -> Scene3dData {
             },
             net: None,
             component: None,
+            id: None,
         }],
         components: vec![Component {
             models: vec![Model3d::from_path("a/b.step")],

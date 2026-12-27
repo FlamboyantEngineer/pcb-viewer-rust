@@ -1568,6 +1568,8 @@ mod tests {
             mask: Default::default(),
             layer_diameters: Vec::new(),
             protection: ViaProtection::default(),
+            component: None,
+            id: None,
         };
         b.vias.push(via(35.0, 1));
         b.vias.push(via(37.5, 0));
@@ -1580,6 +1582,7 @@ mod tests {
             },
             net: Some(1),
             component: None,
+            id: None,
         });
         let r = return_path(&b, &request()).unwrap();
         assert_eq!(r.vias.len(), 1);
@@ -1603,6 +1606,8 @@ mod tests {
             mask: Default::default(),
             layer_diameters: Vec::new(),
             protection: ViaProtection::default(),
+            component: None,
+            id: None,
         });
         let mut req = request();
         // The window ends at x = 30: the last 5 mm are outside.
@@ -1664,6 +1669,8 @@ mod tests {
             mask: Default::default(),
             layer_diameters: vec![(Layer::Copper(1), mm(0.5))],
             protection: ViaProtection::default(),
+            component: None,
+            id: None,
         });
         // This trace passes below the blind via. The inner one misses its reduced land.
         let mut track = b.tracks[0].clone();

@@ -169,6 +169,7 @@ fn board() -> Board {
             },
             net: None,
             component: None,
+            id: None,
         });
     }
     debug_assert!(b.components.iter().all(|c| c.side == Side::Top));

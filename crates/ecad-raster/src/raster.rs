@@ -786,6 +786,7 @@ pub(crate) mod tests {
                 keepout: None,
                 component: None,
                 name: None,
+                id: None,
             });
         }
         b.tracks.push(Track {
@@ -797,6 +798,7 @@ pub(crate) mod tests {
             },
             net: Some(1),
             component: None,
+            id: None,
         });
         b
     }
@@ -870,6 +872,8 @@ pub(crate) mod tests {
             mask: Default::default(),
             layer_diameters: Vec::new(),
             protection: ViaProtection::default(),
+            component: None,
+            id: None,
         });
         b.holes.push(Hole {
             position: Point::from_mm(12.0, 10.0),
@@ -879,6 +883,8 @@ pub(crate) mod tests {
             }),
             drill,
             protection: ViaProtection::default(),
+            component: None,
+            id: None,
         });
         for layer in b.copper_layers() {
             let mask = layer_mask(&b, &f, layer, None, None);
@@ -930,6 +936,7 @@ pub(crate) mod tests {
             net: None,
             clear: false,
             keepout: Some(KeepOut::ALL),
+            id: None,
         });
         let f = frame_10();
         for layer in [Layer::TOP_COPPER, Layer::BOTTOM_COPPER] {
@@ -979,6 +986,7 @@ pub(crate) mod tests {
             component: None,
             knockout: false,
             frame: None,
+            id: None,
         });
         b
     }

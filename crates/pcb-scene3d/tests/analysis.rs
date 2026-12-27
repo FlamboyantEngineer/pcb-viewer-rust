@@ -1212,6 +1212,7 @@ fn copper_without_a_width_is_named_and_not_built() {
         net: Some(VCC),
         component: None,
         keepout: None,
+        id: None,
     };
     let edge = |x| Shape::Line {
         start: at(x, 4.0),
