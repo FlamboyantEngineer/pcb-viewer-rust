@@ -135,6 +135,10 @@ files.
   and for a mix without a type, such as a cap without a fill. Mask over a plugged or filled via does
   not change its type. `ViaProtection::from_ipc4761` goes the other way; a one-sided type needs the
   side.
+- **7.8** `Hole::bare_pad()` gives an unplated hole through the board as an unplated pad without
+  copper: a circle or, for a slot, an oval of the hole's size and direction, open to the mask on both
+  sides. That is how a footprint library holds one. A hole that is plated, ends inside the board or
+  has no diameter has none.
 
 ## PV-BOARD-8 Zones
 

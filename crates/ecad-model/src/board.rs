@@ -13,7 +13,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::geometry::{
     BBox, Color, Contour, Coord, FontFamily, HAlign, PathSegment, Point, Point3, Polygon, Shape,
-    Size, Stroke, Text, VAlign, inset_points, signed_area, span,
+    Size, Stroke, Text, VAlign, inset_points, normalize_degrees, signed_area, span,
 };
 use crate::layer::{Layer, LayerInfo, LayerSpan, Side, StackEntry};
 
@@ -2647,6 +2647,37 @@ pub struct Hole {
     pub protection: ViaProtection,
 }
 
+impl Hole {
+    /// The pad that stands for this hole in a footprint, where every hole is one: unplated,
+    /// without a number and only as large as the hole, turned like its slot. `None` when the
+    /// hole is plated, does not go through the board or has no size.
+    #[must_use]
+    pub fn bare_pad(&self) -> Option<Pad> {
+        let through = self.span.is_none_or(|span| span == LayerSpan::THROUGH);
+        if self.drill.plated || !through || self.drill.diameter <= 0 {
+            return None;
+        }
+        let width = self.drill.diameter;
+        let slot_length = self.drill.slot_length.filter(|&l| l > width);
+        let rotation = slot_length.map_or(0.0, |_| self.drill.slot_rotation);
+        Some(Pad {
+            kind: PadKind::NonPlated,
+            position: self.drill.center(self.position, 0.0),
+            rotation: normalize_degrees(finite(rotation)),
+            shape: slot_length.map_or(PadShape::Circle, |_| PadShape::Oval),
+            size: Size::new(slot_length.unwrap_or(width), width),
+            copper: Some(LayerSpan::THROUGH),
+            mask: [true, true],
+            drill: Some(Drill {
+                diameter: width,
+                slot_length,
+                ..Drill::default()
+            }),
+            ..Pad::default()
+        })
+    }
+}
+
 #[cfg(test)]
 mod model_tests {
     use super::*;
@@ -2654,6 +2685,49 @@ mod model_tests {
 
     fn corners(pad: &PadCopper) -> Vec<Point> {
         pad.polygons()[0].outline.flatten(1.0)
+    }
+
+    #[test]
+    fn a_free_hole_is_a_bare_pad_of_a_footprint() {
+        let slot = Hole {
+            position: Point::from_mm(2.0, 1.0),
+            drill: Drill {
+                diameter: mm(1.0),
+                slot_length: Some(mm(3.0)),
+                slot_rotation: 30.0,
+                ..Drill::default()
+            },
+            ..Hole::default()
+        };
+        let pad = slot.bare_pad().expect("a slot");
+        assert_eq!(
+            (pad.kind, &pad.shape),
+            (PadKind::NonPlated, &PadShape::Oval)
+        );
+        assert_eq!(pad.size, Size::new(mm(3.0), mm(1.0)));
+        assert!(pad.copper_on(Layer::TOP_COPPER).is_none());
+        let drill = pad.drill.expect("its hole");
+        assert_eq!(
+            drill.contour(pad.position, pad.rotation),
+            slot.drill.contour(slot.position, 0.0)
+        );
+        let change = |f: fn(&mut Hole)| {
+            let mut hole = slot.clone();
+            f(&mut hole);
+            hole.bare_pad()
+        };
+        // A slot that is no longer than wide is a round hole.
+        let round = change(|h| h.drill.slot_length = Some(h.drill.diameter)).expect("a hole");
+        assert_eq!((round.shape, round.rotation), (PadShape::Circle, 0.0));
+        assert!(change(|h| h.drill.plated = true).is_none());
+        assert!(change(|h| h.drill.diameter = 0).is_none());
+        let blind = |h: &mut Hole| {
+            h.span = Some(LayerSpan {
+                from: Layer::TOP_COPPER,
+                to: Layer::TOP_COPPER,
+            });
+        };
+        assert!(change(blind).is_none());
     }
 
     #[test]
