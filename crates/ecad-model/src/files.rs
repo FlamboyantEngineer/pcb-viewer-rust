@@ -8,6 +8,10 @@ use std::path::{Path, PathBuf};
 
 use crate::Design;
 
+mod found;
+
+pub use found::{FoundDesign, FoundKind, PathList};
+
 /// Files by path, for the readers. Paths are as the reader builds them from the name of the project and the links in
 /// its documents, with `/` between folders.
 ///
@@ -97,6 +101,59 @@ impl Folder {
     pub fn ignoring_case(mut self) -> Self {
         self.any_case = true;
         self
+    }
+
+    /// The paths of all files in the folder and in those below it, in alphabetical order and with `/` between folders:
+    /// what the readers look for designs in.
+    ///
+    /// Files and folders whose names begin with a dot, such as `.git`, are left out. So is what cannot be listed below the
+    /// folder, and links to folders are not followed.
+    ///
+    /// ```
+    /// use ecad_model::files::Folder;
+    ///
+    /// let paths = Folder::new(env!("CARGO_MANIFEST_DIR")).paths()?;
+    /// assert!(paths.iter().any(|path| path == "src/lib.rs"));
+    /// # Ok::<(), std::io::Error>(())
+    /// ```
+    ///
+    /// # Errors
+    /// When the folder itself cannot be listed.
+    pub fn paths(&self) -> io::Result<Vec<String>> {
+        let mut paths = Vec::new();
+        let mut folders = Vec::new();
+        list_folder(std::fs::read_dir(&self.root)?, "", &mut folders, &mut paths);
+        while let Some((folder, name)) = folders.pop() {
+            if let Ok(entries) = std::fs::read_dir(folder) {
+                list_folder(entries, &format!("{name}/"), &mut folders, &mut paths);
+            }
+        }
+        paths.sort_unstable();
+        Ok(paths)
+    }
+}
+
+/// Adds the files among `entries` to `paths` and the folders to `folders`, each with `before` in front of its name.
+fn list_folder(
+    entries: std::fs::ReadDir,
+    before: &str,
+    folders: &mut Vec<(PathBuf, String)>,
+    paths: &mut Vec<String>,
+) {
+    for entry in entries.flatten() {
+        // A name that is not Unicode cannot be asked for by a path of text.
+        let Ok(name) = entry.file_name().into_string() else {
+            continue;
+        };
+        if name.starts_with('.') {
+            continue;
+        }
+        let name = format!("{before}{name}");
+        if entry.file_type().is_ok_and(|kind| kind.is_dir()) {
+            folders.push((entry.path(), name));
+        } else if entry.path().is_file() {
+            paths.push(name);
+        }
     }
 }
 
@@ -297,6 +354,34 @@ mod tests {
             assert!(any.read("LOOP/part").is_err());
         }
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_folder_lists_its_files() {
+        // PV-JSON-5.6
+        let root = std::env::temp_dir().join(format!("ecad-model-paths-{}", std::process::id()));
+        for file in [
+            "b/c/x.kicad_sch",
+            "b/y.txt",
+            "a.kicad_pcb",
+            ".git/config",
+            ".hidden",
+        ] {
+            let file = root.join(file);
+            std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+            std::fs::write(file, "").unwrap();
+        }
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(&root, root.join("b/loop")).unwrap();
+            std::os::unix::fs::symlink("nowhere", root.join("b/broken")).unwrap();
+        }
+        let paths = Folder::new(&root).paths().unwrap();
+        assert_eq!(paths, ["a.kicad_pcb", "b/c/x.kicad_sch", "b/y.txt"]);
+        let mut files = Folder::new(&root);
+        assert!(paths.iter().all(|path| files.read(path).unwrap().is_some()));
+        assert!(Folder::new(root.join("none")).paths().is_err());
+        std::fs::remove_dir_all(&root).unwrap();
     }
 
     #[test]
