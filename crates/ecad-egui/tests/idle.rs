@@ -132,6 +132,7 @@ fn a_net_with_much_copper_arrives_without_a_hand_on_the_view() {
             width: mm(0.2),
             net: Some(net),
             component: None,
+            id: None,
             shape: Shape::Line {
                 start: fixture::p(
                     2.0 + f64::from(i % 40) * 0.45,
