@@ -41,7 +41,7 @@ Sources: `crates/ecad-model/src/serde_util.rs` and the types themselves. Tests: 
 | --- | --- | --- |
 | `ecad-model` | on by default | the model |
 | `ecad-project` | on by default | project analysis results |
-| `ecad-raster` | off by default | capture requests and reports, in camelCase, without pixels |
+| `ecad-raster` | off by default | capture requests, also with names, and reports, in camelCase, without pixels |
 
 - **4.1** The readers and renderers use `ecad-model` with `default-features = false`.
 

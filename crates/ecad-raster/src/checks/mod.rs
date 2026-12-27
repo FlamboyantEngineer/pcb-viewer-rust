@@ -15,6 +15,7 @@ mod compare;
 mod courtyard;
 mod crosstalk;
 mod edge;
+mod legend;
 mod request;
 mod return_path;
 
@@ -25,6 +26,7 @@ pub use courtyard::{
 };
 pub use crosstalk::{CheckedPair, CrosstalkPair, CrosstalkReport, CrosstalkRequest, crosstalk};
 pub use edge::{EdgeNet, EdgeReport, EdgeRequest, edge};
+pub use legend::{CheckColors, LegendEntry, Meaning};
 pub(crate) use request::run;
 pub use request::{Outcome, Report, Request};
 pub use return_path::{
@@ -69,24 +71,6 @@ pub(crate) fn not_checked(
         .difference(looked)
         .map(|&n| NetRef::of(board, n))
         .collect()
-}
-
-/// Colours used by the check pictures.
-pub(crate) mod palette {
-    pub const BACKGROUND: [u8; 3] = [16, 20, 24];
-    pub const BOARD: [u8; 3] = [30, 38, 34];
-    pub const PLANE: [u8; 3] = [78, 84, 92];
-    pub const OTHER_COPPER: [u8; 3] = [46, 50, 56];
-    pub const OWN_COPPER: [u8; 3] = [160, 166, 172];
-    pub const UNCOVERED: [u8; 3] = [255, 0, 255];
-    pub const SPLIT: [u8; 3] = [255, 255, 255];
-    pub const VOID: [u8; 3] = [255, 230, 0];
-    pub const STITCH: [u8; 3] = [0, 230, 255];
-    pub const A: [u8; 3] = [200, 60, 60];
-    pub const B: [u8; 3] = [60, 110, 220];
-    pub const BOTH: [u8; 3] = [255, 255, 255];
-    pub const HIT: [u8; 3] = [255, 40, 40];
-    pub const OUTLINE: [u8; 3] = [240, 220, 60];
 }
 
 /// An opaque picture on a frame.

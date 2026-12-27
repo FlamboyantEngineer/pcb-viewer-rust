@@ -2,15 +2,15 @@
 //! from the display list as `ecad_svg::render_drawing` writes it.
 
 use ecad_draw::board::{BoardOptions, board_drawing};
-use ecad_draw::lettering::Typeface;
 use ecad_draw::sheet::{SheetTheme, sheet_drawing, sheet_drawing_in};
 use ecad_draw::tess::resolve_fill;
 use ecad_draw::{DrawLayer, Drawing, Item, Prim};
 use ecad_model::schematic::Sheet;
 use ecad_model::{Board, Layer, Side};
 
-use crate::raster::inked_text;
-use crate::{Error, Frame, Image, Result, direct};
+use crate::frame::invalid_frame;
+use crate::lettering::{inked_text, typeface};
+use crate::{Error, ErrorCode, Frame, Image, Limits, Result, direct};
 
 /// Size and fonts of a picture.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -19,7 +19,8 @@ pub struct PictureSpec<'a> {
     pub max_px: u32,
     /// A static TrueType font for monospace text, which has no bundled face. `None`, or bytes
     /// that are not such a font, sets it in the font of the process
-    /// ([`ecad_draw::lettering::set_mono`]), or without one in the bundled sans face.
+    /// (`ecad_draw::lettering::set_mono`), or without one in the bundled sans face. Without the
+    /// feature `liberation-fonts` all text is drawn in strokes.
     pub mono_font: Option<&'a [u8]>,
 }
 
@@ -46,9 +47,40 @@ pub fn render_drawing(
     visible: &dyn Fn(&DrawLayer) -> bool,
     spec: &PictureSpec<'_>,
 ) -> Result<Image> {
-    let mut frame = Frame::fit(drawing.picture_frame(), spec.max_px, spec.max_px)?;
+    render_fitted(drawing, visible, spec, &Limits::default())
+}
+
+/// [`render_drawing`] within `limits`.
+pub(crate) fn render_fitted(
+    drawing: &Drawing,
+    visible: &dyn Fn(&DrawLayer) -> bool,
+    spec: &PictureSpec<'_>,
+    limits: &Limits,
+) -> Result<Image> {
+    let area = drawing.picture_frame();
+    let mut frame = Frame::fit_within(area, spec.max_px, spec.max_px, limits)?;
     frame.mirrored = drawing.mirrored;
-    let mono = spec.mono_font.and_then(Typeface::parse);
+    render_drawing_on(drawing, visible, &frame, spec.mono_font)
+}
+
+/// [`render_drawing`] on a frame of the caller's: a window of the drawing at a scale, such as
+/// [`Frame::with_scale`] gives. [`Frame::to_px`] then says where a point of the drawing is in the
+/// picture. The frame decides whether left and right are swapped, not [`Drawing::mirrored`]. For
+/// monospace text see [`PictureSpec::mono_font`].
+///
+/// # Errors
+///
+/// Fails on a frame that is not valid ([`Frame::is_valid`]).
+pub fn render_drawing_on(
+    drawing: &Drawing,
+    visible: &dyn Fn(&DrawLayer) -> bool,
+    frame: &Frame,
+    mono_font: Option<&[u8]>,
+) -> Result<Image> {
+    if !frame.is_valid() {
+        return Err(invalid_frame());
+    }
+    let mono = mono_font.and_then(typeface);
     let layers = drawing
         .layers
         .iter()
@@ -70,11 +102,11 @@ pub fn render_drawing(
         background: drawing.background,
         substrate: drawing.substrate.clone(),
         substrate_regions: drawing.substrate_regions.clone(),
-        mirrored: drawing.mirrored,
+        mirrored: frame.mirrored,
         images: Vec::new(),
     };
-    direct::render(&shown, &drawing.images, &frame)
-        .ok_or_else(|| Error::new("render_failed", "empty image"))
+    direct::render(&shown, &drawing.images, frame)
+        .ok_or_else(|| Error::new(ErrorCode::RenderFailed, "The image has no pixels"))
 }
 
 /// A fill whose rings cross or overlap as the shapes it covers, which the painter's even-odd
@@ -151,7 +183,7 @@ pub fn render_board_with(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use ecad_model::geometry::{Point, Text, TextStyle, mm};
+    use ecad_model::geometry::{Point, mm};
     use ecad_model::schematic::Wire;
 
     fn sheet() -> Sheet {
@@ -164,7 +196,9 @@ mod tests {
         }
     }
 
-    fn outline_text(font: &str, text: &str) -> Text {
+    #[cfg(feature = "liberation-fonts")]
+    fn outline_text(font: &str, text: &str) -> ecad_model::geometry::Text {
+        use ecad_model::geometry::{Text, TextStyle};
         Text {
             text: text.into(),
             position: Point::from_mm(20.0, 30.0),
@@ -229,6 +263,7 @@ mod tests {
 
     /// PV-RAST-6.3: outline text is ink in the bundled faces, and monospace text takes the
     /// face it is given.
+    #[cfg(feature = "liberation-fonts")]
     #[test]
     fn outline_text_is_ink_and_monospace_text_takes_the_given_face() {
         let theme = SheetTheme::kicad();
@@ -237,7 +272,7 @@ mod tests {
             ..PictureSpec::default()
         };
         let bare = ink(&render_sheet(&sheet(), None, &theme, &spec).unwrap());
-        let with = |t: Text, spec: &PictureSpec<'_>| {
+        let with = |t: ecad_model::geometry::Text, spec: &PictureSpec<'_>| {
             let mut s = sheet();
             s.texts.push(t);
             ink(&render_sheet(&s, None, &theme, spec).unwrap())
@@ -402,5 +437,49 @@ mod tests {
         d.images[0].mime.clear();
         let without = render_drawing(&d, &|_| true, &PictureSpec::default()).unwrap();
         assert!(ink(&with_type) > ink(&without) + 50);
+    }
+
+    /// PV-RAST-6.7: a window of a sheet at a scale is that part of the whole sheet, and its frame
+    /// says where things are.
+    #[test]
+    fn a_window_of_a_sheet_is_a_crop_of_the_whole() {
+        let mut sheet = sheet();
+        sheet.wires.push(Wire {
+            points: vec![Point::from_mm(15.0, 2.0), Point::from_mm(15.0, 40.0)],
+            ..Wire::default()
+        });
+        let d = sheet_drawing(&sheet, &SheetTheme::kicad());
+        let draw = |area| {
+            let frame = Frame::with_scale(area, 20.0).unwrap();
+            let image = render_drawing_on(&d, &|l| l.visible, &frame, None).unwrap();
+            (frame, image)
+        };
+        let corner = |[x, y]: [f64; 2]| ecad_draw::pt(Point::from_mm(x, y));
+        let area = |[x, y]: [f64; 2], size: f64| {
+            let mut b = ecad_draw::Bounds::EMPTY;
+            b.include(corner([x, y]));
+            b.include(corner([x + size, y + size]));
+            b
+        };
+        let (window, part) = draw(area([10.0, 5.0], 10.0));
+        assert_eq!((part.width, part.height), (200, 200));
+        let (whole_frame, whole) = draw(area([0.0, 0.0], 50.0));
+        let [x0, y0] = whole_frame.to_px(window.to_mm([0.0, 0.0]));
+        let (x0, y0) = (x0.round() as u32, y0.round() as u32);
+        let mut lines = 0;
+        for y in 0..200 {
+            for x in 0..200 {
+                let (a, b) = (part.pixel(x, y), whole.pixel(x0 + x, y0 + y));
+                assert!(
+                    (0..4).all(|i| a[i].abs_diff(b[i]) < 8),
+                    "{x},{y}: {a:?} {b:?}"
+                );
+                lines += usize::from(a != part.pixel(0, 0));
+            }
+        }
+        assert!(lines > 400, "{lines}");
+        let nowhere = Frame { width: 0, ..window };
+        let e = render_drawing_on(&d, &|_| true, &nowhere, None).unwrap_err();
+        assert_eq!(e.code, ErrorCode::InvalidFrame);
     }
 }

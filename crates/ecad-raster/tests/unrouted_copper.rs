@@ -6,7 +6,7 @@ mod common;
 use std::collections::BTreeSet;
 
 use common::{base, check, graphic, track, via, zone};
-use ecad_model::board::Graphic;
+use ecad_model::board::{Component, Graphic};
 use ecad_model::geometry::{Contour, Point, Polygon, Shape};
 use ecad_model::{Board, Layer};
 use ecad_raster::FrameSpec;
@@ -134,7 +134,7 @@ fn a_filled_polygon_is_a_plane_like_a_zone() {
     assert_eq!(a.pairs, b.pairs);
     // Copper of a part, such as an antenna, is no plane.
     drawn.graphics[0].component = Some(0);
-    drawn.components.push(Default::default());
+    drawn.components.push(Component::default());
     let r = check(&drawn, &[2], FrameSpec::default());
     assert_eq!(names(&r.pairs[0].reference_nets), ["GND"]);
     let bare = &r.pairs[0].nets[0];

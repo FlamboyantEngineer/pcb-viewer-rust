@@ -13,10 +13,11 @@ categories = ["graphics", "rendering"]
 
 [dependencies]
 ecad-model = { workspace = true }
-ecad-draw = { workspace = true, features = ["liberation-fonts"] }
+ecad-draw = { workspace = true }
 miniz_oxide = "0.9"
 resvg = { version = "0.45", default-features = false, features = ["text"], optional = true }
 serde = { workspace = true, optional = true }
+serde_json = { workspace = true, optional = true }
 tiny-skia = { version = "0.11", default-features = false, features = ["std", "simd"] }
 
 [dev-dependencies]
@@ -25,13 +26,15 @@ png = "0.17"
 serde_json = { workspace = true }
 
 [features]
-default = []
-# Serialize and deserialize the requests and reports (for agent tools that speak JSON).
-serde = ["dep:serde", "ecad-model/serde"]
+default = ["liberation-fonts"]
+# The bundled faces for outline text, 0.8 MB. Without them it is drawn in strokes.
+liberation-fonts = ["ecad-draw/liberation-fonts"]
+# Read requests, also with the names of nets, layers and parts, and write and read reports as JSON.
+serde = ["dep:serde", "dep:serde_json", "ecad-model/serde"]
 # Draw the pictures embedded in a schematic sheet (PNG, JPEG and BMP).
 images = ["ecad-draw/images"]
 # Read SVG documents into pixels.
-svg = ["dep:resvg"]
+svg = ["dep:resvg", "liberation-fonts"]
 
 [lints]
 workspace = true

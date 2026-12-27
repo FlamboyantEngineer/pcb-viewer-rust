@@ -12,9 +12,8 @@ Sources: `crates/ecad-raster/src/`. Tests: the test modules in those files.
 - **1.2** `FrameSpec::window` is `[x, y, width, height]` in millimetres, board coordinates. `None` is the
   whole board with a margin of 2 mm.
 - **1.3** The image is at most 1568 × 1568 pixels by default. `px_per_mm` sets the scale instead.
-  No side may exceed 16 384 pixels, no image 16 megapixels (`MAX_PIXELS`) and no fixed scale 4096 pixels
-  per millimetre; all pictures and planes of one request together stay within 64 megapixels
-  (`MAX_TOTAL_PIXELS`). More is the error `image_too_large`, before anything is drawn.
+  No side may exceed 16 384 pixels and no fixed scale 4096 pixels per millimetre. More is the error
+  `image_too_large`, before anything is drawn.
 - **1.4** The bottom side is not mirrored unless `mirrored` is set. Pixels of both sides then lie over
   each other.
 - **1.5** `Frame::to_px`, `to_mm`, `pixel_center` and `pixel_of` convert. Pixel rows run from the top.
@@ -24,9 +23,15 @@ Sources: `crates/ecad-raster/src/`. Tests: the test modules in those files.
   `Frame::to_axes` converts, by the rule of the model (PV-CONV-1.9). As JSON a frame has its corners in the axes of the request, and
   `mmPerPx` and `yDown`.
 
+- **1.8** `Limits` bound what one request may use: 16 megapixels an image (`pixels`), 64 megapixels for all
+  its pictures and planes together (`total_pixels`), and any number of images (`images`). The host
+  sets others with `BoardRenderer::with_limits` and `Frame::for_board_within`. More is `image_too_large` or
+  `too_many_images`, before anything is drawn. Only pictures count as images, not the layer pairs of
+  a check without them.
+
 ## PV-RAST-2 Images
 
-- **2.1** `capture(board, &CaptureRequest)` returns 1 to 6 images.
+- **2.1** `capture(board, &CaptureRequest)` returns the images asked for, one at least.
 - **2.2** `Look::Styled` draws in the viewer's colours, `Look::Mask` flat white where there is copper or
   artwork and black elsewhere.
 - **2.3** `layers` chooses the layers, `None` for the default ones; `side` the side in front;
@@ -34,7 +39,8 @@ Sources: `crates/ecad-raster/src/`. Tests: the test modules in those files.
 - **2.4** `nets` highlights nets. `others` says what happens to the rest: `Dim` (default, 35 % of its
   colour), `Hide` or `Show`.
 - **2.5** `Image` holds RGBA bytes, top row first. `to_png` writes a PNG.
-- **2.6** Outline text uses the bundled Liberation fonts. This crate always includes them.
+- **2.6** Outline text uses the bundled Liberation fonts. Without the feature `liberation-fonts` it is drawn
+  in the strokes of the plotter font.
 - **2.7** `layer_mask`, `net_map` and `board_mask` give masks and a net per pixel for checks of your own.
   Combining masks of different size panics.
 - **2.8** `layers` or `kinds` that are there but empty are an error, `invalid_request`: leave a filter out
@@ -80,11 +86,13 @@ Lists stop at `limit` entries, 50 when it is 0.
 - **3.7** Distance pictures run from red (close) to blue (far); `HEAT_LEGEND` has the colours.
 - **3.8** `compare_layers` takes a `CompareRequest`: for each side layers (every copper layer by default),
   nets and kinds. Its report has the frame.
-- **3.9** Each check refuses a value it cannot use with `invalid_request` and the name of the field: a
+- **3.9** Each check refuses a value it cannot use with `invalid_request` and its field (4.1): a
   length that is negative, zero where that means nothing, or not finite, and an empty list. An
-  unknown net is `unknown_net`, also with the field's name.
+  unknown net is `unknown_net`, an unknown part `unknown_component`.
 - **3.10** `checks::Request` is any of the checks. Running it gives an `Outcome`: the `Report`, its
-  pictures, and a `legend` that says in one line what their colours mean.
+  pictures, and a `legend`: each colour with its `Meaning`, which has a short English text. `CheckColors`
+  are the colours of the pictures, by default for a dark ground, and `BoardRenderer::with_colors` sets others.
+  Between the ends of a distance scale the colours are those of 3.7.
 - **3.11** Points of a report are in the axes of the request (1.7), boxes with their least corner first.
 
 - **3.12** `not_checked` of `return_path` and `crosstalk` names the nets that were asked for and of which
@@ -95,7 +103,11 @@ Lists stop at `limit` entries, 50 when it is 0.
 
 ## PV-RAST-4 Errors
 
-`Error` has a `code` and a message: `no_images`, `too_many_images`, `unknown_net`, `no_nets`,
+- **4.1** `Error` has an `ErrorCode`, whose text never changes, a message that says what is wrong in words, the
+  `field` at fault by its path in the JSON request (`frame.pxPerMm`, `images[2].nets`), and for something the
+  board does not have what was `given`. The message names no field, so that a program can show it.
+
+The codes: `no_images`, `too_many_images`, `unknown_net`, `unknown_layer`, `unknown_component`, `no_nets`,
 `invalid_frame`, `empty_window`, `invalid_scale`, `image_too_large`, `no_outline`,
 `distance_too_large`, `render_failed`, `invalid_request`, `invalid_svg`.
 
@@ -106,7 +118,15 @@ Lists stop at `limit` entries, 50 when it is 0.
   A field that the request does not have is an error that names it. `checks::Request` and `Report`
   have the check's name in `operation`: `returnPath`, `crosstalk`, `edge`, `courtyards`, `keepouts`,
   `compare`.
-- **5.3** `images` (off) draws embedded pictures (6.6), `svg` (off) adds `render_svg` (7.1).
+- **5.3** `images` (off) draws embedded pictures (6.6), `svg` (off) adds `render_svg` (7.1). `liberation-fonts`
+  (on) bundles the faces of outline text (2.6), 0.8 MB, which `svg` needs.
+- **5.4** `checks::Request::from_json` and `CaptureRequest::from_json` read a request for one board, with names
+  in place of indices and keys: nets by name, parts by designator in any case, layers as
+  `Board::layer_named` finds them. A name of several nets or parts stands for all. What the board does not
+  have is `unknown_net`, `unknown_component` or `unknown_layer`; in a check so is a layer without copper,
+  except in the masks of `compare`. Indices and keys read too.
+- **5.5** Reports read back from JSON, without their pictures. Fields that newer versions added read as
+  their default.
 
 ## PV-RAST-6 Whole drawings
 
@@ -128,6 +148,9 @@ Lists stop at `limit` entries, 50 when it is 0.
   with the feature `images`. Without it, or when one cannot be read, a crossed frame with its
   type stands there.
 
+- **6.7** `render_drawing_on` draws a display list on a frame of the caller's: any window at any scale. The
+  frame converts between points and pixels (1.5) and decides about mirroring.
+
 ## PV-RAST-7 Other sources
 
 - **7.1** `render_svg(svg, background, &PictureSpec)` (feature `svg`) draws an SVG document with its longer
@@ -146,4 +169,5 @@ Pictures of a board's 3D models come from `pcb-scene3d` (PV-SCN-6).
 
 ## Known gaps
 
+- `return_path` does not make routes of copper that is drawn as graphics; it names those nets (3.12).
 - Sheets have no pixel checks and no shared frame; `capture` is for boards.

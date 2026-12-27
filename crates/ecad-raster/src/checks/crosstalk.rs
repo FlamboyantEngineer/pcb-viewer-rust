@@ -6,12 +6,13 @@ use ecad_draw::{Item, Pt};
 use ecad_model::{Board, Layer};
 
 use super::axes::Points;
-use super::{Canvas, NetRef, not_checked, palette};
+use super::{Canvas, NetRef, not_checked};
 use crate::capture::{check_choice, check_length, check_net_choice};
-use crate::frame::check_count;
 use crate::raster::{ItemKind, is_run, net_map_of, nets_on};
 use crate::renderer::BoardRenderer;
-use crate::{Error, Frame, FrameSpec, Image, Mask, NetMap, Result, board_mask, copper_stack};
+use crate::{
+    Error, ErrorCode, Frame, FrameSpec, Image, Mask, NetMap, Result, board_mask, copper_stack,
+};
 
 /// Largest coupling distance, in pixels of the frame.
 pub const MAX_DISTANCE_PX: f32 = 32.0;
@@ -84,8 +85,9 @@ pub struct CheckedPair {
 
 /// What [`crosstalk`] found.
 #[derive(Debug, Clone, PartialEq)]
-#[cfg_attr(feature = "serde", derive(serde::Serialize))]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[cfg_attr(feature = "serde", serde(rename_all = "camelCase"))]
+#[non_exhaustive]
 pub struct CrosstalkReport {
     /// Frame.
     pub frame: Frame,
@@ -194,15 +196,10 @@ impl NetRuns {
 ///
 /// Fails on an unknown net, a value that cannot be used (`invalid_request`), a distance over 32
 /// pixels, a frame that cannot be made, or, before anything is drawn, on more layer pairs than
-/// one request may have pictures ([`MAX_IMAGES`](crate::MAX_IMAGES), not with `no_images`) or
-/// pixels ([`MAX_TOTAL_PIXELS`](crate::MAX_TOTAL_PIXELS)).
+/// the [`Limits`](crate::Limits) allow pictures (not with `no_images`) or pixels.
 pub fn crosstalk(board: &Board, request: &CrosstalkRequest) -> Result<CrosstalkReport> {
     crosstalk_in(&BoardRenderer::new(board), request)
 }
-
-/// What the colours of the pictures mean.
-pub(super) const LEGEND: &str = "Upper copper red, lower copper blue, coupled copper white; when \
-     nets are chosen, the copper of others dark red and dark blue";
 
 pub(super) fn crosstalk_in(
     on: &BoardRenderer<'_>,
@@ -213,15 +210,17 @@ pub(super) fn crosstalk_in(
     check_choice("layers", request.layers.as_deref())?;
     check_choice("kinds", request.kinds.as_deref())?;
     check_length("distanceMm", Some(request.distance_mm), true)?;
-    let frame = Frame::for_board(board, &request.frame)?;
+    let frame = on.frame(&request.frame)?;
     let r_px = request.distance_mm * frame.px_per_mm;
     if r_px > MAX_DISTANCE_PX {
         return Err(Error::new(
-            "distance_too_large",
+            ErrorCode::DistanceTooLarge,
             format!(
-                "distanceMm is {r_px:.0} px at this scale; at most {MAX_DISTANCE_PX} px. Use a smaller image or distance"
+                "The distance of {} mm is {r_px:.0} px at this scale, more than {MAX_DISTANCE_PX}",
+                request.distance_mm
             ),
-        ));
+        )
+        .at("distanceMm"));
     }
     let compared = |it: &Item| match &request.kinds {
         Some(kinds) => kinds.contains(&ItemKind::of(it)),
@@ -238,7 +237,7 @@ pub(super) fn crosstalk_in(
                 .is_none_or(|ls| ls.contains(a) || ls.contains(b))
         })
         .collect();
-    check_count(&frame, pairs.len(), !request.no_images)?;
+    on.limits.check(&frame, pairs.len(), !request.no_images)?;
     let d = on.layers();
     let copper = |l| net_map_of(d, &frame, l, None, compared, |_| true);
     let on_layers: Vec<Layer> = pairs.iter().flat_map(|&(a, b)| [a, b]).collect();
@@ -319,20 +318,19 @@ pub(super) fn crosstalk_in(
             });
         }
         let image = board_area.as_ref().zip(hit.as_ref()).map(|(area, hit)| {
-            let mut c = Canvas::new(&frame, palette::BACKGROUND);
-            c.mask(area, palette::BOARD);
+            let mut c = Canvas::new(&frame, on.colors.background);
+            c.mask(area, on.colors.board);
             let involved = |m: &NetMap| -> Mask {
                 match &request.nets {
                     Some(n) => m.mask_of(n),
                     None => m.copper(),
                 }
             };
-            let dim = |c: [u8; 3]| c.map(|v| v / 2);
-            c.mask(&a.copper(), dim(palette::A));
-            c.mask(&b.copper(), dim(palette::B));
-            c.mask(&involved(&a), palette::A);
-            c.mask(&involved(&b), palette::B);
-            c.mask(hit, palette::BOTH);
+            c.mask(&a.copper(), on.colors.first_other);
+            c.mask(&b.copper(), on.colors.second_other);
+            c.mask(&involved(&a), on.colors.first);
+            c.mask(&involved(&b), on.colors.second);
+            c.mask(hit, on.colors.both);
             images.push(c.finish());
             images.len() - 1
         });

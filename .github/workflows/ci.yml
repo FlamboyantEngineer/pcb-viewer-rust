@@ -79,8 +79,8 @@ jobs:
           sudo apt-get update
           sudo apt-get install --yes --no-install-recommends xvfb libgl1 libglx-mesa0 libgl1-mesa-dri libx11-6
           echo "ECAD_PICTURES=1" >> "$GITHUB_ENV"
-      # Every --workspace stage builds ecad-draw with the bundled fonts, because ecad-raster
-      # asks for them; the last test runs the drawing without.
+      # Every --workspace stage with default features builds ecad-draw with the bundled fonts, because ecad-raster
+      # asks for them; the last tests run the drawing and the masks without.
       # Check raster serialization separately so other crates cannot enable model serde for it.
       - name: Lint, test and build the viewers for the web
         working-directory: pcb-viewer-rust
@@ -93,6 +93,7 @@ jobs:
           ::: test --locked --workspace
           ::: test --locked --workspace --all-features
           ::: test --locked -p ecad-draw -p ecad-svg
+          ::: test --locked -p ecad-raster --no-default-features
           ::: build --locked -p ecad-scene -p ecad-egui --all-features --target wasm32-unknown-unknown
       - name: Build the API documentation
         working-directory: pcb-viewer-rust

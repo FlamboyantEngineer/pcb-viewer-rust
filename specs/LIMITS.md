@@ -18,8 +18,8 @@ panics. Constants named here are in the code of the crate given.
 | Clear items (`ecad-svg`) | 256 held for one mask | the next ones get a new mask |
 | Nested groups (`ecad-svg`) | `log2(n) + 2` for `n` runs of clear items in a layer | masks repeat items instead |
 | Fill check (`ecad-draw`) | 32 strip entries and 256 comparisons per point | the polygon is resolved by a boolean operation |
-| Captures (`ecad-raster`) | 6 images, 16 384 pixels per side, default 1568 | error `too_many_images`, `image_too_large` |
-| Size of captures (`ecad-raster`) | 16 megapixels each, 64 megapixels for one request, fixed scale 4096 px/mm | error `image_too_large` |
+| Captures (`ecad-raster`) | 16 384 pixels per side, default 1568; images as many as the host allows (`Limits`) | error `image_too_large`, `too_many_images` |
+| Size of captures (`ecad-raster`) | 16 megapixels each, 64 megapixels for one request, unless the host sets other `Limits`; fixed scale 4096 px/mm | error `image_too_large` |
 | Courtyard outlines (`ecad-raster`) | 8192 pixels per side at the frame's scale | filled on a coarser picture of 4096 pixels |
 | Report lists (`ecad-raster`) | 50 entries by default | cut, the total is given |
 | Embedded pictures (`ecad-draw`) | 8192 pixels per side, 64 MiB decoded | no pixels; `ecad-raster` draws a crossed frame |

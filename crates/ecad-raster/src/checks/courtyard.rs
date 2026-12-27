@@ -9,11 +9,11 @@ use ecad_model::board::{Graphic, KeepOut};
 use ecad_model::{Board, Layer, Side};
 
 use super::axes::Points;
-use super::{Canvas, NetRef, distinct, palette};
+use super::{Canvas, NetRef, distinct};
 use crate::capture::{check_choice, check_net_choice};
 use crate::raster::{ItemKind, mask_items, net_map_in, paint, shape};
 use crate::renderer::BoardRenderer;
-use crate::{Frame, FrameSpec, Image, Mask, NetMap, Result, board_mask};
+use crate::{Error, ErrorCode, Frame, FrameSpec, Image, Mask, NetMap, Result, board_mask};
 
 /// What to check under courtyards.
 #[derive(Debug, Clone, PartialEq, Default)]
@@ -66,8 +66,9 @@ pub struct CourtyardHit {
 
 /// What [`courtyards`] found.
 #[derive(Debug, Clone, PartialEq)]
-#[cfg_attr(feature = "serde", derive(serde::Serialize))]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[cfg_attr(feature = "serde", serde(rename_all = "camelCase"))]
+#[non_exhaustive]
 pub struct CourtyardReport {
     /// Frame.
     pub frame: Frame,
@@ -284,14 +285,11 @@ fn parts(board: &Board) -> HashMap<usize, (Vec<&Graphic>, BTreeSet<usize>)> {
 ///
 /// # Errors
 ///
-/// Fails on an unknown net, an empty list (`invalid_request`) or a frame that cannot be made.
+/// Fails on an unknown net or part, an empty list (`invalid_request`) or a frame that cannot be
+/// made.
 pub fn courtyards(board: &Board, request: &CourtyardRequest) -> Result<CourtyardReport> {
     courtyards_in(&BoardRenderer::new(board), request)
 }
-
-/// What the colours of the picture of [`courtyards`] mean.
-pub(super) const COURTYARDS_LEGEND: &str =
-    "Courtyards yellow, copper found under them red, other copper grey";
 
 pub(super) fn courtyards_in(
     on: &BoardRenderer<'_>,
@@ -302,7 +300,16 @@ pub(super) fn courtyards_in(
     check_choice("layers", request.layers.as_deref())?;
     check_choice("kinds", request.kinds.as_deref())?;
     check_choice("components", request.components.as_deref())?;
-    let frame = Frame::for_board(board, &request.frame)?;
+    let parts_asked = request.components.iter().flatten();
+    if let Some(i) = parts_asked.copied().find(|i| *i >= board.components.len()) {
+        return Err(Error::unknown(
+            ErrorCode::UnknownComponent,
+            "part",
+            "components",
+            i,
+        ));
+    }
+    let frame = on.frame(&request.frame)?;
     let d = on.layers();
     let kinds = request
         .kinds
@@ -385,14 +392,14 @@ pub(super) fn courtyards_in(
     });
     let mut images = Vec::new();
     if !request.no_images {
-        let mut c = Canvas::new(&frame, palette::BACKGROUND);
-        c.mask(&board_mask(board, &frame), palette::BOARD);
+        let mut c = Canvas::new(&frame, on.colors.background);
+        c.mask(&board_mask(board, &frame), on.colors.board);
         for (_, m) in &maps {
-            c.mask(&m.copper(), palette::OTHER_COPPER);
+            c.mask(&m.copper(), on.colors.other_copper);
         }
-        c.mask(&hit, palette::HIT);
+        c.mask(&hit, on.colors.hit);
         for p in &outlines {
-            c.prim(p, palette::OUTLINE);
+            c.prim(p, on.colors.outline);
         }
         images.push(c.finish());
     }
@@ -453,8 +460,9 @@ pub struct KeepoutHit {
 
 /// What [`keepouts`] found.
 #[derive(Debug, Clone, PartialEq)]
-#[cfg_attr(feature = "serde", derive(serde::Serialize))]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[cfg_attr(feature = "serde", serde(rename_all = "camelCase"))]
+#[non_exhaustive]
 pub struct KeepoutReport {
     /// Frame.
     pub frame: Frame,
@@ -479,16 +487,12 @@ pub fn keepouts(board: &Board, request: &KeepoutRequest) -> Result<KeepoutReport
     keepouts_in(&BoardRenderer::new(board), request)
 }
 
-/// What the colours of the picture of [`keepouts`] mean.
-pub(super) const KEEPOUTS_LEGEND: &str =
-    "Keep-outs yellow, copper they forbid red, other copper grey";
-
 pub(super) fn keepouts_in(
     on: &BoardRenderer<'_>,
     request: &KeepoutRequest,
 ) -> Result<KeepoutReport> {
     let board = on.board;
-    let frame = Frame::for_board(board, &request.frame)?;
+    let frame = on.frame(&request.frame)?;
     let d = on.layers();
     let copper = board.copper_layers();
     let mut rules: Vec<Rule> = Vec::new();
@@ -565,16 +569,16 @@ pub(super) fn keepouts_in(
     });
     let mut images = Vec::new();
     if !request.no_images {
-        let mut c = Canvas::new(&frame, palette::BACKGROUND);
-        c.mask(&board_mask(board, &frame), palette::BOARD);
+        let mut c = Canvas::new(&frame, on.colors.background);
+        c.mask(&board_mask(board, &frame), on.colors.board);
         for l in &copper {
             c.mask(
                 &net_map_in(d, &frame, *l, None).copper(),
-                palette::OTHER_COPPER,
+                on.colors.other_copper,
             );
         }
-        c.mask(&areas, [70, 60, 20]);
-        c.mask(&hit, palette::HIT);
+        c.mask(&areas, on.colors.keepout);
+        c.mask(&hit, on.colors.hit);
         for (_, _, _, _, prims) in &rules {
             for p in prims {
                 if let Prim::Fill { rings } = p {
@@ -585,7 +589,7 @@ pub(super) fn keepouts_in(
                                 width: 1.5 * frame.mm_per_px(),
                                 closed: true,
                             },
-                            palette::OUTLINE,
+                            on.colors.outline,
                         );
                     }
                 }

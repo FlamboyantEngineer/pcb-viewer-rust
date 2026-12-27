@@ -3,7 +3,7 @@
 use std::collections::BTreeSet;
 
 use ecad_draw::board::{BoardOptions, HOLES_KEY, board_area, board_drawing_with_drill_spans};
-use ecad_draw::{DrawLayer, Drawing, Item, Owner, Prim, Pt, TextFont, lettering};
+use ecad_draw::{DrawLayer, Drawing, Item, Owner, Prim, Pt};
 use ecad_model::layer::LayerSpan;
 use ecad_model::{Board, Layer, Side};
 use tiny_skia::{
@@ -11,10 +11,11 @@ use tiny_skia::{
     Stroke, Transform,
 };
 
-use crate::{Error, Frame, Result};
+use crate::lettering::{inked_text, is_outline_text};
+use crate::{Error, ErrorCode, Frame, Result};
 
 /// An RGBA image on a [`Frame`], straight (not premultiplied) alpha.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Default)]
 pub struct Image {
     /// Width in pixels.
     pub width: u32,
@@ -25,15 +26,6 @@ pub struct Image {
 }
 
 impl Image {
-    /// A picture without pixels.
-    pub(crate) fn none() -> Image {
-        Image {
-            width: 0,
-            height: 0,
-            rgba: Vec::new(),
-        }
-    }
-
     pub(crate) fn from_pixmap(p: &Pixmap) -> Image {
         let mut rgba = Vec::with_capacity(p.data().len());
         for c in p.pixels() {
@@ -55,7 +47,7 @@ impl Image {
     /// pixels.
     pub fn to_png(&self) -> Result<Vec<u8>> {
         crate::png::encode(self.width, self.height, &self.rgba)
-            .ok_or_else(|| Error::new("render_failed", "The image has no pixels"))
+            .ok_or_else(|| Error::new(ErrorCode::RenderFailed, "The image has no pixels"))
     }
 
     /// The colour of pixel `(x, y)`.
@@ -566,27 +558,6 @@ pub(crate) fn drawing(board: &Board, side: Side) -> BoardDrawing {
     BoardDrawing { drawing, spans }
 }
 
-fn is_outline_text(it: &Item) -> bool {
-    matches!(it.prim, Prim::Text { font, .. } if font != TextFont::Stroke)
-}
-
-/// The filled shapes of an outline-font text, each with the item's owner, colour and
-/// polarity; any other item unchanged. Monospace text is set in `mono` when given.
-pub(crate) fn inked_text(it: Item, mono: Option<&lettering::Typeface<'_>>) -> Vec<Item> {
-    if !is_outline_text(&it) {
-        return vec![it];
-    }
-    lettering::text_ink_in(&it.prim, mono)
-        .unwrap_or_default()
-        .into_iter()
-        .map(|rings| Item {
-            prim: Prim::Fill { rings },
-            lettering: true,
-            ..it.clone()
-        })
-        .collect()
-}
-
 /// The drawing layer of `layer`, if the board has anything on it.
 pub(crate) fn draw_layer(d: &Drawing, layer: Layer) -> Option<&DrawLayer> {
     d.layer_of(layer)
@@ -764,12 +735,10 @@ pub fn board_mask(board: &Board, frame: &Frame) -> Mask {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
-    use crate::FrameSpec;
     use ecad_draw::Bounds;
-    use ecad_model::board::{BoardText, Net, TextFrame, TextRole, Track, ViaProtection, Zone};
+    use ecad_model::board::{BoardText, Net, TextRole, Track, ViaProtection, Zone};
     use ecad_model::geometry::{
-        Contour, HAlign, Point, Polygon, Shape as MShape, Size, Text, TextMetrics, TextStyle,
-        VAlign, mm,
+        Contour, HAlign, Point, Polygon, Shape as MShape, Text, TextMetrics, TextStyle, VAlign, mm,
     };
 
     /// A 40 × 20 mm two-layer board: GND plane on the bottom with a 2 mm slot across it at
@@ -1002,10 +971,24 @@ pub(crate) mod tests {
         b
     }
 
+    /// PV-RAST-2.6: without the bundled faces outline text is there in strokes.
+    #[cfg(not(feature = "liberation-fonts"))]
+    #[test]
+    fn outline_text_without_faces_is_stroked() {
+        let f = frame_10();
+        let b = text_board(Some("Arial"), TextMetrics::KiCad);
+        let mask = layer_mask(&b, &f, Layer::TOP_COPPER, None, None);
+        assert!(mask.area_mm2(&f) > 1.0, "{}", mask.count());
+    }
+
     /// V7-2: TrueType text on copper is copper, whichever tool the board comes from.
+    #[cfg(feature = "liberation-fonts")]
     #[test]
     fn masks_include_kicad_outline_text() {
+        use crate::FrameSpec;
         use crate::checks::{EdgeRequest, edge};
+        use ecad_model::board::TextFrame;
+        use ecad_model::geometry::Size;
         let top = Layer::TOP_COPPER;
         let f = frame_10();
         let count = |b: &Board| layer_mask(b, &f, top, None, None).area_mm2(&f);

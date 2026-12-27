@@ -232,6 +232,22 @@ fn lines(events: &Scene3dEvents, unit: LengthUnit) -> Vec<String> {
 | `SceneState` without looks of instances | It has `instances`, and `Scene3dView::restore` puts them back |
 | `GpuMemory::scene` counts a mesh that two views share once | Each view counts it. `Uploads::geometry` counts it for the view that uploaded it |
 
+### Captures and checks
+
+| Before | Now |
+| --- | --- |
+| `MAX_IMAGES`, `MAX_PIXELS`, `MAX_TOTAL_PIXELS` | `Limits`, which a host sets with `BoardRenderer::with_limits`. By default there is no limit on the number of images |
+| `Error::code` is a `String` | An `ErrorCode`, which compares with `"unknown_net"` and has `as_str()`. `Error::field` is the input at fault; the message no longer names it |
+| `Outcome::legend` is a sentence | A list of `LegendEntry`, a colour and its `Meaning`. Each can be written with `to_string()` |
+| The reports, `Outcome`, `Error`, `Report`, `Request` and `GapKind` can be matched in full | They are `#[non_exhaustive]` |
+| A part index outside the board finds nothing | The error `unknown_component` |
+| `crosstalk` compares tracks | Also lines with a net, which a Gerber file has for tracks |
+| A net without tracks is missing in a return path | It is in `not_checked`, in the crosstalk report too |
+
+`checks::Request::from_json` and `CaptureRequest::from_json` read nets, layers and parts by name.
+`render_drawing_on` draws any display list on a `Frame`. `CheckColors` are the colours of the check pictures.
+Without default features `ecad-raster` has no bundled fonts.
+
 ### New
 
 - **Without a window** (`ecad-scene`): `assembly::{AlignSession, AlignStage}` and

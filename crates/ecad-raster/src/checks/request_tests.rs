@@ -9,7 +9,7 @@ use ecad_model::{Board, Layer, Side};
 
 use crate::checks::*;
 use crate::raster::tests::slot_board;
-use crate::{BoardRenderer, FrameSpec, Image};
+use crate::{BoardRenderer, ErrorCode, FrameSpec, Image, Limits};
 
 /// [`slot_board`] with a part over the trace, a keep-out on it, a trace of another net under it
 /// and a layer change with a return via.
@@ -127,70 +127,66 @@ fn close_to(image: &Image, [r, g, b]: [u8; 3]) -> usize {
         .count()
 }
 
-/// PV-RAST-3.10: every colour a legend names is in the picture of a board that has the case.
+/// PV-RAST-3.10: every colour of a legend is in the picture of a board that has the case, also
+/// with the colours of the host.
 #[test]
-fn legends_name_the_colours_of_the_pictures() {
-    let board = busy_board();
-    let on = BoardRenderer::new(&board);
-    let blue = crate::HEAT_LEGEND[4].1;
-    let words: [&[(&str, [u8; 3])]; 6] = [
-        &[
-            ("blue", blue),
-            ("uncovered trace magenta", palette::UNCOVERED),
-            ("splits ringed white", palette::SPLIT),
-            ("ringed cyan", palette::STITCH),
-            ("plane grey", palette::PLANE),
-        ],
-        &[
-            ("Upper copper red", palette::A),
-            ("lower copper blue", palette::B),
-            ("coupled copper white", palette::BOTH),
-        ],
-        &[("blue", blue), ("bare board dark green", palette::BOARD)],
-        &[
-            ("Courtyards yellow", palette::OUTLINE),
-            ("under them red", palette::HIT),
-            ("other copper grey", palette::OTHER_COPPER),
-        ],
-        &[
-            ("Keep-outs yellow", palette::OUTLINE),
-            ("they forbid red", palette::HIT),
-            ("other copper grey", palette::OTHER_COPPER),
-        ],
-        &[
-            ("Only A red", palette::A),
-            ("only B blue", palette::B),
-            ("both white", palette::BOTH),
-        ],
-    ];
-    for (request, words) in requests(&FrameSpec::default()).iter().zip(words) {
-        let out = on.check(request).unwrap();
-        assert_eq!(out.images.len(), 1, "{}", out.legend);
-        for (word, color) in words {
-            assert!(out.legend.contains(word), "{word}: {}", out.legend);
-            assert!(close_to(&out.images[0], *color) > 0, "{word}");
-        }
-    }
-    // The trace between two holes of the plane is over a void.
-    let mut board = slot_board();
+fn legends_have_the_colours_of_the_pictures() {
+    let mut board = busy_board();
+    // The trace over a hole of the plane, and copper up to the edge of the board.
     board.zones[0].fill[0].holes.push(Contour::rect(
         Point::from_mm(8.0, 9.0),
         Point::from_mm(9.0, 11.0),
     ));
-    let out = BoardRenderer::new(&board)
-        .check(&requests(&FrameSpec::default())[0])
-        .unwrap();
-    assert!(out.legend.contains("voids ringed yellow"));
-    assert!(close_to(&out.images[0], palette::VOID) > 0);
-    // Copper of other nets is there, but dark.
-    let mut coupled = requests(&FrameSpec::default())[1].clone();
-    if let Request::Crosstalk(r) = &mut coupled {
-        r.nets = Some(BTreeSet::from([2]));
+    let mut to_the_edge = board.tracks[0].clone();
+    to_the_edge.net = Some(0);
+    to_the_edge.shape = Shape::Line {
+        start: Point::from_mm(38.0, 18.0),
+        end: Point::from_mm(40.0, 18.0),
+    };
+    board.tracks.push(to_the_edge);
+    // Every colour another, on a light ground.
+    let light = CheckColors {
+        background: [250, 250, 250],
+        outside: [240, 240, 255],
+        board: [220, 235, 220],
+        plane: [180, 180, 190],
+        other_copper: [200, 200, 205],
+        own_copper: [120, 120, 130],
+        uncovered: [150, 0, 150],
+        split: [10, 10, 10],
+        void: [120, 90, 0],
+        stitch: [0, 100, 130],
+        first: [170, 20, 20],
+        second: [20, 60, 170],
+        both: [30, 0, 60],
+        first_other: [240, 180, 180],
+        second_other: [180, 190, 240],
+        hit: [200, 0, 0],
+        outline: [130, 110, 0],
+        keepout: [245, 240, 200],
+    };
+    let mut requests = requests(&FrameSpec::default()).to_vec();
+    requests.push(Request::Crosstalk(CrosstalkRequest {
+        nets: Some(BTreeSet::from([0, 2])),
+        ..CrosstalkRequest::default()
+    }));
+    for colors in [CheckColors::default(), light] {
+        let on = BoardRenderer::new(&board).with_colors(colors);
+        for request in &requests {
+            let out = on.check(request).unwrap();
+            assert_eq!(out.images.len(), 1, "{request:?}");
+            assert!(out.legend.len() >= 3, "{:?}", out.legend);
+            for entry in &out.legend {
+                // The trace of this board has a margin on both sides wherever there is plane.
+                if entry.meaning != Meaning::NoMargin {
+                    assert!(close_to(&out.images[0], entry.color) > 0, "{entry}");
+                }
+            }
+        }
     }
-    let board = busy_board();
-    let out = BoardRenderer::new(&board).check(&coupled).unwrap();
-    assert!(out.legend.contains("others dark red"));
-    assert!(close_to(&out.images[0], palette::A.map(|v| v / 2)) > 0);
+    let out = BoardRenderer::new(&board).check(&requests[5]).unwrap();
+    let text: Vec<String> = out.legend.iter().map(ToString::to_string).collect();
+    assert_eq!(text, ["only A #c83c3c", "only B #3c6edc", "both #ffffff"]);
 }
 
 /// PV-RAST-8.1: one renderer flattens its board once for all checks and pictures, both sides
@@ -267,8 +263,11 @@ fn a_bad_value_is_refused_by_the_name_of_its_field() {
     let board = busy_board();
     let refused = |request: Request, field: &str| {
         let e = BoardRenderer::new(&board).check(&request).unwrap_err();
-        assert_eq!(e.code, "invalid_request", "{field}: {e}");
-        assert!(e.message.starts_with(field), "{field}: {e}");
+        assert_eq!(e.code, ErrorCode::InvalidRequest, "{field}: {e}");
+        assert_eq!(e.field.as_deref(), Some(field), "{e}");
+        let name = field.rsplit('.').next().unwrap();
+        let camel = name.contains(char::is_uppercase);
+        assert!(!camel || !e.message.contains(name), "{e}");
     };
     let path = |edit: &dyn Fn(&mut ReturnPathRequest)| {
         let mut r = ReturnPathRequest {
@@ -286,8 +285,8 @@ fn a_bad_value_is_refused_by_the_name_of_its_field() {
         path(&|r| r.reference_nets = Some(BTreeSet::new())),
         "referenceNets",
     );
-    refused(path(&|r| r.frame.margin_mm = -1.0), "marginMm");
-    refused(path(&|r| r.frame.max_height = 0), "maxHeight");
+    refused(path(&|r| r.frame.margin_mm = -1.0), "frame.marginMm");
+    refused(path(&|r| r.frame.max_height = 0), "frame.maxHeight");
     refused(
         Request::Crosstalk(CrosstalkRequest {
             distance_mm: f32::INFINITY,
@@ -321,33 +320,68 @@ fn a_bad_value_is_refused_by_the_name_of_its_field() {
     );
 }
 
-/// PV-RAST-1.3 and 2.1: a check of a deep board is refused before it draws anything.
+/// PV-RAST-1.3 and 1.8: a check of a deep board has a picture for each pair of layers. What is
+/// over the limits is refused before anything is drawn.
 #[test]
 fn too_many_layer_pairs_are_refused_before_drawing() {
     use crate::raster::FLATTENED;
     let mut board = busy_board();
-    board.copper_layer_count = 10;
+    board.copper_layer_count = 8;
+    let small = FrameSpec {
+        max_width: 200,
+        ..FrameSpec::default()
+    };
+    let coupled = Request::Crosstalk(CrosstalkRequest {
+        frame: small.clone(),
+        ..CrosstalkRequest::default()
+    });
+    let out = BoardRenderer::new(&board).check(&coupled).unwrap();
+    assert_eq!(out.images.len(), 7);
+
     let mut request = ReturnPathRequest {
+        frame: small.clone(),
         nets: BTreeSet::from([1]),
         signal_layers: Some(board.copper_layers()),
         ..ReturnPathRequest::default()
     };
     let before = FLATTENED.get();
-    let code = |r: &ReturnPathRequest| return_path(&board, r).unwrap_err().code;
-    assert_eq!(code(&request), "too_many_images");
-    let coupled = crosstalk(&board, &CrosstalkRequest::default());
-    assert_eq!(coupled.unwrap_err().code, "too_many_images");
+    let six = BoardRenderer::new(&board).with_limits(Limits {
+        images: Some(6),
+        ..Limits::default()
+    });
+    let code = |r: Request| six.check(&r).unwrap_err().code;
+    assert_eq!(code(coupled), ErrorCode::TooManyImages);
+    assert_eq!(
+        code(Request::ReturnPath(request.clone())),
+        ErrorCode::TooManyImages
+    );
     request.no_images = true;
     request.frame.max_width = 4096;
     request.frame.max_height = 4096;
-    assert_eq!(code(&request), "image_too_large");
+    assert_eq!(
+        return_path(&board, &request).unwrap_err().code,
+        ErrorCode::ImageTooLarge
+    );
     assert_eq!(FLATTENED.get(), before);
-    request.frame = FrameSpec {
-        max_width: 200,
-        ..FrameSpec::default()
+    // Fourteen neighbours of eight layers, without pictures.
+    request.frame = small;
+    let out = six.check(&Request::ReturnPath(request)).unwrap();
+    let Report::ReturnPath(r) = out.report else {
+        unreachable!("the report is of the request")
     };
-    // Eighteen neighbours of ten layers, without pictures.
-    assert_eq!(return_path(&board, &request).unwrap().pairs.len(), 18);
+    assert_eq!(r.pairs.len(), 14);
+}
+
+/// PV-RAST-3.9: a part the board does not have is no part without a problem.
+#[test]
+fn an_unknown_part_is_refused() {
+    let request = CourtyardRequest {
+        components: Some(vec![0, 7]),
+        ..CourtyardRequest::default()
+    };
+    let e = courtyards(&busy_board(), &request).unwrap_err();
+    assert_eq!(e.code, ErrorCode::UnknownComponent);
+    assert_eq!(e.given.as_deref(), Some("7"));
 }
 
 #[cfg(feature = "serde")]
@@ -487,5 +521,139 @@ mod json {
         let v = to_value(report).unwrap();
         assert_eq!(v["operation"], "crosstalk");
         assert_eq!(v["pairs"][0]["layerA"], "top_copper");
+    }
+
+    /// PV-RAST-5.4: names stand for what they name on this board.
+    #[test]
+    fn requests_are_read_with_names() {
+        let mut board = busy_board();
+        board.layers.push(ecad_model::layer::LayerInfo {
+            layer: Layer::BOTTOM_COPPER,
+            name: "Plane 1".into(),
+            color: None,
+        });
+        let same = |named: Value, indexed: Value| {
+            let got = Request::from_json(&board, named).unwrap();
+            assert_eq!(got, from_value::<Request>(indexed.clone()).unwrap());
+            assert_eq!(Request::from_json(&board, indexed).unwrap(), got);
+        };
+        same(
+            json!({"operation": "returnPath", "nets": ["SIG", 2], "layers": ["F.Cu"],
+                "referenceNets": ["GND"], "referenceLayers": ["plane 1", "bottom_copper"]}),
+            json!({"operation": "returnPath", "nets": [1, 2], "layers": ["top_copper"],
+                "referenceNets": [0], "referenceLayers": ["bottom_copper"]}),
+        );
+        same(
+            json!({"operation": "courtyards", "components": ["l1"]}),
+            json!({"operation": "courtyards", "components": [0]}),
+        );
+        same(
+            json!({"operation": "compare", "a": {"nets": ["SIG"]}, "b": {"layers": ["Edge.Cuts"]}}),
+            json!({"operation": "compare", "a": {"nets": [1]}, "b": {"layers": ["board_outline"]}}),
+        );
+        let images = json!({"images": [{}, {"nets": ["OTHER"], "layers": ["Plane 1"]}]});
+        let capture = crate::CaptureRequest::from_json(&board, images).unwrap();
+        assert_eq!(capture.images[1].nets, BTreeSet::from([2]));
+        assert_eq!(capture.images[1].layers, Some(vec![Layer::BOTTOM_COPPER]));
+    }
+
+    /// PV-RAST-5.4: a name the board does not have is given back with its place.
+    #[test]
+    fn an_unknown_name_is_refused_with_its_place() {
+        let board = busy_board();
+        for (request, code, field, given) in [
+            (
+                json!({"operation": "returnPath", "nets": ["USB"]}),
+                ErrorCode::UnknownNet,
+                "nets",
+                "USB",
+            ),
+            (
+                json!({"operation": "edge", "layers": ["Edge.Cuts"]}),
+                ErrorCode::UnknownLayer,
+                "layers",
+                "Edge.Cuts",
+            ),
+            (
+                json!({"operation": "courtyards", "components": ["U9"]}),
+                ErrorCode::UnknownComponent,
+                "components",
+                "U9",
+            ),
+            (
+                json!({"operation": "compare", "b": {"nets": [""]}}),
+                ErrorCode::UnknownNet,
+                "b.nets",
+                "",
+            ),
+        ] {
+            let e = Request::from_json(&board, request).unwrap_err();
+            assert_eq!(e.code, code, "{e}");
+            assert_eq!(e.field.as_deref(), Some(field), "{e}");
+            assert_eq!(e.given.as_deref(), Some(given), "{e}");
+            assert!(e.message.contains(given), "{e}");
+        }
+        let e = crate::CaptureRequest::from_json(&board, json!({"images": [{}, {"nets": ["X"]}]}));
+        assert_eq!(e.unwrap_err().field.as_deref(), Some("images[1].nets"));
+        for wrong in [
+            json!({"operation": "edge", "nets": "GND"}),
+            json!({"operation": "erc"}),
+            json!(null),
+        ] {
+            let e = Request::from_json(&board, wrong).unwrap_err();
+            assert_eq!(e.code, ErrorCode::InvalidRequest, "{e}");
+        }
+    }
+
+    /// PV-RAST-5.5: a report that was stored is read back, without its pictures.
+    #[test]
+    fn reports_survive_json() {
+        let board = busy_board();
+        for request in requests(&FrameSpec::default()) {
+            let report = BoardRenderer::new(&board).check(&request).unwrap().report;
+            let mut stored = to_value(&report).unwrap();
+            assert_eq!(from_value::<Report>(stored.clone()).unwrap(), report);
+            // One from before the field.
+            let fields = stored.as_object_mut().unwrap();
+            fields.remove("notChecked");
+            assert!(from_value::<Report>(stored).is_ok());
+        }
+    }
+
+    /// PV-RAST-4.1: a code is the same text in JSON as from `as_str`.
+    #[test]
+    fn errors_have_a_code_a_place_and_a_message() {
+        for text in [
+            "invalid_request",
+            "no_images",
+            "too_many_images",
+            "unknown_net",
+            "unknown_layer",
+            "unknown_component",
+            "no_nets",
+            "invalid_frame",
+            "empty_window",
+            "invalid_scale",
+            "image_too_large",
+            "no_outline",
+            "distance_too_large",
+            "render_failed",
+            "invalid_svg",
+        ] {
+            let code: ErrorCode = from_value(json!(text)).unwrap();
+            assert_eq!(code.as_str(), text);
+        }
+        let old = json!({"code": "no_nets", "message": "Name one"});
+        assert_eq!(from_value::<crate::Error>(old).unwrap().field, None);
+        let far = Request::from_json(
+            &busy_board(),
+            json!({"operation": "crosstalk", "distanceMm": 50}),
+        );
+        let e = BoardRenderer::new(&busy_board())
+            .check(&far.unwrap())
+            .unwrap_err();
+        assert_eq!(e.code, ErrorCode::DistanceTooLarge);
+        assert_eq!(e.field.as_deref(), Some("distanceMm"));
+        assert!(!e.message.contains("distanceMm"), "{e}");
     }
 }
