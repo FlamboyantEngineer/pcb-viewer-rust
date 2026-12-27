@@ -18,10 +18,7 @@ fn base() -> Board {
     Board {
         thickness: mm(1.6),
         copper_layer_count: 2,
-        nets: vec![Net {
-            name: "SIG".into(),
-            class: None,
-        }],
+        nets: vec![Net::new("SIG")],
         components: ["U1", "U2", "U3", "R1"]
             .map(|d| Component {
                 designator: d.into(),

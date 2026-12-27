@@ -4,7 +4,7 @@ use std::collections::{BTreeMap, HashSet};
 use std::hash::{DefaultHasher, Hash, Hasher};
 
 use ecad_model::board::{Board, ModelSource, NetId};
-use ecad_model::geometry::Coord;
+use ecad_model::rules::Rules;
 #[cfg(feature = "serde")]
 use serde::{Deserialize, Serialize};
 
@@ -30,69 +30,6 @@ pub struct BoardIds {
     /// Whether ids of tracks and vias stay with their item when the source is saved again. When not,
     /// such as for a place in a file, items are found again by what they are.
     pub stable: bool,
-}
-
-/// Sizes of the copper of a net, in nanometres.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
-#[cfg_attr(feature = "serde", serde(default))]
-pub struct NetRule {
-    /// Least distance to other nets.
-    pub clearance: Coord,
-    /// Preferred track width.
-    pub track_width: Coord,
-    /// Preferred copper diameter of vias.
-    pub via_diameter: Coord,
-    /// Preferred hole diameter of vias.
-    pub via_drill: Coord,
-}
-
-impl Default for NetRule {
-    /// 0.2 mm tracks and clearance, 0.6 mm vias with a 0.3 mm hole.
-    fn default() -> Self {
-        Self {
-            clearance: 200_000,
-            track_width: 200_000,
-            via_diameter: 600_000,
-            via_drill: 300_000,
-        }
-    }
-}
-
-/// The rules of a board that new copper has to keep.
-#[derive(Debug, Clone, PartialEq, Eq)]
-#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
-#[cfg_attr(feature = "serde", serde(default))]
-pub struct Rules {
-    /// For nets whose class is not in `classes`.
-    pub default: NetRule,
-    /// By [`Net::class`](ecad_model::board::Net::class).
-    pub classes: BTreeMap<String, NetRule>,
-    /// Least distance of copper to the board edge.
-    pub edge_clearance: Coord,
-    /// Least distance between the walls of two holes.
-    pub hole_to_hole: Coord,
-}
-
-impl Default for Rules {
-    /// [`NetRule::default`], 0.3 mm to the edge and 0.25 mm between holes.
-    fn default() -> Self {
-        Self {
-            default: NetRule::default(),
-            classes: BTreeMap::new(),
-            edge_clearance: 300_000,
-            hole_to_hole: 250_000,
-        }
-    }
-}
-
-impl Rules {
-    /// The sizes for a net.
-    pub fn of(&self, board: &Board, net: Option<NetId>) -> &NetRule {
-        net.and_then(|n| board.nets.get(n)?.class.as_ref())
-            .and_then(|class| self.classes.get(class))
-            .unwrap_or(&self.default)
-    }
 }
 
 /// A board as it was read at one moment.
@@ -239,7 +176,7 @@ impl Snapshot {
         add("rules", vec![hashed(&(&self.rules, &b.length_rules))]);
         let nets = b.nets.iter().enumerate();
         let nets = nets.filter(|(i, _)| !except.nets.contains(i));
-        let nets = nets.map(|(_, n)| hashed(&(&n.name, &n.class)));
+        let nets = nets.map(|(_, n)| hashed(&(&n.name, &n.class, &n.classes)));
         add("nets", sorted(nets));
         let components = b.components.iter().enumerate();
         let components = components.filter(|(i, _)| !except.has(Some(*i)));

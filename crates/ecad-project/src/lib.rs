@@ -207,6 +207,25 @@ pub struct Check {
     pub message: String,
     /// The designator involved, when there is one.
     pub designator: Option<String>,
+    /// The file that a diagnostic of the reader is about. This and the fields below are those of
+    /// [`Diagnostic`](ecad_model::Diagnostic).
+    #[cfg_attr(feature = "serde", serde(skip_serializing_if = "Option::is_none"))]
+    pub file: Option<String>,
+    /// The line in that file, counted from 1.
+    #[cfg_attr(feature = "serde", serde(skip_serializing_if = "Option::is_none"))]
+    pub line: Option<u32>,
+    /// What it is about besides `designator`.
+    #[cfg_attr(feature = "serde", serde(skip_serializing_if = "Vec::is_empty"))]
+    pub items: Vec<String>,
+    /// The layer.
+    #[cfg_attr(feature = "serde", serde(skip_serializing_if = "Option::is_none"))]
+    pub layer: Option<String>,
+    /// The place on the board or the sheet.
+    #[cfg_attr(feature = "serde", serde(skip_serializing_if = "Option::is_none"))]
+    pub at: Option<ecad_model::Point>,
+    /// How many times it was found, when one stands for several.
+    #[cfg_attr(feature = "serde", serde(skip_serializing_if = "Option::is_none"))]
+    pub count: Option<u32>,
 }
 
 /// The answers for one design and variant.
@@ -397,7 +416,7 @@ impl Project {
                         Severity::Warning,
                         "AMBIGUOUS_REFERENCE",
                         format!("{des} is used by more than one different part in the schematic."),
-                        Some(des),
+                        Some(des.as_str()),
                     ));
                 }
             }
@@ -406,7 +425,7 @@ impl Project {
                     Severity::Warning,
                     "DUPLICATE_REFERENCE",
                     format!("{des} is placed more than once in the schematic."),
-                    Some(des),
+                    Some(des.as_str()),
                 ));
             }
         }
@@ -456,7 +475,7 @@ impl Project {
                                     "{} has different saved schematic and PCB values.",
                                     c.designator
                                 ),
-                                Some(&c.designator),
+                                Some(c.designator.as_str()),
                             ));
                         }
                         row.dnp |= c.do_not_populate;
@@ -488,7 +507,7 @@ impl Project {
                         Severity::Warning,
                         "AMBIGUOUS_REFERENCE",
                         format!("{n} board components use reference {des}."),
-                        Some(des),
+                        Some(des.as_str()),
                     ));
                 }
             }
@@ -521,7 +540,7 @@ impl Project {
                         Severity::Info,
                         "UNMATCHED_REFERENCE",
                         format!("{} appears only in the {place}.", row.designator),
-                        Some(&row.designator),
+                        Some(row.designator.as_str()),
                     ));
                 }
             }
@@ -733,31 +752,43 @@ impl Project {
         let (sch_to_board, board_to_sch) = self.net_maps();
         for (sch, boards) in &sch_to_board {
             if boards.len() > 1 {
-                out.push(Check {
-                    severity: Severity::Warning,
-                    code: "NET_MISMATCH".into(),
-                    message: format!(
-                        "Schematic net {sch} is split on the board between {}.",
-                        boards.join(", ")
-                    ),
-                    designator: on_schematic.get(sch).map(|d| (*d).to_owned()),
-                });
+                let boards = boards.join(", ");
+                out.push(check(
+                    Severity::Warning,
+                    "NET_MISMATCH",
+                    format!("Schematic net {sch} is split on the board between {boards}."),
+                    on_schematic.get(sch).copied(),
+                ));
             }
         }
         for (board, schs) in &board_to_sch {
             if schs.len() > 1 {
-                out.push(Check {
-                    severity: Severity::Warning,
-                    code: "NET_MISMATCH".into(),
-                    message: format!(
-                        "Board net {board} joins schematic nets {}.",
-                        schs.join(", ")
-                    ),
-                    designator: on_board.get(board).map(|d| (*d).to_owned()),
-                });
+                let schs = schs.join(", ");
+                out.push(check(
+                    Severity::Warning,
+                    "NET_MISMATCH",
+                    format!("Board net {board} joins schematic nets {schs}."),
+                    on_board.get(board).copied(),
+                ));
             }
         }
         out
+    }
+
+    /// The parts of `board` that are not fitted, as indices into [`Board::components`](ecad_model::Board), such as for
+    /// a 3D view: those that the rows of the project leave out, and of the parts without a row those that the board
+    /// marks. `board` is the one that was analysed.
+    pub fn not_fitted(&self, board: &ecad_model::Board) -> BTreeSet<usize> {
+        let mut dnp: Vec<bool> = (board.components.iter())
+            .map(|part| part.do_not_populate)
+            .collect();
+        for row in &self.components {
+            if let Some(part) = row.board.and_then(|i| dnp.get_mut(i)) {
+                *part = row.dnp;
+            }
+        }
+        let parts = dnp.iter().enumerate();
+        parts.filter_map(|(i, dnp)| dnp.then_some(i)).collect()
     }
 
     /// Nets that touch `designator`.
@@ -827,15 +858,27 @@ fn noted(d: &ecad_model::Diagnostic) -> Check {
         code: d.code.clone(),
         message: d.message.clone(),
         designator: None,
+        file: d.file.clone(),
+        line: d.line,
+        items: d.items.clone(),
+        layer: d.layer.clone(),
+        at: d.at,
+        count: d.count,
     }
 }
 
-fn check(severity: Severity, code: &str, message: String, designator: Option<&String>) -> Check {
+fn check(severity: Severity, code: &str, message: String, designator: Option<&str>) -> Check {
     Check {
         severity,
         code: code.to_owned(),
         message,
-        designator: designator.cloned(),
+        designator: designator.map(str::to_owned),
+        file: None,
+        line: None,
+        items: Vec::new(),
+        layer: None,
+        at: None,
+        count: None,
     }
 }
 

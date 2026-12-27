@@ -41,10 +41,7 @@ fn base() -> Board {
     let mut b = Board {
         thickness: mm(1.6),
         copper_layer_count: 2,
-        nets: vec![Net {
-            name: "SIG".into(),
-            class: None,
-        }],
+        nets: vec![Net::new("SIG")],
         ..Default::default()
     };
     for d in ["U1", "U2", "U3"] {
@@ -405,10 +402,7 @@ fn arc_length_and_skip() {
 }
 
 fn net(b: &mut Board, name: &str) -> usize {
-    b.nets.push(Net {
-        name: name.into(),
-        class: None,
-    });
+    b.nets.push(Net::new(name));
     b.nets.len() - 1
 }
 

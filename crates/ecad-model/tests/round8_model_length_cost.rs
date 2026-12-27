@@ -16,10 +16,7 @@ fn row(pieces: Coord, step: Coord, width: Coord) -> Board {
     let mut b = Board {
         thickness: mm(1.6),
         copper_layer_count: 4,
-        nets: vec![Net {
-            name: "SHIELD".into(),
-            class: None,
-        }],
+        nets: vec![Net::new("SHIELD")],
         ..Default::default()
     };
     for x in [0, pieces * step] {

@@ -15,10 +15,7 @@ use crate::{BoardRenderer, FrameSpec, Image};
 /// and a layer change with a return via.
 fn busy_board() -> Board {
     let mut b = slot_board();
-    b.nets.push(Net {
-        name: "OTHER".into(),
-        class: None,
-    });
+    b.nets.push(Net::new("OTHER"));
     let line = |x0, y0, x1, y1| Shape::Line {
         start: Point::from_mm(x0, y0),
         end: Point::from_mm(x1, y1),

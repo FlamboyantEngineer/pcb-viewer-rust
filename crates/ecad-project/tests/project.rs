@@ -191,9 +191,59 @@ fn damaged_saved_instance_indices_are_rebuilt_and_reported() {
     assert_eq!(label_targets(sch, 1, LabelRef::Label { label: 0 }).len(), 0);
     assert_eq!(schematic_nets(sch), expected.nets);
     let project = Project::analyze(&d, None);
-    assert_eq!(codes(&project, "INVALID_SHEET_INSTANCE").len(), 1);
+    assert_eq!(codes(&project, "model.schematic.invalid-instance").len(), 1);
     assert_eq!(project.nets, expected.nets);
     assert_eq!(project.pins, expected.pins);
+}
+
+#[test]
+fn a_finding_of_the_reader_keeps_its_file_and_place() {
+    // PV-PRJ-5.5
+    let mut d = design();
+    let note = ecad_model::Diagnostic::warning("a.b.c", "Cannot be read.")
+        .in_file("io.kicad_sch")
+        .on_line(4)
+        .about("U1.3")
+        .on_layer("F.Cu")
+        .at(p(1.0, 2.0))
+        .times(5);
+    d.diagnostics.push(note);
+    let project = Project::analyze(&d, None);
+    let found = project.checks.iter().find(|c| c.code == "a.b.c").unwrap();
+    assert_eq!(found.file.as_deref(), Some("io.kicad_sch"));
+    assert_eq!((found.line, found.count), (Some(4), Some(5)));
+    assert_eq!(found.items, ["U1.3"]);
+    assert_eq!(found.layer.as_deref(), Some("F.Cu"));
+    assert_eq!(found.at, Some(p(1.0, 2.0)));
+}
+
+#[test]
+fn a_variant_says_which_parts_of_the_board_are_not_fitted() {
+    // PV-PRJ-2.4
+    let part = |designator: &str, do_not_populate| Component {
+        designator: designator.into(),
+        do_not_populate,
+        ..Default::default()
+    };
+    let mut variant = Variant::new("Lite");
+    variant.part_mut("R1").dnp = Some(false);
+    variant.part_mut("R2").dnp = Some(true);
+    let board = Board {
+        components: vec![part("R1", true), part("R2", false), part("R3", true)],
+        ..Board::default()
+    };
+    let d = Design {
+        board: Some(board.clone()),
+        variants: vec![variant],
+        ..Design::default()
+    };
+    let not_fitted = |project: &Project| Vec::from_iter(project.not_fitted(&board));
+    assert_eq!(not_fitted(&Project::analyze(&d, None)), [0, 2]);
+    let mut lite = Project::analyze(&d, Some("Lite"));
+    assert_eq!(not_fitted(&lite), [1, 2]);
+    // A part without a row is as the board says.
+    lite.components.retain(|row| row.designator != "R3");
+    assert_eq!(not_fitted(&lite), [1, 2]);
 }
 
 #[test]

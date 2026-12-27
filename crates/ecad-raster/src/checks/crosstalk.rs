@@ -459,10 +459,7 @@ mod tests {
     #[test]
     fn crossing_and_parallel_tracks() {
         let mut b = slot_board();
-        b.nets.push(Net {
-            name: "OTHER".into(),
-            class: None,
-        });
+        b.nets.push(Net::new("OTHER"));
         // Runs under SIG for 10 mm (x 10..20 at y 10), 0.2 mm wide.
         b.tracks.push(Track {
             layer: Layer::BOTTOM_COPPER,

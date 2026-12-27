@@ -17,7 +17,7 @@
 //!     ..Pad::default()
 //! };
 //! let board = Board {
-//!     nets: vec![Net { name: "SDA".into(), class: None }],
+//!     nets: vec![Net::new("SDA")],
 //!     pads: vec![pad(0.0), pad(9.0), pad(4.0)],
 //!     ..Board::default()
 //! };

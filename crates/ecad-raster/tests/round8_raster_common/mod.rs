@@ -14,13 +14,7 @@ use ecad_raster::checks::{ReturnPathReport, ReturnPathRequest, return_path};
 pub fn base(nets: &[&str]) -> Board {
     Board {
         copper_layer_count: 2,
-        nets: nets
-            .iter()
-            .map(|n| Net {
-                name: (*n).into(),
-                class: None,
-            })
-            .collect(),
+        nets: nets.iter().copied().map(Net::new).collect(),
         outlines: vec![Contour::rect(Point::ZERO, Point::from_mm(40.0, 20.0))],
         ..Board::default()
     }

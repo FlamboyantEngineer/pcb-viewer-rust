@@ -18,10 +18,7 @@ fn base() -> Board {
     Board {
         thickness: mm(1.6),
         copper_layer_count: 2,
-        nets: vec![Net {
-            name: "SIG".into(),
-            class: None,
-        }],
+        nets: vec![Net::new("SIG")],
         components: ["U1", "U2", "U3", "R1"]
             .map(|d| Component {
                 designator: d.into(),
@@ -79,10 +76,7 @@ fn pin(designator: &str, number: &str) -> PinRef {
 #[test]
 fn a_signal_that_returns_to_its_part_is_measured_outside_it() {
     let mut b = base();
-    b.nets.push(Net {
-        name: "FB".into(),
-        class: None,
-    });
+    b.nets.push(Net::new("FB"));
     pad(&mut b, 0, p(0.0, 0.0));
     pad(&mut b, 3, p(10.0, 0.0));
     for (part, x) in [(3, 10.0), (0, 0.0)] {
@@ -160,10 +154,7 @@ fn a_signal_with_many_pins_is_searched_quickly() {
 #[test]
 fn a_pairs_skew_saturates() {
     let mut b = trunk();
-    b.nets.push(Net {
-        name: "SIG2".into(),
-        class: None,
-    });
+    b.nets.push(Net::new("SIG2"));
     for i in 0..2 {
         let mut other = b.pads[i].clone();
         other.net = Some(1);

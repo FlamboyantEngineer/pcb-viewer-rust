@@ -27,9 +27,12 @@ those files, `crates/pcb-scene3d/tests/scene.rs` for component frames in 3D and
   opacity and ratios are fractions, 3D model units are millimetres (PV-CONV-3).
 - **1.8** `Shape::arc_through` makes an arc from its start, middle and end, and `Shape::start_mid_end` gives them back,
   to the nanometres of the points.
-- **1.9** `SourceFormat::y_down` says whether the source tool shows Y pointing down, which only KiCad does. `DesignFrame`
+- **1.9** `SourceFormat::y_down` says whether the source tool shows Y pointing down, which only KiCad does. A reader
+  of another tool says it in `SourceInfo::y_down`, which wins. `DesignFrame`
   (`Design::frame`) turns points and boxes of the model into the tool's millimetres and back; a box keeps its lower
   corner first. No other code decides about the direction of Y.
+- **1.10** A `Color` is text as `#rrggbb`, and `hex_alpha` adds two digits for the alpha when it is not opaque. It reads (`FromStr`)
+  `#rgb`, `#rrggbb` and `#rrggbbaa` in any case, and nothing else.
 
 ## PV-CONV-2 Component frame
 
@@ -149,3 +152,10 @@ those files, `crates/pcb-scene3d/tests/scene.rs` for component frames in 3D and
   `ecad_model::geometry` and `outline` count such an angle as 0 too, but an arc with one has no extent.
 - **9.4** What a reader cannot represent it reports as a `Diagnostic`, with a code of the form
   `format.document.name` (`kicad.pcb.unsupported-item`), a severity and a message.
+
+## PV-CONV-10 Diagnostics
+
+- **10.1** A `Diagnostic` is made by `error`, `warning` or `info` with a code and a message, a whole sentence. The file, the
+  line, the items, the layer, the place and the count go into fields of their own as well (`in_file`, `on_line`, `about`,
+  `on_layer`, `at`, `times`), as far as they are known. No program needs to take a message apart.
+- **10.2** The place is in model coordinates. In JSON the fields are left out when empty.
