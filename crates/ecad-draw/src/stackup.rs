@@ -116,9 +116,10 @@ fn line(a: Pt, b: Pt, width: f32) -> Prim {
     }
 }
 
-fn text(text: impl Into<String>, position: Pt, h: HAlign) -> Prim {
+/// One line of text. A line break in it becomes a space, since what is written here has a row of its own.
+fn text(text: &str, position: Pt, h: HAlign) -> Prim {
     Prim::Text {
-        text: text.into(),
+        text: text.lines().collect::<Vec<_>>().join(" "),
         position,
         height: CAP,
         rotation: 0.0,
@@ -148,10 +149,15 @@ fn restyled(mut prim: Prim, make_bold: bool, make_italic: bool) -> Prim {
     prim
 }
 
+/// How wide `s` is as drawn, with the ink that bold letters have beyond their advance.
 fn width_of(s: &str, bold: bool) -> f32 {
-    let prim = restyled(text(s, [0.0; 2], HAlign::Left), bold, false);
-    let bounds = Item::new(prim).bounds();
-    if s.is_empty() { 0.0 } else { bounds.size()[0] }
+    const BOLD: f32 = 1.06;
+    let prim = text(s, [0.0; 2], HAlign::Left);
+    let Prim::Text { text: line, .. } = &prim else {
+        return 0.0;
+    };
+    let width = crate::line_width(&prim, line).unwrap_or(0.0);
+    if bold { width * BOLD } else { width }
 }
 
 /// A number without needless zeros.
@@ -774,7 +780,7 @@ impl View<'_> {
             } else {
                 self.inks.faint
             };
-            let prim = restyled(text(note, [x, y], HAlign::Center), n == 0, false);
+            let prim = restyled(text(&note, [x, y], HAlign::Center), n == 0, false);
             self.text
                 .push(Item::new(prim).owner(owner).color(Some(ink)));
         }
@@ -938,7 +944,7 @@ pub fn side_view(stack: &Stackup, vias: &[ViaType], options: &StackOptions) -> D
         let from = [body[0] - 4.0, lines[i]];
         view.write(line(from, to, 0.08), faint, None);
         let at = [body[0] - 5.0, lines[i]];
-        view.write(text(name, at, HAlign::Right), text_ink, owner);
+        view.write(text(&name, at, HAlign::Right), text_ink, owner);
     }
 
     // Figures at the right.
@@ -969,7 +975,7 @@ pub fn side_view(stack: &Stackup, vias: &[ViaType], options: &StackOptions) -> D
         for (n, part) in title.iter().rev().enumerate() {
             let y = head + n as f32 * LINE;
             let bold = title.len() == 1 || n == 1;
-            view.write(restyled(text(*part, [at, y], h), bold, false), faint, None);
+            view.write(restyled(text(part, [at, y], h), bold, false), faint, None);
         }
         for (i, cell) in column.cells.into_iter().enumerate() {
             if cell.text.is_empty() {
@@ -977,7 +983,7 @@ pub fn side_view(stack: &Stackup, vias: &[ViaType], options: &StackOptions) -> D
             }
             any_typical |= cell.typical;
             let ink = if cell.typical { faint } else { text_ink };
-            let prim = restyled(text(cell.text, [at, lines[i]], h), false, cell.typical);
+            let prim = restyled(text(&cell.text, [at, lines[i]], h), false, cell.typical);
             view.write(prim, ink, Some(Owner::StackLayer(i)));
         }
         x += width + GAP;
@@ -1014,7 +1020,7 @@ pub fn side_view(stack: &Stackup, vias: &[ViaType], options: &StackOptions) -> D
     for (n, note) in notes.into_iter().enumerate() {
         let y = start - n as f32 * LINE;
         let ink = if n == 0 { text_ink } else { faint };
-        view.write(text(note, [at, y], HAlign::Left), ink, None);
+        view.write(text(&note, [at, y], HAlign::Left), ink, None);
     }
 
     let layer = |key: &str, name: &str, kind, color, items| DrawLayer {

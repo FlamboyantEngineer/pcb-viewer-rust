@@ -1,7 +1,7 @@
 //! The side view of a stack-up.
 
 use ecad_draw::stackup::{LAYERS_KEY, StackOptions, TEXT_KEY, VIAS_KEY, side_view};
-use ecad_draw::{Bounds, Drawing, Owner, Prim};
+use ecad_draw::{Bounds, Drawing, Item, Owner, Prim};
 use ecad_model::board::{Board, Via, ViaMask, ViaProtection};
 use ecad_model::geometry::{Point, mm};
 use ecad_model::layer::{Layer, LayerSpan};
@@ -41,14 +41,38 @@ fn draw(options: &StackOptions) -> Drawing {
     side_view(&b.stack(), &b.via_types(), options)
 }
 
+/// The extent of the letters, where the bundled faces give it.
+#[cfg(feature = "liberation-fonts")]
+fn ink(item: &Item) -> Bounds {
+    let mut out = Bounds::EMPTY;
+    let shapes = ecad_draw::lettering::text_ink(&item.prim).unwrap_or_default();
+    for p in shapes.iter().flatten().flatten() {
+        out.include(*p);
+    }
+    out
+}
+
+#[cfg(not(feature = "liberation-fonts"))]
+fn ink(item: &Item) -> Bounds {
+    item.bounds()
+}
+
 fn texts(d: &Drawing) -> Vec<(String, Bounds)> {
     let items = d.layer(TEXT_KEY).unwrap().items.iter();
     items
         .filter_map(|i| match &i.prim {
-            Prim::Text { text, .. } => Some((text.clone(), i.bounds())),
+            Prim::Text { text, .. } => Some((text.clone(), ink(i))),
             _ => None,
         })
         .collect()
+}
+
+fn assert_apart(texts: &[(String, Bounds)]) {
+    for (i, (a, box_a)) in texts.iter().enumerate() {
+        for (b, box_b) in &texts[i + 1..] {
+            assert!(!box_a.intersects(box_b), "{a} lies over {b}");
+        }
+    }
 }
 
 fn extent(d: &Drawing, key: &str, owner: Owner) -> Bounds {
@@ -120,12 +144,27 @@ fn texts_say_what_is_there_and_do_not_overlap() {
         ] {
             assert!(has(wanted), "{wanted} is missing");
         }
-        for (i, (a, box_a)) in texts.iter().enumerate() {
-            for (b, box_b) in &texts[i + 1..] {
-                assert!(!box_a.intersects(box_b), "{a} lies over {b}");
-            }
-        }
+        assert_apart(&texts);
     }
+}
+
+/// PV-DRAW-8.4
+#[test]
+fn long_names_in_capitals_keep_clear_of_the_next_column() {
+    let mut stack = board().stack();
+    let dielectric = stack.copper()[0] + 1;
+    let e = &mut stack.layers[dielectric].entry;
+    e.substance = "TACONIC TLY-5 COPPER CLAD LAMINATE WOVEN GLASS".to_owned();
+    e.thickness_locked = true;
+    e.properties.description = Some("MADE FOR\nMMWAVE WWWW".to_owned());
+    e.properties.manufacturer = Some("WWW MMM WWW MMM WWW".to_owned());
+    let d = side_view(&stack, &board().via_types(), &StackOptions::default());
+    let texts = texts(&d);
+    assert!(texts.len() > 50);
+    for (text, _) in &texts {
+        assert!(!text.contains('\n'), "{text:?} takes two rows");
+    }
+    assert_apart(&texts);
 }
 
 /// PV-DRAW-8.5
