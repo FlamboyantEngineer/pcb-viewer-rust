@@ -25,6 +25,8 @@ Sources: `crates/pcb-scene3d/src/{loaders,kicad,step,vrml,gzip}.rs`. Tests:
   there is no model: not found, not supported, damaged, without a surface, or over a limit, which it
   names. Of several files tried, the reason is the first one's.
 - **1.5** `EmbeddedModels` loads embedded files only, so a board cannot name a file on the computer.
+- **1.6** `MemoryModels` loads files that are in memory, by their path (PV-V3D-2.4). It needs neither a disk nor a
+  viewer.
 
 ## PV-MOD-2 Finding files
 
@@ -37,6 +39,9 @@ Sources: `crates/pcb-scene3d/src/{loaders,kicad,step,vrml,gzip}.rs`. Tests:
 - **2.4** When the named file is missing or cannot be read, files of the same name with the extensions
   `step`, `stp`, `wrl`, `vrml`, `stl`, `stpz` and `wrz` are tried, in this order, in lower and upper
   case.
+- **2.5** `missing_models` lists the files that a scene of a board needs and that are not there, with the component
+  that names each. It looks at the models that `build_scene` places with the same options. `FileLoader::has`
+  and `MemoryModels::has` tell whether a file is there. Nothing is decoded.
 
 ## PV-MOD-3 STEP
 
@@ -117,3 +122,5 @@ board may read. It needs no file system for the files of the project.
 - **8.5** A library gives only model files that lie in its folder, also when a link points elsewhere.
 - **8.6** `Places` holds the folders and variables that are looked at. `Places::of` gives the usual ones of
   Windows, macOS and Linux for an environment.
+- **8.7** `read_models` reads the files of a board. For each path it asks the host for the places of 8.1 in their
+  order until one can be read, and gives the bytes under the name by which `MemoryModels` finds them.

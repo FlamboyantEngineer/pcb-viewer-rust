@@ -3,18 +3,23 @@
 //! [`FileLoader`] reads STEP (with the `step` feature), VRML and STL, and the gzip-compressed
 //! `.stpz` and `.wrz` forms of STEP and VRML. When the named file is missing or unreadable it
 //! tries the same name with the other extensions, since ECAD libraries often ship a model as
-//! both `.step` and `.wrl`. Other sources plug in by
-//! implementing [`ModelLoader`].
+//! both `.step` and `.wrl`. [`MemoryModels`] does the same with files that are in memory. Other
+//! sources plug in by implementing [`ModelLoader`]. [`missing_models`] tells which files a board
+//! lacks.
 
+mod memory;
 pub(crate) mod packed;
+
+pub use memory::MemoryModels;
 
 use std::collections::HashMap;
 use std::path::PathBuf;
 
+use ecad_model::Board;
 use ecad_model::board::{Model3d, ModelFormat, ModelSource};
 
-use crate::Material;
 use crate::mesh::Mesh;
+use crate::{Material, SceneOptions};
 
 /// A model's meshes in its own frame, in millimetres. Each mesh's `material` indexes
 /// `materials`.
@@ -265,6 +270,15 @@ impl FileLoader {
         out
     }
 
+    /// Whether nothing is missing to load the model: there is a file for it, or it needs none
+    /// because it is embedded or built from its outline. No file is read.
+    pub fn has(&self, model: &Model3d) -> bool {
+        match &model.source {
+            ModelSource::Path { path } => !self.candidates(path).is_empty(),
+            ModelSource::Embedded { .. } | ModelSource::Extruded { .. } => true,
+        }
+    }
+
     /// The value of a path variable: `vars`, then the environment. Like KiCad, a missing
     /// `KIPRJMOD` is the project directory (the first root), and `KISYS3DMOD` or any
     /// `KICAD<N>_3DMODEL_DIR` that is not set falls back to the newest
@@ -320,6 +334,54 @@ impl ModelLoader for FileLoader {
             ModelSource::Extruded { .. } => Err(ModelError::Unsupported),
         }
     }
+}
+
+/// A model file that a component names and that is not there.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct MissingModel {
+    /// The component, by its place in [`Board::components`].
+    pub component: usize,
+    /// The path as the board gives it.
+    pub path: String,
+}
+
+/// The model files that a scene of `board` with these options needs and that are not there, for
+/// every component that names one. `has` tells whether there is a file for a model, such as
+/// [`FileLoader::has`] and [`MemoryModels::has`], and is asked once for each path. Nothing is
+/// decoded, so a file that is there can still be damaged.
+///
+/// ```
+/// use pcb_scene3d::loaders::{MemoryModels, missing_models};
+///
+/// let files = MemoryModels::default();
+/// let board = ecad_model::Board::default();
+/// let missing = missing_models(&board, &Default::default(), |model| files.has(model));
+/// assert!(missing.is_empty());
+/// ```
+pub fn missing_models(
+    board: &Board,
+    options: &SceneOptions,
+    mut has: impl FnMut(&Model3d) -> bool,
+) -> Vec<MissingModel> {
+    let mut known: HashMap<&str, bool> = HashMap::new();
+    let mut missing = Vec::new();
+    for (component, part) in board.components.iter().enumerate() {
+        if part.do_not_populate && !options.show_dnp {
+            continue;
+        }
+        for model in part.models_of(options.models).iter().filter(|m| m.visible) {
+            if let ModelSource::Path { path } = &model.source
+                && !*known.entry(path).or_insert_with(|| has(model))
+            {
+                missing.push(MissingModel {
+                    component,
+                    path: path.clone(),
+                });
+            }
+        }
+    }
+    missing
 }
 
 /// `path` and the same name with the other [`MODEL_EXTENSIONS`], in lower and in upper case.

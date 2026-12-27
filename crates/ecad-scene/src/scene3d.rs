@@ -9,7 +9,6 @@ pub(crate) mod data;
 pub(crate) mod grid;
 pub(crate) mod instance;
 pub(crate) mod layers;
-mod models;
 mod net;
 pub(crate) mod picking;
 pub(crate) mod progressive;
@@ -24,9 +23,9 @@ pub use camera::{CubeArrow, CubePlace, OrbitCamera, Projection, ViewPreset, ray_
 pub use clip::Clip;
 pub use data::{CpuMesh, MeshId, Scene3dData, triangles_text};
 pub use layers::{InstanceLook, LayerVisibility, SceneState};
-pub use models::MemoryModels;
 pub use net::{NetHighlighter, NetOverlay};
 pub use pcb_scene3d::SceneLayer;
+pub use pcb_scene3d::loaders::MemoryModels;
 pub use progressive::ComponentBatches;
 pub use snapshot::SceneSnapshot;
 pub use stream::ModelStream;

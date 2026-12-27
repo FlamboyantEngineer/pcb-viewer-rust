@@ -22,6 +22,7 @@ use std::cmp::Reverse;
 use std::collections::{BTreeSet, HashMap};
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use ecad_model::Board;
 use ecad_model::board::{Component, ModelSource};
@@ -478,7 +479,8 @@ pub enum ModelPlace {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ModelFile {
     /// The path the board gives, with the extension of the file found, so that a loader reads
-    /// the file in its own format: `ecad_egui::MemoryModels` finds it under this key.
+    /// the file in its own format: [`MemoryModels`](crate::loaders::MemoryModels) finds it under
+    /// this key.
     pub name: String,
     /// Where it is.
     pub place: ModelPlace,
@@ -560,4 +562,55 @@ impl<'a> ModelResolver<'a> {
         }
         out
     }
+}
+
+/// A model file that [`read_models`] has read.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct ReadModel {
+    /// The path the board gives, with forward slashes.
+    pub path: String,
+    /// The file that stands for it.
+    pub file: ModelFile,
+    /// Its contents.
+    pub data: Arc<Vec<u8>>,
+}
+
+/// Reads the file of every model that `board` names ([`model_paths`]), each once. `read` gives the
+/// contents of a place, or `None` for one that it cannot read; then the next place that
+/// [`ModelResolver::resolve`] knows is asked for. A model without any file is left out:
+/// [`missing_models`](crate::loaders::missing_models) lists these.
+///
+/// ```
+/// use pcb_scene3d::kicad::{ModelIndex, ModelPlace, ModelResolver, read_models};
+/// use pcb_scene3d::loaders::MemoryModels;
+///
+/// // A web page has the files of a project in memory, and no library on a disk.
+/// let project = std::collections::HashMap::from([
+///     ("a.kicad_pcb".to_owned(), std::sync::Arc::new(Vec::new())),
+/// ]);
+/// let index = ModelIndex::new(project.keys().cloned(), "", None);
+/// let board = ecad_model::Board::default();
+/// let read = read_models(&board, &ModelResolver::new(&index), |place| match place {
+///     ModelPlace::Project(path) => project.get(path).cloned(),
+///     ModelPlace::Library(_) => None,
+/// });
+/// let files = read.into_iter().map(|model| (model.file.name, model.data));
+/// let loader = MemoryModels { files: files.collect() };
+/// # assert!(loader.files.is_empty());
+/// ```
+pub fn read_models(
+    board: &Board,
+    resolver: &ModelResolver<'_>,
+    mut read: impl FnMut(&ModelPlace) -> Option<Arc<Vec<u8>>>,
+) -> Vec<ReadModel> {
+    let models = model_paths(board).into_iter().filter_map(|path| {
+        let mut files = resolver.resolve(&path).into_iter();
+        let (file, data) = files.find_map(|file| {
+            let data = read(&file.place)?;
+            Some((file, data))
+        })?;
+        Some(ReadModel { path, file, data })
+    });
+    models.collect()
 }
