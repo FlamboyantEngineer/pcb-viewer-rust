@@ -189,7 +189,8 @@ files and `crates/ecad-model/tests`.
 - **10.2** `xsignals` are signals from pin to pin that may cross series parts.
 - **10.3** `rules::Rules` holds the clearance, the track width and the via sizes that new copper keeps, for all nets and by net
   class, and the distances to the edge and between holes. `Rules::of` gives those for a net: of its classes, the first
-  that has a rule. A `Board` does not carry them; a reader gives them beside it.
+  that has a rule. `NetRule::pair` has the width and the gap of differential pairs, where the source has them. A `Board`
+  does not carry the rules; a reader gives them beside it.
 - **10.4** `Board::jumpers` lists pads that a part joins without copper on the board, and whether the source tool shows
   the wire. `Board::net_display` holds what a person chose in the source tool about the lines of the ratsnest: colours
   of nets, hidden nets, or all of it hidden. What is drawn from them is in [RATSNEST.md](RATSNEST.md).

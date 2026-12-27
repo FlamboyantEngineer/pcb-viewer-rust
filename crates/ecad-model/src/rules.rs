@@ -6,7 +6,7 @@ use std::collections::BTreeMap;
 #[cfg(feature = "serde")]
 use serde::{Deserialize, Serialize};
 
-use crate::board::{Board, NetId};
+use crate::board::{Board, DiffPair, NetId};
 use crate::geometry::Coord;
 
 /// Sizes of the copper of a net, in nanometres.
@@ -22,6 +22,20 @@ pub struct NetRule {
     pub via_diameter: Coord,
     /// Preferred hole diameter of vias.
     pub via_drill: Coord,
+    /// Sizes for the two nets of a differential pair, when the source has them.
+    #[cfg_attr(feature = "serde", serde(skip_serializing_if = "Option::is_none"))]
+    pub pair: Option<PairRule>,
+}
+
+/// Sizes of the tracks of a differential pair, in nanometres.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
+pub struct PairRule {
+    /// Preferred width of both tracks.
+    pub width: Coord,
+    /// Preferred space between the two. The two nets of a pair may come this near to each other where their clearance
+    /// is larger.
+    pub gap: Coord,
 }
 
 impl Default for NetRule {
@@ -32,6 +46,7 @@ impl Default for NetRule {
             track_width: 200_000,
             via_diameter: 600_000,
             via_drill: 300_000,
+            pair: None,
         }
     }
 }
@@ -70,6 +85,30 @@ impl Rules {
         net.and_then(|n| board.nets.get(n))
             .and_then(|net| net.all_classes().find_map(|class| self.classes.get(class)))
             .unwrap_or(&self.default)
+    }
+
+    /// The least distance between copper of two nets: the larger clearance of the two, or the gap of their pair where
+    /// that is less.
+    pub fn clearance(&self, board: &Board, [a, b]: [Option<NetId>; 2]) -> Coord {
+        let rules = [a, b].map(|net| self.of(board, net));
+        let clearance = rules[0].clearance.max(rules[1].clearance);
+        let (Some(a), Some(b)) = (a, b) else {
+            return clearance;
+        };
+        let Some(gap) = rules
+            .iter()
+            .filter_map(|rule| rule.pair)
+            .map(|pair| pair.gap)
+            .max()
+        else {
+            return clearance;
+        };
+        let halves = |pair: &DiffPair| [[a, b], [b, a]].contains(&[pair.positive, pair.negative]);
+        if gap < clearance && board.diff_pairs.iter().any(halves) {
+            gap
+        } else {
+            clearance
+        }
     }
 }
 

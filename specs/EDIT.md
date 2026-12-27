@@ -80,6 +80,8 @@ New copper and moved parts are checked against the board as it is now.
   item by its place on the board before the changes and its id, a new track or via of the same changes, the edge with its
   contour, the outside, or a keep-out. `Obstacle::describe` gives words such as `pad U1.3`. Holes that are too close to
   each other are `HoleToHole`, and a hole too close to copper is `HoleToCopper`.
+- **4.9** The two nets of a pair in `Board::diff_pairs` may come as near to each other as the gap of their rule
+  (`NetRule::pair`), where that is less than their clearance, as in KiCad.
 
 ## PV-EDIT-5 Rounds
 

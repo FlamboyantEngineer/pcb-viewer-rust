@@ -444,6 +444,13 @@ pub struct LengthRule {
     pub max: Option<Coord>,
     /// Allowed difference for [`LengthRuleKind::Matched`] and [`LengthRuleKind::Skew`].
     pub tolerance: Option<Coord>,
+    /// The rule compares only the two nets of each differential pair, not all of its nets (KiCad
+    /// `within_diff_pairs`).
+    #[cfg_attr(
+        feature = "serde",
+        serde(default, skip_serializing_if = "std::ops::Not::not")
+    )]
+    pub within_pairs: bool,
     /// Delay limits for [`LengthRuleKind::Delay`], picoseconds.
     pub min_delay_ps: Option<f64>,
     /// Maximum delay, picoseconds.

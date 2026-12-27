@@ -61,6 +61,7 @@ pub mod fields;
 pub mod files;
 mod footprint;
 pub mod geometry;
+pub mod impedance;
 pub mod kicad;
 pub mod layer;
 pub mod length;
