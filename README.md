@@ -74,6 +74,8 @@ work/
 git clone https://github.com/FlamboyantEngineer/pcb-viewer-rust
 git clone https://github.com/FlamboyantEngineer/rusty-components
 git clone https://github.com/FlamboyantEngineer/kicad-tools-rust
+cd pcb-viewer-rust
+cargo build --locked
 ```
 
 ```toml
@@ -201,19 +203,19 @@ with `depth_buffer: 24`.
 - [Measure viewer](examples/measure-viewer/README.md): distances, clearances, angles, radii and areas of known bodies in 3D.
 - [Model conventions](specs/CONVENTIONS.md): units, axes, bottom-side parts, text rotation, polarity.
   Read this first when you write a reader or a renderer.
-- API documentation: `python3 scripts/clean-build.py doc --locked --workspace --no-deps --all-features`,
-  then open `target/doc/ecad_model/index.html`.
+- API documentation: `cargo doc --locked --workspace --no-deps --all-features`, then open
+  `target/doc/ecad_model/index.html`.
 
 ## Build and test
 
-Install Rust, Git and Python 3.11 or newer, and clone `rusty-components` as shown above. Run the
-commands at the root of `pcb-viewer-rust`.
+Clone `rusty-components` beside this checkout as shown above. Then plain Cargo is all it takes:
 
-For routine local builds with the v2 launcher use
-`python ../pcb-dev.py viewer check --workspace ::: test --workspace`.
-This keeps dependencies and intermediate files in the shared host cache.
-For standalone and CI builds, explicitly use the cold commands below.
-The cold runner checks for conflicts, cleans
+```sh
+cargo build --locked --workspace
+cargo test --locked --workspace --all-features
+```
+
+CI builds through a script that needs Python 3.11 or newer. It checks for conflicts, cleans
 the private workspace outputs under `target/`, and holds the workspace lock through
 the last command. Separate related Cargo stages with a literal `:::` to clean once
 and reuse the fresh files between stages. The next invocation starts clean again.
@@ -237,8 +239,8 @@ python3 scripts/clean-build.py build --locked -p ecad-egui --all-features --targ
 ```
 
 The preview lists the planned work without changing files. Inherited output directory
-overrides are ignored. Plain Cargo commands and editor or IDE integrations that invoke
-Cargo directly bypass cleanup and the lock. Configure custom tasks to call the wrapper.
+overrides are ignored. Plain Cargo commands and editor or IDE integrations do not take
+the lock: do not run them while the script works.
 Stop any unmanaged compiler or profiler writing to this checkout before starting a build.
 
 See [viewer build workflows](docs/clean-build.md) for the rendering checks, release

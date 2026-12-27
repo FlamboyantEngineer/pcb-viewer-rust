@@ -6,7 +6,7 @@
 //! variables that a person set in KiCad, and a library variable of any version standing for the
 //! newest library there is. [`ModelLibrary`] knows the folders outside the project and never
 //! gives a file outside them. Where a computer has these is for the host to say ([`KicadPlaces`]); the crate
-//! `kicad-tools` finds them (`install::Environment::model_places`).
+//! `kicad-tools` finds them (`install::Environment::places`).
 //!
 //! ```
 //! use pcb_scene3d::kicad::{ModelIndex, ModelPlace, ModelResolver};
