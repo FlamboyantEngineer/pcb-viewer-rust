@@ -14,9 +14,9 @@ use ecad_egui::{Clip, InstanceLook, Projection};
 use ecad_field::{Plane, Transform};
 use ecad_model::Board;
 use ecad_model::board::Track;
-use ecad_model::geometry::{Contour, Shape, mm};
+use ecad_model::geometry::{Color, Contour, Shape, mm};
 use ecad_model::layer::Layer;
-use pcb_scene3d::mesh::Mesh;
+use pcb_scene3d::mesh::{Mesh, rectangle};
 use pcb_scene3d::{Material, SceneOptions, build_scene, loaders::NoModels};
 use screen::{Api, SIZE, Screen};
 
@@ -449,4 +449,31 @@ fn a_browser_shows_the_same_picture_as_a_desktop() {
         .filter(|p| **p == pictures[0].0[0])
         .count();
     assert!(empty < SIZE[0] * SIZE[1] * 97 / 100, "something is seen");
+}
+
+/// PV-V3D-2.20: a metal part has the panels of light that metal reflects, so that its flat top differs from one
+/// place to the next, and it keeps its own colour. A plastic one is the same all over.
+#[test]
+fn a_metal_part_reflects_and_a_plastic_one_does_not() {
+    let Some(mut screen) = Screen::new(Api::Desktop) else {
+        return;
+    };
+    let gold = Color::rgb(0xe6, 0xb7, 0x54);
+    let plate = |metallic| {
+        let mut mesh = Mesh::new("plate", 0);
+        mesh.prism(&[rectangle([-20.0, -20.0], [20.0, 20.0])], 0.0, 1.0);
+        Scene3dData::from_meshes([(mesh, Material::srgb("plate", gold, metallic, 0.24))])
+    };
+    let mut spread = |metallic| {
+        let data = plate(metallic);
+        let seen = [-18.0, -9.0, 0.0, 9.0, 18.0]
+            .map(|x| color_at(&mut screen, &data, ViewPreset::Iso, [x, 0.0, 1.0]));
+        for [r, g, b] in seen {
+            assert!(r > g && g > b, "{seen:?}");
+        }
+        let red = seen.map(|c| c[0]);
+        red.iter().max().unwrap() - red.iter().min().unwrap()
+    };
+    let (metal, plastic) = (spread(0.95), spread(0.0));
+    assert!(metal > plastic + 10, "{metal} and {plastic}");
 }

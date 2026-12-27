@@ -112,6 +112,11 @@ impl<'a> Draft<'a> {
         named.map(|(_, id)| id).collect()
     }
 
+    /// The entities that one names, in the order of its text.
+    pub(super) fn names_in(&self, id: u64) -> Vec<u64> {
+        self.uses(id)
+    }
+
     /// The entities that name one.
     pub(crate) fn users(&self, id: u64) -> Vec<u64> {
         self.users

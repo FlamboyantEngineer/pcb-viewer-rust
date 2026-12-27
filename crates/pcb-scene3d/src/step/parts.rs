@@ -24,6 +24,7 @@ use super::{Records, exchange, is_representation, mesh_shells};
 use crate::loaders::packed::parts as packed;
 use crate::math::{dot, length, normalize};
 use crate::mesh::Mesh;
+use crate::union::{join, root};
 
 /// A part of a STEP model: a solid, or a feature standing on one of its faces.
 #[derive(Debug, Clone, PartialEq)]
@@ -154,6 +155,19 @@ pub fn recolor(text: &str, colors: &[(&StepPart, [f32; 4])]) -> Option<String> {
     if colors.iter().any(unusable) {
         return None;
     }
+    // A STEP real has a decimal point and no lower case exponent.
+    let colors: Vec<(&[u64], String, f32)> = (colors.iter())
+        .map(|(part, color)| {
+            let [r, g, b, a] = color.map(|v| v.clamp(0.0, 1.0));
+            let rgb = format!("COLOUR_RGB('',{r:.9},{g:.9},{b:.9})");
+            (&part.faces[..], rgb, a)
+        })
+        .collect();
+    paint(text, &colors)
+}
+
+/// Gives faces a colour, written as a `COLOUR_RGB` and its opacity. `None` as for [`recolor`].
+pub(super) fn paint(text: &str, colors: &[(&[u64], String, f32)]) -> Option<String> {
     let entities = exchange::read(text)?;
     let index = Index::new(&entities);
     let mut draft = Draft::new(text)?;
@@ -177,15 +191,13 @@ pub fn recolor(text: &str, colors: &[(&StepPart, [f32; 4])]) -> Option<String> {
         }
     }
     let mut items = Vec::new();
-    for (part, color) in colors {
-        // A STEP real has a decimal point and no lower case exponent.
-        let [r, g, b, a] = color.map(|v| v.clamp(0.0, 1.0));
-        let rgb = draft.add(&format!("COLOUR_RGB('',{r:.9},{g:.9},{b:.9})"));
+    for (faces, color, a) in colors {
+        let rgb = draft.add(color);
         let fill = draft.add(&format!("FILL_AREA_STYLE_COLOUR('',#{rgb})"));
         let fill = draft.add(&format!("FILL_AREA_STYLE('',(#{fill}))"));
         let fill = draft.add(&format!("SURFACE_STYLE_FILL_AREA(#{fill})"));
         let mut side = format!("#{fill}");
-        if a < 1.0 {
+        if *a < 1.0 {
             let clear = draft.add(&format!("SURFACE_STYLE_TRANSPARENT({:.9})", 1.0 - a));
             let shade = draft.add(&format!(
                 "SURFACE_STYLE_RENDERING_WITH_PROPERTIES(.NORMAL_SHADING.,#{rgb},(#{clear}))"
@@ -195,7 +207,7 @@ pub fn recolor(text: &str, colors: &[(&StepPart, [f32; 4])]) -> Option<String> {
         let side = draft.add(&format!("SURFACE_SIDE_STYLE('',({side}))"));
         let usage = draft.add(&format!("SURFACE_STYLE_USAGE(.BOTH.,#{side})"));
         let style = draft.add(&format!("PRESENTATION_STYLE_ASSIGNMENT((#{usage}))"));
-        for face in &part.faces {
+        for face in *faces {
             let entity = format!("STYLED_ITEM('',(#{style}),#{face})");
             match styled.get(face) {
                 Some(ids) => {
@@ -462,20 +474,6 @@ fn area(mesh: &PolygonMesh) -> f64 {
             length(n) / 2.0
         })
         .sum()
-}
-
-fn root(group: &mut [usize], mut i: usize) -> usize {
-    while group[i] != i {
-        group[i] = group[group[i]];
-        i = group[i];
-    }
-    i
-}
-
-fn join(group: &mut [usize], a: usize, b: usize) {
-    let (a, b) = (root(group, a), root(group, b));
-    // The earlier face stands for the group, whatever the order of joining.
-    group[a.max(b)] = a.min(b);
 }
 
 impl Index<'_> {

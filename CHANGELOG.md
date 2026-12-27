@@ -9,6 +9,12 @@ The 3D scenes, alignment and measuring are in the new crate `ecad-scene`, which 
 `ecad-egui` has the same types under their old paths, so no import changes. The tools of the 3D view have one
 protocol, and what it reports can grow without breaking a program.
 
+### Supplied models can be refined
+
+`pcb_scene3d::refine` says which colours and which writing a STEP or VRML model has, with a recommendation for each,
+and writes the model with the finishes and without the marks that were chosen ([REFINE.md](specs/REFINE.md)).
+Models show metallic materials as metal. The material of STEP surfaces without a colour is named `uncolored`.
+
 ### Types that can grow
 
 These types are `#[non_exhaustive]`. A `match` on such an enum needs a `_` arm, a pattern of such a struct needs

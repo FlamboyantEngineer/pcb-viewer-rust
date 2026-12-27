@@ -60,7 +60,7 @@ fn boundary(message: impl Into<String>, edges: impl IntoIterator<Item = u64>) ->
 }
 
 /// The entity by which a shell names a face.
-fn listed(draft: &Draft, face: u64) -> u64 {
+pub(super) fn listed(draft: &Draft, face: u64) -> u64 {
     let users = draft.users(face);
     let oriented = users
         .into_iter()
@@ -69,7 +69,13 @@ fn listed(draft: &Draft, face: u64) -> u64 {
 }
 
 /// Puts entities into a list in place of others, or behind `last` when it takes none out.
-fn exchange(draft: &mut Draft, list: u64, out: &BTreeSet<u64>, last: Option<u64>, new: &[u64]) {
+pub(super) fn exchange(
+    draft: &mut Draft,
+    list: u64,
+    out: &BTreeSet<u64>,
+    last: Option<u64>,
+    new: &[u64],
+) {
     let mut left = Some(new.to_vec());
     draft.rename(list, |n| {
         if out.contains(&n) {
@@ -84,7 +90,7 @@ fn exchange(draft: &mut Draft, list: u64, out: &BTreeSet<u64>, last: Option<u64>
 }
 
 /// The representations that list an item.
-fn holders(draft: &Draft, item: u64) -> Vec<u64> {
+pub(super) fn holders(draft: &Draft, item: u64) -> Vec<u64> {
     let mut users = draft.users(item);
     users.retain(|u| {
         let kind = draft.kind(*u);

@@ -101,7 +101,8 @@ Sources: `crates/pcb-scene3d/src/`. Tests: `crates/pcb-scene3d/tests/`, mainly `
   beside each other, without perspective. The models fill each view. The board is drawn around them
   where the view asks for it.
 - **6.2** What is nearer hides what is farther. See-through models are mixed with what is behind them;
-  hidden, fully transparent and unpopulated ones are left out. Both sides of a face are lit. A triangle
+  hidden, fully transparent and unpopulated ones are left out. Both sides of a face are lit. A
+  metal is brighter where it reflects the light. A triangle
   with a corner that is not a finite number is left out.
 - **6.3** Each distinct file is loaded once. Without any model there is an error, with the reason the
   first file was refused for.
