@@ -236,7 +236,7 @@ impl FieldPlane {
 
     /// The plane with a layer that has other samples on the same surface.
     fn of_layer(&self, layer: FieldLayer) -> Self {
-        let grid = layer.parts.iter().find_map(|p| match &p.samples {
+        let grid = layer.parts().iter().find_map(|p| match &p.samples {
             SurfaceSamples::Grid { grid, .. } => Some(Arc::clone(grid)),
             SurfaceSamples::Vertices(_)
             | SurfaceSamples::Triangles(_)
@@ -293,22 +293,25 @@ impl FieldPlane {
     }
 
     /// The lines of equal value, when the scale has some and the samples are a grid. The first call
-    /// finds them, and a [`SectionView`](crate::section::SectionView) makes it when it shows the plane.
+    /// finds them, and the section view of `ecad-egui` makes it when it shows the plane.
     /// For a large grid, make it on the thread that makes the plane. The 3D view needs none of them.
     pub fn contours(&self) -> Option<&Contours> {
         self.contours.get_or_init(|| self.trace()).as_ref()
     }
 
-    pub(crate) fn layer(&self) -> &Arc<FieldLayer> {
+    #[doc(hidden)]
+    pub fn layer(&self) -> &Arc<FieldLayer> {
         &self.layer
     }
 
-    pub(crate) fn is_clipped(&self) -> bool {
+    #[doc(hidden)]
+    pub fn is_clipped(&self) -> bool {
         self.is_clipped
     }
 
     /// Whether the values lie in `plane`, whichever way that faces.
-    pub(crate) fn lies_in(&self, plane: &Plane) -> bool {
+    #[doc(hidden)]
+    pub fn lies_in(&self, plane: &Plane) -> bool {
         let away = |p: V3| plane.distance(p).abs();
         let own = &self.plane;
         // A metre along either axis finds a turn of a thousandth of a millimetre.
@@ -323,7 +326,8 @@ impl FieldPlane {
     }
 
     /// The part that has something to say, in coordinates of `plane`.
-    pub(crate) fn extent(&self, plane: &Plane) -> ([f64; 2], [f64; 2]) {
+    #[doc(hidden)]
+    pub fn extent(&self, plane: &Plane) -> ([f64; 2], [f64; 2]) {
         let none = ([f64::INFINITY; 2], [f64::NEG_INFINITY; 2]);
         let meshes = self.layer.own_surfaces();
         let points = meshes.flat_map(|m| {

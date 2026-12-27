@@ -1,13 +1,15 @@
 # Fields
 
 Numbers that something else computed, shown on the surfaces of a board and read back. `ecad-field` says
-what a sample means and has no renderer; `ecad-egui` draws and probes in the [3D view](VIEW-3D.md) and
+what a sample means and has no renderer; `ecad-scene` puts samples on a scene and reads them without a view;
+`ecad-egui` draws and probes in the [3D view](VIEW-3D.md) and
 the [2D view](VIEW-2D.md).
 
 Nothing here computes a field quantity, converts a unit or reads a file.
 
-Sources: `crates/ecad-field/src/`, `crates/ecad-egui/src/field/`, `scene3d/fields.rs` and
-`canvas/field.rs`. Tests: `crates/ecad-field/tests/`, `crates/ecad-egui/tests/fields.rs`, the test
+Sources: `crates/ecad-field/src/`, `crates/ecad-scene/src/field/`, and `field/`, `scene3d/fields.rs` and
+`canvas/field.rs` in `crates/ecad-egui/src/`. Tests: `crates/ecad-field/tests/`,
+`crates/ecad-scene/tests/fields.rs`, `crates/ecad-egui/tests/fields.rs`, the test
 modules in those files, and `field-viewer --verify` for the pixels.
 
 ## PV-FIELD-1 Values
@@ -65,6 +67,11 @@ modules in those files, and `field-viewer --verify` for the pixels.
 - **3.8** `Sampler` takes a function to any meshes: a grid for what lies flat in the board, shared by all
   layers at one height, a divided surface for other large triangles, and else the vertices. It keeps the
   divided surfaces while the scene has the same revision.
+- **3.9** `FieldLayer::stats` reads the samples at the first call only. Clones and the same layer in other
+  colours share the counts, and samples that are added are counted at the next call.
+- **3.10** Layers, planes and `Difference` are in `ecad-scene`, which needs no user interface: a program
+  without a window reads hot spots, gaps, marks, profiles and differences. `ecad_egui::field` and
+  `ecad_egui::review` have the same types.
 
 ## PV-FIELD-4 Drawing
 

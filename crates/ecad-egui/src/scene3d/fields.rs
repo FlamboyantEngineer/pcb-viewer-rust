@@ -552,7 +552,7 @@ impl Scene3dView {
             // A plane made while the instances were elsewhere is not shown, and neither are its pins.
             let planes = self.values.fields.planes.iter().map(|p| p.layer());
             let mut planes = planes.filter(|l| *l.info().name == *probe.name).peekable();
-            planes.peek().is_none() || planes.any(|l| l.arrangement == self.data.arrangement())
+            planes.peek().is_none() || planes.any(|l| l.arrangement() == self.data.arrangement())
         };
         is_there.then_some(place)
     }

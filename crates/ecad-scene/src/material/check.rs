@@ -5,9 +5,9 @@ use std::fmt;
 use std::sync::{Arc, Weak};
 
 use super::interface::places;
+use super::region::{Fingerprints, own_name, own_regions};
 use super::{Assignment, Basis, Feature, Interface, MaterialMap, Part, Region, RegionId};
 use crate::scene3d::{BufferKey, CpuMesh, MeshId, Scene3dData};
-use ecad_scene::internal::{Fingerprints, own_name, own_regions};
 
 /// What is known of the material of a region.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -132,7 +132,7 @@ impl fmt::Display for Problem {
 
 /// Which regions a mesh shows.
 #[derive(Debug, Clone)]
-pub(crate) enum Cover {
+pub enum Cover {
     /// It has no visible pixel.
     Nothing,
     /// One region.
@@ -163,7 +163,7 @@ struct BareFace {
 /// What a check leaves for the next one, so that a view that checks again after a move or another
 /// assignment reads no mesh and uploads no triangle twice.
 #[derive(Default)]
-pub(crate) struct Memory {
+pub struct Memory {
     prints: Fingerprints,
     slices: HashMap<BufferKey, Vec<Slices>>,
 }
@@ -193,9 +193,9 @@ pub struct Checked {
     /// and both sides.
     patches: Vec<Option<[usize; 2]>>,
     /// By the place of the mesh in the scene.
-    pub(crate) cover: Vec<Cover>,
+    cover: Vec<Cover>,
     /// The area of each region without the triangles that others have, by its place.
-    pub(crate) areas: Vec<f64>,
+    areas: Vec<f64>,
 }
 
 /// Who has the triangles of a mesh so far, solids and faces apart. Both are empty for a mesh that the
@@ -228,7 +228,8 @@ impl MaterialMap {
         self.check_with(scene, &mut Memory::default())
     }
 
-    pub(crate) fn check_with(&self, scene: &Scene3dData, memory: &mut Memory) -> Checked {
+    #[doc(hidden)]
+    pub fn check_with(&self, scene: &Scene3dData, memory: &mut Memory) -> Checked {
         memory.sweep();
         let index = scene.index();
         let mut work = Work {
@@ -650,25 +651,41 @@ impl Checked {
         &self.problems
     }
 
-    pub(crate) fn place(&self, id: RegionId) -> Option<usize> {
+    /// Which regions each mesh of the scene shows, in its order.
+    #[doc(hidden)]
+    pub fn covers(&self) -> &[Cover] {
+        &self.cover
+    }
+
+    /// The area of each region without the triangles that others have, by its place.
+    #[doc(hidden)]
+    pub fn areas(&self) -> &[f64] {
+        &self.areas
+    }
+
+    #[doc(hidden)]
+    pub fn place(&self, id: RegionId) -> Option<usize> {
         self.places.get(&id).copied()
     }
 
     /// The places of the regions that a name is seen in: its own, or those of what a face without a
     /// material is on.
-    pub(crate) fn seen_in(&self, id: RegionId) -> impl Iterator<Item = usize> {
+    #[doc(hidden)]
+    pub fn seen_in(&self, id: RegionId) -> impl Iterator<Item = usize> {
         let on = self.bare.get(&id).into_iter().flat_map(|f| &f.on).copied();
         self.place(id).into_iter().chain(on)
     }
 
     /// A region by its name, also a face without a material.
-    pub(crate) fn shape(&self, id: RegionId) -> Option<&Region> {
+    #[doc(hidden)]
+    pub fn shape(&self, id: RegionId) -> Option<&Region> {
         let own = self.region(id).map(|r| &r.region);
         own.or_else(|| self.bare.get(&id).map(|f| &f.region))
     }
 
     /// The parts of a face without a material.
-    pub(crate) fn bare_parts(&self, id: RegionId) -> Option<&[Part]> {
+    #[doc(hidden)]
+    pub fn bare_parts(&self, id: RegionId) -> Option<&[Part]> {
         self.bare.get(&id).map(|f| f.region.parts.as_slice())
     }
 
@@ -685,13 +702,15 @@ impl Checked {
     }
 
     /// Looks again at what can change when meshes move, and tells whether anything did.
-    pub(crate) fn is_moved(&self, map: &MaterialMap, scene: &Scene3dData) -> bool {
+    #[doc(hidden)]
+    pub fn is_moved(&self, map: &MaterialMap, scene: &Scene3dData) -> bool {
         let there = self.patches_there(map, scene);
         !self.interfaces.iter().map(|i| i.patch).eq(there)
     }
 
     /// Brings the patches up to date with where the meshes are.
-    pub(crate) fn check_patches(&mut self, map: &MaterialMap, scene: &Scene3dData) {
+    #[doc(hidden)]
+    pub fn check_patches(&mut self, map: &MaterialMap, scene: &Scene3dData) {
         let there = self.patches_there(map, scene);
         self.problems
             .retain(|p| !matches!(p, Problem::PatchStale(_)));
@@ -727,6 +746,6 @@ impl Checked {
 }
 
 /// The interface with a number, with its place.
-pub(crate) fn interface_of(map: &MaterialMap, id: u64) -> Option<(usize, &Interface)> {
+pub fn interface_of(map: &MaterialMap, id: u64) -> Option<(usize, &Interface)> {
     map.interfaces.iter().enumerate().find(|(_, i)| i.id == id)
 }

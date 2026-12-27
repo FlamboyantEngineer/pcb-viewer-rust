@@ -3,15 +3,17 @@
 use std::fmt;
 use std::sync::Arc;
 
-use ecad_field::geometry::{cross, length, sub};
-
-use super::look::period;
 use super::{Feature, GeometryRevision, Part, Region, RegionId};
 use crate::scene3d::{MeshId, Scene3dData};
 
 /// How heat or current passes an interface, as the host decided it.
 #[derive(Debug, Clone, PartialEq)]
 #[non_exhaustive]
+#[cfg_attr(
+    feature = "serde",
+    derive(serde::Serialize, serde::Deserialize),
+    serde(rename_all = "snake_case")
+)]
 pub enum Link {
     /// As through one piece.
     Bonded,
@@ -42,6 +44,7 @@ impl fmt::Display for Link {
 /// One of the two regions of an interface.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct InterfaceSide {
     /// The region.
     pub region: RegionId,
@@ -73,6 +76,7 @@ impl InterfaceSide {
 
 /// The area in which two regions touch, as something else has found it.
 #[derive(Debug, Clone, PartialEq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct ContactPatch {
     /// Convex pieces, in scene millimetres.
     pub polygons: Vec<Vec<[f64; 3]>>,
@@ -94,22 +98,22 @@ impl ContactPatch {
         Self {
             polygons,
             places: places(scene, sides).and_then(|[a, b]| {
-                let place = |i: usize| scene.meshes.get(i).map(|m| m.transform);
+                let place = |i: usize| Some(scene.meshes.get(i)?.transform).filter(is_finite);
                 Some([place(a)?, place(b)?])
             }),
         }
     }
 
-    /// The distance between its stripes, in millimetres.
-    pub(crate) fn step(&self) -> f64 {
-        let corner =
-            |p: &[f64; 3], a: &[f64; 3], b: &[f64; 3]| length(cross(sub(*a, *p), sub(*b, *p)));
-        let sizes = self.polygons.iter().filter_map(|polygon| {
-            let (first, rest) = polygon.split_first()?;
-            let pairs = rest.iter().zip(rest.iter().skip(1));
-            Some(pairs.map(|(a, b)| corner(first, a, b)).sum::<f64>() / 2.0)
-        });
-        f64::from(period(sizes.sum()))
+    /// A patch as it was saved, with its [`Self::places`].
+    pub fn with_places(polygons: Vec<Vec<[f64; 3]>>, places: Option<[[f32; 16]; 2]>) -> Self {
+        Self { polygons, places }
+    }
+
+    /// Where the two sides were when it was found: the transforms of their meshes, column by column.
+    /// `None` when a side was not in the scene, which makes it out of date everywhere. A host that
+    /// saves patches in a format of its own keeps these numbers for [`Self::with_places`].
+    pub fn places(&self) -> Option<[[f32; 16]; 2]> {
+        self.places
     }
 
     /// Whether the sides, which are at `now`, are where they were.
@@ -119,6 +123,10 @@ impl ContactPatch {
             pairs.all(|(a, b)| (a - b).abs() <= SAME_PLACE)
         })
     }
+}
+
+fn is_finite(place: &[f32; 16]) -> bool {
+    place.iter().all(|v| v.is_finite())
 }
 
 /// The mesh that tells where a side is: that of its first face. Without faces it is the mesh that the
@@ -153,6 +161,7 @@ pub(super) fn places(scene: &Scene3dData, sides: &[InterfaceSide; 2]) -> Option<
 /// Two regions that meet. The two links do not depend on each other: a pad can carry heat and
 /// keep current out.
 #[derive(Debug, Clone, PartialEq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct Interface {
     /// The host's number for it, once each.
     pub id: u64,
@@ -168,24 +177,4 @@ pub struct Interface {
     pub patch: Option<ContactPatch>,
     /// Where it comes from, for a person.
     pub provenance: Option<Arc<str>>,
-}
-
-/// How a [`Link`] is drawn, beside its text.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Mark {
-    Bonded,
-    Isolated,
-    Resistance,
-    Unresolved,
-}
-
-impl From<&Link> for Mark {
-    fn from(link: &Link) -> Self {
-        match link {
-            Link::Bonded => Self::Bonded,
-            Link::Isolated => Self::Isolated,
-            Link::Resistance { .. } => Self::Resistance,
-            Link::Unresolved => Self::Unresolved,
-        }
-    }
 }

@@ -2,7 +2,7 @@
 
 use std::collections::HashMap;
 use std::collections::hash_map::Entry;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 use ecad_field::{
     ColorScale, FieldError, FieldInfo, FrameId, Grid2, Reading, Samples, Stats, V3, Validity, blend,
@@ -75,7 +75,8 @@ impl SurfaceSamples {
 
     /// What the samples say at a place of triangle `primitive`: its corners' weights and the
     /// scene point.
-    pub(crate) fn read(
+    #[doc(hidden)]
+    pub fn read(
         &self,
         mesh: &CpuMesh,
         primitive: usize,
@@ -134,7 +135,7 @@ impl SurfaceSamples {
 
 /// Where a part of a layer is drawn.
 #[derive(Debug, Clone)]
-pub(crate) enum Place {
+pub enum Place {
     /// On a mesh of the scene.
     Mesh(MeshId),
     /// On a surface of its own, shown as long as the named mesh is.
@@ -163,7 +164,7 @@ impl Place {
 }
 
 #[derive(Debug, Clone)]
-pub(crate) struct Part {
+pub struct Part {
     pub place: Place,
     pub samples: SurfaceSamples,
 }
@@ -176,8 +177,10 @@ pub struct FieldLayer {
     scale: ColorScale,
     revision: u64,
     /// Where the instances of that scene were.
-    pub(crate) arrangement: u64,
-    pub(crate) parts: Vec<Part>,
+    arrangement: u64,
+    parts: Vec<Part>,
+    /// Counted when they are first asked for. Clones share them.
+    stats: Arc<OnceLock<Stats>>,
     /// Whether it is drawn and probed.
     pub visible: bool,
     /// What of its data is shown beside or in place of the values.
@@ -194,6 +197,7 @@ impl FieldLayer {
             revision: scene.revision(),
             arrangement: scene.arrangement(),
             parts: Vec::new(),
+            stats: Arc::default(),
             visible: true,
             inspect: Inspect::default(),
         }
@@ -231,7 +235,8 @@ impl FieldLayer {
     }
 
     /// The surfaces it brings itself.
-    pub(crate) fn own_surfaces(&self) -> impl Iterator<Item = &CpuMesh> {
+    #[doc(hidden)]
+    pub fn own_surfaces(&self) -> impl Iterator<Item = &CpuMesh> {
         self.parts.iter().filter_map(|p| p.place.own())
     }
 
@@ -240,9 +245,35 @@ impl FieldLayer {
         self.revision
     }
 
-    /// Counts and bounds of all samples given. Of the moment of a [`Cycle`](ecad_field::Cycle)
+    /// Where the instances of that scene were.
+    #[doc(hidden)]
+    pub fn arrangement(&self) -> u64 {
+        self.arrangement
+    }
+
+    /// The same values as if the layer was made while the instances were elsewhere.
+    pub(super) fn arranged(mut self, arrangement: u64) -> Self {
+        self.arrangement = arrangement;
+        self
+    }
+
+    pub(super) fn parts(&self) -> &[Part] {
+        &self.parts
+    }
+
+    pub(super) fn add(&mut self, part: Part) {
+        self.parts.push(part);
+        self.stats = Arc::default();
+    }
+
+    /// Counts and bounds of all samples given. The first call reads the samples; later ones, those of
+    /// clones and those of the layer in other colours do not. Of the moment of a [`Cycle`](ecad_field::Cycle)
     /// those of the whole cycle, so that one scale fits every moment.
     pub fn stats(&self) -> Stats {
+        *self.stats.get_or_init(|| self.count())
+    }
+
+    fn count(&self) -> Stats {
         let mut seen = std::collections::BTreeSet::new();
         let sets = self.parts.iter().map(|p| p.samples.samples());
         sets.filter(|s| seen.insert(s.stamp().number()))
@@ -319,6 +350,7 @@ impl FieldLayer {
             info,
             scale: self.scale.clone(),
             parts,
+            stats: Arc::default(),
             ..*self
         })
     }
@@ -337,7 +369,7 @@ impl FieldLayer {
             len: scene.meshes.len(),
         })?;
         samples.check(mesh)?;
-        self.parts.push(Part {
+        self.add(Part {
             place: Place::Mesh(id),
             samples,
         });
@@ -426,7 +458,7 @@ impl FieldLayer {
             return Err(FieldError::Revision);
         }
         samples.check(&surface.mesh)?;
-        self.parts.push(Part {
+        self.add(Part {
             place: Place::Own {
                 mesh: Arc::clone(&surface.mesh),
                 on: surface.on,
@@ -447,5 +479,40 @@ impl FieldLayer {
         samples: SurfaceSamples,
     ) -> Result<(), FieldError> {
         self.on(scene, &SurfaceMesh::new(scene, surface)?, samples)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ecad_field::Transform;
+
+    /// PV-FIELD-3.9
+    #[test]
+    fn samples_are_counted_once_until_there_are_more_of_them() {
+        let scene = Scene3dData::default();
+        let surface = ResultSurface {
+            name: "a",
+            positions: &[[0.0; 3], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]],
+            indices: &[0, 1, 2],
+            transform: Transform::IDENTITY,
+            on: None,
+        };
+        let scale = |high| ColorScale::linear(0.0, high).unwrap();
+        let mut layer = FieldLayer::new(&scene, FieldInfo::default(), scale(1.0));
+        let put = |layer: &mut FieldLayer, value: f32| {
+            let samples = SurfaceSamples::Triangles(Samples::new(vec![value]));
+            layer.on_surface(&scene, &surface, samples).unwrap();
+        };
+        put(&mut layer, 1.0);
+        let other = layer.clone().with_scale(scale(2.0));
+        assert_eq!(layer.stats.get(), None);
+        assert_eq!(layer.stats().bounds, Some((1.0, 1.0)));
+        assert_eq!(other.stats.get(), Some(&layer.stats()));
+        assert!(layer.switched_on().stats.get().is_some());
+
+        put(&mut layer, 3.0);
+        assert_eq!(layer.stats().bounds, Some((1.0, 3.0)));
+        assert_eq!(other.stats().bounds, Some((1.0, 1.0)));
     }
 }

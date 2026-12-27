@@ -44,16 +44,17 @@ pub fn vector_legend(ui: &mut Ui, layers: &[&VectorLayer], height: f32) -> Respo
 pub(crate) fn outline(kind: VectorKind) -> [u8; 3] {
     match kind {
         VectorKind::SuppliedPaths => [235; 3],
-        VectorKind::Arrows(_) | VectorKind::Lines(_) => [16; 3],
+        _ => [16; 3],
     }
 }
 
 /// A small arrow or line as the views draw it.
 fn sign(ui: &mut Ui, layer: &VectorLayer) {
     let (rect, _) = ui.allocate_exact_size(vec2(26.0, 14.0), Sense::hover());
-    let [r, g, b] = match layer.paint() {
-        VectorPaint::Flat(c) => *c,
-        VectorPaint::Magnitude(scale) => scale.palette().color(0.65),
+    let [r, g, b] = match (layer.paint(), layer.paint().scale()) {
+        (VectorPaint::Flat(c), _) => *c,
+        (_, Some(scale)) => scale.palette().color(0.65),
+        (_, None) => [128; 3],
     };
     let ink = Color32::from_rgb(r, g, b);
     let [r, g, b] = outline(layer.kind());

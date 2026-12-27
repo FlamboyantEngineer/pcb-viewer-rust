@@ -140,7 +140,7 @@ impl Scene3dLook {
             Link::Bonded => self.word(SceneWord::Bonded),
             Link::Isolated => self.word(SceneWord::Isolated),
             Link::Unresolved => self.word(SceneWord::Unresolved),
-            Link::Resistance { .. } => link.to_string().into(),
+            _ => link.to_string().into(),
         }
     }
 }

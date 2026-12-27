@@ -230,6 +230,7 @@ fn lines(events: &Scene3dEvents, unit: LengthUnit) -> Vec<String> {
 | --- | --- |
 | `Scene3dData::from_meshes` takes the layer of a mesh from its name | Every mesh is on `SceneLayer::Models` with `Surface::Model`; `layer_id()` is `None` and `model_triangle_count` counts them |
 | `SceneState` without looks of instances | It has `instances`, and `Scene3dView::restore` puts them back |
+| `Material::color: Option<Color32>` | `Option<[u8; 3]>`, opaque sRGB |
 | `GpuMemory::scene` counts a mesh that two views share once | Each view counts it. `Uploads::geometry` counts it for the view that uploaded it |
 
 ### New
@@ -239,6 +240,10 @@ fn lines(events: &Scene3dEvents, unit: LengthUnit) -> Vec<String> {
   `contact::bodies_of` check a scene, `contact::ClearanceChecker` checks one again after each move, and `Clearances::body` names the bodies of a pair; `OrbitCamera::{eye, direction, basis, fit_aspect, fit_points}`, `ray_box` and
   `Scene3dData::{instance_bounds, instance_own_bounds, instance_transform, instance_pivot, settled_pose}` give its
   geometry.
+- **Fields and materials without a window** (`ecad-scene`): `ecad_scene::field` has the layers, planes, hot spots,
+  gaps, profiles and `Difference`, and `ecad_scene::material` has `MaterialMap` and its check. `ecad-egui` has the
+  same types under their old paths. The feature `serde` saves a `MaterialMap`; `ContactPatch::{places, with_places}`
+  are for a format of the host.
 - **Names that can be saved**: `MeshId` and `FeatureId` are written as text and read back, and `serde` covers
   `Query`, `Annotation`, `SectionPlane` and `AxisSection`. `Query::rebound` and `FeatureId::rebound` find the same in a scene that was
   built again, as long as `Features::VERSION` is the same.

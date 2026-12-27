@@ -20,8 +20,8 @@ const REACH: f64 = 0.12;
 /// of another revision. Clones share them.
 ///
 /// ```
-/// use ecad_egui::field::{FieldLayer, Sampler};
-/// use ecad_egui::scene3d::Scene3dData;
+/// use ecad_scene::field::{FieldLayer, Sampler};
+/// use ecad_scene::Scene3dData;
 /// use ecad_field::{ColorScale, FieldInfo, Samples};
 ///
 /// # fn show(scene: &Scene3dData, sampler: &Sampler, temperature: impl Fn([f64; 3]) -> f32) -> Result<(), ecad_field::FieldError> {

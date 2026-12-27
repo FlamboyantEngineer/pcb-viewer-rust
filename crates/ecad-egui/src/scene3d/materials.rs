@@ -21,7 +21,7 @@ use crate::field::pick::{Candidate, Picker};
 use crate::material::{
     Channel, Checked, CheckedInterface, ContactPatch, Cover, Interface, InterfaceSide, Link, Mark,
     MaterialMap, MaterialView, Memory, Others, Part, RegionId, Sign, area_in_scene, colors,
-    interface_of, period,
+    interface_of, patch_step, period,
 };
 use crate::plate::Plate;
 
@@ -191,7 +191,7 @@ impl MaterialFrame {
         // The regions selected by name, and those of the components that the host has selected.
         let named = view.selected.iter().filter_map(|id| checked.place(*id));
         let mut chosen: BTreeSet<usize> = named.collect();
-        for (mesh, cover) in scene.meshes.iter().zip(&checked.cover) {
+        for (mesh, cover) in scene.meshes.iter().zip(checked.covers()) {
             if mesh.component.is_some_and(|c| key.parts.contains(&c)) {
                 match cover {
                     Cover::Nothing => {}
@@ -217,7 +217,7 @@ impl MaterialFrame {
             Look {
                 color: rgba(sign.base(color)),
                 pattern: sign as i32,
-                period: period(checked.areas.get(at).copied().unwrap_or_default()),
+                period: period(checked.areas().get(at).copied().unwrap_or_default()),
                 presence: if is_shown { 1.0 } else { rest },
                 fade: if fades { key.dim.clamp(0.0, 1.0) } else { 0.0 },
             }
@@ -294,7 +294,7 @@ impl MaterialFrame {
         let Some(at) = self.checked.place(side.region) else {
             return;
         };
-        for (mesh, cover) in self.checked.cover.iter().enumerate() {
+        for (mesh, cover) in self.checked.covers().iter().enumerate() {
             match cover {
                 Cover::Whole(r) if *r == at => self.marked.push(Marked {
                     mesh,
@@ -322,7 +322,7 @@ impl MaterialFrame {
             let look = *self.looks.get(region)?;
             Some(Piece { look, indices })
         };
-        match self.checked.cover.get(mesh) {
+        match self.checked.covers().get(mesh) {
             Some(Cover::Whole(region)) => piece(*region, None).into_iter().collect(),
             Some(Cover::Split(list)) => {
                 let slices = list.iter();
@@ -520,14 +520,14 @@ impl Scene3dView {
         for cap in cut.caps.iter().filter(|c| !c.on_net) {
             let is_found = |m: &CpuMesh| shown.takes_pointer(m) && fields.blocks(cap.of, m);
             if let Some(mesh) = cap.mesh().filter(|m| is_found(m)) {
-                let of = match frame.checked.cover.get(cap.of) {
+                let of = match frame.checked.covers().get(cap.of) {
                     Some(Cover::Whole(region)) => Some(*region),
                     Some(Cover::Split(_) | Cover::Nothing) | None => None,
                 };
                 surfaces.push((of, Cow::Borrowed(mesh), true));
             }
         }
-        for (mesh, cover) in self.data.meshes.iter().zip(&frame.checked.cover) {
+        for (mesh, cover) in self.data.meshes.iter().zip(frame.checked.covers()) {
             if !shown.takes_pointer(mesh) {
                 continue;
             }
@@ -769,7 +769,7 @@ impl Patch {
             }
             pieces.push(left);
         }
-        let step = patch.step();
+        let step = patch_step(patch);
         let marks = mark.iter();
         let stripes = marks.flat_map(|m| pieces.iter().flat_map(|s| m.stripes_on(s, step)));
         let outline = edges.into_values().filter(|(n, _)| *n == 1).map(|(_, e)| e);
@@ -918,8 +918,8 @@ mod tests {
         }
         let checked = map.check(&data);
         assert_eq!(checked.problems(), []);
-        let [Cover::Split(a), Cover::Split(b)] = checked.cover.as_slice() else {
-            panic!("{:?}", checked.cover);
+        let [Cover::Split(a), Cover::Split(b)] = checked.covers() else {
+            panic!("{:?}", checked.covers());
         };
         assert_eq!((a.len(), b.len()), (2, 2));
         for ((region_a, list_a), (region_b, list_b)) in a.iter().zip(b) {
@@ -940,7 +940,7 @@ mod tests {
         let map = Arc::new(map);
         let list = |view: &mut Scene3dView| {
             let checked = view.checked_materials().unwrap();
-            let Cover::Split(list) = &checked.cover[0] else {
+            let Cover::Split(list) = &checked.covers()[0] else {
                 panic!("it is divided");
             };
             Arc::downgrade(&list[0].1)

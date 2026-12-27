@@ -5,8 +5,8 @@ calculations are in `ecad-field` and need no renderer. `ecad-egui` draws them in
 [the 3D view](VIEW-3D.md) and in a flat view of the section.
 
 Sources: `crates/ecad-field/src/` (`volume.rs`, `contour.rs`, `cut.rs`, `profile.rs`),
-`crates/ecad-scene/src/` (`scene3d/clip.rs`, `scene3d/cut.rs`, `scene3d/cut/`, `section.rs`) and
-`crates/ecad-egui/src/` (`scene3d/handle.rs`, `field/plane.rs`, `section/`). Tests: the test modules in
+`crates/ecad-scene/src/` (`scene3d/clip.rs`, `scene3d/cut.rs`, `scene3d/cut/`, `section.rs`, `field/plane.rs`) and
+`crates/ecad-egui/src/` (`scene3d/handle.rs`, `section/`). Tests: the test modules in
 those files, `crates/ecad-scene/tests/scene.rs` and `crates/ecad-egui/tests/sections.rs`.
 
 Places are in the scene, in millimetres with Z up. A plane has a normal; "in front" is the side it

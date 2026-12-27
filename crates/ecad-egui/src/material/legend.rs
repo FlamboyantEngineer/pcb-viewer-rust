@@ -16,16 +16,14 @@ const ROWS: f32 = 12.0;
 /// Problems listed at most. The rest is counted.
 const PROBLEMS: usize = 100;
 
-impl RegionState {
-    /// Its word in the legend. `None` for a region with a confirmed material.
-    fn word(self) -> Option<&'static str> {
-        match self {
-            Self::Assigned => None,
-            Self::Estimated => Some("estimated"),
-            Self::Missing => Some("no material"),
-            Self::Conflicting => Some("conflicting"),
-            Self::Stale => Some("out of date"),
-        }
+/// The word for a state in the legend. `None` for a region with a confirmed material.
+fn word(state: RegionState) -> Option<&'static str> {
+    match state {
+        RegionState::Assigned => None,
+        RegionState::Estimated => Some("estimated"),
+        RegionState::Missing => Some("no material"),
+        RegionState::Conflicting => Some("conflicting"),
+        _ => Some("out of date"),
     }
 }
 
@@ -81,10 +79,6 @@ fn details(region: &CheckedRegion, checked: &Checked, map: &MaterialMap) -> Stri
 /// A problem behind the name of what has it, where its own text has only a number.
 fn explained(problem: &Problem, checked: &Checked, map: &MaterialMap) -> String {
     let name = match problem {
-        Problem::RegionNotFound(_)
-        | Problem::RegionStale(_)
-        | Problem::RegionNameTaken(_)
-        | Problem::RegionsOverlap(..) => None,
         Problem::AssignmentNotFound(i)
         | Problem::AssignmentStale(i)
         | Problem::MaterialChanged(i)
@@ -95,6 +89,8 @@ fn explained(problem: &Problem, checked: &Checked, map: &MaterialMap) -> String 
         Problem::SideNotFound(id, _) | Problem::SideStale(id, _) | Problem::PatchStale(id) => {
             interface_of(map, *id).map(|(_, i)| i.name.to_string())
         }
+        // The others name their regions.
+        _ => None,
     };
     name.map_or_else(|| problem.to_string(), |name| format!("{name}: {problem}"))
 }
@@ -240,10 +236,7 @@ impl Shown<'_> {
         } else {
             format!(" #{}", id.instance)
         };
-        let word = region
-            .state
-            .word()
-            .map_or(String::new(), |w| format!(", {w}"));
+        let word = word(region.state).map_or(String::new(), |w| format!(", {w}"));
         let text = format!("{}{copy}{word}", region.region.name);
         let row = ui.horizontal(|ui| {
             let place = swatch(ui);
