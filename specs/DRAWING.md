@@ -226,6 +226,19 @@ Sources: `crates/ecad-draw/src/`. Tests: `crates/ecad-draw/tests/`, mainly `draw
 - **8.7** A layer is owned by `Owner::StackLayer` with its index in the stack-up, in the picture and in the table. A make of
   vias is owned by `Owner::Via` with one via of it.
 
+## PV-DRAW-9 A selection and highlighted nets
+
+`ecad_draw::emphasis` has what a view paints over a drawing as triangles in millimetres, for a renderer of any kind.
+[The 2D view](VIEW-2D.md) draws the same.
+
+- **9.1** `net_coats` gives the artwork of each net on a layer in its own colours, to be painted over the dimmed layer.
+  Clear items cut the artwork that was drawn before them, and no other.
+- **9.2** `Selected` has the selected objects on the layers that are shown. `lifted` paints them again in lighter colours, as a
+  board shows them, and `glow` with a rim of light behind lines and texts, as a sheet does. Filled areas of a sheet are left
+  out of it, as they would hide what lies on them: `add_glow` and `lit_background` are for them. A through pad is drawn once, on
+  the foremost layer shown, with its hole open.
+- **9.3** `trace` draws a line around objects, each pad and via once.
+
 ## Known gaps
 
 - Solder mask is drawn as openings, not as a film.

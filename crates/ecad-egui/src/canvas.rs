@@ -5,6 +5,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::Arc;
 
 use ecad_draw::board::RatsnestLines;
+use ecad_draw::emphasis::{is_area, net_coats};
 use ecad_draw::tess::Mesh2;
 use ecad_draw::{
     Bounds, DrawLayer, Drawing, Grid, Item, ItemBounds, Owner, OwnerKinds, Prim, Pt, Rgba, TextFont,
@@ -120,15 +121,6 @@ impl BoxList {
     fn meets(&self, b: &Bounds) -> bool {
         self.union.intersects(b)
             && (self.boxes.len() > MAX_BOXES || self.boxes.iter().any(|o| o.intersects(b)))
-    }
-}
-
-/// Whether `prim` is filled ink that hides what lies under it.
-fn is_area(prim: &Prim) -> bool {
-    match prim {
-        Prim::Fill { .. } => true,
-        Prim::Circle { width, .. } => *width <= 0.0,
-        _ => false,
     }
 }
 
@@ -1325,7 +1317,11 @@ impl DrawingView {
         }
         let drawing = Arc::clone(&self.drawing);
         let layers: Vec<&DrawLayer> = missing.iter().map(|(i, _)| &drawing.layers[*i]).collect();
-        let made = prepare::indexed(&layers, |j, l| net::coats(l, &missing[j].1));
+        let made = prepare::indexed(&layers, |j, l| {
+            let coats = net_coats(l, &missing[j].1).into_iter();
+            let coats = coats.map(|(net, coat)| (net, coat.map(Tess::from)));
+            coats.collect::<Vec<_>>()
+        });
         for ((i, _), coats) in missing.into_iter().zip(made) {
             if let Some(m) = self.meshes[i].as_mut() {
                 m.nets.insert(n, coats);
@@ -1480,10 +1476,11 @@ impl DrawingView {
                 },
                 ..net_dim
             };
+            let selected = self.selected(h);
             let ink = |it: &Item| {
                 if net.is_some_and(|n| it.net.is_some_and(|i| n.contains(&i))) {
                     Tint::from(alpha)
-                } else if dim_sheet && it.owner.is_some_and(|o| self.covers(h, o, true)) {
+                } else if dim_sheet && it.owner.is_some_and(|o| selected.covers(o, true)) {
                     Tint::from(1.0)
                 } else {
                     rest
