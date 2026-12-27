@@ -65,7 +65,7 @@ pub struct ImageSpec {
     pub look: Look,
     /// Layers to draw. `None` draws what the viewer shows when a board opens (copper,
     /// silkscreen, outline) for a styled image, and every copper layer for a mask.
-    /// `Layer::Drill` draws the drill holes.
+    /// `Layer::Drill` draws the drill holes, in a mask those of the chosen nets and kinds.
     #[cfg_attr(feature = "serde", serde(with = "crate::json::chosen_layers"))]
     pub layers: Option<Vec<Layer>>,
     /// Nets to highlight (styled) or to keep (mask), by index in `Board::nets`. Empty

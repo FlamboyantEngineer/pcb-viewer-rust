@@ -5,7 +5,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use ecad_draw::board::zone_area;
 use ecad_draw::tess::fill_prims;
 use ecad_draw::{Prim, Pt, contour_pts, shape_prims, stroke_width};
-use ecad_model::board::KeepOut;
+use ecad_model::board::{Graphic, KeepOut};
 use ecad_model::{Board, Layer, Side};
 
 use super::axes::Points;
@@ -255,6 +255,28 @@ fn covered_pixels(frame: &Frame, prims: &[Prim]) -> Vec<usize> {
 thread_local! {
     /// Keep-out pixels tested against copper by [`keepouts`] on this thread.
     static VISITED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    /// Graphics looked at by [`courtyards`] on this thread.
+    static GRAPHICS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// The courtyard artwork and the nets of each part, found in one pass over the board.
+fn parts(board: &Board) -> HashMap<usize, (Vec<&Graphic>, BTreeSet<usize>)> {
+    let mut out: HashMap<usize, (Vec<&Graphic>, BTreeSet<usize>)> = HashMap::new();
+    for g in &board.graphics {
+        #[cfg(test)]
+        GRAPHICS.with(|v| v.set(v.get() + 1));
+        if let Some(part) = g.component
+            && matches!(g.layer, Layer::Courtyard(_))
+        {
+            out.entry(part).or_default().0.push(g);
+        }
+    }
+    for p in &board.pads {
+        if let (Some(part), Some(net)) = (p.component, p.net) {
+            out.entry(part).or_default().1.insert(net);
+        }
+    }
+    out
 }
 
 /// Finds copper (tracks and vias by default) of other nets under each component's
@@ -300,6 +322,7 @@ pub(super) fn courtyards_in(
     let mut hit = Mask::new(&frame);
     let mut acc: BTreeMap<(usize, Layer, Option<usize>), Acc> = BTreeMap::new();
     let (mut checked, mut without) = (0, 0);
+    let mut parts = parts(board);
     for (ci, comp) in board.components.iter().enumerate() {
         if request
             .components
@@ -308,10 +331,10 @@ pub(super) fn courtyards_in(
         {
             continue;
         }
-        let prims: Vec<Prim> = board
-            .graphics
-            .iter()
-            .filter(|g| g.component == Some(ci) && g.layer == Layer::Courtyard(comp.side))
+        let (artwork, own) = parts.remove(&ci).unwrap_or_default();
+        let prims: Vec<Prim> = artwork
+            .into_iter()
+            .filter(|g| g.layer == Layer::Courtyard(comp.side))
             .flat_map(|g| shape_prims(&g.shape, stroke_width(g.stroke.width), g.filled))
             .collect();
         if prims.is_empty() {
@@ -319,12 +342,6 @@ pub(super) fn courtyards_in(
             continue;
         }
         checked += 1;
-        let own: BTreeSet<usize> = board
-            .pads
-            .iter()
-            .filter(|p| p.component == Some(ci))
-            .filter_map(|p| p.net)
-            .collect();
         let inside = enclosed(&frame, &prims);
         outlines.extend(prims);
         for (l, map) in &maps {
@@ -591,7 +608,7 @@ mod tests {
     use super::*;
     use crate::net_map;
     use crate::raster::tests::slot_board;
-    use ecad_model::board::{Component, Graphic, Zone};
+    use ecad_model::board::{Component, Zone};
     use ecad_model::geometry::{Contour, Point, Shape, Stroke, mm};
 
     fn frame() -> FrameSpec {
@@ -683,6 +700,42 @@ mod tests {
         // The keep-out's own outline is not copper.
         let pours = net_map(&b, &r.frame, Layer::TOP_COPPER, Some(&[ItemKind::Zone]));
         assert!(pours.ids.iter().all(|i| *i == 0));
+    }
+
+    /// PV-RAST-3.5: the artwork of a board is read once, not once for each part.
+    #[test]
+    fn courtyards_cost_follows_the_artwork() {
+        let mut b = slot_board();
+        for i in 0..20_u32 {
+            let x = 1.0 + f64::from(i) * 1.9;
+            b.components.push(Component {
+                designator: format!("R{i}"),
+                ..Component::default()
+            });
+            b.graphics.push(Graphic {
+                layer: Layer::Courtyard(Side::Top),
+                shape: Shape::Rect {
+                    min: Point::from_mm(x, 9.0),
+                    max: Point::from_mm(x + 1.0, 11.0),
+                    corner_radius: 0,
+                },
+                stroke: Stroke::default(),
+                filled: false,
+                component: Some(i as usize),
+                net: None,
+                clear: false,
+                keepout: None,
+            });
+        }
+        let request = CourtyardRequest {
+            no_images: true,
+            ..CourtyardRequest::default()
+        };
+        GRAPHICS.set(0);
+        let r = courtyards(&b, &request).unwrap();
+        assert_eq!(r.components_checked, 20);
+        assert!(r.hits.len() > 10, "{:?}", r.hits);
+        assert_eq!(GRAPHICS.get(), b.graphics.len());
     }
 
     #[test]

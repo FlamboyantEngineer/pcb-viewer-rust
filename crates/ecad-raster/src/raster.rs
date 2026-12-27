@@ -546,6 +546,16 @@ pub(crate) fn drawing(board: &Board, side: Side) -> BoardDrawing {
         },
     );
     for l in &mut drawing.layers {
+        if l.key == HOLES_KEY {
+            // The display list gives a hole its owner alone. A drill mask is chosen by net.
+            for it in &mut l.items {
+                it.net = match it.owner {
+                    Some(Owner::Pad(i)) => board.pads.get(i).and_then(|p| p.net),
+                    Some(Owner::Via(i)) => board.vias.get(i).and_then(|v| v.net),
+                    _ => None,
+                };
+            }
+        }
         if l.items.iter().any(is_outline_text) {
             l.items = std::mem::take(&mut l.items)
                 .into_iter()
@@ -585,7 +595,8 @@ pub(crate) fn draw_layer(d: &Drawing, layer: Layer) -> Option<&DrawLayer> {
 /// Coverage of `layer` on `frame`. With `nets`, only copper of those nets counts (plus,
 /// with `kinds`, only those kinds of objects); removed copper, antipads and drill holes are
 /// always cut out of copper. Works on every layer: copper, silkscreen, mask, paste, courtyard, fabrication,
-/// outline and the drill holes (`Layer::Drill` draws every hole). The mask has no pixels when
+/// outline and the drill holes: `Layer::Drill` has those of pads and vias, which `nets` and `kinds`
+/// choose from too, and free holes, which have no net and are [`ItemKind::Other`]. The mask has no pixels when
 /// the frame is not valid ([`Frame::is_valid`]).
 pub fn layer_mask(
     board: &Board,
@@ -646,13 +657,18 @@ fn layer_pixels(
             paint(&mut pm, &s, color, false);
         }
     };
+    let chosen = |it: &Item| {
+        kinds
+            .is_none_or(|k| k.contains(&ItemKind::of(it)))
+            .then(|| ink(it))
+            .flatten()
+    };
     if let Some(l) = draw_layer(&d.drawing, layer) {
         for it in &l.items {
             if it.clear {
                 draw(it, Color::TRANSPARENT);
             } else if !not_copper(it)
-                && kinds.is_none_or(|k| k.contains(&ItemKind::of(it)))
-                && let Some(color) = ink(it)
+                && let Some(color) = chosen(it)
             {
                 draw(it, color);
             }
@@ -663,7 +679,9 @@ fn layer_pixels(
     {
         for (it, span) in holes.items.iter().zip(&d.spans) {
             if layer == Layer::Drill {
-                draw(it, Color::WHITE);
+                if let Some(color) = chosen(it) {
+                    draw(it, color);
+                }
             } else if span.contains(layer) && cuts(it) {
                 draw(it, Color::TRANSPARENT);
             }

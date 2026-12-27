@@ -39,6 +39,8 @@ Sources: `crates/ecad-raster/src/`. Tests: the test modules in those files.
   Combining masks of different size panics.
 - **2.8** `layers` or `kinds` that are there but empty are an error, `invalid_request`: leave a filter out
   to see everything.
+- **2.9** A mask of `Layer::Drill` has the holes of the chosen nets and kinds. A free hole has no net and is
+  of the kind for other items.
 
 ## PV-RAST-3 Checks
 
@@ -73,7 +75,7 @@ Lists stop at `limit` entries, 50 when it is 0.
   only where the board goes on past the frame. Its picture ends at 1 mm by default.
 - **3.5** `courtyards` skips parts without a courtyard and counts them. A part's own nets do not
   count. An outline of any size is checked, one larger than 8192 pixels on a coarser picture. A layer
-  named twice counts once.
+  named twice counts once. The artwork of the board is read once for all parts.
 - **3.6** `keepouts` checks tracks, vias, pads and pours. The restriction on footprints is not checked.
 - **3.7** Distance pictures run from red (close) to blue (far); `HEAT_LEGEND` has the colours.
 - **3.8** `compare_layers` takes a `CompareRequest`: for each side layers (every copper layer by default),
