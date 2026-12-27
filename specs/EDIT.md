@@ -19,8 +19,8 @@ Sources: `crates/ecad-edit/src`. Tests: `crates/ecad-edit/tests/edit.rs`. Target
 - **1.6** With the feature `serde`, changes are JSON objects with the kind in `do`, such as
   `{"do": "remove_via", "id": "…"}`.
 - **1.7** `Snapshot::inverse` gives the changes that take a burst back. A removed via comes back with its mask, its hole
-  protection and its land on each layer: `AddVia` has them in `finish`, which is left out for a plain via. A target that
-  cannot write one says so.
+  protection and its land on each layer: `AddVia` has them in `finish`. `inverse` and `copper` always give it, also for a plain via,
+  because without it the target can finish the via as its board says. A target that cannot write one says so.
 - **1.8** `Snapshot::check` gives the error that `Snapshot::with` would, without a copy of the board.
 - **1.9** `Snapshot::part` finds a part by designator, and by id when several share theirs or have none. A designator that
   several parts have is an error, which lists their ids.

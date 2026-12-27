@@ -39,8 +39,9 @@ pub enum Change {
         span: LayerSpan,
         /// Net.
         net: Option<String>,
-        /// What sets it apart from a plain via, or `None`: covered by the solder mask, with an open hole and one land
-        /// for all layers. A target that cannot write it says so in
+        /// Its mask, hole protection and lands. `None` leaves them to the target, which can have defaults for the board.
+        /// [`Snapshot::with`] then shows a plain via: covered by the solder mask, with an open hole and one land for all
+        /// layers. A target that cannot write it says so in
         /// [`Target::unsupported`](crate::Target::unsupported) or [`Applied::diagnostics`](crate::Applied::diagnostics).
         #[cfg_attr(
             feature = "serde",
@@ -83,14 +84,13 @@ pub struct ViaFinish {
 }
 
 impl ViaFinish {
-    /// That of a via, or `None` for a plain one.
-    pub fn of(via: &Via) -> Option<Self> {
-        let finish = Self {
+    /// That of a via.
+    pub fn of(via: &Via) -> Self {
+        Self {
             mask: via.mask,
             protection: via.protection,
             layer_diameters: via.layer_diameters.clone(),
-        };
-        (finish != Self::default()).then_some(finish)
+        }
     }
 }
 
@@ -116,6 +116,7 @@ fn pieces(shape: &Shape) -> Vec<Shape> {
 }
 
 /// Tracks and vias of a board, such as the ones a router made for it, as changes that add them.
+/// A via has its finish in the change, also a plain one, so that no default of the target takes its place.
 pub fn copper(board: &Board, tracks: &[Track], vias: &[Via]) -> Vec<Change> {
     let name = |net: Option<usize>| Some(board.nets.get(net?)?.name.clone());
     let tracks = tracks.iter().flat_map(|t| {
@@ -133,7 +134,7 @@ pub fn copper(board: &Board, tracks: &[Track], vias: &[Via]) -> Vec<Change> {
         drill: v.drill,
         span: v.span,
         net: name(v.net),
-        finish: ViaFinish::of(v),
+        finish: Some(ViaFinish::of(v)),
     });
     tracks.chain(vias).collect()
 }

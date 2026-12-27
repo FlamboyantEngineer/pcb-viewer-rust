@@ -1904,7 +1904,7 @@ fn a_via_keeps_its_finish_in_json() {
         mask: [ViaMask::Open { diameter: mm(0.7) }, ViaMask::Covered],
         ..free_via(Some(0))
     };
-    let finish = ViaFinish::of(&via).unwrap();
+    let finish = ViaFinish::of(&via);
     let change = &copper(&board().board, &[], &[via])[0];
     let json = serde_json::to_string(change).unwrap();
     assert_eq!(serde_json::from_str::<Change>(&json).unwrap(), *change);
