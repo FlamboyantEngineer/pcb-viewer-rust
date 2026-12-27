@@ -493,6 +493,7 @@ fn vias_keep_away_from_holes_edges_and_keepouts() {
         component: None,
         name: None,
         id: None,
+        settings: None,
     });
     assert_eq!(kind(&now, via(10.0, 5.0)), Some(ViolationKind::KeepOut));
     assert_eq!(kind(&now, add("A", at(9.5, 5.0), at(10.5, 5.0))), None);
@@ -1057,6 +1058,7 @@ fn holes_of_areas_are_free() {
         component: None,
         name: None,
         id: None,
+        settings: None,
     };
     let keepout = Zone {
         net: None,
@@ -1495,8 +1497,11 @@ fn what_was_removed_comes_back_as_it_was() {
         ..free_via(Some(0))
     };
     let plain = copper(&bare().board, &[], &[free_via(Some(0))]);
-    assert!(matches!(&plain[..], [Change::AddVia { finish: None, .. }]));
-    for via in [open, filled] {
+    // A target can have other defaults, so a plain via says that it is one.
+    assert!(
+        matches!(&plain[..], [Change::AddVia { finish: Some(f), .. }] if *f == ViaFinish::default())
+    );
+    for via in [open, filled, free_via(Some(0))] {
         let mut base = bare();
         base.board.vias = vec![via];
         base.ids.vias = vec![Some("v".into())];
@@ -1936,7 +1941,7 @@ fn a_via_keeps_its_finish_in_json() {
         mask: [ViaMask::Open { diameter: mm(0.7) }, ViaMask::Covered],
         ..free_via(Some(0))
     };
-    let finish = ViaFinish::of(&via).unwrap();
+    let finish = ViaFinish::of(&via);
     let change = &copper(&board().board, &[], &[via])[0];
     let json = serde_json::to_string(change).unwrap();
     assert_eq!(serde_json::from_str::<Change>(&json).unwrap(), *change);

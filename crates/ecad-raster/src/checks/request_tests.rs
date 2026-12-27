@@ -76,6 +76,7 @@ fn busy_board() -> Board {
         component: None,
         name: None,
         id: None,
+        settings: None,
     });
     b
 }

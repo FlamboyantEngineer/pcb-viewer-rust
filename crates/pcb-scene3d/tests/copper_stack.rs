@@ -199,6 +199,7 @@ fn pours_and_pad_walls_respect_real_inner_depths_and_mounting_holes() {
         component: None,
         name: None,
         id: None,
+        settings: None,
     });
     b.graphics.push(Graphic {
         layer: IN2,
@@ -475,6 +476,7 @@ fn a_negative_plane_is_its_zone_minus_drawn_items_and_foreign_net_antipads() {
         component: None,
         name: None,
         id: None,
+        settings: None,
     });
     b.tracks.push(Track {
         layer: IN1,
@@ -553,6 +555,7 @@ fn negative_planes_cover_the_same_points_in_2d_and_3d() {
         component: None,
         name: None,
         id: None,
+        settings: None,
     };
     // PWR overlaps GND on 0..2 and wins there by priority. The GND zone has a hole (KP18):
     // no plane copper there in either view, through the shared `zone_area` rule.
@@ -923,6 +926,7 @@ fn keepout_graphics_are_never_copper_and_never_cut_a_negative_plane() {
         component: None,
         name: None,
         id: None,
+        settings: None,
     });
     b.graphics
         .push(keepout_line(IN1, [0.0, -5.0], [0.0, 5.0], 1.0));
@@ -953,6 +957,7 @@ fn a_blind_hole_from_a_drill_file_stops_at_the_end_of_its_span() {
         component: None,
         name: None,
         id: None,
+        settings: None,
     });
     b.holes.push(Hole {
         position: Point::from_mm(0.0, 0.0),
@@ -1071,6 +1076,7 @@ fn a_clear_graphic_erases_zone_fills_and_tracks_drawn_before_it() {
         component: None,
         name: None,
         id: None,
+        settings: None,
     });
     b.tracks.push(Track {
         layer: TOP,

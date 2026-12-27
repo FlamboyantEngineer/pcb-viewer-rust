@@ -195,6 +195,7 @@ fn zone(fill: Polygon) -> Zone {
         component: None,
         name: None,
         id: None,
+        settings: None,
     }
 }
 

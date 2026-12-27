@@ -87,6 +87,7 @@ fn zone(layer: Layer, net: usize, outline: Contour, priority: i32) -> Zone {
         component: None,
         name: None,
         id: None,
+        settings: None,
     }
 }
 

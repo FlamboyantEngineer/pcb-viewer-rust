@@ -288,7 +288,13 @@ impl Snapshot {
         let zones = b.zones.iter().filter(|z| !except.has(z.component));
         let zones = zones.map(|z| {
             let area = (z.layer, &z.outline, &z.holes, z.priority, z.keepout);
-            hashed(&(area, &z.name, self.net(z.net), self.owner(z.component)))
+            hashed(&(
+                area,
+                &z.settings,
+                &z.name,
+                self.net(z.net),
+                self.owner(z.component),
+            ))
         });
         add(Area::Zones, sorted(zones));
         let graphics = b.graphics.iter().filter(|g| !except.has(g.component));

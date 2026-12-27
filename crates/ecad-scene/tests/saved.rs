@@ -38,6 +38,10 @@ fn a_feature_comes_back_with_its_shape() {
         json!("ambiguous"),
     ];
     for shape in shapes {
+        let name = match &shape {
+            Value::Object(shape) => shape.keys().next().unwrap().clone(),
+            plain => plain.as_str().unwrap().to_owned(),
+        };
         let feature = json!({
             "id": "3/b/0/face12@1f",
             "kind": "face",
@@ -45,6 +49,7 @@ fn a_feature_comes_back_with_its_shape() {
             "certainty": "inferred",
         });
         let read: ecad_scene::assembly::Feature = read(feature.clone()).unwrap();
+        assert_eq!(read.shape.name(), name);
         assert_eq!(serde_json::to_value(read).unwrap(), feature);
     }
 }

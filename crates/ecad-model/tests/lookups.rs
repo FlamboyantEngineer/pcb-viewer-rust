@@ -1,14 +1,16 @@
 //! Lookups by the names that people and tools use, and the views over measured lengths.
 use std::collections::BTreeMap;
 
-use ecad_model::board::{
-    Board, Component, DiffPair, Jumper, Net, Pad, PinRef, TestPoint, ValueSource, XSignal,
-};
-use ecad_model::geometry::Color;
+use ecad_model::board::{Board, Component, DiffPair, Net, Pad, PinRef, ValueSource, XSignal};
 use ecad_model::layer::{LayerInfo, StackEntry};
 use ecad_model::length::{NetLengths, Row, RowKind, SkipReason, rows};
 use ecad_model::schematic::{Pin, SchSymbol, Schematic, Sheet, UnitBody};
 use ecad_model::{Layer, Point, Side};
+#[cfg(feature = "serde")]
+use ecad_model::{
+    board::{Jumper, TestPoint},
+    geometry::Color,
+};
 
 fn layer(layer: Layer, name: &str) -> LayerInfo {
     LayerInfo::new(layer, name)

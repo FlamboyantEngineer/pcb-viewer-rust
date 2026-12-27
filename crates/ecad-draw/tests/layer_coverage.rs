@@ -54,6 +54,7 @@ fn a_back_layer_has_one_ink_over_a_zone_pad_and_round_ended_tracks() {
         component: None,
         name: None,
         id: None,
+        settings: None,
     });
     board.pads.push(Pad {
         shape: PadShape::Rect,
@@ -284,6 +285,7 @@ fn negative_plane_layers_draw_the_plane_minus_items_and_antipads() {
         component: None,
         name: None,
         id: None,
+        settings: None,
     });
     for (x, net) in [(5.0, Some(sig)), (15.0, Some(gnd))] {
         board.vias.push(Via {
@@ -448,6 +450,7 @@ fn unfilled_zones_and_keepouts_show_their_outline() {
             component: None,
             name: None,
             id: None,
+            settings: None,
         });
     }
     let d = board_drawing(&board, &BoardOptions::default());
@@ -480,6 +483,7 @@ fn zone_outlines_are_hairlines_and_include_their_holes() {
         component: None,
         name: None,
         id: None,
+        settings: None,
     });
     let d = board_drawing(&board, &BoardOptions::default());
     let copper = d.layer(&Layer::TOP_COPPER.key()).unwrap();
@@ -655,6 +659,7 @@ fn negative_plane_zones_keep_their_holes() {
         component: None,
         name: None,
         id: None,
+        settings: None,
     });
     for x in [2.0, 10.0] {
         board.vias.push(Via {
@@ -724,6 +729,7 @@ fn drill_centres_determine_plane_connections_after_pad_rotation() {
         component: None,
         name: None,
         id: None,
+        settings: None,
     });
     for (y, offset) in [(9.5, 1.0), (10.5, -1.0)] {
         board.pads.push(Pad {
@@ -764,6 +770,7 @@ fn a_split_plane_also_stops_at_routed_edges() {
             component: None,
             name: None,
             id: None,
+            settings: None,
         }],
         ..Board::default()
     };

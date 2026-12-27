@@ -109,6 +109,7 @@ fn board() -> Board {
             component: Some(1),
             name: None,
             id: None,
+            settings: None,
         }],
         graphics: vec![
             line(Layer::Fabrication(Side::Top), Some(0)),
