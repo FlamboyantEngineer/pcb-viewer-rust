@@ -21,7 +21,7 @@ impl Scene3dView {
 
     pub(super) fn paint_scale_bar(&self, painter: &Painter, rect: Rect) {
         if let Some(scale) = self.points_per_mm().filter(|_| self.scale_bar) {
-            paint_bar(painter, rect, scale, self.unit);
+            paint_bar(painter, rect, scale, self.unit, &self.look);
         }
     }
 

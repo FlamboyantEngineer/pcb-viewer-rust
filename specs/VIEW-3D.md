@@ -198,7 +198,9 @@ Sources: `scene3d.rs` and `scene3d/` in `crates/ecad-scene/src/` and in `crates/
   each colour has a contrast of 3 or more to that, and text one of 7 to its ground. The cube itself has the colours of the
   style of egui. Markers, pins, profiles and the look of a contact pair have their own.
 - **4.17** Words that the view writes are English, and a host puts its own in their place: `Scene3dLook::translate` for
-  each `SceneWord`, `ViewCube::names` for the sides of the cube. What a tool waits for (`MeasurePrompt`, `AlignStep`) and why
+  each `SceneWord`, `ViewCube::names` for the sides of the cube. The panels, legends, lists and controls beside the view
+  ask `ecad_egui::translate` for each `ViewWord`, which has the words of a `SceneWord` too where a panel repeats one. A number is a
+  part of its word, for the sake of plurals. Reasons that a host gave with its data are shown as they are. What a tool waits for (`MeasurePrompt`, `AlignStep`) and why
   it refused something is an enum with a `Display` in English.
 
 ## PV-V3D-5 Models in the background

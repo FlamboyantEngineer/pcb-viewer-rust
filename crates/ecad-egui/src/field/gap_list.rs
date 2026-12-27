@@ -5,14 +5,16 @@ use egui::{Sense, Ui, vec2};
 
 use super::LayerGaps;
 use super::legend::Sign;
-use super::pins::reason;
+use crate::assembly::LengthUnit;
+use crate::scene3d::SceneWord;
+use crate::words::{FieldWord, decimals, say};
 
 /// Lists regions without a value: the sign of the reason, how many samples and where. Gives the one
-/// clicked, by its place in the list, so that a host can look there.
-pub fn gap_list(ui: &mut Ui, gaps: &LayerGaps) -> Option<usize> {
+/// clicked, by its place in the list, so that a host can look there. Places are written in `unit`.
+pub fn gap_list(ui: &mut Ui, gaps: &LayerGaps, unit: LengthUnit) -> Option<usize> {
     let mut clicked = None;
     if gaps.regions.is_empty() {
-        ui.label("Every sample has a value.");
+        ui.label(say(ui.ctx(), FieldWord::NoGap));
     }
     for (i, gap) in gaps.regions.iter().enumerate() {
         ui.push_id(i, |ui| {
@@ -24,13 +26,18 @@ pub fn gap_list(ui: &mut Ui, gaps: &LayerGaps) -> Option<usize> {
                     Validity::Missing | Validity::Valid => Sign::Missing,
                 };
                 sign.paint(&ui.painter().with_clip_rect(rect), rect);
-                let [x, y, z] = gap.region.at;
-                let text = format!(
-                    "{}, {} samples on {} at {x:.2}, {y:.2}, {z:.2} mm",
-                    reason(gap.region.why),
-                    gap.region.samples,
-                    gap.on,
-                );
+                let digits = decimals(unit, 2);
+                let place = gap
+                    .region
+                    .at
+                    .map(|mm| format!("{:.digits$}", unit.from_mm(mm)));
+                let rest = FieldWord::Gap {
+                    samples: gap.region.samples,
+                    on: &gap.on,
+                    at: &format!("{} {}", place.join(", "), unit.symbol()),
+                };
+                let why = say(ui.ctx(), SceneWord::NoValue(gap.region.why));
+                let text = format!("{why}, {}", say(ui.ctx(), rest));
                 if ui.link(text).clicked() {
                     clicked = Some(i);
                 }
@@ -38,7 +45,7 @@ pub fn gap_list(ui: &mut Ui, gaps: &LayerGaps) -> Option<usize> {
         });
     }
     if gaps.left_out > 0 {
-        ui.label(format!("and {} smaller ones", gaps.left_out));
+        ui.label(say(ui.ctx(), FieldWord::SmallerGaps(gaps.left_out)));
     }
     clicked
 }

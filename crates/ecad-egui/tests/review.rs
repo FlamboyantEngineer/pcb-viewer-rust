@@ -1571,3 +1571,67 @@ fn the_name_of_a_frame_has_room_for_the_longest_of_many() {
     let shorter = width(&mut playback, &frames);
     assert_eq!(shorter, frames[4999].label().chars().count());
 }
+
+/// Presses in the middle of a text of the last picture.
+fn press_text(h: &mut Harness, text: &str, nth: usize, mut show: impl FnMut(&mut egui::Ui)) {
+    let shapes = h.shapes(&mut show);
+    let found = shapes.iter().filter_map(|s| match &s.shape {
+        egui::Shape::Text(t) if t.galley.text() == text => Some(t.visual_bounding_rect().center()),
+        _ => None,
+    });
+    let at = found.collect::<Vec<_>>()[nth];
+    h.click(at.x, at.y);
+    for _ in 0..3 {
+        h.frame_only(&mut show);
+    }
+}
+
+/// PV-FIELD-40.14
+#[test]
+fn two_rows_of_controls_have_lists_of_their_own() {
+    let frames: Vec<_> = (0..5).map(phase).collect();
+    let mut rows = [
+        Playback::new(5, 10.0).unwrap(),
+        Playback::new(5, 10.0).unwrap(),
+    ];
+    let mut h = Harness::new();
+    let mut show = |ui: &mut egui::Ui| {
+        for row in &mut rows {
+            frame_controls(ui, row, &frames);
+        }
+    };
+    h.frame_only(&mut show);
+    press_text(&mut h, "Repeat", 1, &mut show);
+    let open = fixture::written(&h.shapes(&mut show));
+    let entries = open.iter().filter(|t| *t == "Back and forth").count();
+    assert_eq!(entries, 1, "one list is open: {open:?}");
+    press_text(&mut h, "Back and forth", 0, &mut show);
+    assert_eq!(rows.map(|r| r.mode), [LoopMode::Repeat, LoopMode::Bounce]);
+}
+
+/// PV-FIELD-40.15
+#[test]
+fn the_controls_speak_the_language_of_the_host() {
+    let mut h = Harness::new();
+    ecad_egui::translate(&h.ctx, |word| fixture::bracketed(word));
+    let mut frames = sequence::<u8>(3, Prefetch::default());
+    let asked = frames.update(&h.ctx);
+    let mut show = |ui: &mut egui::Ui| {
+        frames.controls(ui);
+        let corner = egui::Align2::RIGHT_BOTTOM;
+        frames.paint_loading(ui, ui.max_rect(), corner, egui::Color32::WHITE);
+    };
+    h.frame_only(&mut show);
+    press_text(&mut h, "<Repeat>", 0, &mut show);
+    let texts = fixture::written(&h.shapes(&mut show));
+    assert!(texts.iter().any(|t| t == "<Once>"), "{texts:?}");
+    assert_eq!(fixture::untranslated(&texts, &[]), [""; 0]);
+    for request in asked {
+        frames.fail(request.ticket);
+    }
+    let texts = h.shapes(|ui| {
+        let corner = egui::Align2::RIGHT_BOTTOM;
+        frames.paint_loading(ui, ui.max_rect(), corner, egui::Color32::WHITE);
+    });
+    assert_eq!(fixture::written(&texts), ["<Not available>"]);
+}

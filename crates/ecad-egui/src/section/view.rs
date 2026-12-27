@@ -16,9 +16,10 @@ use crate::camera::Camera2d;
 use crate::field::gpu::{FieldGpu, paint_flat};
 use crate::field::pick::{Bound, Candidate, Picker, bind_planes, probe};
 use crate::field::{FieldPlane, Pin, Probe, pins};
-use crate::navigation::let_go_at;
+use crate::navigation::{self, Keys, NavigationScheme, let_go_at};
 use crate::scene3d::cut::{Cutter, Placed, Rank, muted};
-use crate::scene3d::{CpuMesh, MeshId, Scene3dData, english};
+use crate::scene3d::{CpuMesh, MeshId, Scene3dData, Scene3dLook, SceneWord};
+use crate::words::decimals;
 
 /// Corners nearer than this on the screen are drawn as one, in points.
 const DETAIL: f32 = 0.5;
@@ -26,6 +27,13 @@ const DETAIL: f32 = 0.5;
 const BESIDE: f64 = 0.02;
 /// From where a probe looks at the plane, in millimetres in front of it.
 pub(super) const AWAY: f64 = 50.0;
+
+/// The colours of X, Y and Z at first, lighter than in a scene, as they lie on a dark ground.
+const AXES: [Color32; 3] = [
+    Color32::from_rgb(0xff, 0x6b, 0x5e),
+    Color32::from_rgb(0x6f, 0xd9, 0x6f),
+    Color32::from_rgb(0x74, 0xa8, 0xff),
+];
 
 /// What a [`SectionView`] shows.
 #[derive(Debug, Clone, Copy)]
@@ -77,6 +85,13 @@ pub struct SectionView {
     pub camera: Camera2d,
     /// Background colour.
     pub background: Color32,
+    /// What the mouse buttons and the wheel do, as in the view of a drawing.
+    pub navigation: NavigationScheme,
+    /// The unit of the bar and of the title.
+    pub unit: LengthUnit,
+    /// Colours and words of what is written over the section: the axes, the ink, the ground and [`SceneWord`].
+    /// Give it the [`look`](crate::Scene3dView::look) of the 3D view beside it to have both alike.
+    pub look: Scene3dLook,
     axes: Option<[V3; 2]>,
     cutter: Cutter,
     bodies: Arc<Vec<Placed>>,
@@ -108,6 +123,12 @@ impl Default for SectionView {
         Self {
             camera: Camera2d::default(),
             background: Color32::from_rgb(0x1b, 0x1e, 0x24),
+            navigation: NavigationScheme::default(),
+            unit: LengthUnit::default(),
+            look: Scene3dLook {
+                axes: AXES,
+                ..Scene3dLook::default()
+            },
             axes: None,
             cutter: Cutter::default(),
             bodies: Arc::default(),
@@ -274,11 +295,11 @@ impl SectionView {
         }
         let [u, v] = [section.plane.u(), section.plane.v()];
         let turned = |[a, b]: [V3; 2]| dot(a, u) < 1.0 - 1e-9 || dot(b, v) < 1.0 - 1e-9;
-        let home = crate::takes_keys(&response) && ui.input(|i| i.key_pressed(egui::Key::Home));
-        if home || self.axes.is_none_or(turned) {
+        let keys = navigation::keys(&response);
+        if keys.as_ref().is_some_and(|k| k.fit) || self.axes.is_none_or(turned) {
             self.frame(rect, section);
         }
-        self.navigate(ui, rect, &response);
+        self.navigate(rect, &response, keys);
         if self.update(section) {
             ui.ctx().request_repaint();
         }
@@ -311,35 +332,39 @@ impl SectionView {
         }
         painter.extend(self.picture.lines.iter().cloned());
         for (place, text) in &self.picture.labels {
-            painter.extend(label(*place, small(&painter, text.clone()), 170));
+            painter.extend(label(
+                *place,
+                small(&painter, text.clone(), &self.look),
+                &self.look,
+                170,
+            ));
         }
         for (i, at) in pins {
             let pin = &section.pins[i];
             let scale = (self.field.as_ref())
                 .filter(|(f, _)| Some(f.info()) == pin.probe.field.as_ref())
                 .map(|(f, _)| f.scale());
-            let pin = (pin, pins::text(pin, english));
+            let pin = (pin, pins::text(pin, self.look.translate));
             pins::paint(&painter, rect, at, pin, scale, true, pins::Look::Pin);
         }
-        paint_axes(&painter, rect, section.plane);
-        paint_bar(&painter, rect, self.camera.scale, LengthUnit::Mm);
-        paint_title(&painter, rect, section.plane);
+        paint_axes(&painter, rect, section.plane, &self.look);
+        paint_bar(&painter, rect, self.camera.scale, self.unit, &self.look);
+        self.paint_title(&painter, rect, section.plane);
         events
     }
 
-    fn navigate(&mut self, ui: &Ui, rect: Rect, response: &Response) {
-        if response.dragged() {
-            self.camera.pan(response.drag_delta());
-        }
+    fn navigate(&mut self, rect: Rect, response: &Response, keys: Option<Keys>) {
+        let camera = &mut self.camera;
         if response.contains_pointer()
             && let Some(at) = response.hover_pos()
         {
-            let (scroll, zoom) = ui.input(|i| (i.smooth_scroll_delta.y, i.zoom_delta()));
-            let factor = zoom * (scroll / 300.0).exp();
-            if (factor - 1.0).abs() > 1e-4 {
-                self.camera.zoom_at(rect, at, factor);
-            }
+            navigation::wheel_flat(camera, rect, (&response.ctx, at), self.navigation);
         }
+        if let Some(keys) = keys {
+            camera.pan(keys.pan);
+            navigation::zoom_flat(camera, rect, rect.center(), keys.zoom);
+        }
+        navigation::drag_flat(camera, rect, response, self.navigation);
     }
 
     /// The pins in the plane, and where they are.
@@ -475,7 +500,7 @@ impl SectionView {
                 && let Some(at) = halfway(&points, long)
             {
                 let text = number(line.level);
-                let size = small(ui.painter(), text.clone()).size();
+                let size = small(ui.painter(), text.clone(), &self.look).size();
                 let place = Rect::from_center_size(at, size + vec2(4.0, 1.0));
                 if rect.shrink(4.0).contains_rect(place)
                     && (out.labels.iter()).all(|(r, _)| !r.expand(6.0).intersects(place))
@@ -524,8 +549,6 @@ impl SectionView {
     }
 }
 
-const INK: Color32 = Color32::WHITE;
-
 fn rgb([r, g, b, _]: [f32; 4]) -> Color32 {
     let [r, g, b] = [r, g, b].map(|v| (v.clamp(0.0, 1.0) * 255.0).round() as u8);
     Color32::from_rgb(r, g, b)
@@ -545,15 +568,15 @@ fn halfway(points: &[Pos2], long: f32) -> Option<Pos2> {
 }
 
 /// The value of a line, laid out.
-fn small(painter: &Painter, text: String) -> Arc<Galley> {
-    painter.layout_no_wrap(text, FontId::proportional(10.0), INK)
+fn small(painter: &Painter, text: String, look: &Scene3dLook) -> Arc<Galley> {
+    painter.layout_no_wrap(text, FontId::proportional(10.0), look.ink)
 }
 
-fn label(place: Rect, text: Arc<Galley>, dark: u8) -> [Shape; 2] {
+fn label(place: Rect, text: Arc<Galley>, look: &Scene3dLook, dark: u8) -> [Shape; 2] {
     let at = place.center() - text.size() / 2.0;
     [
-        Shape::rect_filled(place, 2.0, Color32::from_black_alpha(dark)),
-        Shape::galley(at, text, INK),
+        Shape::rect_filled(place, 2.0, look.under(dark)),
+        Shape::galley(at, text, look.ink),
     ]
 }
 
@@ -576,16 +599,16 @@ fn view_proj(camera: &Camera2d, rect: Rect, plane: &Plane) -> [f32; 16] {
 }
 
 /// The axes of the scene as they lie in the plane.
-fn paint_axes(painter: &Painter, rect: Rect, plane: &Plane) {
+fn paint_axes(painter: &Painter, rect: Rect, plane: &Plane, look: &Scene3dLook) {
     const LONG: f32 = 30.0;
     let start = rect.left_bottom() + vec2(46.0, -46.0);
     let axes = [
-        ("X", [1.0, 0.0, 0.0], Color32::from_rgb(0xff, 0x6b, 0x5e)),
-        ("Y", [0.0, 1.0, 0.0], Color32::from_rgb(0x6f, 0xd9, 0x6f)),
-        ("Z", [0.0, 0.0, 1.0], Color32::from_rgb(0x74, 0xa8, 0xff)),
+        ("X", [1.0, 0.0, 0.0]),
+        ("Y", [0.0, 1.0, 0.0]),
+        ("Z", [0.0, 0.0, 1.0]),
     ];
-    painter.circle_filled(start, 38.0, Color32::from_black_alpha(110));
-    for (name, axis, color) in axes {
+    painter.circle_filled(start, 38.0, look.under(110));
+    for ((name, axis), color) in axes.into_iter().zip(look.axes) {
         let way = vec2(dot(plane.u(), axis) as f32, -dot(plane.v(), axis) as f32);
         // One that points at the eye has nowhere to go.
         if way.length() < 0.15 {
@@ -598,7 +621,13 @@ fn paint_axes(painter: &Painter, rect: Rect, plane: &Plane) {
 }
 
 /// A bar of a round length.
-pub(crate) fn paint_bar(painter: &Painter, rect: Rect, scale: f32, unit: LengthUnit) {
+pub(crate) fn paint_bar(
+    painter: &Painter,
+    rect: Rect,
+    scale: f32,
+    unit: LengthUnit,
+    look: &Scene3dLook,
+) {
     let scale = scale * unit.to_mm(1.0) as f32;
     let most = (rect.width() * 0.3).min(140.0) / scale;
     if !(most.is_finite() && most > 0.0) {
@@ -615,8 +644,8 @@ pub(crate) fn paint_bar(painter: &Painter, rect: Rect, scale: f32, unit: LengthU
     let end = rect.right_bottom() + vec2(-14.0, -14.0);
     let start = end - vec2(long * scale, 0.0);
     let back = Rect::from_min_max(start + vec2(-6.0, -20.0), end + vec2(6.0, 7.0));
-    painter.rect_filled(back, 3.0, Color32::from_black_alpha(140));
-    let stroke = Stroke::new(1.5, INK);
+    painter.rect_filled(back, 3.0, look.under(140));
+    let stroke = Stroke::new(1.5, look.ink);
     painter.line_segment([start, end], stroke);
     for x in [start.x, end.x] {
         painter.line_segment([pos2(x, end.y - 4.0), pos2(x, end.y + 4.0)], stroke);
@@ -627,28 +656,32 @@ pub(crate) fn paint_bar(painter: &Painter, rect: Rect, scale: f32, unit: LengthU
         Align2::CENTER_BOTTOM,
         text,
         FontId::proportional(11.0),
-        INK,
+        look.ink,
     );
 }
 
-/// Where the plane is and from where it is seen.
-fn paint_title(painter: &Painter, rect: Rect, plane: &Plane) {
-    let n = plane.normal();
-    let main = (0..3).find(|k| n[*k].abs() > 1.0 - 1e-9);
-    let text = if let Some(k) = main {
-        let axis = ["x", "y", "z"][k];
-        let side = if n[k] > 0.0 { '+' } else { '-' };
-        let at = plane.origin()[k];
-        let name = axis.to_uppercase();
-        format!("{axis} = {at:.3} mm, seen from {side}{name}")
-    } else {
-        let far = dot(plane.origin(), n);
-        let [x, y, z] = n;
-        format!("{far:.3} mm along ({x:.3}, {y:.3}, {z:.3})")
-    };
-    let galley = painter.layout_no_wrap(text, FontId::proportional(12.0), INK);
-    let place = Rect::from_min_size(rect.min + vec2(8.0, 8.0), galley.size() + vec2(10.0, 6.0));
-    painter.extend(label(place, galley, 140));
+impl SectionView {
+    /// Where the plane is and from where it is seen.
+    fn paint_title(&self, painter: &Painter, rect: Rect, plane: &Plane) {
+        let n = plane.normal();
+        let digits = decimals(self.unit, 3);
+        let length = |mm: f64| format!("{:.digits$} {}", self.unit.from_mm(mm), self.unit.symbol());
+        let main = (0..3).find(|k| n[*k].abs() > 1.0 - 1e-9);
+        let text = if let Some(k) = main {
+            let axis = ["x", "y", "z"][k];
+            let side = if n[k] > 0.0 { '+' } else { '-' };
+            let at = length(plane.origin()[k]);
+            let (from, name) = (self.look.word(SceneWord::SeenFrom), axis.to_uppercase());
+            format!("{axis} = {at}, {from} {side}{name}")
+        } else {
+            let far = length(dot(plane.origin(), n));
+            let ([x, y, z], along) = (n, self.look.word(SceneWord::AlongDirection));
+            format!("{far} {along} ({x:.3}, {y:.3}, {z:.3})")
+        };
+        let galley = painter.layout_no_wrap(text, FontId::proportional(12.0), self.look.ink);
+        let place = Rect::from_min_size(rect.min + vec2(8.0, 8.0), galley.size() + vec2(10.0, 6.0));
+        painter.extend(label(place, galley, &self.look, 140));
+    }
 }
 
 #[cfg(test)]

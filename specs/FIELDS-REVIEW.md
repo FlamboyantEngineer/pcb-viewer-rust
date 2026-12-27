@@ -41,6 +41,8 @@ modules under `scene3d/`, and `field-viewer --verify` for the pixels.
   uploads nothing. Pausing stays at the instant; a step, a choice and the slider land on frames.
 - **40.13** `Playback::speed` slows time down or speeds it up, from the frame and the instant shown on.
   `frame_controls` offers a tenth to four times.
+- **40.14** Several rows of controls in one panel have lists of their own.
+- **40.15** The controls and `paint_loading` write the words of the host (`PlayWord`, PV-V3D-4.17).
 
 ## PV-FIELD-41 Loading frames
 

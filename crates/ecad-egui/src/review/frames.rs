@@ -7,6 +7,8 @@ use ecad_field::{FieldError, FrameCache, FrameId, LoopMode, Playback, Ticket};
 use egui::cache::ComputerMut;
 use egui::{Align2, Color32, ComboBox, FontId, Rect, Slider, Ui, vec2};
 
+use crate::words::{PlayWord as Word, say};
+
 /// How much of a sequence is loaded ahead and kept.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Prefetch {
@@ -406,10 +408,10 @@ impl<T> FrameSequence<T> {
         color: Color32,
     ) -> Option<Rect> {
         let waits = self.is_waiting();
-        let text = match self.state() {
+        let word = match self.state() {
             FrameState::Unavailable => {
                 self.waits_since = None;
-                "Not available"
+                Word::NotAvailable
             }
             FrameState::Ready(_) if !waits => {
                 self.waits_since = None;
@@ -422,11 +424,12 @@ impl<T> FrameSequence<T> {
                     (ui.ctx()).request_repaint_after(Duration::from_secs_f64(left));
                     return None;
                 }
-                "Loading"
+                Word::Loading
             }
         };
         let at = corner.pos_in_rect(&view.shrink2(vec2(10.0, 8.0)));
         let font = FontId::proportional(14.0);
+        let text = say(ui.ctx(), word);
         Some((ui.painter_at(view)).text(at, corner, text, font, color))
     }
 }
@@ -459,13 +462,21 @@ pub fn frame_controls(ui: &mut Ui, playback: &mut Playback, frames: &[FrameId]) 
         *cache.get((frames, before.smooth))
     });
     let last = playback.frames() - 1;
+    let ctx = ui.ctx().clone();
+    let word = |word: Word<'_>| say(&ctx, word);
+    // The lists of two rows in one place are apart.
+    let row = ui.next_auto_id();
     ui.horizontal_wrapped(|ui| {
         ui.add_enabled_ui(last > 0, |ui| {
-            if ui.button("<").on_hover_text("One frame back").clicked() {
+            if ui
+                .button("<")
+                .on_hover_text(word(Word::FrameBack))
+                .clicked()
+            {
                 playback.step(false);
             }
             let playing = playback.is_playing();
-            let text = if playing { "Pause" } else { "Play" };
+            let text = word(if playing { Word::Pause } else { Word::Play });
             // As wide as the longer word, so that nothing moves.
             let button = egui::Button::new(text).min_size(vec2(48.0, 0.0));
             if ui.add(button).clicked() {
@@ -475,11 +486,11 @@ pub fn frame_controls(ui: &mut Ui, playback: &mut Playback, frames: &[FrameId]) 
                     playback.play();
                 }
             }
-            if ui.button(">").on_hover_text("One frame on").clicked() {
+            if ui.button(">").on_hover_text(word(Word::FrameOn)).clicked() {
                 playback.step(true);
             }
             let mut speed = playback.speed();
-            ComboBox::from_id_salt("speed")
+            ComboBox::from_id_salt((row, "speed"))
                 .selected_text(format!("{speed}×"))
                 .width(48.0)
                 .show_ui(ui, |ui| {
@@ -488,15 +499,11 @@ pub fn frame_controls(ui: &mut Ui, playback: &mut Playback, frames: &[FrameId]) 
                     }
                 })
                 .response
-                .on_hover_text("Speed");
+                .on_hover_text(word(Word::Speed));
             // All of them are above 0.
             playback.set_speed(speed).unwrap_or_default();
-            let name = |mode| match mode {
-                LoopMode::Once => "Once",
-                LoopMode::Repeat => "Repeat",
-                LoopMode::Bounce => "Back and forth",
-            };
-            ComboBox::from_id_salt("loop")
+            let name = |mode| word(Word::Loop(mode));
+            ComboBox::from_id_salt((row, "loop"))
                 .selected_text(name(playback.mode))
                 .width(60.0)
                 .show_ui(ui, |ui| {
@@ -517,7 +524,7 @@ pub fn frame_controls(ui: &mut Ui, playback: &mut Playback, frames: &[FrameId]) 
             // Padded to the longest name, so that the row does not wrap in some frames only.
             let label = format!("{label:<widest$}");
             ui.monospace(label)
-                .on_hover_text(format!("{}, of {} frames", frame.exact(), last + 1));
+                .on_hover_text(word(Word::FrameOf(&frame.exact(), last + 1)));
         }
     });
     *playback != before

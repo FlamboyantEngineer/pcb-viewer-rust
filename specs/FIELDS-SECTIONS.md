@@ -171,6 +171,8 @@ points to.
   more, or where it was cut last, and shows all again. `follow` takes the events of the handles and says when there is
   something to save: a drag is one change when it ends, and a cancelled one is none. `Scene3dView::set_section` cuts the
   view by it.
+- **26.11** Several rows of `section_controls` in one panel have lists of their own. They write the words of the host (`SectionWord`,
+  PV-V3D-4.17).
 
 ## PV-FIELD-27 The section view
 
@@ -191,6 +193,8 @@ points to.
   and a pattern for each reason. It is made of at most 20 000 places, at least 3 points wide, and again only when
   the view or the values change. `field_unavailable` tells that it is so.
 - **27.10** A click counts where it is made, also when the pointer has moved on within the same frame.
+- **27.11** `SectionView::{navigation, unit, look}` are those of the other views: the mouse scheme and the keys of a drawing, the unit
+  of the title and the bar, and the colours and words of what is written over the section.
 
 ## Known gaps
 

@@ -3,6 +3,7 @@
 
 use std::sync::Arc;
 
+use ecad_egui::assembly::LengthUnit;
 use ecad_egui::field::{
     FieldLayer, Inspect, LayerGaps, LayerPlaces, MarkChoice, Pin, Profile, ProfileMark,
     ProfilePlaces, SampleMarks, gap_list, profile_plot,
@@ -403,7 +404,7 @@ impl Checked {
             return;
         };
         let like = layer.map(|l| l.scale());
-        let events = profile_plot(ui, profile, like, egui::vec2(width, 130.0));
+        let events = profile_plot(ui, profile, like, LengthUnit::Mm, egui::vec2(width, 130.0));
         if self.at != events.hovered {
             self.at = events.hovered;
             ui.ctx().request_repaint();
@@ -427,7 +428,7 @@ impl Checked {
                     .show(ui, |ui| {
                         // As wide as the longest line, in a narrow window as wide as that.
                         ui.set_max_width((area.width() - 40.0).min(480.0));
-                        gap_list(ui, gaps)
+                        gap_list(ui, gaps, LengthUnit::Mm)
                     })
                     .inner
             });

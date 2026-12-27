@@ -1015,16 +1015,7 @@ impl DrawingView {
         let before = self.camera;
         let ctx = &response.ctx;
         if let Some(anchor) = pointer.filter(|_| self.gestures.wheel) {
-            let speed = ctx.options(|o| o.input_options.scroll_zoom_speed);
-            let scroll =
-                ctx.input(|i| navigation::scroll(i, speed, self.navigation, ViewKind::Drawing));
-            let factor = if (scroll.zoom - 1.0).abs() > 1e-6 {
-                scroll.zoom
-            } else {
-                (scroll.zoom_points / 200.0).exp()
-            };
-            self.camera.pan(scroll.pan);
-            self.zoom_by(rect, scroll.center.unwrap_or(anchor), factor);
+            navigation::wheel_flat(&mut self.camera, rect, (ctx, anchor), self.navigation);
         }
         if !self.gestures.keys {
             navigation::hold_arrows(response);
@@ -1033,7 +1024,7 @@ impl DrawingView {
                 self.fit_in(rect);
             }
             self.camera.pan(keys.pan);
-            self.zoom_by(rect, rect.center(), keys.zoom);
+            navigation::zoom_flat(&mut self.camera, rect, rect.center(), keys.zoom);
         }
         if navigation::pinching(response) || !self.gestures.drag {
             self.drag_box = None;
@@ -1056,25 +1047,10 @@ impl DrawingView {
         }
         // Keep the gesture chosen at drag start even if Shift changes.
         if self.drag_box.is_none() {
-            match navigation::dragged(response, self.navigation, ViewKind::Drawing) {
-                Some((Motion::Pan, d)) => self.camera.pan(d),
-                Some((Motion::Zoom, d)) => {
-                    let anchor = press.unwrap_or(rect.center());
-                    self.zoom_by(rect, anchor, navigation::drag_zoom(d));
-                }
-                Some((Motion::Orbit | Motion::Select, _)) | None => {}
-            }
+            navigation::drag_flat(&mut self.camera, rect, response, self.navigation);
         }
         if self.camera != before {
             self.screen = None;
-        }
-    }
-
-    /// Zooms by `factor` keeping the world point under `anchor`. A factor of 1 leaves the camera
-    /// as it is, to the last bit: an idle view keeps what it has drawn.
-    fn zoom_by(&mut self, rect: Rect, anchor: Pos2, factor: f32) {
-        if (factor - 1.0).abs() > 1e-6 {
-            self.camera.zoom_at(rect, anchor, factor);
         }
     }
 

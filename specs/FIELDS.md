@@ -52,6 +52,8 @@ modules in those files, and `field-viewer --verify` for the pixels.
   and not read.
 - **2.7** `color_legend` shows the bar, ticks, unit, isolines and each special case that the data has,
   for a `Cycle` at any moment.
+- **2.8** `color_legend`, `vector_legend`, `gap_list` and `profile_plot` write the words of the host (`FieldWord`, PV-V3D-4.17),
+  and the last two write lengths in the unit they are given.
 
 ## PV-FIELD-3 Layers
 

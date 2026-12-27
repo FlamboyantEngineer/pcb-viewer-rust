@@ -117,6 +117,8 @@ Sources: `material/` in `crates/ecad-scene/src/`, and `material.rs`, `material/`
 - **6.5** An open group shows 12 rows at a time and scrolls. Only those in view are laid out.
 - **6.6** The list of interfaces shows five at a time and scrolls. Only those in view are laid out. When
   `MaterialView::interface` changes elsewhere, as by a click in the view, its row comes into view.
+- **6.7** All that the legend writes is a `MaterialWord` or `SceneWord` that the host can put into its language (PV-V3D-4.17).
+  `material_sign` draws the sign of a state in a list that a host makes itself.
 
 ## Limits
 

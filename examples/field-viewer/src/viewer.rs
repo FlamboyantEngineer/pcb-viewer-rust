@@ -1232,19 +1232,15 @@ impl Viewer {
         }
         let scene = &self.board.data;
         if let Some(cut) = &mut state.cut {
-            ui.push_id("cut", |ui| {
-                ui.horizontal_wrapped(|ui| {
-                    ui.label("Cut");
-                    section_controls(ui, cut, scene, self.scene.unit);
-                });
+            ui.horizontal_wrapped(|ui| {
+                ui.label("Cut");
+                section_controls(ui, cut, scene, self.scene.unit);
             });
         }
         if let Sampled::Own(own) = &mut state.plane {
-            ui.push_id("plane", |ui| {
-                ui.horizontal_wrapped(|ui| {
-                    ui.label("Values");
-                    section_controls(ui, own, scene, self.scene.unit);
-                });
+            ui.horizontal_wrapped(|ui| {
+                ui.label("Values");
+                section_controls(ui, own, scene, self.scene.unit);
             });
         }
         if keep && (self.loaded.is_some() || !review::has_frames(&self.state)) {
