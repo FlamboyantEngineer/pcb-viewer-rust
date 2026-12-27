@@ -225,7 +225,7 @@ impl Window {
         ui.label(format!(
             "{}: {}, {:.4} mm thick ({}), {:.6} mm³, z {:.4} to {:.4} mm. From {:?}.{}",
             solid.id,
-            report::role_name(solid.role),
+            solid.role,
             solid.thickness,
             report::source_name(solid),
             solid.volume(),
@@ -248,7 +248,7 @@ impl Window {
         let area = egui::ScrollArea::vertical().auto_shrink([false, true]);
         area.max_height(140.0).show(ui, |ui| {
             for finding in &self.analysis.findings {
-                let severity = report::severity_name(finding.severity());
+                let severity = finding.severity();
                 ui.label(format!("{severity}: {finding}"));
             }
         });

@@ -5,11 +5,11 @@ use std::collections::BTreeSet;
 use ecad_model::board::ValueSource;
 use ecad_model::geometry::Color;
 
-use super::{Analysis, Role, Solid, SolidId};
+use super::{Analysis, Part, Role, Solid, SolidId};
 use crate::mesh::Mesh;
-use crate::{Material, Scene};
+use crate::{Material, Scene, SceneLayer};
 
-/// What the colours of [`Analysis::scene`] mean.
+/// What the colours of [`Analysis::scene`] mean. [`Analysis::scene_with`] takes others.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub enum AnalysisView {
     /// What each solid is for ([`Role`]).
@@ -61,16 +61,26 @@ fn role_color(role: Role) -> Color {
         } => CASTELLATION,
         Role::Cap => CAP,
         Role::EdgePlating => EDGE,
-        Role::Fill(_) => FILL,
+        Role::Fill { .. } => FILL,
+    }
+}
+
+pub(super) fn layer_of(part: Part) -> SceneLayer {
+    match part {
+        Part::Dielectric { .. } => SceneLayer::Board,
+        Part::Resin { layer } | Part::Foil { layer, .. } => {
+            SceneLayer::of(layer).unwrap_or_default()
+        }
+        Part::HoleWall { .. }
+        | Part::Cap { .. }
+        | Part::Fill { .. }
+        | Part::Plug { .. }
+        | Part::Edge { .. } => SceneLayer::Vias,
     }
 }
 
 impl Analysis {
-    /// The solids as a scene, one mesh for each in the order of [`Analysis::solids`] and named by
-    /// its id. The coordinates are those of [`crate::build_scene`] for the same board, so the two can be shown
-    /// over each other. The faces of dielectrics are drawn 2 µm inside the solid, which
-    /// keeps them apart from the copper on them: measure [`Solid::mesh`] instead. There are no
-    /// components.
+    /// The solids as a scene in the colours of a view, see [`Self::scene_with`].
     pub fn scene(&self, view: AnalysisView) -> Scene {
         let mut by_size: Vec<usize> = (0..self.conductors.len()).collect();
         by_size.sort_by_key(|&i| std::cmp::Reverse(self.conductors[i].solids.len()));
@@ -85,7 +95,7 @@ impl Analysis {
                 joined.extend(&conductor.solids);
             }
         }
-        let color = |i: usize, solid: &Solid| match view {
+        self.scene_with(|i, solid| match view {
             _ if solid.role == Role::Dielectric && view != AnalysisView::Quality => DIELECTRIC,
             AnalysisView::Roles => role_color(solid.role),
             AnalysisView::Conductors => color_of[i].unwrap_or(FILL),
@@ -104,7 +114,18 @@ impl Analysis {
                 };
                 Color { a, ..color }
             }
-        };
+        })
+    }
+
+    /// The solids as a scene in colours of the caller, who is given each solid and its index: by temperature, by
+    /// material, by whatever was computed for them. Solids of one colour share a material.
+    ///
+    /// There is one mesh for each solid, in the order of [`Analysis::solids`] and named by its id. A foil, and
+    /// the resin between its copper, is on the [`SceneLayer`] of its copper layer; walls, caps, fills and plated
+    /// edges are on [`SceneLayer::Vias`]. The coordinates are those of [`crate::build_scene`] for the same board, so
+    /// the two can be shown over each other. The faces of dielectrics are drawn 2 µm inside the solid,
+    /// which keeps them apart from the copper on them: measure [`Solid::mesh`] instead. There are no components.
+    pub fn scene_with(&self, color: impl Fn(usize, &Solid) -> Color) -> Scene {
         let mut colors: Vec<Color> = Vec::new();
         let mut meshes = Vec::with_capacity(self.solids.len());
         for (i, solid) in self.solids.iter().enumerate() {

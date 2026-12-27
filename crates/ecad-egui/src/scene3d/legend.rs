@@ -38,7 +38,7 @@ pub fn scene_legend_with_overlays(
 ) -> bool {
     let rows = view.layer_rows();
     let layers = rows.iter().map(|row| ListedLayer {
-        key: row.layer.id().into_owned(),
+        key: row.layer.id().to_owned(),
         name: row.layer.label(board),
         color: row.color,
         shown: row.visible,

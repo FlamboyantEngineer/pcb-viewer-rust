@@ -6,6 +6,7 @@ use i_overlay::core::overlay_rule::OverlayRule;
 
 use super::{Conductor, Contact, Role, Solid, region_area};
 use crate::edges::{SAME_LINE, segments, shared};
+use crate::jobs::Watch;
 use crate::mesh::Xy;
 use crate::regions::run_jobs;
 use crate::surface::{Region, bounds, combine};
@@ -39,8 +40,8 @@ struct Body<'a> {
 /// Solids, by index, and an area they share.
 type Shared = (usize, usize, f64);
 
-/// The contacts among conductors and fills.
-pub(super) fn contacts(solids: &[Solid]) -> Vec<Contact> {
+/// The contacts among conductors and fills, or `None` when it was stopped.
+pub(super) fn contacts(solids: &[Solid], watch: &Watch<'_>) -> Option<Vec<Contact>> {
     let bodies: Vec<Body<'_>> = (solids.iter().enumerate())
         .filter(|(_, s)| s.role != Role::Dielectric)
         .filter_map(|(at, solid)| {
@@ -55,28 +56,35 @@ pub(super) fn contacts(solids: &[Solid]) -> Vec<Contact> {
             })
         })
         .collect();
-    let mut areas: BTreeMap<[usize; 2], f64> = BTreeMap::new();
-    for (a, b, area) in side_by_side(&bodies).into_iter().chain(on_top(&bodies)) {
-        *areas.entry([a.min(b), a.max(b)]).or_default() += area;
-    }
-    (areas.into_iter())
-        .filter(|(_, area)| *area > LEAST_AREA)
-        .map(|(solids, area)| Contact { solids, area })
-        .collect()
-}
-
-/// Walls that share a stretch of their outline and some height.
-fn side_by_side(bodies: &[Body<'_>]) -> Vec<Shared> {
     let ends = |b: &Body<'_>| [b.solid.bottom, b.solid.top];
     let mut heights: Vec<f64> = bodies.iter().flat_map(ends).collect();
     heights.sort_unstable_by(f64::total_cmp);
     heights.dedup_by(|a, b| (*a - *b).abs() <= SAME_HEIGHT);
-    let found = run_jobs(heights.len().saturating_sub(1), |i| {
-        walls_between(bodies, heights[i], heights[i + 1])
+    let mut faces: Vec<(f64, bool, &Body<'_>)> = (bodies.iter())
+        .flat_map(|b| [(b.solid.top, true, b), (b.solid.bottom, false, b)])
+        .collect();
+    faces.sort_by(|a, b| a.0.total_cmp(&b.0));
+    let levels: Vec<_> = (faces.chunk_by(|a, b| b.0 - a.0 <= SAME_HEIGHT)).collect();
+    let between = heights.len().saturating_sub(1);
+    watch.expect(between + levels.len());
+    let found = run_jobs(between + levels.len(), |i| {
+        watch.step(|| match i.checked_sub(between) {
+            None => walls_between(&bodies, heights[i], heights[i + 1]),
+            Some(level) => on_top(levels[level]),
+        })
     });
-    found.concat()
+    let found: Option<Vec<Vec<Shared>>> = found.into_iter().collect();
+    let mut areas: BTreeMap<[usize; 2], f64> = BTreeMap::new();
+    for (a, b, area) in found?.into_iter().flatten() {
+        *areas.entry([a.min(b), a.max(b)]).or_default() += area;
+    }
+    let contacts = (areas.into_iter())
+        .filter(|(_, area)| *area > LEAST_AREA)
+        .map(|(solids, area)| Contact { solids, area });
+    Some(contacts.collect())
 }
 
+/// Walls that share a stretch of their outline between two heights.
 fn walls_between(bodies: &[Body<'_>], lo: f64, hi: f64) -> Vec<Shared> {
     let middle = f64::midpoint(lo, hi);
     let here: Vec<&Body<'_>> = (bodies.iter())
@@ -112,25 +120,16 @@ fn walls_between(bodies: &[Body<'_>], lo: f64, hi: f64) -> Vec<Shared> {
 }
 
 /// Faces at one height that look at each other.
-fn on_top(bodies: &[Body<'_>]) -> Vec<Shared> {
-    let mut ends: Vec<(f64, bool, &Body<'_>)> = (bodies.iter())
-        .flat_map(|b| [(b.solid.top, true, b), (b.solid.bottom, false, b)])
-        .collect();
-    ends.sort_by(|a, b| a.0.total_cmp(&b.0));
-    let levels: Vec<_> = ends.chunk_by(|a, b| b.0 - a.0 <= SAME_HEIGHT).collect();
-    let found = run_jobs(levels.len(), |i| {
-        let level = levels[i];
-        let boxes: Vec<Flat> = level.iter().map(|(_, _, b)| b.boxes[0]).collect();
-        let mut found = Vec::new();
-        sweep(&boxes, SAME_LINE, |i, j| {
-            let ((_, up, a), (_, other_up, b)) = (level[i], level[j]);
-            if up != other_up && a.at != b.at {
-                found.push((a.at, b.at, common_area(a, b)));
-            }
-        });
-        found
+fn on_top(level: &[(f64, bool, &Body<'_>)]) -> Vec<Shared> {
+    let boxes: Vec<Flat> = level.iter().map(|(_, _, b)| b.boxes[0]).collect();
+    let mut found = Vec::new();
+    sweep(&boxes, SAME_LINE, |i, j| {
+        let ((_, up, a), (_, other_up, b)) = (level[i], level[j]);
+        if up != other_up && a.at != b.at {
+            found.push((a.at, b.at, common_area(a, b)));
+        }
     });
-    found.concat()
+    found
 }
 
 /// The area two sections share. Only what lies in the box of both is worked on: a plane has
@@ -150,33 +149,37 @@ fn common_area(a: &Body<'_>, b: &Body<'_>) -> f64 {
     region_area(&combine(&a, &b, OverlayRule::Intersect))
 }
 
-/// The part of a section in a box, as a region for the non-zero rule: a ring that leaves the box
-/// goes along its sides until it comes back.
+/// The part of a section in a box, as a region for the non-zero rule.
 fn within_box(body: &Body<'_>, limits: &Flat) -> Region {
-    let [x0, y0, x1, y1] = *limits;
     let rings = body.solid.rings.iter().zip(&body.boxes);
-    let meets = |b: &Flat| b[0] < x1 && x0 < b[2] && b[1] < y1 && y0 < b[3];
-    let rings = rings.filter(|(_, b)| meets(b)).map(|(ring, b)| {
-        let mut ring = ring.clone();
-        for (axis, limit, is_least) in
-            [(0, x0, true), (0, x1, false), (1, y0, true), (1, y1, false)]
-        {
-            let is_over = if is_least {
-                b[axis] < limit
-            } else {
-                b[axis + 2] > limit
-            };
-            if is_over {
-                ring = one_side(&ring, axis, limit, is_least);
-            }
-        }
-        ring
-    });
-    let rings: Vec<_> = rings.filter(|ring| ring.len() > 2).collect();
+    let rings: Vec<_> = rings
+        .filter_map(|(ring, b)| within(ring, b, limits))
+        .collect();
     if rings.is_empty() {
         return Region::new();
     }
     vec![rings]
+}
+
+/// The part of a ring in a box, `b` being the box around it: where it leaves the box it goes along the sides until it
+/// comes back. `None` when nothing is in the box.
+pub(super) fn within(ring: &[Xy], b: &Flat, limits: &Flat) -> Option<Vec<Xy>> {
+    let [x0, y0, x1, y1] = *limits;
+    if !(b[0] < x1 && x0 < b[2] && b[1] < y1 && y0 < b[3]) {
+        return None;
+    }
+    let mut ring = ring.to_vec();
+    for (axis, limit, is_least) in [(0, x0, true), (0, x1, false), (1, y0, true), (1, y1, false)] {
+        let is_over = if is_least {
+            b[axis] < limit
+        } else {
+            b[axis + 2] > limit
+        };
+        if is_over {
+            ring = one_side(&ring, axis, limit, is_least);
+        }
+    }
+    (ring.len() > 2).then_some(ring)
 }
 
 /// A ring with everything beyond a line across `axis` pushed onto the line, less the corners that
@@ -243,10 +246,12 @@ mod tests {
         Solid {
             id: SolidId {
                 region: None,
-                part: Part::Edge(0),
+                part: Part::Edge { edge: 0 },
                 piece: 0,
             },
-            role: Role::Fill(Some(HoleFill::Conductive)),
+            role: Role::Fill {
+                material: Some(HoleFill::Conductive),
+            },
             net: None,
             layer: None,
             origins: Vec::new(),
@@ -289,7 +294,7 @@ mod tests {
             let expected = region_area(&whole);
             assert!(expected > 0.01);
             let solids = [solid(ring, 0.0, 1.0), solid(plane.clone(), 1.0, 1.1)];
-            let found = contacts(&solids);
+            let found = contacts(&solids, &Watch::new(&|_| true, 0, 0)).unwrap();
             assert_eq!(found.len(), 1, "{center:?}");
             assert_eq!(found[0].solids, [0, 1]);
             let area = found[0].area;

@@ -32,7 +32,7 @@ const GAP: Reading = Reading::None(Validity::Masked);
 /// Two flat pieces of copper, 10 by 10 mm, side by side at a height of 0.8 mm.
 fn scene() -> Arc<Scene3dData> {
     let meshes = [-10.0, 0.0].map(|x| {
-        let mut mesh = Mesh::new("copper_top", 0);
+        let mut mesh = Mesh::new("copper_top", 0).on(SceneLayer::TopCopper);
         let [a, b, c, d] = [[x, -5.0], [x + 10.0, -5.0], [x + 10.0, 5.0], [x, 5.0]];
         mesh.triangle([a[0], a[1], 0.8], [b[0], b[1], 0.8], [c[0], c[1], 0.8]);
         mesh.triangle([a[0], a[1], 0.8], [c[0], c[1], 0.8], [d[0], d[1], 0.8]);

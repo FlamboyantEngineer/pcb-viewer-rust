@@ -102,7 +102,7 @@ fn via_barrels_meet_lands_on_only_the_crossed_foils() {
     .map(|name| mesh(&scene, name));
     let z = foils.map(|foil| foil.positions[0][2]);
     let barrels = mesh(&scene, "via_barrels");
-    assert_eq!(barrels.layer_id(), "vias");
+    assert_eq!(barrels.layer.id(), "vias");
     assert_eq!(barrels.material, mat::COPPER);
     assert!(barrels.normals.iter().all(|n| near(n[2], 0.0)));
     assert!(z[0] > FACE && z[3] < -FACE);
@@ -127,7 +127,7 @@ fn via_barrels_meet_lands_on_only_the_crossed_foils() {
         scene
             .meshes
             .iter()
-            .filter(|m| m.layer_id() == "vias")
+            .filter(|m| m.layer.id() == "vias")
             .all(|m| m.name == "via_barrels")
     );
     let faces = mesh(&scene, "board_faces");
@@ -226,14 +226,14 @@ fn pours_and_pad_walls_respect_real_inner_depths_and_mounting_holes() {
         ("inner_copper_2", -0.4, true),
     ] {
         let foil = mesh(&scene, layer);
-        assert_eq!(foil.layer_id(), layer);
+        assert_eq!(foil.layer.id(), layer);
         assert!(foil.positions.iter().all(|p| near(p[2], z)));
         assert_eq!(covers(foil, 4.0, 0.0, z), filled);
         assert!(!covers(foil, -4.0, 0.0, z));
         assert!(!covers(foil, -3.7, 0.0, z));
         assert!(covers(foil, -3.3, 0.0, z));
     }
-    assert_eq!(mesh(&scene, "hole_plating").layer_id(), "vias");
+    assert_eq!(mesh(&scene, "hole_plating").layer.id(), "vias");
     assert!(near(depths(mesh(&scene, "via_barrels"), 4.0)[0], 0.5));
 }
 
@@ -270,13 +270,13 @@ fn tracks_and_via_in_pad_keep_the_drill_open_on_both_faces() {
         assert!(sign * finish.positions[0][2] > sign * copper_z);
         for foil in [copper, finish] {
             let z = foil.positions[0][2];
-            assert_eq!(foil.layer_id(), format!("{tag}_copper"));
+            assert_eq!(foil.layer.id(), format!("{tag}_copper"));
             assert!(!covers(foil, 0.0, 0.0, z));
             assert!(covers(foil, 0.7, 0.0, z));
             assert!(foil.normals.iter().all(|n| sign * n[2] > 0.99));
         }
         let mask = mesh(&scene, &format!("mask_{tag}"));
-        assert_eq!(mask.layer_id(), format!("{tag}_soldermask"));
+        assert_eq!(mask.layer.id(), format!("{tag}_soldermask"));
         assert_eq!(
             covers(mask, 4.0, 0.0, mask.positions[0][2]),
             tag == "bottom"
@@ -323,7 +323,7 @@ fn slotted_drill_cuts_only_its_rotated_footprint_and_leaves_no_pad_disc() {
         !scene
             .meshes
             .iter()
-            .any(|m| m.layer_id() == "inner_copper_2")
+            .any(|m| m.layer.id() == "inner_copper_2")
     );
     let plating = mesh(&scene, "hole_plating");
     let (lo, hi) = plating.bounds().unwrap();
@@ -683,7 +683,7 @@ fn unplated_pads_and_mechanical_holes_are_cut_at_the_finished_diameter() {
     });
     let scene = build_scene(&b, &SceneOptions::default());
     let faces = mesh(&scene, "board_faces");
-    assert!(scene.meshes.iter().all(|m| m.layer_id() != "vias"));
+    assert!(scene.meshes.iter().all(|m| m.layer.id() != "vias"));
     for x in [-3.0, 3.0] {
         for z in [-FACE, FACE] {
             assert!(!covers(faces, x + 0.49, 0.0, z));

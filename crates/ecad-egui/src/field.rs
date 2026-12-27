@@ -15,7 +15,7 @@
 //! use ecad_egui::field::FieldLayer;
 //! use ecad_egui::scene3d::Scene3dData;
 //! use ecad_field::{ColorScale, FieldInfo, Samples};
-//! # let mut mesh = pcb_scene3d::mesh::Mesh::new("copper_top", 0);
+//! # let mut mesh = pcb_scene3d::mesh::Mesh::new("foil", 0).on(pcb_scene3d::SceneLayer::TopCopper);
 //! # mesh.triangle([0.0, 0.0, 0.8], [4.0, 0.0, 0.8], [0.0, 4.0, 0.8]);
 //! # let built = pcb_scene3d::Scene { meshes: vec![mesh], ..Default::default() };
 //!

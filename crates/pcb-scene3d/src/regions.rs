@@ -155,6 +155,7 @@ impl<'a> Builder<'a> {
                     z,
                     face,
                     negative_plane: ecad_draw::board::is_negative_plane(self.board, layer),
+                    is_real: true,
                 });
             }
             height = bottom;

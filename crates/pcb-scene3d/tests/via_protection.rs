@@ -82,7 +82,7 @@ fn fill_faces(scene: &Scene) -> Vec<(f32, bool)> {
     let Some(fill) = mesh(scene, "via_fill") else {
         return Vec::new();
     };
-    assert_eq!(fill.layer_id(), "vias");
+    assert_eq!(fill.layer.id(), "vias");
     assert_eq!(fill.material, mat::VIA_FILL);
     let mut faces: Vec<_> = std::iter::zip(&fill.positions, &fill.normals)
         .map(|(p, n)| (p[2], n[2] > 0.0))

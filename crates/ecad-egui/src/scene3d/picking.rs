@@ -115,7 +115,7 @@ mod tests {
     use super::*;
     use crate::scene3d::cut::CutFrame;
     use crate::scene3d::{LayerVisibility, Looks, Shown, m32};
-    use pcb_scene3d::{math::IDENTITY, mesh::Mesh};
+    use pcb_scene3d::{SceneLayer, math::IDENTITY, mesh::Mesh};
 
     const ALL: Shown = Shown {
         components: true,
@@ -172,7 +172,7 @@ mod tests {
         let whole = CutFrame::default();
         let identity = m32(&IDENTITY);
         d.push(
-            &rectangle("silkscreen_top", -6.0, 6.0, 0.1),
+            &rectangle("silkscreen_top", -6.0, 6.0, 0.1).on(SceneLayer::TopSilkscreen),
             &[],
             identity,
             None,

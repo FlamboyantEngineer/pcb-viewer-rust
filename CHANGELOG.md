@@ -232,6 +232,21 @@ fn lines(events: &Scene3dEvents, unit: LengthUnit) -> Vec<String> {
 | `SceneState` without looks of instances | It has `instances`, and `Scene3dView::restore` puts them back |
 | `GpuMemory::scene` counts a mesh that two views share once | Each view counts it. `Uploads::geometry` counts it for the view that uploaded it |
 
+### Boards, solids and contacts
+
+| Before | Now |
+| --- | --- |
+| `Mesh::layer_id()`, `mesh::layer_id(name)` | `mesh.layer.id()`. `Mesh::layer` is a field, `SceneLayer::Board` when nothing is set; `Mesh::on(layer)` sets it |
+| `Mesh::requires_layer()`, `Mesh::requires()`, `mesh::requires_layer(name)` | The field `Mesh::requires` |
+| A mesh of a host is on the layer that its name spells, such as `copper_top` | It is on `Mesh::layer`, whatever its name |
+| `SceneLayer::id()` is a `Cow` | It is a `&'static str` |
+| Both sides have the colour of `mat::FINISH` | The bottom has `mat::BOTTOM_FINISH`, a material that was added at the end |
+| `analysis::{Part, Finding, Thickness, EdgeProblem}` with unnamed fields, such as `Finding::HoleSpan(3)` | Named fields, such as `Finding::HoleSpan { hole: 3 }`. `Finding` can grow: a `match` needs a `_` arm |
+| `AnalysisSnapshot::SCHEMA` 1 | 2. A snapshot of an analysis from before is refused: make it again from the board |
+| `ecad_egui::contact::class_name(class)` | `class.to_string()`; `Class::name` is the name for files |
+| `ContactFilter::list` gives indices into the pairs of a report | It gives the pairs |
+| `pairs` of a report sorted by the host | `Report::worst_first` |
+
 ### New
 
 - **Without a window** (`ecad-scene`): `assembly::{AlignSession, AlignStage}` and
@@ -249,6 +264,14 @@ fn lines(events: &Scene3dEvents, unit: LengthUnit) -> Vec<String> {
   `why_no_handles`; `plane_handle_position`; `ray`; `adopt_features`; `scene_controls`; `SectionPlane::through_middle`.
 - **Shapes**: `Shape::{middle, axis, normal, radius}`.
 - **Contacts** (`pcb-scene3d`): `Assembly::{set_group, set_scope}` leave out pairs, and `Report::is_left_out` tells which.
+- **Names that stay** (`pcb-scene3d`): `Role`, `Severity`, `Finding`, `Class` and `Reason` have `name()`, which is also their
+  name in JSON, and all but `Finding` are written as words for people. `Class::WORST_FIRST` is their order. `serde` covers
+  reports of contacts.
+- **Long work** (`pcb-scene3d`): `analysis::build_while` can be stopped and tells how far it is. `jobs::with_limit` bounds the
+  threads of what is called in it.
+- **Solids** (`pcb-scene3d`): `Solid::{area, area_in}`, `Finding::{origins, layer}` and `Analysis::scene_with`, which takes the
+  colours of the host.
+- **Finish** (`ecad-model`): `SurfaceFinish::kind`.
 - **2D view**: `DrawingView::fit_area`.
 - **Layer lists**: `layer_legend_with_overlays` and `scene_legend_with_overlays` list the markers of the host
   (`legend::OverlayLayer`) above the layers.

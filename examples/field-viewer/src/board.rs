@@ -18,7 +18,7 @@ const SNAPSHOT: &str = include_str!("../../boards/sensor-module.json");
 /// A layer with a switch. The 3D scene and the 2D drawing have their own names for it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct LayerInfo {
-    /// The name in a [`State`], which is [`Mesh::layer_id`] of its meshes.
+    /// The name in a [`State`], which is that of the [`SceneLayer`](pcb_scene3d::SceneLayer) of its meshes.
     pub id: &'static str,
     /// The name in the window.
     pub label: &'static str,
@@ -154,10 +154,10 @@ fn shows(state: &State, mesh: &Mesh) -> bool {
     if mesh.name == "lid" {
         return state.lid;
     }
-    !state.hidden.contains(mesh.layer_id())
+    !state.hidden.contains(mesh.layer.id())
         && mesh
-            .requires_layer()
-            .is_none_or(|layer| !state.hidden.contains(layer))
+            .requires
+            .is_none_or(|layer| !state.hidden.contains(layer.id()))
 }
 
 #[cfg(test)]
@@ -208,8 +208,9 @@ mod tests {
         state.lid = false;
         assert_eq!(b.visible(&state).meshes.len(), all - 1);
         state.hidden.insert("top_copper");
+        let top = pcb_scene3d::SceneLayer::TopCopper;
         let gone = (b.scene.meshes.iter())
-            .filter(|m| m.layer_id() == "top_copper" || m.requires_layer() == Some("top_copper"))
+            .filter(|m| m.layer == top || m.requires == Some(top))
             .count();
         assert!(gone > 0);
         assert_eq!(b.visible(&state).meshes.len(), all - 1 - gone);

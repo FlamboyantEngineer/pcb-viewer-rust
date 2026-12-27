@@ -8,6 +8,7 @@ use ecad_model::geometry::{
     Color, Contour, HAlign, Point, Polygon, Shape, Size, Stroke, Text, TextStyle, mm,
 };
 use ecad_model::layer::{Layer, LayerSpan, Side, StackEntry, StackMaterial};
+use ecad_model::stackup::SurfaceFinish;
 use pcb_scene3d::{Material, Scene, SceneOptions, build_scene, mat};
 
 fn board() -> Board {
@@ -215,12 +216,16 @@ fn board_finish_selects_exposed_pad_material() {
     ] {
         b.finish = finish.map(str::to_owned);
         let scene = build_scene(&b, &SceneOptions::default());
-        assert_eq!(scene.materials[mat::FINISH].name, expected);
+        let sides = [mat::FINISH, mat::BOTTOM_FINISH];
+        assert_eq!(
+            sides.map(|i| scene.materials[i].name.as_str()),
+            [expected; 2]
+        );
         assert_eq!(
             scene
                 .meshes
                 .iter()
-                .filter(|m| m.material == mat::FINISH)
+                .filter(|m| sides.contains(&m.material))
                 .count(),
             2
         );
@@ -803,5 +808,46 @@ fn kicad_outline_font_text_has_the_ink_of_the_2d_drawing() {
             );
         }
         assert!(hits > 5, "{hits} probes on ink");
+    }
+}
+
+/// PV-SCN-3.5: each side has the finish that the board gives it.
+#[test]
+fn the_two_sides_have_their_own_finish() {
+    let finish = |name: &str, color| {
+        Some(SurfaceFinish {
+            name: name.to_owned(),
+            color,
+            ..SurfaceFinish::default()
+        })
+    };
+    let mut b = board();
+    b.pads = vec![pad(0.0, 0.1)];
+    b.finish_layers = [finish("HASL", None), finish("OSP", None)];
+    let materials = |b: &Board, options: &SceneOptions| {
+        let scene = build_scene(b, options);
+        ["finish_top", "finish_bottom"].map(|name| {
+            let mesh = scene.meshes.iter().find(|m| m.name == name).unwrap();
+            scene.materials[mesh.material].clone()
+        })
+    };
+    let names = |b: &Board| materials(b, &SceneOptions::default()).map(|m| m.name);
+    assert_eq!(names(&b), ["tin", "copper"]);
+    // A side without one has that of the board, and a name that says nothing leaves it there.
+    b.finish = Some("HASL".to_owned());
+    b.finish_layers = [None, finish("Special", None)];
+    assert_eq!(names(&b), ["tin", "tin"]);
+
+    let blue = Color::rgb(10, 20, 200);
+    b.finish_layers[1] = finish("OSP", Some(blue));
+    let [_, bottom] = materials(&b, &SceneOptions::default());
+    assert_eq!(bottom, Material::srgb("copper", blue, 0.86, 0.35));
+    let red = Color::rgb(200, 20, 10);
+    let options = SceneOptions {
+        finish_color: Some(red),
+        ..SceneOptions::default()
+    };
+    for material in materials(&b, &options) {
+        assert_eq!(material.color, Material::srgb("", red, 0.0, 0.0).color);
     }
 }

@@ -94,7 +94,7 @@ fn pad_selection_follows_rotated_lands_without_following_the_net() {
     assert!(!covers(&selected, "copper_top", [-5.0, 0.0]));
     assert!(!covers(&selected, "copper_top", [-6.35, -2.0]));
     assert!(
-        selected.meshes.iter().all(|m| m.layer_id() == "top_copper"),
+        selected.meshes.iter().all(|m| m.layer.id() == "top_copper"),
         "{:?}",
         names(&selected)
     );
@@ -123,9 +123,14 @@ fn unconnected_pads_keep_only_the_selected_plated_holes() {
     }
     let mesh = |name| selected.meshes.iter().find(|m| m.name == name).unwrap();
     let plating = mesh("hole_plating");
-    assert_eq!(plating.layer_id(), "vias");
+    assert_eq!(plating.layer.id(), "vias");
     assert!(plating.positions.iter().all(|p| p[0] > 2.0));
-    assert_eq!(mesh("mask_relief_top").requires_layer(), Some("top_copper"));
+    assert_eq!(
+        mesh("mask_relief_top")
+            .requires
+            .map(pcb_scene3d::SceneLayer::id),
+        Some("top_copper")
+    );
     assert!(!names(&selected).contains(&"via_barrels"));
     let both = build_pad_overlay(&b, &options, &BTreeSet::from([0, 1]));
     assert!(covers(&both, "finish_top", [-3.4, 2.0]));
