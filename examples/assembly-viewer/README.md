@@ -79,3 +79,15 @@ python3 -m http.server -d /tmp/assembly-viewer-web 8000
 ```
 
 The page needs WebGL 2.
+
+## Setup marker lab
+
+`python scripts/clean-build.py run --locked -p assembly-viewer -- --markers` adds placement
+controls to the existing panel. Pick **Point** on each board, **Solid** on the standoff and
+**Surface** on the enclosure. The two probes have the same label and distinct IDs. Click a marker
+to select it, choose its row to centre it or clear its checkbox to hide it. Moving a part moves
+its markers. Escape cancels placement, and the view can still be dragged to turn the scene.
+
+With a folder after `--markers`, the example works the pointer itself. It saves the assembly
+alone, the empty lab, the four picks and the diagnostic for a probe with a different revision.
+The capture uses 1440 by 900 and 1100 by 700 points, in both themes.

@@ -38,6 +38,7 @@ mod press;
 mod profile;
 mod samples;
 mod screen;
+mod setup;
 #[expect(
     unsafe_code,
     clippy::undocumented_unsafe_blocks,
@@ -80,6 +81,7 @@ pub use legend::{scene_controls, scene_legend, scene_legend_with_overlays, scene
 pub use look::NET_FADE;
 pub use marks::{Overlay3d, SceneContext};
 pub use painting::run_unpainted;
+pub use setup::{Placement, SetupAnchor, SetupMarker};
 pub use tool::{HandlesOf, NoHandles};
 pub use tool_look::{Scene3dLook, SceneWord};
 pub use view::{GpuMemory, Scene3dEvents, Scene3dView, Uploads};

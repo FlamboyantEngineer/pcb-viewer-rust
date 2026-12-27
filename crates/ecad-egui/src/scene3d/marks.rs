@@ -33,7 +33,7 @@ fn side_of(camera: &OrbitCamera) -> Side {
 }
 
 /// White, or black where white has a contrast of less than 2.5 to the colour, as WCAG 2 defines it.
-fn read_on(fill: Color32) -> Color32 {
+pub(super) fn read_on(fill: Color32) -> Color32 {
     let [r, g, b, _] = egui::Rgba::from(fill.to_opaque()).to_array();
     let light = 0.2126 * r + 0.7152 * g + 0.0722 * b;
     if 1.05 / (light + 0.05) < 2.5 {

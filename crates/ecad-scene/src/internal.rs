@@ -3,7 +3,7 @@
 pub use crate::assembly::feature::{Drawn, is_body};
 pub use crate::assembly::pose::trimmed;
 pub use crate::background::{Background, Progress as WorkProgress, Wake};
-pub use crate::material::region::{Fingerprints, area_in_scene, own_name, own_regions};
+pub use crate::material::region::{Fingerprints, area_in_scene, own_name, own_region, own_regions};
 pub use crate::measure::desk::REST;
 pub use crate::measure::solid::stretch;
 pub use crate::scene3d::camera::{Angles, Direction, PARALLEL_BACK};
