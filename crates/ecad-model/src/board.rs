@@ -899,6 +899,14 @@ pub struct Component {
     /// logo or a fiducial. Reconciliation with a schematic skips such parts.
     #[cfg_attr(feature = "serde", serde(default))]
     pub board_only: bool,
+    /// Groups of pads, by their numbers, that copper of this part joins on purpose although each has
+    /// a net of its own: a net tie, a printed coil or a shunt drawn in copper. A design rule check
+    /// lets the nets of one group touch inside the part.
+    #[cfg_attr(
+        feature = "serde",
+        serde(default, skip_serializing_if = "Vec::is_empty")
+    )]
+    pub net_ties: Vec<Vec<String>>,
 }
 
 impl Component {
