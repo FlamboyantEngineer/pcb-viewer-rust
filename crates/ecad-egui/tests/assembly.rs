@@ -166,6 +166,7 @@ impl Shown {
             harness: Harness::new(),
             view: Scene3dView::new(Arc::new(scene)),
         };
+        ecad_egui::run_unpainted(&shown.harness.ctx);
         shown.frame();
         shown
     }
