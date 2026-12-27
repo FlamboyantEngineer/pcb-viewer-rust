@@ -61,12 +61,14 @@ Lists stop at `limit` entries, 50 when it is 0.
   otherwise. A route runs between ends, branch points, and pads and vias of its net; tracks join
   where their ends are within 5 µm. In a margin of a side or of a net, a measured plane edge counts
   before a lower bound (`capped`, `left_capped`, `right_capped`). The net KiCad gives an unconnected
-  pin (`unconnected-(…)`) is never ground or a power plane. A net is not its own
+  pin (`unconnected-(…)`) is never ground or a power plane. A layer is poured with the nets of its zones
+  and of its filled polygons that belong to no part. A net is not its own
   reference unless `reference_nets` names it: without its own pour, ground or the other pours are.
   Plated vias and pads of the reference nets are part of the plane; every other bore cuts it. The kind
   of a gap is that on the whole board, also in a window that does not show it all. The work follows the number of tracks,
   not nets times tracks.
-- **3.3** `crosstalk` compares tracks only, by default. Its search radius is at most 32 pixels.
+- **3.3** `crosstalk` compares by default tracks and, for files that have none, lines of copper with a net.
+  Filled areas and the lines around them stay out. Its search radius is at most 32 pixels.
 - **3.4** `edge` needs a board outline that encloses an area. A distance is a lower bound (`capped`)
   only where the board goes on past the frame. Its picture ends at 1 mm by default.
 - **3.5** `courtyards` skips parts without a courtyard and counts them. A part's own nets do not
@@ -82,6 +84,12 @@ Lists stop at `limit` entries, 50 when it is 0.
 - **3.10** `checks::Request` is any of the checks. Running it gives an `Outcome`: the `Report`, its
   pictures, and a `legend` that says in one line what their colours mean.
 - **3.11** Points of a report are in the axes of the request (1.7), boxes with their least corner first.
+
+- **3.12** `not_checked` of `return_path` and `crosstalk` names the nets that were asked for and of which
+  nothing was looked at: no copper of the kind that the check follows, on its layers, in its frame.
+  `return_path` follows tracks alone, so on a Gerber file it names every net. `crosstalk` without a choice of
+  nets names those with other copper than pads and vias on its layers, such as a plane. An empty
+  result is a good one only for the other nets.
 
 ## PV-RAST-4 Errors
 

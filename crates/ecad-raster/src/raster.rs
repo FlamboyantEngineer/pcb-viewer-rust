@@ -301,6 +301,41 @@ impl ItemKind {
     ];
 }
 
+/// Copper that leads from place to place: a track, or a line with a net that a file without
+/// tracks, such as a Gerber file, draws for one. Filled areas are none, nor the line around them.
+pub(crate) fn is_run(it: &Item) -> bool {
+    match ItemKind::of(it) {
+        ItemKind::Track => true,
+        ItemKind::Pad | ItemKind::Via | ItemKind::Zone => false,
+        ItemKind::Other => {
+            let line = match it.prim {
+                Prim::Stroke { .. } => true,
+                Prim::Circle { width, .. } => width > 0.0,
+                Prim::Fill { .. } | Prim::Text { .. } | Prim::Image { .. } => false,
+            };
+            line && it.net.is_some() && !it.rim && !it.lettering
+        }
+    }
+}
+
+/// The nets with a piece of copper in `frame` on one of `layers` that `counts`.
+pub(crate) fn nets_on(
+    d: &BoardDrawing,
+    frame: &Frame,
+    layers: &[Layer],
+    counts: impl Fn(&Item) -> bool,
+) -> BTreeSet<usize> {
+    let seen =
+        |b: ecad_draw::Bounds| (0..2).all(|i| b.min[i] <= frame.max[i] && b.max[i] >= frame.min[i]);
+    layers
+        .iter()
+        .filter_map(|&l| draw_layer(&d.drawing, l))
+        .flat_map(|l| &l.items)
+        .filter(|it| !it.clear && !not_copper(it) && counts(it) && seen(it.bounds()))
+        .filter_map(|it| it.net)
+        .collect()
+}
+
 /// Artwork on a copper layer that is not copper: the dashed outline the drawing gives a
 /// keep-out (a zone, or a keep-out graphic on that layer) or an unfilled zone.
 pub(crate) fn not_copper(it: &Item) -> bool {

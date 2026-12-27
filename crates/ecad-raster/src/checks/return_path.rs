@@ -11,7 +11,7 @@ use ecad_draw::{
 use ecad_model::{Board, Layer};
 
 use super::axes::Points;
-use super::{Canvas, NetRef, distinct, is_ground_name, is_unconnected_name, palette};
+use super::{Canvas, NetRef, distinct, is_ground_name, is_unconnected_name, not_checked, palette};
 use crate::capture::{check_choice, check_length, check_net_choice, check_nets};
 use crate::color::heat_color;
 use crate::dist::{Regions, regions};
@@ -239,6 +239,11 @@ pub struct ReturnPathReport {
     pub search_mm: f32,
     /// Heat scale: margin 0 is red, `heat_scale_mm` and more is blue.
     pub heat_scale_mm: f32,
+    /// The nets that were asked for and of which nothing was measured: no track of theirs lies on
+    /// a checked layer, off their own pads and in the frame. Traces that a file draws as graphics,
+    /// as Gerber files do, are no tracks.
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub not_checked: Vec<NetRef>,
     /// One entry per signal layer and reference layer.
     pub pairs: Vec<LayerPair>,
     /// Every via of the signal nets, layer changes first, farthest return first.
@@ -342,11 +347,7 @@ pub(super) fn return_path_in(
             let refs = if let Some(n) = &request.reference_nets {
                 References::given(n)
             } else {
-                let pours = board
-                    .zones
-                    .iter()
-                    .filter(|z| z.layer == rl && z.keepout.is_none())
-                    .filter_map(|z| z.net)
+                let pours = pours(board, rl)
                     .filter(|&n| !is_unconnected_name(&crate::net_name(board, n)))
                     .collect();
                 let mut routed: Vec<usize> = request
@@ -506,8 +507,15 @@ pub(super) fn return_path_in(
             });
         }
     }
+    let looked = pairs
+        .iter()
+        .flat_map(|p: &LayerPair| &p.routes)
+        .filter(|r| r.covered_mm > 0.0 || !r.gaps.is_empty())
+        .map(|r| r.net.id)
+        .collect();
     Ok(ReturnPathReport {
         frame,
+        not_checked: not_checked(board, &request.nets, &looked),
         reference_nets: ref_nets.iter().map(|&n| NetRef::of(board, n)).collect(),
         search_mm: search,
         heat_scale_mm: scale,
@@ -516,6 +524,19 @@ pub(super) fn return_path_in(
         images,
     }
     .in_axes_of(&frame))
+}
+
+/// The nets of the areas of copper on `layer`: zones, and filled polygons that belong to no part,
+/// which is how some files hold a plane.
+fn pours(board: &Board, layer: Layer) -> impl Iterator<Item = usize> {
+    let zones = board.zones.iter();
+    let zones = zones.filter(move |z| z.layer == layer && z.keepout.is_none());
+    let areas = board.graphics.iter().filter(move |g| {
+        g.layer == layer && g.filled && !g.clear && g.keepout.is_none() && g.component.is_none()
+    });
+    zones
+        .filter_map(|z| z.net)
+        .chain(areas.filter_map(|g| g.net))
 }
 
 /// The nets that make the plane of one layer pair, for each measured net.
@@ -1182,8 +1203,15 @@ fn measure<'a>(
     canvas: Option<&mut Canvas<'_>>,
 ) -> Route {
     let (samples, total) = sample(view, chain, Some(search));
-    let covered: f64 = samples.iter().filter(|s| s.covered).map(|s| s.length).sum();
-    let skipped: f64 = samples.iter().filter(|s| s.pad).map(|s| s.length).sum();
+    // The sum of nothing is -0, which a report is not to show.
+    let sum = |of: fn(&Sample) -> bool| -> f64 {
+        0.0 + samples
+            .iter()
+            .filter(|s| of(s))
+            .map(|s| s.length)
+            .sum::<f64>()
+    };
+    let (covered, skipped) = (sum(|s| s.covered), sum(|s| s.pad));
     let side = |get: &dyn Fn(&Sample) -> (f32, bool)| -> SideStats {
         let mut st = SideStats::default();
         let mut sum = 0.0;

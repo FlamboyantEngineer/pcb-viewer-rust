@@ -2,14 +2,14 @@
 
 use std::collections::{BTreeSet, HashMap};
 
-use ecad_draw::Pt;
+use ecad_draw::{Item, Pt};
 use ecad_model::{Board, Layer};
 
 use super::axes::Points;
-use super::{Canvas, NetRef, palette};
+use super::{Canvas, NetRef, not_checked, palette};
 use crate::capture::{check_choice, check_length, check_net_choice};
 use crate::frame::check_count;
-use crate::raster::{ItemKind, net_map_in};
+use crate::raster::{ItemKind, is_run, net_map_of, nets_on};
 use crate::renderer::BoardRenderer;
 use crate::{Error, Frame, FrameSpec, Image, Mask, NetMap, Result, board_mask, copper_stack};
 
@@ -32,8 +32,8 @@ pub struct CrosstalkRequest {
     pub layers: Option<Vec<Layer>>,
     /// Only pairs where one side is one of these nets. `None`: all nets.
     pub nets: Option<BTreeSet<usize>>,
-    /// Kinds of copper compared. `None`: tracks only (broadside coupling of traces; planes
-    /// would overlap everything).
+    /// Kinds of copper compared. `None`: tracks, and lines with a net that a file without tracks
+    /// draws for them (broadside coupling of traces; planes would overlap everything).
     pub kinds: Option<Vec<ItemKind>>,
     /// Also count copper that is this close sideways, not only straight over, millimetres.
     /// At most 32 pixels of the frame.
@@ -91,6 +91,11 @@ pub struct CrosstalkReport {
     pub frame: Frame,
     /// The layer pairs checked.
     pub layer_pairs: Vec<CheckedPair>,
+    /// The nets that were asked for and of which nothing was compared, for want of copper of the
+    /// compared kinds on a checked layer in the frame. When no net was asked for, those with
+    /// other copper than pads and vias on the layers.
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub not_checked: Vec<NetRef>,
     /// Largest overlap first.
     pub pairs: Vec<CrosstalkPair>,
     /// Pairs before `limit`.
@@ -218,10 +223,10 @@ pub(super) fn crosstalk_in(
             ),
         ));
     }
-    let kinds = request
-        .kinds
-        .clone()
-        .unwrap_or_else(|| vec![ItemKind::Track]);
+    let compared = |it: &Item| match &request.kinds {
+        Some(kinds) => kinds.contains(&ItemKind::of(it)),
+        None => is_run(it),
+    };
     let stack: Vec<Layer> = copper_stack(board).into_iter().map(|(l, _)| l).collect();
     let pairs: Vec<(Layer, Layer)> = stack
         .windows(2)
@@ -235,6 +240,16 @@ pub(super) fn crosstalk_in(
         .collect();
     check_count(&frame, pairs.len(), !request.no_images)?;
     let d = on.layers();
+    let copper = |l| net_map_of(d, &frame, l, None, compared, |_| true);
+    let on_layers: Vec<Layer> = pairs.iter().flat_map(|&(a, b)| [a, b]).collect();
+    let looked = nets_on(d, &frame, &on_layers, compared);
+    let asked = request.nets.clone().unwrap_or_else(|| {
+        let layers = request.layers.clone();
+        let layers = layers.unwrap_or_else(|| board.copper_layers());
+        nets_on(d, &frame, &layers, |it| {
+            !matches!(ItemKind::of(it), ItemKind::Pad | ItemKind::Via)
+        })
+    });
     let wanted = |a: Option<usize>, b: Option<usize>| -> bool {
         match (a, b) {
             (Some(a), Some(b)) if a != b => request
@@ -255,9 +270,9 @@ pub(super) fn crosstalk_in(
     for (la, lb) in pairs {
         let a = match previous.take() {
             Some((layer, map)) if layer == la => map,
-            _ => net_map_in(d, &frame, la, Some(&kinds)),
+            _ => copper(la),
         };
-        let b = net_map_in(d, &frame, lb, Some(&kinds));
+        let b = copper(lb);
         let mut acc: HashMap<(usize, usize), Acc> = HashMap::new();
         let mut hit = board_area.as_ref().map(|_| Mask::new(&frame));
         let upper = NetRuns::new(&a);
@@ -342,6 +357,7 @@ pub(super) fn crosstalk_in(
     Ok(CrosstalkReport {
         frame,
         layer_pairs: checked,
+        not_checked: not_checked(board, &asked, &looked),
         pairs: found,
         total,
         images,

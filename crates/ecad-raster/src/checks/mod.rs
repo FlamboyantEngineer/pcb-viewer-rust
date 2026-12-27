@@ -32,6 +32,8 @@ pub use return_path::{
     SideStats, Stitch, return_path,
 };
 
+use std::collections::BTreeSet;
+
 use ecad_draw::{Prim, Pt};
 use tiny_skia::{Color, Pixmap};
 
@@ -55,6 +57,18 @@ impl NetRef {
             name: crate::net_name(board, id),
         }
     }
+}
+
+/// The nets of `asked` that are not among those `looked` at, for a report.
+pub(crate) fn not_checked(
+    board: &ecad_model::Board,
+    asked: &BTreeSet<usize>,
+    looked: &BTreeSet<usize>,
+) -> Vec<NetRef> {
+    asked
+        .difference(looked)
+        .map(|&n| NetRef::of(board, n))
+        .collect()
 }
 
 /// Colours used by the check pictures.

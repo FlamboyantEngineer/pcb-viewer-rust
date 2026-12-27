@@ -816,6 +816,9 @@ pub struct Item {
     /// copper (a keep-out, a rule area, a zone saved unfilled). It is part of the picture
     /// but never copper, even on a copper layer. `false` from [`Item::new`].
     pub keepout: bool,
+    /// The stroke around a filled board graphic, which belongs to its area: it is no line of
+    /// its own. `false` from [`Item::new`].
+    pub rim: bool,
 }
 
 impl Item {
@@ -829,6 +832,7 @@ impl Item {
             clear: false,
             lettering: false,
             keepout: false,
+            rim: false,
         }
     }
 

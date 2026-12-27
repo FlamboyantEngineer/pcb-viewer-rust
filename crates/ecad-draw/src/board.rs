@@ -1108,6 +1108,7 @@ fn fill_layer(
                 .owner(g.component.map(Owner::Component))
                 .net(g.net);
             item.clear = g.clear;
+            item.rim = g.filled && matches!(item.prim, Prim::Stroke { .. });
             dl.items.push(item);
         }
     }
