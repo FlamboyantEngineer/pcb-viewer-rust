@@ -42,6 +42,8 @@ Sources: `crates/ecad-model/src/serde_util.rs` and the types themselves. Tests: 
 | `ecad-model` | on by default | the model |
 | `ecad-project` | on by default | project analysis results |
 | `ecad-raster` | off by default | capture requests and reports, in camelCase, without pixels |
+| `pcb-scene3d` | off by default | names of scene layers, the solids of the analysis, the results of a contact check |
+| `ecad-scene` | off by default | cameras, layers, poses, clips, sections, dimensions, features, alignments, clearances and whole scenes |
 
 - **4.1** The readers and renderers use `ecad-model` with `default-features = false`.
 

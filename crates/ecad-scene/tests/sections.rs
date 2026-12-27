@@ -60,7 +60,7 @@ fn board() -> Scene3dData {
     )
 }
 
-/// PV-FIELD-24.11
+/// PV-FIELD-24.12
 #[test]
 fn each_body_in_a_plane_has_its_outline_and_its_inside() -> Result<(), Failure> {
     let metal = Material::from_srgb_f32("metal", [0.7, 0.7, 0.7, 1.0], 0.9, 0.3);
@@ -87,7 +87,7 @@ fn each_body_in_a_plane_has_its_outline_and_its_inside() -> Result<(), Failure> 
     Ok(())
 }
 
-/// PV-FIELD-24.11, PV-FIELD-24.5
+/// PV-FIELD-24.12, PV-FIELD-24.5
 #[test]
 fn a_foil_in_a_plane_is_as_thick_as_the_board_says() -> Result<(), Failure> {
     let scene = board();
@@ -107,7 +107,7 @@ fn a_foil_in_a_plane_is_as_thick_as_the_board_says() -> Result<(), Failure> {
     Ok(())
 }
 
-/// PV-FIELD-24.11
+/// PV-FIELD-24.12
 #[test]
 fn a_cut_that_takes_several_steps_is_whole_or_stopped() -> Result<(), Failure> {
     // More triangles than one step reads.

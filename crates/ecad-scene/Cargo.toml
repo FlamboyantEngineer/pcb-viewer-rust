@@ -28,7 +28,8 @@ default = []
 liberation-fonts = ["ecad-draw/liberation-fonts", "pcb-scene3d/liberation-fonts"]
 ## Loads STEP component models (pcb-scene3d's truck-based reader).
 step = ["pcb-scene3d/step"]
-## Saves and reads cameras, layers, poses, sections, dimensions and the names in them, and whole scenes.
+## Saves and reads cameras, layers, poses, clips, sections, dimensions, features and the names in them, and whole
+## scenes. Writes clearances.
 serde = ["dep:serde", "pcb-scene3d/serde"]
 
 [[example]]

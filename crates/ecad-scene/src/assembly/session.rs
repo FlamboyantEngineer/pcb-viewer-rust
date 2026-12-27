@@ -8,6 +8,11 @@ use super::{Alignment, AssemblyError, Feature, Pose, Snap};
 
 /// Which features the pointer finds in align mode.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Hash)]
+#[cfg_attr(
+    feature = "serde",
+    derive(serde::Serialize, serde::Deserialize),
+    serde(rename_all = "camelCase")
+)]
 #[non_exhaustive]
 pub enum FeatureFilter {
     /// Faces, and edges near the pointer.
@@ -21,6 +26,11 @@ pub enum FeatureFilter {
 
 /// What a host sets for assembly editing. It takes effect at once and moves nothing.
 #[derive(Debug, Clone, PartialEq, Default)]
+#[cfg_attr(
+    feature = "serde",
+    derive(serde::Serialize, serde::Deserialize),
+    serde(default, rename_all = "camelCase")
+)]
 #[non_exhaustive]
 pub struct AssemblySettings {
     /// The steps of a drag.
@@ -41,6 +51,11 @@ pub struct AssemblySettings {
 /// `Scene3dView::select_instance` and
 /// `Scene3dView::set_instance_pose` is not told back to it.
 #[derive(Debug, Clone, Copy, PartialEq)]
+#[cfg_attr(
+    feature = "serde",
+    derive(serde::Serialize, serde::Deserialize),
+    serde(rename_all = "camelCase")
+)]
 #[non_exhaustive]
 pub enum AssemblyEvent {
     /// A click selected an instance, or none on empty space.
@@ -87,6 +102,11 @@ pub enum AssemblyEvent {
 
 /// What an alignment waits for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[cfg_attr(
+    feature = "serde",
+    derive(serde::Serialize, serde::Deserialize),
+    serde(rename_all = "camelCase")
+)]
 #[non_exhaustive]
 pub enum AlignStep {
     /// A face or an edge of the instance that is to move.
@@ -110,6 +130,11 @@ impl std::fmt::Display for AlignStep {
 
 /// Align mode while it is on.
 #[derive(Debug, Clone, Copy, PartialEq)]
+#[cfg_attr(
+    feature = "serde",
+    derive(serde::Serialize, serde::Deserialize),
+    serde(rename_all = "camelCase")
+)]
 #[non_exhaustive]
 pub struct AlignState {
     /// Relation, offset and direction.
@@ -125,6 +150,11 @@ pub struct AlignState {
 
 /// What was picked in align mode.
 #[derive(Debug, Clone, Copy, PartialEq)]
+#[cfg_attr(
+    feature = "serde",
+    derive(serde::Serialize, serde::Deserialize),
+    serde(rename_all = "camelCase")
+)]
 #[non_exhaustive]
 pub enum AlignPicks {
     /// Nothing, so nothing moves.
@@ -144,6 +174,11 @@ pub enum AlignPicks {
 
 /// The source of an alignment and the instance that moves with it.
 #[derive(Debug, Clone, Copy, PartialEq)]
+#[cfg_attr(
+    feature = "serde",
+    derive(serde::Serialize, serde::Deserialize),
+    serde(rename_all = "camelCase")
+)]
 #[non_exhaustive]
 pub struct MovingPick {
     /// The instance: the one that the source is on.
@@ -186,6 +221,11 @@ impl AlignState {
 
 /// A drag of a handle under way.
 #[derive(Debug, Clone, Copy, PartialEq)]
+#[cfg_attr(
+    feature = "serde",
+    derive(serde::Serialize, serde::Deserialize),
+    serde(rename_all = "camelCase")
+)]
 #[non_exhaustive]
 pub struct DragState {
     /// The instance that moves.
@@ -265,6 +305,11 @@ impl Axis {
 
 /// One of the six handles.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[cfg_attr(
+    feature = "serde",
+    derive(serde::Serialize, serde::Deserialize),
+    serde(rename_all = "camelCase")
+)]
 #[non_exhaustive]
 pub enum Handle {
     /// The arrow that moves along an axis.

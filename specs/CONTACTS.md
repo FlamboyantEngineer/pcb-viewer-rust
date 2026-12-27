@@ -135,6 +135,8 @@ Sources: `crates/pcb-scene3d/src/contact.rs` and `contact/`, `crates/ecad-scene/
 - **6.9** `ClearanceChecker` does the same for a scene that is checked again and again, as after each move. It keeps the
   geometry of the bodies and what is known of each pair, and looks only at what is new, was moved or has other
   buffers. What is gone from the scene is let go. The answers are those of a check from nothing.
+- **6.10** With the feature `serde` the results of a check, a report and `Clearances` are written, with names in
+  camelCase for classes and reasons. `Settings` and the result of one pair are read too.
 
 ## PV-CONTACT-7 Size
 

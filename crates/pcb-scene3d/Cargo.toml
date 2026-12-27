@@ -39,7 +39,7 @@ glb = ["dep:serde_json"]
 kicad = ["dep:serde_json"]
 ## Pictures of a board with its models, drawn without a GPU (`picture`).
 picture = []
-## Saves a `SceneLayer` by its name, and the solids of `analysis`.
+## Saves a `SceneLayer` by its name, the solids of `analysis`, and the results of `contact`.
 serde = ["dep:serde", "ecad-model/serde"]
 
 [dev-dependencies]

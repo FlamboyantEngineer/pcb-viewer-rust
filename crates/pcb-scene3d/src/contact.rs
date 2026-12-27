@@ -53,6 +53,11 @@ pub type GroupId = u64;
 
 /// The distances that divide the classes, millimetres.
 #[derive(Debug, Clone, Copy, PartialEq)]
+#[cfg_attr(
+    feature = "serde",
+    derive(serde::Serialize, serde::Deserialize),
+    serde(rename_all = "camelCase")
+)]
 pub struct Settings {
     /// Up to this distance, and up to this depth, surfaces touch. It covers rounding, not how well
     /// parts are made: 0.001 by default.
@@ -80,6 +85,11 @@ impl Settings {
 
 /// What the geometry of two bodies says.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+#[cfg_attr(
+    feature = "serde",
+    derive(serde::Serialize, serde::Deserialize),
+    serde(rename_all = "camelCase")
+)]
 pub enum Class {
     /// Farther apart than [`Settings::gap`].
     Separated,
@@ -96,6 +106,11 @@ pub enum Class {
 
 /// Why a pair is [`Class::Unresolved`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[cfg_attr(
+    feature = "serde",
+    derive(serde::Serialize, serde::Deserialize),
+    serde(rename_all = "camelCase")
+)]
 pub enum Reason {
     /// A body near the other has edges with a triangle on one side only, so what is inside it is not
     /// known: they may touch or overlap.
@@ -107,6 +122,11 @@ pub enum Reason {
 
 /// A surface of a body in one revision of its geometry.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[cfg_attr(
+    feature = "serde",
+    derive(serde::Serialize, serde::Deserialize),
+    serde(rename_all = "camelCase")
+)]
 pub struct SurfaceRef {
     /// The body.
     pub body: BodyId,
@@ -120,6 +140,11 @@ pub struct SurfaceRef {
 
 /// How two bodies touch at one place.
 #[derive(Debug, Clone, PartialEq)]
+#[cfg_attr(
+    feature = "serde",
+    derive(serde::Serialize, serde::Deserialize),
+    serde(rename_all = "camelCase")
+)]
 pub enum ContactShape {
     /// Over an area.
     Face {
@@ -144,6 +169,11 @@ pub enum ContactShape {
 
 /// A place where two bodies touch.
 #[derive(Debug, Clone, PartialEq)]
+#[cfg_attr(
+    feature = "serde",
+    derive(serde::Serialize, serde::Deserialize),
+    serde(rename_all = "camelCase")
+)]
 pub struct Contact {
     /// The surfaces that meet, in the order of the bodies of the pair.
     pub surfaces: [SurfaceRef; 2],
@@ -170,6 +200,11 @@ impl Contact {
 
 /// What was found out about two bodies.
 #[derive(Debug, Clone, PartialEq)]
+#[cfg_attr(
+    feature = "serde",
+    derive(serde::Serialize, serde::Deserialize),
+    serde(rename_all = "camelCase")
+)]
 pub struct PairResult {
     /// The bodies, the lower number first.
     pub bodies: [BodyId; 2],

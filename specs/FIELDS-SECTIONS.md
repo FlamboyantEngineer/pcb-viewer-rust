@@ -101,12 +101,14 @@ points to.
 - **24.9** `Clip::removes` tells whether a point is taken away and `Clip::cuts` whether a mesh is one that
   is cut, for a host that draws its own things.
 - **24.10** Nothing of a scene that is no longer shown is kept, whether there is a clip or not.
-- **24.11** `ecad_scene::section::cut_scene` gives the bodies of a scene in a plane without a view: for each the name of
-  its mesh, the lines in which the plane cuts its surface and the triangles of its inside, in millimetres of the plane. They
-  are those of the 3D view and of `SectionView`, with the thickness of 24.5, all in one call that the host can stop.
 - **24.11** A surface up to 0.0001 mm in front of a plane counts as in it, or up to 4 parts in 10 million of its
   largest coordinate where that is more: far from the origin single precision has coarser steps. Drawing
   and picking have the same limit. A cut face is drawn whole up to the other plane of the clip.
+- **24.12** `ecad_scene::section::cut_scene` gives the bodies of a scene in a plane without a view: for each the name of
+  its mesh, the lines in which the plane cuts its surface and the triangles of its inside, in millimetres of the plane. They
+  are those of the 3D view and of `SectionView`, with the thickness of 24.5, all in one call that the host can stop.
+- **24.13** With the feature `serde` a `Clip` is saved, with an origin, a normal and the first axis `u` for each plane.
+  Without `u` a plane has the one of `Plane::across`. A normal without a direction is refused.
 
 ## PV-FIELD-25 Planes with values
 

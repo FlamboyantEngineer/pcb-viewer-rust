@@ -31,6 +31,11 @@ const DIRECTIONS: [V3; 6] = [
 
 /// Why triangles cannot be used as the geometry of a body.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(
+    feature = "serde",
+    derive(serde::Serialize, serde::Deserialize),
+    serde(rename_all = "camelCase")
+)]
 pub enum GeometryError {
     /// There is no triangle with an area.
     Empty,
@@ -57,6 +62,11 @@ impl std::error::Error for GeometryError {}
 
 /// Whether the triangles bound a volume.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[cfg_attr(
+    feature = "serde",
+    derive(serde::Serialize, serde::Deserialize),
+    serde(rename_all = "camelCase")
+)]
 pub enum Validity {
     /// Every edge joins triangles that agree on what is inside.
     Closed,
@@ -80,6 +90,11 @@ impl Validity {
 
 /// A surface of a body: a face its host named, or triangles that join without a sharp edge.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+#[cfg_attr(
+    feature = "serde",
+    derive(serde::Serialize, serde::Deserialize),
+    serde(rename_all = "camelCase")
+)]
 pub enum Surface {
     /// The number given to [`Geometry::with_faces`], such as that of a face in a STEP file.
     Supplied(u64),

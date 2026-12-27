@@ -22,6 +22,11 @@ use super::MeshId;
 /// # Ok::<(), ecad_field::FieldError>(())
 /// ```
 #[derive(Debug, Clone, PartialEq)]
+#[cfg_attr(
+    feature = "serde",
+    derive(serde::Serialize, serde::Deserialize),
+    serde(into = "saved::SavedClip", try_from = "saved::SavedClip")
+)]
 pub struct Clip {
     first: Plane,
     second: Option<Plane>,
@@ -150,6 +155,73 @@ impl Clip {
             *row = [-n[0], -n[1], -n[2], Self::slack(o) + dot(n, o)].map(|v| v as f32);
         }
         out
+    }
+}
+
+/// A clip as it is saved.
+#[cfg(feature = "serde")]
+mod saved {
+    use super::{Clip, FieldError, MeshId, Plane, V3};
+
+    #[derive(serde::Serialize, serde::Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    pub(super) struct SavedClip {
+        first: SavedPlane,
+        #[serde(default)]
+        second: Option<SavedPlane>,
+        #[serde(default)]
+        only: Option<Vec<MeshId>>,
+    }
+
+    #[derive(serde::Serialize, serde::Deserialize)]
+    struct SavedPlane {
+        origin: V3,
+        normal: V3,
+        /// The first axis in the plane. Without it the plane has the one of [`Plane::across`].
+        #[serde(default)]
+        u: Option<V3>,
+    }
+
+    impl SavedPlane {
+        fn of(plane: &Plane) -> Self {
+            Self {
+                origin: plane.origin(),
+                normal: plane.normal(),
+                u: Some(plane.u()),
+            }
+        }
+
+        fn plane(&self) -> Result<Plane, FieldError> {
+            match self.u {
+                Some(u) => Plane::with_u(self.origin, self.normal, u),
+                None => Plane::across(self.origin, self.normal),
+            }
+        }
+    }
+
+    impl From<Clip> for SavedClip {
+        fn from(clip: Clip) -> Self {
+            Self {
+                first: SavedPlane::of(&clip.first),
+                second: clip.second.as_ref().map(SavedPlane::of),
+                only: clip.only.map(|set| set.iter().copied().collect()),
+            }
+        }
+    }
+
+    impl TryFrom<SavedClip> for Clip {
+        type Error = FieldError;
+
+        fn try_from(saved: SavedClip) -> Result<Self, FieldError> {
+            let mut clip = Self::new(saved.first.plane()?);
+            if let Some(second) = &saved.second {
+                clip = clip.and(second.plane()?);
+            }
+            Ok(match saved.only {
+                Some(meshes) => clip.only(meshes),
+                None => clip,
+            })
+        }
     }
 }
 

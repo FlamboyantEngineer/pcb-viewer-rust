@@ -42,6 +42,11 @@ pub use session::{
 
 /// Why an assembly was not changed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(
+    feature = "serde",
+    derive(serde::Serialize, serde::Deserialize),
+    serde(rename_all = "camelCase")
+)]
 #[non_exhaustive]
 pub enum AssemblyError {
     /// Assembly editing is off.

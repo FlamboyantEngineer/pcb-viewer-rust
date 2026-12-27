@@ -129,6 +129,9 @@ window, and `edit.rs`, `align.rs`, `hover.rs` and `gizmo.rs` in `crates/ecad-egu
   makes the revision from such a hash (`with_revision`) uses the names as they are. Otherwise
   `FeatureId::rebound` and `Query::rebound` put in the instance and the revision of now. Names of features that the
   host supplied hold as long as its own numbers do.
+- **4.9** With the feature `serde` a feature, its shape and the features that a host supplies are saved, and so are the
+  settings, the state and the events of assembly editing and the reason why it refused something. A shape is
+  read as `supply_features` takes it: directions get length 1, and a radius of 0 or less is refused.
 
 ## PV-ASM-5 Features that the host supplies
 
