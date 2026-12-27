@@ -14,6 +14,11 @@ protocol, and what it reports can grow without breaking a program.
 `Component::net_ties` names the pads that copper of a part joins on purpose. A `Component` made without
 `..Component::default()` needs the field.
 
+### Generators
+
+New: the crate `ecad-generate`, the interface of generators of parts drawn in copper. A program shows and runs all of them
+in the same way.
+
 ### Types that can grow
 
 These types are `#[non_exhaustive]`. A `match` on such an enum needs a `_` arm, a pattern of such a struct needs

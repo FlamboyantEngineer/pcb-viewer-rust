@@ -1,0 +1,27 @@
+[package]
+name = "ecad-generate"
+description = "The interface between programs and generators of parts drawn in copper, such as coils and planar transformers"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+documentation.workspace = true
+readme = "README.md"
+keywords = ["pcb", "footprint", "generator", "coil", "parametric"]
+categories = ["data-structures", "science"]
+
+[features]
+default = ["serde"]
+# Reads and writes values, and writes parameters and results.
+serde = ["dep:serde", "ecad-model/serde"]
+
+[dependencies]
+ecad-model = { workspace = true }
+serde = { workspace = true, optional = true }
+
+[dev-dependencies]
+serde_json = { workspace = true }
+
+[lints]
+workspace = true
