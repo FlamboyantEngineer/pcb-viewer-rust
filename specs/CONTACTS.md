@@ -144,6 +144,8 @@ Sources: `crates/pcb-scene3d/src/contact.rs` and `contact/`, `crates/ecad-scene/
   buffers. What is gone from the scene is let go. The answers are those of a check from nothing.
 - **6.10** With the feature `serde` the `Clearances` of a scene are written, with the report in the form of
   5.11.
+- **6.11** All that the panel writes is a `ContactWord` that the host can put into its language (PV-V3D-4.17), the result of a pair
+  with its numbers as well.
 
 ## PV-CONTACT-7 Size
 

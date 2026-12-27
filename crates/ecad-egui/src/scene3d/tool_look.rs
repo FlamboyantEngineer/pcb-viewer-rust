@@ -7,6 +7,7 @@ use ecad_field::Validity;
 use egui::Color32;
 
 use super::Axis;
+use super::look::SELECTED;
 use crate::field::pins::reason;
 use crate::material::Link;
 use crate::measure::RoundKind;
@@ -29,6 +30,9 @@ pub struct Scene3dLook {
     pub axes: [Color32; 3],
     /// The frame and the handles of a plane, and the box and the tint of the selected instance.
     pub accent: Color32,
+    /// The components that the host has selected ([`Scene3dView::show`](super::Scene3dView::show)). They glow a
+    /// little in it, so they are seen in the shade too.
+    pub selected: Color32,
     /// The handle of an instance that is under the pointer or in the hand.
     pub hot: Color32,
     /// The source of an alignment.
@@ -79,6 +83,7 @@ impl Default for Scene3dLook {
                 Color32::from_rgb(0x3e, 0x7b, 0xfa),
             ],
             accent: Color32::from_rgb(0x4d, 0xc3, 0xff),
+            selected: SELECTED,
             hot: Color32::from_rgb(0xff, 0xe0, 0x4d),
             source: Color32::from_rgb(0x36, 0xd6, 0xe7),
             target: Color32::from_rgb(0xff, 0x9f, 0x43),
@@ -123,7 +128,7 @@ impl Scene3dLook {
     }
 
     /// The ground as opaque as `alpha` says.
-    pub(super) fn under(&self, alpha: u8) -> Color32 {
+    pub(crate) fn under(&self, alpha: u8) -> Color32 {
         self.ground.gamma_multiply(f32::from(alpha) / 255.0)
     }
 
@@ -136,11 +141,9 @@ impl Scene3dLook {
     }
 
     pub(super) fn link(&self, link: &Link) -> Cow<'static, str> {
-        match link {
-            Link::Bonded => self.word(SceneWord::Bonded),
-            Link::Isolated => self.word(SceneWord::Isolated),
-            Link::Unresolved => self.word(SceneWord::Unresolved),
-            _ => link.to_string().into(),
+        match SceneWord::of(link) {
+            Some(word) => self.word(word),
+            None => link.to_string().into(),
         }
     }
 }
@@ -174,9 +177,25 @@ pub enum SceneWord {
     Isolated,
     /// [`Link::Unresolved`].
     Unresolved,
+    /// In the title of a section, between where its plane is and the side it is seen from.
+    SeenFrom,
+    /// There, between how far from the origin a tilted plane is and the direction of that.
+    AlongDirection,
+    /// In place of the scene where it cannot be drawn ([`Scene3dView::unavailable`](super::Scene3dView::unavailable)).
+    NotDrawn,
 }
 
 impl SceneWord {
+    /// The word for a link that has no number.
+    pub(crate) fn of(link: &Link) -> Option<Self> {
+        match link {
+            Link::Bonded => Some(Self::Bonded),
+            Link::Isolated => Some(Self::Isolated),
+            Link::Unresolved => Some(Self::Unresolved),
+            _ => None,
+        }
+    }
+
     fn english(self) -> &'static str {
         match self {
             Self::Pending => "being worked out",
@@ -191,6 +210,9 @@ impl SceneWord {
             Self::Bonded => "bonded",
             Self::Isolated => "isolated",
             Self::Unresolved => "unresolved",
+            Self::SeenFrom => "seen from",
+            Self::AlongDirection => "along",
+            Self::NotDrawn => "3D is not drawn here: it needs OpenGL 3.1 or WebGL 2",
         }
     }
 }

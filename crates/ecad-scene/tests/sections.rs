@@ -7,11 +7,12 @@ use ecad_model::Board;
 use ecad_model::board::Track;
 use ecad_model::geometry::{Contour, Point, Shape, mm};
 use ecad_model::layer::Layer;
-use ecad_scene::assembly::Pose;
+use ecad_scene::assembly::{Axis, Pose};
 use ecad_scene::section::{
-    HeightOf, PlaneEvent, SectionBody, SectionPlane, cut_scene, layer_heights,
+    AxisSection, HeightOf, PlaneEvent, SectionBody, SectionPlane, SectionTool, cut_scene,
+    layer_heights,
 };
-use ecad_scene::{MemoryModels, Scene3dData, SceneLayer};
+use ecad_scene::{MemoryModels, OrbitCamera, Scene3dData, SceneLayer, ViewPreset};
 use pcb_scene3d::mesh::Mesh;
 use pcb_scene3d::{Material, SceneOptions};
 
@@ -194,5 +195,54 @@ fn a_section_snaps_to_a_height_of_the_host() -> Result<(), Failure> {
     let plane = section.plane()?.moved(7.93);
     section.follow(&PlaneEvent::Previewed { plane, reach: 0.1 }, &[3.0, 8.0]);
     assert!((section.offset - 8.0).abs() < 1e-12);
+    Ok(())
+}
+
+/// PV-FIELD-26.10
+#[test]
+fn a_drag_of_the_switched_section_is_one_change_and_escape_is_none() -> Result<(), Failure> {
+    let scene = board();
+    let mut camera = OrbitCamera::default();
+    camera.preset(ViewPreset::Front);
+    let mut tool = SectionTool::default();
+    assert_eq!(tool.clip(), None);
+    assert!(!tool.follow(&[PlaneEvent::Began]), "nothing is cut");
+    tool.toggle(&scene, &camera);
+    let first = tool.section().ok_or("not cut")?;
+    assert_eq!(first, AxisSection::through_middle(Axis::Y, &scene, &camera));
+    assert!(tool.has_handles());
+
+    let place = |offset| AxisSection { offset, ..first }.plane();
+    let preview = |plane| PlaneEvent::Previewed { plane, reach: 0.0 };
+    assert!(!tool.follow(&[PlaneEvent::Began, preview(place(1.0)?)]));
+    assert!(!tool.follow(&[preview(place(2.0)?)]));
+    assert_eq!(tool.section(), Some(first), "not before the hand lets go");
+    let seen = tool.clip().ok_or("not cut")?;
+    assert_eq!(seen.planes().next(), Some(&place(2.0)?));
+    // The host gives what it has saved in every frame, and the drag goes on.
+    tool.set(Some(first));
+    let (from, to) = (place(first.offset)?, place(2.0)?);
+    assert!(tool.follow(&[PlaneEvent::Committed { from, to }]));
+    let moved = tool.section().ok_or("not cut")?;
+    assert_eq!(
+        moved,
+        AxisSection {
+            offset: 2.0,
+            ..first
+        }
+    );
+
+    let cancelled = PlaneEvent::Cancelled { plane: to };
+    assert!(!tool.follow(&[PlaneEvent::Began, preview(place(3.0)?), cancelled]));
+    assert_eq!(tool.shown(), Some(moved));
+
+    // Off, and on again where it was.
+    tool.toggle(&scene, &camera);
+    assert_eq!((tool.section(), tool.clip()), (None, None));
+    assert!(!tool.has_handles());
+    tool.toggle(&scene, &camera);
+    assert_eq!(tool.section(), Some(moved));
+    tool.set_handles(false);
+    assert!(!tool.has_handles() && tool.clip().is_some());
     Ok(())
 }

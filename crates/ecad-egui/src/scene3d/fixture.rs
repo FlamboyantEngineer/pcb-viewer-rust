@@ -15,6 +15,7 @@ pub(super) fn mesh(component: Option<usize>, x: f32) -> CpuMesh {
     CpuMesh {
         id: MeshId::default(),
         name: "".into(),
+        pin: None,
         component,
         layer: component.map_or(SceneLayer::Board, |_| SceneLayer::Models),
         requires: None,
@@ -33,6 +34,7 @@ pub(super) fn cube(layer: SceneLayer, surface: Surface, x: f32) -> CpuMesh {
     CpuMesh {
         id: MeshId::default(),
         name: "".into(),
+        pin: None,
         vertices: Arc::default(),
         indices: Arc::default(),
         color: [1.0; 4],

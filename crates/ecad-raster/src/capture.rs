@@ -276,13 +276,10 @@ pub(crate) fn styled_in(d: &BoardDrawing, frame: &Frame, spec: &ImageSpec) -> Re
             }
         }
     }
-    // Holes stay on top of the overlays.
-    let holes = layers
-        .iter()
-        .position(|l| l.key == HOLES_KEY)
-        .map(|i| layers.remove(i));
+    // Holes, labels and missing connections stay on top of the overlays.
+    let (tops, mut layers): (Vec<_>, Vec<_>) = layers.into_iter().partition(|l| l.layer.is_none());
     layers.extend(overlays);
-    layers.extend(holes);
+    layers.extend(tops);
     let d = Drawing {
         targets: ecad_draw::SelectionTargets::default(),
         layers,
@@ -302,6 +299,7 @@ mod tests {
     use super::*;
     use crate::raster::drawing;
     use crate::raster::tests::slot_board;
+    use ecad_draw::board::BoardOptions;
 
     fn req(images: Vec<ImageSpec>) -> CaptureRequest {
         CaptureRequest {
@@ -447,7 +445,11 @@ mod tests {
                 let (x, y) = f.pixel_of(p).unwrap();
                 image.pixel(x, y)
             };
-            let d = drawing(&b, side).drawing;
+            let options = BoardOptions {
+                side,
+                ..BoardOptions::default()
+            };
+            let d = drawing(&b, &options).drawing;
             let over = |under: [u8; 4], c: ecad_draw::Rgba| {
                 let a = f32::from(c.0[3]) / 255.0;
                 std::array::from_fn::<u8, 4, _>(|i| match i {

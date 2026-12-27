@@ -22,6 +22,31 @@ pub enum PickFilter {
     Bodies,
 }
 
+impl PickFilter {
+    /// Each of them.
+    pub const ALL: [Self; 6] = [
+        Self::Auto,
+        Self::Points,
+        Self::Edges,
+        Self::Faces,
+        Self::Axes,
+        Self::Bodies,
+    ];
+
+    /// Its name in English.
+    #[must_use]
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Auto => "Auto",
+            Self::Points => "Points",
+            Self::Edges => "Edges",
+            Self::Faces => "Faces",
+            Self::Axes => "Axes",
+            Self::Bodies => "Bodies",
+        }
+    }
+}
+
 /// What Measure mode measures. A host may change it at any time; picks that do not suit another
 /// quantity are dropped.
 #[derive(Debug, Clone, Copy, PartialEq)]

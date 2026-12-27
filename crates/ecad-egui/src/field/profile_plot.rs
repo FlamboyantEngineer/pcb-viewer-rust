@@ -8,7 +8,9 @@ use egui::{
 };
 
 use super::Profile;
-use super::pins::reason;
+use crate::assembly::LengthUnit;
+use crate::scene3d::SceneWord;
+use crate::words::{FieldWord, ViewWord, decimals, say};
 
 /// A [`Profile`] shown in a 3D view.
 #[derive(Debug, Clone, PartialEq)]
@@ -57,7 +59,7 @@ fn vertical(profile: &Profile, like: Option<&ColorScale>) -> Option<ColorScale> 
 #[derive(Debug, Default, PartialEq)]
 struct Curve {
     pieces: Vec<Vec<Pos2>>,
-    gaps: Vec<(f32, f32, String)>,
+    gaps: Vec<(f32, f32, ViewWord<'static>)>,
 }
 
 fn curve(profile: &Profile, scale: &ColorScale, plot: Rect) -> Curve {
@@ -75,10 +77,10 @@ fn curve(profile: &Profile, scale: &ColorScale, plot: Rect) -> Curve {
             _ => None,
         });
         let Some((t, place)) = placed else {
-            let why = match reading {
+            let why: ViewWord<'static> = match reading {
                 // Not positive on a logarithmic scale.
-                Reading::Value(_) => "zero or less",
-                Reading::None(why) => reason(why),
+                Reading::Value(_) => FieldWord::NotPositive.into(),
+                Reading::None(why) => SceneWord::NoValue(why).into(),
             };
             // Half the way to its neighbours: what lies between is not known.
             let half = |j: Option<usize>| {
@@ -87,8 +89,8 @@ fn curve(profile: &Profile, scale: &ColorScale, plot: Rect) -> Curve {
             };
             let (from, to) = (half(i.checked_sub(1)), half(Some(i + 1)));
             match out.gaps.last_mut() {
-                Some((_, end, w)) if w == why && before.is_none() => *end = to,
-                _ => out.gaps.push((from, to, why.to_owned())),
+                Some((_, end, w)) if *w == why && before.is_none() => *end = to,
+                _ => out.gaps.push((from, to, why)),
             }
             before = None;
             continue;
@@ -129,13 +131,15 @@ fn thin(piece: &mut Vec<Pos2>) {
 
 /// Plots the values over the distance along the line. Where there is no value the curve is broken
 /// and the background says so. `like` gives the kind of scale, such as logarithmic, and is best the
-/// one of the layer; the bounds are those of the profile. Takes `size` points.
+/// one of the layer; the bounds are those of the profile. Distances are written in `unit`. Takes `size` points.
 pub fn profile_plot(
     ui: &mut Ui,
     profile: &Profile,
     like: Option<&ColorScale>,
+    unit: LengthUnit,
     size: Vec2,
 ) -> ProfilePlotEvents {
+    let ctx = ui.ctx().clone();
     let (rect, response) = ui.allocate_exact_size(size, Sense::hover());
     let painter = ui.painter_at(rect);
     let visuals = ui.visuals();
@@ -143,12 +147,14 @@ pub fn profile_plot(
     let faint = Stroke::new(1.0, weak.gamma_multiply(0.35));
     let font = FontId::proportional(11.0);
     let info = &profile.info;
-    let unit = if info.unit.is_empty() {
+    let of = if info.unit.is_empty() {
         String::new()
     } else {
         format!(" [{}]", info.unit)
     };
-    let title = format!("{}{unit}, frame {}", info.name, info.frame.label());
+    let frame = info.frame.label();
+    let frame = say(&ctx, FieldWord::Frame(&frame));
+    let title = format!("{}{of}, {frame}", info.name);
     painter.text(
         rect.left_top() + vec2(4.0, 2.0),
         Align2::LEFT_TOP,
@@ -164,7 +170,7 @@ pub fn profile_plot(
     if !plot.is_positive() {
         return events;
     }
-    let middle = |text: &str| {
+    let middle = |text: String| {
         painter.text(
             plot.center(),
             Align2::CENTER_CENTER,
@@ -173,7 +179,7 @@ pub fn profile_plot(
             ink,
         );
     };
-    let along = ColorScale::linear(0.0, profile.length() as f32).ok();
+    let along = ColorScale::linear(0.0, unit.from_mm(profile.length()) as f32).ok();
     for tick in along
         .iter()
         .flat_map(|s| s.ticks((plot.width() / 60.0) as usize))
@@ -190,13 +196,13 @@ pub fn profile_plot(
     painter.text(
         below,
         Align2::CENTER_BOTTOM,
-        "mm along the line",
+        say(&ctx, FieldWord::AlongLine(unit)),
         font.clone(),
         weak,
     );
     let Some(scale) = vertical(profile, like) else {
         painter.rect_filled(plot, 0.0, weak.gamma_multiply(0.15));
-        middle("No value along this line");
+        middle(say(&ctx, FieldWord::NothingAlongLine).into_owned());
         return events;
     };
     let curve = curve(profile, &scale, plot);
@@ -206,7 +212,7 @@ pub fn profile_plot(
         let band = Rect::from_min_size(pos2(*from, plot.top()), vec2(wide, plot.height()));
         let band = band.intersect(plot);
         painter.rect_filled(band, 0.0, weak.gamma_multiply(0.22));
-        let text = painter.layout_no_wrap(why.clone(), font.clone(), weak);
+        let text = painter.layout_no_wrap(say(&ctx, *why).into_owned(), font.clone(), weak);
         if text.size().x + 6.0 < band.width() {
             painter.galley(band.center() - text.size() / 2.0, text, weak);
         }
@@ -256,9 +262,15 @@ pub fn profile_plot(
                 }
                 format!("{} {}", number(v), info.unit)
             }
-            Reading::None(why) => reason(why).to_owned(),
+            Reading::None(why) => say(&ctx, SceneWord::NoValue(why)).into_owned(),
         };
-        let text = format!("{} at {:.3} mm", value.trim_end(), p.distance);
+        let digits = decimals(unit, 3);
+        let distance = unit.from_mm(p.distance);
+        let text = FieldWord::At {
+            value: value.trim_end(),
+            distance: &format!("{distance:.digits$} {}", unit.symbol()),
+        };
+        let text = say(&ctx, text).into_owned();
         let text = painter.layout_no_wrap(text, font, Color32::WHITE);
         let place = if x + text.size().x + 14.0 > plot.right() {
             Align2::RIGHT_TOP.anchor_size(
@@ -331,8 +343,8 @@ mod tests {
         assert_eq!(
             curve.gaps,
             [
-                (30.0, 70.0, "masked".to_owned()),
-                (70.0, 90.0, "no data".to_owned())
+                (30.0, 70.0, SceneWord::NoValue(masked).into()),
+                (70.0, 90.0, SceneWord::NoValue(missing).into())
             ]
         );
     }

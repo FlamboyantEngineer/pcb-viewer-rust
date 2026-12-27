@@ -49,8 +49,8 @@ images = ["ecad-draw/images"]
 ## The layer legends (`legend`) and the view of library parts (`item`), built with the
 ## rusty-components design system.
 legend = ["dep:rusty-components"]
-## Saves and reads the state of the views: cameras, layers, layer styles and mouse schemes.
-serde = ["dep:serde", "ecad-scene/serde", "pcb-scene3d/serde"]
+## Saves and reads the state of the views: cameras, layers, layer styles, mouse schemes and saved reviews.
+serde = ["dep:serde", "ecad-field/serde", "ecad-scene/serde", "pcb-scene3d/serde"]
 
 # glow's OpenGL calls are unsafe, so this crate denies unsafe code instead of forbidding it and
 # allows it only in its GL module.

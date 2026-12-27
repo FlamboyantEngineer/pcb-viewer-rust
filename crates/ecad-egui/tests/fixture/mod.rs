@@ -387,3 +387,45 @@ pub fn digest(prims: &[egui::ClippedPrimitive]) -> u64 {
 pub fn arc(d: Drawing) -> Arc<Drawing> {
     Arc::new(d)
 }
+
+/// A word of the library in brackets, as a host in another language has its own.
+pub fn bracketed(word: impl std::fmt::Display) -> std::borrow::Cow<'static, str> {
+    format!("<{word}>").into()
+}
+
+/// All texts of a picture.
+pub fn written(shapes: &[egui::epaint::ClippedShape]) -> Vec<String> {
+    fn read(shape: &egui::Shape, out: &mut Vec<String>) {
+        match shape {
+            egui::Shape::Text(text) => out.push(text.galley.text().to_owned()),
+            egui::Shape::Vec(all) => all.iter().for_each(|s| read(s, out)),
+            _ => {}
+        }
+    }
+    let mut out = Vec::new();
+    for shape in shapes {
+        read(&shape.shape, &mut out);
+    }
+    out
+}
+
+/// The words that stand outside of all brackets and are none of the host's.
+pub fn untranslated(texts: &[String], of_host: &[&str]) -> Vec<String> {
+    let mut out = Vec::new();
+    for text in texts {
+        let mut depth = 0;
+        let bare = |c: char| {
+            match c {
+                '<' => depth += 1,
+                '>' => depth -= 1,
+                c if depth == 0 && c.is_alphabetic() => return c,
+                _ => {}
+            }
+            ' '
+        };
+        let bare: String = text.chars().map(bare).collect();
+        let words = bare.split_whitespace().filter(|w| !of_host.contains(w));
+        out.extend(words.map(|w| format!("{w} in {text:?}")));
+    }
+    out
+}

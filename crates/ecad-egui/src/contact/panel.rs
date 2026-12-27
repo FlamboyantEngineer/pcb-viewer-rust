@@ -1,14 +1,16 @@
 //! The list of pairs with its filters.
 
+use std::borrow::Cow;
 use std::ops::Range;
 use std::sync::Arc;
 
-use ecad_scene::contact::{ContactFilter, describe};
+use ecad_scene::contact::ContactFilter;
 use egui::text::{LayoutJob, TextWrapping};
-use egui::{ComboBox, DragValue, Grid, Rect, RichText, ScrollArea, TextStyle, Ui, vec2};
+use egui::{ComboBox, Context, DragValue, Grid, Rect, RichText, ScrollArea, TextStyle, Ui, vec2};
 use pcb_scene3d::contact::{BodyId, Class, ContactShape, Coverage, PairResult, Report, Validity};
 
 use crate::assembly::LengthUnit;
+use crate::words::{ContactWord as Word, say};
 
 /// Bodies that the report does not cover up to which their names are shown at once.
 const FEW: usize = 3;
@@ -88,32 +90,32 @@ impl ContactPanel {
         ui.separator();
         self.listed.update(&self.filter, report);
         if self.listed.order.is_empty() {
-            let text = if !report.pairs.is_empty() {
-                "No pair passes the filter."
+            let why = if !report.pairs.is_empty() {
+                Word::NonePasses
             } else if report.is_finished() {
-                "No bodies come near each other."
+                Word::NoneNear
             } else {
-                "Nothing is checked yet."
+                Word::NotStarted
             };
-            ui.weak(text);
+            ui.weak(say(ui.ctx(), why));
         }
         self.rows(ui, &name, &mut events);
         ui.separator();
         if let Some(pair) = self.result(report) {
             details(ui, report, pair, self.unit, &name);
             ui.horizontal(|ui| {
-                if ui.button("Focus").clicked() {
+                if ui.button(say(ui.ctx(), Word::Focus)).clicked() {
                     events.focus = Some(pair.bodies);
                 }
-                if ui.button("Clear").clicked() {
+                if ui.button(say(ui.ctx(), Word::Clear)).clicked() {
                     self.selected = None;
                 }
             });
         } else if let Some(pair) = self.selected {
-            ui.weak(without_result(report, pair, &name));
+            ui.weak(without_result(ui.ctx(), report, pair, &name));
         } else {
             self.scrolled = None;
-            ui.weak("Pick a pair to see it in the scene.");
+            ui.weak(say(ui.ctx(), Word::PickOne));
         }
         notes(ui, report, &name);
         events.changed = self.selected != before;
@@ -147,8 +149,7 @@ impl ContactPanel {
             for pair in rows.filter_map(pair_at) {
                 let [a, b] = pair.bodies;
                 let title = one_line(ui, format!("{} / {}", name(a), name(b)));
-                let result = format!("{}: {}", pair.class, describe(pair, self.unit));
-                let result = one_line(ui, result);
+                let result = one_line(ui, result(ui.ctx(), pair, self.unit));
                 let is_picked = self.selected == Some(pair.bodies);
                 let row = ui.selectable_label(is_picked, format!("{title}\n{result}"));
                 if row.clicked() {
@@ -174,7 +175,7 @@ impl ContactPanel {
                     | Class::Unresolved => count,
                 };
                 let is_on = self.filter.classes.contains(&class);
-                let text = format!("{class} {count}");
+                let text = format!("{} {count}", say(ui.ctx(), Word::Class(class)));
                 if ui.selectable_label(is_on, text).clicked() {
                     if is_on {
                         self.filter.classes.retain(|c| *c != class);
@@ -185,12 +186,13 @@ impl ContactPanel {
             }
         });
         Grid::new("contact filters").num_columns(2).show(ui, |ui| {
-            ui.label("Body");
-            let shown = self.filter.body.map_or("Any".to_owned(), name);
+            ui.label(say(ui.ctx(), Word::Body));
+            let any = say(ui.ctx(), Word::AnyBody).into_owned();
+            let shown = self.filter.body.map_or_else(|| any.clone(), name);
             ComboBox::from_id_salt("contact body")
                 .selected_text(shown)
                 .show_ui(ui, |ui| {
-                    ui.selectable_value(&mut self.filter.body, None, "Any");
+                    ui.selectable_value(&mut self.filter.body, None, any);
                     for body in &report.bodies {
                         let own = Some(body.body);
                         ui.selectable_value(&mut self.filter.body, own, name(body.body));
@@ -199,8 +201,8 @@ impl ContactPanel {
             ui.end_row();
             // Both in the unit that is written, with a step of about 0.001 and 0.01 mm.
             let unit = self.unit;
-            let field = |ui: &mut Ui, name: &str, mm: f64, most: f64, step: f64| {
-                let label = ui.label(name);
+            let field = |ui: &mut Ui, name: Word<'_>, mm: f64, most: f64, step: f64| {
+                let label = ui.label(say(ui.ctx(), name));
                 let mut value = unit.from_mm(mm);
                 let field = DragValue::new(&mut value)
                     .range(0.0..=unit.from_mm(most))
@@ -213,13 +215,13 @@ impl ContactPanel {
             // An endless one is shown as the gap of the report, which no small gap exceeds.
             let most = report.settings.gap;
             let shown = self.filter.largest_gap.min(most);
-            if let Some(gap) = field(ui, "Largest gap", shown, most, 1e-3) {
+            if let Some(gap) = field(ui, Word::LargestGap, shown, most, 1e-3) {
                 // The last digit can get lost on the way through another unit.
                 let is_all = gap >= most * (1.0 - 1e-9);
                 self.filter.largest_gap = if is_all { f64::INFINITY } else { gap };
             }
             let least = self.filter.least_overlap;
-            if let Some(thickness) = field(ui, "Least overlap", least, 1e3, 0.01) {
+            if let Some(thickness) = field(ui, Word::LeastOverlap, least, 1e3, 0.01) {
                 self.filter.least_overlap = thickness;
             }
         });
@@ -236,35 +238,46 @@ fn one_line(ui: &Ui, text: String) -> String {
     galley.rows.first().map_or(String::new(), |row| row.text())
 }
 
+/// What a pair is, and what was found out about it.
+fn result(ctx: &Context, pair: &PairResult, unit: LengthUnit) -> String {
+    let class = say(ctx, Word::Class(pair.class));
+    format!("{class}: {}", say(ctx, Word::Result(pair, unit)))
+}
+
 /// Why there is no result for a pair.
 fn without_result(
+    ctx: &Context,
     report: &Report,
     [a, b]: [BodyId; 2],
     name: &impl Fn(BodyId) -> String,
-) -> String {
+) -> Cow<'static, str> {
     if report.pending.contains(&[a.min(b), a.max(b)]) {
-        return "This pair is not checked yet.".to_owned();
+        return say(ctx, Word::NotYet);
     }
     for id in [a, b] {
         match report.bodies.iter().find(|c| c.body == id) {
-            None => return format!("{} is not in the assembly.", name(id)),
+            None => return say(ctx, Word::NotInAssembly(&name(id))),
             Some(body) => {
-                if let Some(text) = unchecked(body, name) {
+                if let Some(text) = unchecked(ctx, body, name) {
                     return text;
                 }
             }
         }
     }
     if report.is_left_out(a, b) {
-        return "This pair is left out of the check.".to_owned();
+        return say(ctx, Word::LeftOut);
     }
-    "The picked bodies are not near each other.".to_owned()
+    say(ctx, Word::NotNear)
 }
 
 /// What is said of a body that was not checked.
-fn unchecked(body: &Coverage, name: &impl Fn(BodyId) -> String) -> Option<String> {
+fn unchecked(
+    ctx: &Context,
+    body: &Coverage,
+    name: &impl Fn(BodyId) -> String,
+) -> Option<Cow<'static, str>> {
     let reason = body.geometry.as_ref().err()?;
-    Some(format!("{} was not checked: {reason}", name(body.body)))
+    Some(say(ctx, Word::Unchecked(&name(body.body), reason)))
 }
 
 fn details(
@@ -276,30 +289,39 @@ fn details(
 ) {
     let [a, b] = pair.bodies;
     ui.label(RichText::new(format!("{} / {}", name(a), name(b))).strong());
-    ui.label(format!("{}: {}", pair.class, describe(pair, unit)));
+    ui.label(result(ui.ctx(), pair, unit));
     let count =
         |is: fn(&ContactShape) -> bool| pair.contacts.iter().filter(|c| is(&c.shape)).count();
+    let areas = count(|s| matches!(s, ContactShape::Face { .. }));
+    let lines = count(|s| matches!(s, ContactShape::Line { .. }));
+    let points = count(|s| matches!(s, ContactShape::Point { .. }));
     let counts = [
-        (count(|s| matches!(s, ContactShape::Face { .. })), "areas"),
-        (count(|s| matches!(s, ContactShape::Line { .. })), "lines"),
-        (count(|s| matches!(s, ContactShape::Point { .. })), "points"),
+        (areas, Word::Areas(areas)),
+        (lines, Word::Lines(lines)),
+        (points, Word::Points(points)),
     ];
-    let parts: Vec<String> = (counts.iter())
-        .filter(|(n, _)| *n > 0)
-        .map(|(n, what)| format!("{what}: {n}"))
-        .collect();
+    let parts = counted(ui.ctx(), counts);
     if !parts.is_empty() {
         ui.label(parts.join(", "));
     }
     if pair.class != Class::Unresolved && !pair.is_certain(&report.settings) {
-        ui.label("Round surfaces are approximated by triangles: the class may differ.");
+        ui.label(say(ui.ctx(), Word::Approximated));
     }
+}
+
+/// The words whose number is not 0.
+fn counted<const N: usize>(
+    ctx: &Context,
+    counts: [(usize, Word<'_>); N],
+) -> Vec<Cow<'static, str>> {
+    let some = counts.into_iter().filter(|(n, _)| *n > 0);
+    some.map(|(_, word)| say(ctx, word)).collect()
 }
 
 /// What the report does not cover.
 fn notes(ui: &mut Ui, report: &Report, name: &impl Fn(BodyId) -> String) {
     if !report.is_finished() {
-        ui.weak(format!("{} pairs not checked yet", report.pending.len()));
+        ui.weak(say(ui.ctx(), Word::Pending(report.pending.len())));
     }
     let edges = |body: &Coverage| match body.geometry {
         Ok(Validity::Open { edges }) => Some(edges),
@@ -307,17 +329,21 @@ fn notes(ui: &mut Ui, report: &Report, name: &impl Fn(BodyId) -> String) {
     };
     let missing = report.bodies.iter().filter(|b| b.geometry.is_err());
     let open = report.bodies.iter().filter(|b| edges(b).is_some());
+    let (without, not_closed) = (missing.clone().count(), open.clone().count());
     let counts = [
-        (missing.clone().count(), "without geometry"),
-        (open.clone().count(), "not closed"),
+        (without, Word::WithoutGeometry(without)),
+        (not_closed, Word::NotClosed(not_closed)),
     ];
-    let parts = counts.iter().filter(|(n, _)| *n > 0);
-    let parts: Vec<String> = parts.map(|(n, what)| format!("{n} {what}")).collect();
+    let parts = counted(ui.ctx(), counts);
     if parts.is_empty() {
         return;
     }
     let bodies: Vec<&Coverage> = missing.chain(open).collect();
-    let header = egui::CollapsingHeader::new(format!("Bodies: {}", parts.join(", ")));
+    let header = egui::CollapsingHeader::new(format!(
+        "{}: {}",
+        say(ui.ctx(), Word::Bodies),
+        parts.join(", ")
+    ));
     let header = header.id_salt("contact bodies");
     header.default_open(bodies.len() <= FEW).show(ui, |ui| {
         let height = ui.text_style_height(&TextStyle::Body);
@@ -325,9 +351,9 @@ fn notes(ui: &mut Ui, report: &Report, name: &impl Fn(BodyId) -> String) {
         let area = area.max_height(ui.available_height().max(3.0 * height));
         area.show_rows(ui, height, bodies.len(), |ui, rows| {
             for body in bodies.get(rows).unwrap_or_default() {
-                let text = unchecked(body, name).unwrap_or_else(|| {
+                let text = unchecked(ui.ctx(), body, name).unwrap_or_else(|| {
                     let edges = edges(body).unwrap_or_default();
-                    format!("{} is not closed ({edges} open edges)", name(body.body))
+                    say(ui.ctx(), Word::OpenEdges(&name(body.body), edges))
                 });
                 ui.add(egui::Label::new(RichText::new(text).weak()).truncate());
             }

@@ -5,6 +5,7 @@ use egui::{Color32, Response, RichText, Sense, Stroke, Ui, vec2};
 
 use super::{VectorKind, VectorLayer, VectorPaint};
 use crate::field::legend::full_legend;
+use crate::words::{FieldWord, say};
 
 /// Shows what each layer is, the snapshot it belongs to and its colours. Layers after one another
 /// that show one field in the same colours share a bar of `height` points; a single colour needs
@@ -18,7 +19,8 @@ pub fn vector_legend(ui: &mut Ui, layers: &[&VectorLayer], height: f32) -> Respo
             for layer in group {
                 ui.horizontal(|ui| {
                     sign(ui, layer);
-                    ui.label(RichText::new(layer.kind().label()).strong());
+                    let name = say(ui.ctx(), FieldWord::Vectors(layer.kind()));
+                    ui.label(RichText::new(name).strong());
                 });
             }
             let Some(first) = group.first() else {
@@ -27,12 +29,17 @@ pub fn vector_legend(ui: &mut Ui, layers: &[&VectorLayer], height: f32) -> Respo
             let info = first.info();
             let frame = info.frame.label();
             if let Some(scale) = first.paint().scale() {
-                ui.label(RichText::new(format!("Snapshot {frame}")).small());
+                let text = say(ui.ctx(), FieldWord::Snapshot(&frame));
+                ui.label(RichText::new(text).small());
                 let stats = group.iter().map(|l| l.stats()).reduce(Stats::union);
                 let stats = stats.unwrap_or_else(|| first.stats());
                 full_legend(ui, &info.name, scale, &stats, height);
             } else {
-                let text = format!("{}, snapshot {frame}", info.name);
+                let text = FieldWord::SnapshotOf {
+                    field: &info.name,
+                    frame: &frame,
+                };
+                let text = say(ui.ctx(), text);
                 ui.label(RichText::new(text).small());
             }
         }

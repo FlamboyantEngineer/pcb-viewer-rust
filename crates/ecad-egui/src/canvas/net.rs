@@ -7,11 +7,9 @@
 
 use std::collections::{BTreeSet, HashMap};
 
-use ecad_draw::tess::Mesh2;
-use ecad_draw::{Bounds, DrawLayer};
 use egui::Color32;
 
-use super::{Tess, tessellate};
+use super::Tess;
 
 /// How bright the artwork that is not on the highlighted net stays, by default.
 pub const NET_DIM: f32 = 0.5;
@@ -151,74 +149,6 @@ impl NetCache {
         }
         self.0.extend(coats);
     }
-}
-
-/// The coats of `nets` on `layer`: each net's items, in their own colours. A layer drawn
-/// as one coat gets each net's coat as one coat too, with the clear items that follow the
-/// net's items (antipads, knockouts) still erasing it; the rest of the layer is not
-/// tessellated again.
-pub(super) fn coats(layer: &DrawLayer, nets: &[usize]) -> Vec<(usize, Option<Tess>)> {
-    let mut on: HashMap<usize, Vec<usize>> = nets.iter().map(|&n| (n, Vec::new())).collect();
-    let mut clears = Vec::new();
-    for (i, it) in layer.items.iter().enumerate() {
-        if it.clear {
-            clears.push((i, it.bounds()));
-        } else if let Some(list) = it.net.and_then(|n| on.get_mut(&n)) {
-            list.push(i);
-        }
-    }
-    let planar = layer.needs_coverage_mesh();
-    nets.iter()
-        .map(|&n| {
-            let items = &on[&n];
-            let coat = (!items.is_empty()).then(|| {
-                if planar {
-                    Mesh2::board_layer(&net_layer(layer, items, &clears)).into()
-                } else {
-                    tessellate(
-                        layer,
-                        items
-                            .iter()
-                            .map(|&i| (i, layer.items[i].color.unwrap_or(layer.color))),
-                    )
-                    .into()
-                }
-            });
-            (n, coat)
-        })
-        .collect()
-}
-
-/// `layer` with only the items at `on` (ascending), and the clear items after the first
-/// of them that can touch them, in drawing order.
-pub(super) fn net_layer(layer: &DrawLayer, on: &[usize], clears: &[(usize, Bounds)]) -> DrawLayer {
-    let mut out = DrawLayer {
-        grid: None,
-        ..layer.emptied()
-    };
-    // Merge the net's items with the clear operations in file order. Avoid
-    // rescanning every other net's copper once per selected net.
-    let Some(&first) = on.first() else { return out };
-    let mut cuts = clears.partition_point(|&(i, _)| i < first);
-    let mut drawn = Bounds::EMPTY;
-    for (k, &i) in on.iter().enumerate() {
-        let it = &layer.items[i];
-        out.items.push(it.clone());
-        if cuts == clears.len() {
-            continue;
-        }
-        drawn.union(&it.bounds());
-        let next = on.get(k + 1).copied().unwrap_or(layer.items.len());
-        while let Some(&(cut, bounds)) = clears.get(cuts)
-            && cut < next
-        {
-            if bounds.intersects(&drawn) {
-                out.items.push(layer.items[cut].clone());
-            }
-            cuts += 1;
-        }
-    }
-    out
 }
 
 #[cfg(test)]
@@ -478,50 +408,6 @@ mod tests {
             })
         };
         assert!(at(dimmed(&v, "top_copper")).unwrap() < at(top).unwrap());
-    }
-
-    /// Clear items erase a net's coat as they erase the layer: only what was drawn before
-    /// them, on a layer drawn as one coat (a negative plane's antipads, knockouts).
-    #[test]
-    fn clear_items_erase_a_nets_coat_on_a_one_coat_layer() {
-        use ecad_draw::{Item, LayerKind, Prim, Rgba};
-        let square = |x: f32| Prim::Fill {
-            rings: vec![vec![[x, 0.0], [x + 4.0, 0.0], [x + 4.0, 4.0], [x, 4.0]]],
-        };
-        let hole = |x: f32| {
-            let mut it = Item::new(Prim::Circle {
-                center: [x + 2.0, 2.0],
-                radius: 1.0,
-                width: 0.0,
-            });
-            it.clear = true;
-            it
-        };
-        let mut l = DrawLayer::new(
-            "in1",
-            "In1",
-            LayerKind::Copper,
-            Rgba::hex(0x00c0_8040),
-            true,
-        );
-        // Net 7 drawn, then a void in it; a void in net 8's place before net 8 is drawn.
-        l.items.push(Item::new(square(0.0)).net(Some(7)));
-        l.items.push(hole(0.0));
-        l.items.push(hole(10.0));
-        l.items.push(Item::new(square(10.0)).net(Some(8)));
-        let coats = coats(&l, &[7, 8, 9]);
-        let a = |k: usize| coats[k].1.as_ref().map(area);
-        let disc = std::f64::consts::PI;
-        assert!((a(0).unwrap() - (16.0 - disc)).abs() < 0.1, "{:?}", a(0));
-        assert!((a(1).unwrap() - 16.0).abs() < 1e-3, "{:?}", a(1));
-        assert!(a(2).is_none(), "net 9 is not on the layer");
-        // The net 7 coat does not carry net 8's void with it.
-        let clears = [(1, l.items[1].bounds()), (2, l.items[2].bounds())];
-        assert_eq!(net_layer(&l, &[0], &clears).items.len(), 2);
-        // A later positive on the same net must fill the earlier cutout again.
-        l.items.push(Item::new(square(0.0)).net(Some(7)));
-        let filled = super::coats(&l, &[7]);
-        assert!((area(filled[0].1.as_ref().unwrap()) - 16.0).abs() < 1e-3);
     }
 
     #[test]

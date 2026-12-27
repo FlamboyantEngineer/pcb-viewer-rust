@@ -5,7 +5,7 @@ use std::collections::BTreeSet;
 use ecad_draw::board::{BoardOptions, HOLES_KEY, board_area, board_drawing};
 use ecad_draw::{DrawLayer, Drawing, Item, Owner, Prim, Pt};
 use ecad_model::layer::LayerSpan;
-use ecad_model::{Board, Layer, Side};
+use ecad_model::{Board, Layer};
 use tiny_skia::{
     BlendMode, Color, FillRule, LineCap, LineJoin, Paint, Path, PathBuilder, Pixmap, Shader,
     Stroke, Transform,
@@ -521,7 +521,7 @@ pub(crate) fn mask_items<'a>(
 }
 
 /// The drawing every capture and check of a frame is made from: all layers, seen from
-/// `side`, with outline-font text as filled ink.
+/// one side, with outline-font text as filled ink.
 #[derive(Debug)]
 pub(crate) struct BoardDrawing {
     pub drawing: Drawing,
@@ -535,16 +535,10 @@ thread_local! {
 }
 
 /// Flattens `board`. [`BoardRenderer`] keeps the result.
-pub(crate) fn drawing(board: &Board, side: Side) -> BoardDrawing {
+pub(crate) fn drawing(board: &Board, options: &BoardOptions) -> BoardDrawing {
     #[cfg(test)]
     FLATTENED.with(|n| n.set(n.get() + 1));
-    let mut drawing = board_drawing(
-        board,
-        &BoardOptions {
-            side,
-            ..BoardOptions::default()
-        },
-    );
+    let mut drawing = board_drawing(board, options);
     for l in &mut drawing.layers {
         if l.key == HOLES_KEY {
             // The display list gives a hole its owner alone. A drill mask is chosen by net.
@@ -950,7 +944,7 @@ pub(crate) mod tests {
             );
         }
         // The fence is still part of the picture.
-        let d = drawing(&fenced, Side::Top);
+        let d = drawing(&fenced, &BoardOptions::default());
         let top = draw_layer(&d.drawing, Layer::TOP_COPPER).unwrap();
         assert!(top.items.iter().any(|it| it.keepout), "drawn as a keep-out");
         let report = edge(&fenced, &EdgeRequest::default()).unwrap();

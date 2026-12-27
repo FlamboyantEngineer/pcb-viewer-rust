@@ -120,6 +120,11 @@ pub(crate) fn same_layers<T>(a: &[Arc<T>], b: &[Arc<T>]) -> bool {
 
 /// How the meshes without a field are shown while a layer or a set of [`vectors`] is.
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
+#[cfg_attr(
+    feature = "serde",
+    derive(serde::Serialize, serde::Deserialize),
+    serde(rename_all = "camelCase")
+)]
 pub enum Surroundings {
     /// As without a field. They hide what is behind them.
     #[default]

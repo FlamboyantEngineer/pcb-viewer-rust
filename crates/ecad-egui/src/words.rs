@@ -1,16 +1,21 @@
 //! What the lists, buttons and titles beside the views say, in the language of the host.
 
+mod panels;
+
 use std::borrow::Cow;
 use std::fmt;
 
+use crate::assembly::LengthUnit;
 use crate::navigation::{Gesture, Motion, NavigationScheme};
-use crate::scene3d::triangles_text;
+use crate::scene3d::{SceneWord, triangles_text};
 
-/// What [`ItemView`](crate::ItemView), the lists of [`legend`](crate::legend) and the buttons of the views write
-/// and tell a screen reader. [`Display`](fmt::Display) has it in English, and [`translate`] puts other words in
-/// its place. The names of layers are those of the drawing or the scene, and what the 3D view writes itself
-/// is in [`SceneWord`](crate::SceneWord).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub use panels::{ContactWord, FieldWord, MaterialWord, PlayWord, SectionWord};
+
+/// What `ItemView`, the lists of layers and gestures, the buttons of the views, the panels, the legends of fields and
+/// materials and the rows of controls write and tell a screen reader. [`Display`](fmt::Display) has it in English, and
+/// [`translate`] puts other words in its place. The names of layers are those of the drawing or the scene. What a 3D
+/// or section view writes itself is in [`SceneWord`], and a panel has the same words in [`Self::Scene`].
+#[derive(Debug, Clone, Copy, PartialEq)]
 #[non_exhaustive]
 pub enum ViewWord<'a> {
     /// The title of a symbol with one unit.
@@ -74,6 +79,18 @@ pub enum ViewWord<'a> {
     Wireframe,
     /// What that means, after its name.
     AboutWireframe,
+    /// What a view writes too, such as why there is no value.
+    Scene(SceneWord),
+    /// The panel of contacts.
+    Contact(ContactWord<'a>),
+    /// The list of materials.
+    Material(MaterialWord<'a>),
+    /// The legends, lists and plots of fields.
+    Field(FieldWord<'a>),
+    /// The controls of a sequence of frames.
+    Play(PlayWord<'a>),
+    /// The controls of a section.
+    Section(SectionWord<'a>),
 }
 
 impl fmt::Display for ViewWord<'_> {
@@ -109,8 +126,20 @@ impl fmt::Display for ViewWord<'_> {
             }
             Self::Wireframe => "Wireframe",
             Self::AboutWireframe => "show the models as the edges of their triangles",
+            Self::Scene(word) => return word.fmt(f),
+            Self::Contact(word) => return word.fmt(f),
+            Self::Material(word) => return word.fmt(f),
+            Self::Field(word) => return word.fmt(f),
+            Self::Play(word) => return word.fmt(f),
+            Self::Section(word) => return word.fmt(f),
         };
         f.write_str(text)
+    }
+}
+
+impl From<SceneWord> for ViewWord<'_> {
+    fn from(word: SceneWord) -> Self {
+        Self::Scene(word)
     }
 }
 
@@ -142,9 +171,19 @@ pub fn translate(ctx: &egui::Context, words: Translation) {
 }
 
 /// What `ctx` writes for `word`.
-pub(crate) fn say(ctx: &egui::Context, word: ViewWord<'_>) -> Cow<'static, str> {
+pub(crate) fn say<'a>(ctx: &egui::Context, word: impl Into<ViewWord<'a>>) -> Cow<'static, str> {
+    let word = word.into();
     match ctx.data(|d| d.get_temp::<Translation>(id())) {
         Some(words) => words(word),
         None => word.to_string().into(),
+    }
+}
+
+/// The decimals of a length written in `unit` that say as much as `mm` decimals of a millimetre, or a little more.
+pub(crate) fn decimals(unit: LengthUnit, mm: usize) -> usize {
+    match unit {
+        LengthUnit::Mm => mm,
+        LengthUnit::Inch => mm + 1,
+        LengthUnit::Mil => mm.saturating_sub(2).max(1),
     }
 }

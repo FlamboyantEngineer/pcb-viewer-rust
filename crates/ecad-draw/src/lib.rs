@@ -10,6 +10,7 @@
 //! - [`sheet::sheet_drawing`] turns a schematic sheet into one layer with symbols, wires,
 //!   labels, ports, sheet symbols and the page frame.
 //! - [`tess`] turns primitives into triangles for GPU renderers.
+//! - [`emphasis`] has the triangles that show a selection and highlighted nets.
 //!
 //! ```
 //! use ecad_model::board::Board;
@@ -40,6 +41,7 @@
 pub mod board;
 #[cfg(feature = "images")]
 mod embedded;
+pub mod emphasis;
 mod endings;
 pub mod font;
 pub mod lettering;

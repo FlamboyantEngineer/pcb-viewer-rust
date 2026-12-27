@@ -473,7 +473,7 @@ fn draw<'a>(
     let painted = piece.as_ref().map(|p| p.look);
     let (color, emission) = match painted {
         Some(look) => (look.color, [0.0; 3]),
-        None => material(mesh, frame.selected),
+        None => material(mesh, frame.selected, frame.look.selected),
     };
     // Materials are shown on faces.
     let has_lines = painted.is_none() || fields.materials.is_none();

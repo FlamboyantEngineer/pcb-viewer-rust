@@ -140,7 +140,9 @@ Sources: `crates/pcb-scene3d/src/nearest.rs`, `measure.rs` and `measure/` in `cr
 - **7.11** Texts make room for each other within the picture, first upward and then downward.
 - **7.12** The steps need no view: `MeasureSession` takes the picks and has the state, and `Annotations` keeps the
   values, for a scene, its features and settings (`MeasureStage`). `Annotations::settle` waits for values that are
-  pending. The view hands its clicks to the same types.
+  pending, and tells the clicks that wait for one. A window of another kind does as the view: in each frame `turn` goes on
+  with what is pending without holding it up, and `hover`, `click`, `refresh` and `picture` hand on the pointer and say
+  what to draw. The view hands its clicks to the same types.
 - **7.13** With the feature `serde` a `Query` and an `Annotation` are saved. In a scene that was built again
   `Query::rebound` gives the same query with the instances and revisions of there, or nothing when an instance is
   gone. For how long the names in it are valid is in PV-ASM-4.8.
@@ -148,6 +150,7 @@ Sources: `crates/pcb-scene3d/src/nearest.rs`, `measure.rs` and `measure/` in `cr
   It is not drawn then, has the reason in its `result`, can be saved again as it is, and gets its value once the
   part is there. A part with another revision makes it `Stale` until the host says with `rebind_annotations` that
   its geometry is the saved one. `Annotations::restore` and `rebind` do the same without a view.
+- **7.15** `Quantity::COMMON` and `PickFilter::ALL` list what a tool offers, each with a `label` in English.
 
 `Scene3dEvents::measure` tells the host of picks, refusals, dimensions and cancelling. A host that keeps
 dimensions saves `Annotation::query`, and after loading gives it to `restore_annotation` (7.14). Where instances got other

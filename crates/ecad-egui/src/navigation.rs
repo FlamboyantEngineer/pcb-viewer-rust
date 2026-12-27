@@ -7,8 +7,10 @@
 
 use std::fmt;
 
+use crate::camera::Camera2d;
 use egui::{
-    Event, EventFilter, InputState, Key, Modifiers, PointerButton, Pos2, Response, Vec2, vec2,
+    Context, Event, EventFilter, InputState, Key, Modifiers, PointerButton, Pos2, Rect, Response,
+    Vec2, vec2,
 };
 
 /// How the pointer pans, zooms, turns and selects. A host picks one per view
@@ -471,6 +473,49 @@ pub(crate) fn hold_arrows(view: &Response) {
         };
         view.ctx
             .memory_mut(|m| m.set_focus_lock_filter(view.id, arrows));
+    }
+}
+
+/// Zooms a flat view by `factor` keeping what is under `anchor`. A factor of 1 leaves the camera as it is, to the
+/// last bit: an idle view keeps what it has drawn.
+pub(crate) fn zoom_flat(camera: &mut Camera2d, rect: Rect, anchor: Pos2, factor: f32) {
+    if (factor - 1.0).abs() > 1e-6 {
+        camera.zoom_at(rect, anchor, factor);
+    }
+}
+
+/// Moves a flat view by the wheel and by two fingers. `at` is where the pointer is over it.
+pub(crate) fn wheel_flat(
+    camera: &mut Camera2d,
+    rect: Rect,
+    (ctx, at): (&Context, Pos2),
+    scheme: NavigationScheme,
+) {
+    let speed = ctx.options(|o| o.input_options.scroll_zoom_speed);
+    let scroll = ctx.input(|i| scroll(i, speed, scheme, ViewKind::Drawing));
+    let factor = if (scroll.zoom - 1.0).abs() > 1e-6 {
+        scroll.zoom
+    } else {
+        (scroll.zoom_points / 200.0).exp()
+    };
+    camera.pan(scroll.pan);
+    zoom_flat(camera, rect, scroll.center.unwrap_or(at), factor);
+}
+
+/// Moves a flat view by the drag in progress on `response`.
+pub(crate) fn drag_flat(
+    camera: &mut Camera2d,
+    rect: Rect,
+    response: &Response,
+    scheme: NavigationScheme,
+) {
+    match dragged(response, scheme, ViewKind::Drawing) {
+        Some((Motion::Pan, d)) => camera.pan(d),
+        Some((Motion::Zoom, d)) => {
+            let press = response.ctx.input(|i| i.pointer.press_origin());
+            zoom_flat(camera, rect, press.unwrap_or(rect.center()), drag_zoom(d));
+        }
+        Some((Motion::Orbit | Motion::Select, _)) | None => {}
     }
 }
 

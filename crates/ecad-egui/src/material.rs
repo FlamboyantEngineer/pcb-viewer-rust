@@ -37,6 +37,6 @@ mod view;
 pub(crate) use ecad_scene::internal::area_in_scene;
 pub(crate) use ecad_scene::internal::material::{Cover, Memory, interface_of};
 pub use ecad_scene::material::*;
-pub use legend::material_legend;
+pub use legend::{material_legend, material_sign};
 pub(crate) use look::{Mark, Sign, colors, paint_sign, patch_step, period};
 pub use view::{Channel, Coloring, MaterialEvent, MaterialView, Others};

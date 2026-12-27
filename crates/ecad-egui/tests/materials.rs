@@ -663,3 +663,57 @@ fn a_contact_seen_from_its_edge_stays_in_its_place() {
         }
     }
 }
+
+/// PV-MAT-6.7
+#[test]
+fn the_legend_speaks_the_language_of_the_host() {
+    let before = scene(1.0);
+    let mut view = Scene3dView::new(Arc::new(before.clone()));
+    view.set_materials(Some(Arc::new(map(&before))));
+    view.set_data(Arc::new(scene(1.5)));
+    view.material_view.isolated = [Group::Stale].into();
+    view.material_view.interfaces = true;
+    let mut host = Host::new();
+    ecad_egui::translate(&host.h.ctx, |word| fixture::bracketed(word));
+    settle(&mut host, &mut view);
+    let texts = host
+        .nodes
+        .iter()
+        .filter_map(|(_, n)| n.label().or(n.value()));
+    let texts: Vec<_> = texts.map(str::to_owned).collect();
+    let checked = view.checked_materials().unwrap();
+    let mut of_host = vec!["K", "W"];
+    let materials = view.materials().unwrap();
+    let names = (checked.regions().iter().map(|r| &*r.region.name))
+        .chain(materials.materials.iter().map(|m| &*m.name))
+        .chain(materials.interfaces.iter().map(|i| &*i.name));
+    of_host.extend(names.flat_map(str::split_whitespace));
+    assert_eq!(fixture::untranslated(&texts, &of_host), [""; 0]);
+    assert!(
+        texts.iter().any(|t| t == "<Color by material>"),
+        "{texts:?}"
+    );
+}
+
+/// PV-MAT-6.7
+#[test]
+fn a_host_draws_the_signs_in_a_list_of_its_own() {
+    let mut h = fixture::Harness::new();
+    let mut drawn = |state, color| {
+        let shapes = h.shapes(|ui| {
+            let sign = ecad_egui::material_sign(ui, state, color);
+            assert!(sign.rect.is_positive());
+        });
+        shapes.len()
+    };
+    let steel = Some(Color32::from_rgb(1, 2, 3));
+    let plain = drawn(RegionState::Assigned, steel);
+    for state in [
+        RegionState::Estimated,
+        RegionState::Missing,
+        RegionState::Conflicting,
+        RegionState::Stale,
+    ] {
+        assert!(drawn(state, steel) > plain, "{state:?} has a pattern");
+    }
+}

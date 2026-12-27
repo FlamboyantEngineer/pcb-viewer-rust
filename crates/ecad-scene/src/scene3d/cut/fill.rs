@@ -421,6 +421,7 @@ fn columns([u, v, n, o]: [V3; 4]) -> [f32; 16] {
 /// `face` with the looks of `of`, shown and hidden with it.
 fn with_looks(face: CpuMesh, of: &CpuMesh) -> CpuMesh {
     CpuMesh {
+        pin: of.pin.clone(),
         color: of.color,
         surface: of.surface,
         component: of.component,

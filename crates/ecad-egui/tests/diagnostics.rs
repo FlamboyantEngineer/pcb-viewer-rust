@@ -7,6 +7,7 @@ use std::collections::BTreeSet;
 use std::sync::Arc;
 use std::time::Duration;
 
+use ecad_egui::assembly::LengthUnit;
 use ecad_egui::field::{
     Inspect, LayerGaps, LayerPlaces, MarkChoice, MarkProbe, Profile, ProfileMark, ResultSurface,
     SampleId, SampleMarks, SurfaceSamples, gap_list, profile_plot,
@@ -321,7 +322,7 @@ fn regions_without_a_value_are_listed_with_their_number_and_place() {
             harness.click(60.0, 8.0);
         }
         harness.frame_only(|ui| {
-            clicked = clicked.or(gap_list(ui, &gaps));
+            clicked = clicked.or(gap_list(ui, &gaps, LengthUnit::Mm));
         });
     }
     assert_eq!(clicked, Some(0), "the first line was clicked");
@@ -473,7 +474,8 @@ fn the_plot_names_the_place_under_the_pointer_and_the_view_marks_it() {
         harness.hover(x, 80.0);
         for _ in 0..2 {
             harness.frame_only(|ui| {
-                found = profile_plot(ui, &line, None, egui::vec2(700.0, 160.0)).hovered;
+                found =
+                    profile_plot(ui, &line, None, LengthUnit::Mm, egui::vec2(700.0, 160.0)).hovered;
             });
         }
         found
@@ -654,4 +656,48 @@ fn samples_shared_by_two_grids_stand_out_on_both() {
         (away[0].abs() - 0.25).abs() < 1e-9 && spots[0].reading == spots[1].reading,
         "{away:?}"
     );
+}
+
+/// PV-FIELD-2.8
+#[test]
+fn lists_plots_and_legends_speak_the_language_and_the_unit_of_the_host() {
+    let scene = scene();
+    let layer = on_copper(&scene, linear);
+    let (_, top) = copper(&scene);
+    let line = |to: f64| {
+        let path = [[-to, 0.0, top], [to, 0.0, top]];
+        let up = [0.0, 0.0, 1.0];
+        layer
+            .profile(&scene, None, &path, Spacing::Step(0.5), up, 0.5)
+            .unwrap()
+    };
+    let (long, gaps) = (line(12.7), layer.gaps(&scene, 1));
+    let volume = Samples::from_readings([Reading::None(Validity::Missing); 8]);
+    let step = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
+    let empty = Grid3::new([2; 3], [0.0; 3], step, volume).unwrap();
+    let empty = Profile::of_volume(info(0), &empty, &[[0.0; 3], [1.0; 3]], Spacing::Count(3));
+    let empty = empty.unwrap();
+    let mut harness = Harness::new();
+    ecad_egui::translate(&harness.ctx, |word| fixture::bracketed(word));
+    harness.hover(200.0, 80.0);
+    let narrow = ColorScale::linear(-1.0, 1.0).unwrap();
+    let mut texts = Vec::new();
+    for _ in 0..2 {
+        let shapes = harness.shapes(|ui| {
+            for profile in [&long, &empty] {
+                profile_plot(ui, profile, None, LengthUnit::Mil, egui::vec2(700.0, 160.0));
+            }
+            gap_list(ui, &gaps, LengthUnit::Mil);
+            gap_list(ui, &LayerGaps::default(), LengthUnit::Mil);
+            ecad_egui::color_legend(ui, "linear", &narrow, Some(&layer.stats()), 120.0);
+        });
+        texts = fixture::written(&shapes);
+    }
+    assert_eq!(fixture::untranslated(&texts, &["linear", "V"]), [""; 0]);
+    let has = |text: &str| texts.iter().any(|t| t.contains(text));
+    assert!(has("<mil along the line>") && has("<above>"), "{texts:?}");
+    // 25.4 mm are 1000 mil, and the last round number on the axis is that.
+    assert!(texts.iter().any(|t| t == "1000"), "{texts:?}");
+    let on = gaps.regions[0].region.at[0] / 0.0254;
+    assert!(has(&format!("{on:.1}")) && !has("mm"), "{on} {texts:?}");
 }

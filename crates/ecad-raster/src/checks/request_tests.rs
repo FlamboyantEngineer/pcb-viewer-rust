@@ -230,6 +230,59 @@ fn a_renderer_flattens_its_board_once() {
     }
 }
 
+/// PV-RAST-8.2: a report on white paper with one net in full colour, beside a renderer for the screen that
+/// was given the same shapes.
+#[test]
+fn a_picture_has_the_colours_of_the_host_and_the_chosen_net() {
+    use crate::{CaptureRequest, FlatBoard, ImageSpec};
+    use ecad_draw::Rgba;
+    use ecad_draw::board::{BoardColors, BoardOptions};
+    let board = busy_board();
+    let white = BoardOptions {
+        colors: BoardColors {
+            background: Rgba([255; 4]),
+            ..BoardColors::kicad()
+        },
+        ..BoardOptions::default()
+    };
+    let from = |side, nets: &[usize]| ImageSpec {
+        side,
+        layers: Some(vec![Layer::TOP_COPPER]),
+        nets: nets.iter().copied().collect(),
+        ..ImageSpec::default()
+    };
+    let request = CaptureRequest {
+        images: vec![
+            from(Side::Top, &[]),
+            from(Side::Top, &[1]),
+            from(Side::Bottom, &[1]),
+        ],
+        ..CaptureRequest::default()
+    };
+    let flat = FlatBoard::default();
+    let paper = BoardRenderer::with_shapes(&board, flat.clone()).with_options(white);
+    let screen = BoardRenderer::with_shapes(&board, flat);
+    let printed = paper.capture(&request).unwrap();
+    let shown = screen.capture(&request).unwrap();
+    assert_eq!(shown, crate::capture(&board, &request).unwrap());
+    // The edge of the board is a line. Beside it is the background.
+    for image in &printed.images {
+        assert_eq!(image.pixel(0, 0), [255; 4]);
+    }
+    let frame = &printed.frame;
+    let one = BTreeSet::from([1]);
+    let net = crate::layer_mask(&board, frame, Layer::TOP_COPPER, Some(&one), None);
+    let whole: Vec<usize> = (0..net.bits.len()).filter(|i| net.bits[*i]).collect();
+    let color = |image: &crate::Image, i: usize| image.rgba[4 * i..4 * i + 4].to_vec();
+    let [plain, lit, _] = &printed.images[..] else {
+        unreachable!("three images were asked for")
+    };
+    let full = whole
+        .iter()
+        .filter(|i| color(lit, **i) == color(plain, **i));
+    assert!(full.count() * 10 > whole.len() * 9 && !whole.is_empty());
+}
+
 /// PV-RAST-3.8: a comparison from a request is that of the two masks, and skips the picture.
 #[test]
 fn a_comparison_request_compares_the_two_masks() {
