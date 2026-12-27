@@ -130,13 +130,16 @@ pub(super) fn compare_in(
 
 fn compare_masks(frame: &Frame, a: &Mask, b: &Mask, picture: bool) -> CompareReport {
     let both = a.and(b);
-    let a_only = a.and_not(b);
-    let b_only = b.and_not(a);
-    let union = a.or(b).count();
+    // Count in pixels so a small difference survives rounding to square millimetres.
+    let in_a = a.count();
+    let in_b = b.count();
+    let shared = both.count();
+    let union = in_a - shared + in_b;
+    let area = |pixels: usize| pixels as f32 * frame.pixel_area();
     let image = if picture && frame.is_valid() {
         let mut c = Canvas::new(frame, [0, 0, 0]);
-        c.mask(&a_only, palette::A);
-        c.mask(&b_only, palette::B);
+        c.mask(a, palette::A);
+        c.mask(b, palette::B);
         c.mask(&both, palette::BOTH);
         c.finish()
     } else {
@@ -144,15 +147,15 @@ fn compare_masks(frame: &Frame, a: &Mask, b: &Mask, picture: bool) -> CompareRep
     };
     CompareReport {
         frame: *frame,
-        a_mm2: a.area_mm2(frame),
-        b_mm2: b.area_mm2(frame),
-        both_mm2: both.area_mm2(frame),
-        a_only_mm2: a_only.area_mm2(frame),
-        b_only_mm2: b_only.area_mm2(frame),
+        a_mm2: area(in_a),
+        b_mm2: area(in_b),
+        both_mm2: area(shared),
+        a_only_mm2: area(in_a - shared),
+        b_only_mm2: area(in_b - shared),
         iou: if union == 0 {
             1.0
         } else {
-            both.count() as f32 / union as f32
+            shared as f32 / union as f32
         },
         both_bounds: both.bounds_mm(frame),
         image,
@@ -165,6 +168,25 @@ mod tests {
     use super::*;
     use crate::layer_mask;
     use crate::raster::tests::{frame_10, slot_board};
+
+    #[test]
+    fn each_pixel_contributes_to_one_comparison_class() {
+        let f = frame_10().sub(0, 0, 4, 1);
+        let mut a = Mask::new(&f);
+        let mut b = Mask::new(&f);
+        assert_eq!(compare(&f, &a, &b).iou.to_bits(), 1.0_f32.to_bits());
+        a.bits.copy_from_slice(&[false, true, false, true]);
+        b.bits.copy_from_slice(&[false, false, true, true]);
+        let report = compare(&f, &a, &b);
+        for area in [report.a_only_mm2, report.b_only_mm2, report.both_mm2] {
+            assert_eq!(area.to_bits(), f.pixel_area().to_bits());
+        }
+        assert!((report.iou - 1.0 / 3.0).abs() < f32::EPSILON);
+        let colors = [[0; 3], palette::A, palette::B, palette::BOTH];
+        for (x, color) in colors.into_iter().enumerate() {
+            assert_eq!(&report.image.pixel(x as u32, 0)[..3], &color);
+        }
+    }
 
     #[test]
     fn overlap_of_trace_and_plane() {

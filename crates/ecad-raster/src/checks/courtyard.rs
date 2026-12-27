@@ -1,6 +1,6 @@
 //! Copper under component courtyards and inside keep-outs.
 
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 
 use ecad_draw::board::zone_area;
 use ecad_draw::tess::fill_prims;
@@ -11,7 +11,8 @@ use ecad_model::{Board, Layer, Side};
 use super::axes::Points;
 use super::{Canvas, NetRef, distinct, palette};
 use crate::capture::{check_choice, check_net_choice};
-use crate::raster::{ItemKind, mask_items, net_map_in, paint, shape};
+use crate::frame::check_count;
+use crate::raster::{ItemKind, mask_items, net_map_in, new_pixmap, paint, shape};
 use crate::renderer::BoardRenderer;
 use crate::{Frame, FrameSpec, Image, Mask, NetMap, Result, board_mask};
 
@@ -114,7 +115,7 @@ const LARGE_OUTLINE_PX: u32 = 4096;
 
 /// The area enclosed by `prims` (outlines or filled), on `frame`: everything the outside
 /// cannot reach without crossing them. Works on the prims' bounding box only, and on a
-/// coarser picture of it when it is larger than [`MAX_OUTLINE_PX`].
+/// coarser picture if the full outline exceeds a side or area limit.
 fn enclosed(frame: &Frame, prims: &[Prim]) -> Vec<usize> {
     let mut b = ecad_draw::Bounds::EMPTY;
     for p in prims {
@@ -137,7 +138,7 @@ fn enclosed(frame: &Frame, prims: &[Prim]) -> Vec<usize> {
     }
     let index = |x: i64, y: i64| (y * fw + x) as usize;
     let (bw, bh) = (i1.saturating_sub(i0), j1.saturating_sub(j0));
-    if bw > MAX_OUTLINE_PX || bh > MAX_OUTLINE_PX {
+    if bw > MAX_OUTLINE_PX || bh > MAX_OUTLINE_PX || (bw * bh) as u64 > crate::MAX_PIXELS {
         // The part in view alone would not do: its border may lie inside the outline.
         let [w, h] = b.size();
         let area = b.expand(w.max(h) * 4.0 / LARGE_OUTLINE_PX as f32);
@@ -172,7 +173,7 @@ fn enclosed(frame: &Frame, prims: &[Prim]) -> Vec<usize> {
 /// The pixels of `frame` that its border cannot reach without crossing `prims`.
 fn not_outside(frame: &Frame, prims: &[Prim]) -> Mask {
     let mut inside = Mask::new(frame);
-    let Some(mut pm) = tiny_skia::Pixmap::new(frame.width, frame.height) else {
+    let Some(mut pm) = new_pixmap(frame) else {
         return inside;
     };
     for p in prims {
@@ -180,38 +181,39 @@ fn not_outside(frame: &Frame, prims: &[Prim]) -> Mask {
             paint(&mut pm, &s, tiny_skia::Color::WHITE, false);
         }
     }
-    let wall: Vec<bool> = pm.pixels().iter().map(|p| p.alpha() > 0).collect();
     let (w, h) = (frame.width as usize, frame.height as usize);
-    let mut out = vec![false; w * h];
-    let mut stack: Vec<usize> = Vec::new();
+    // Mark outside pixels when queued, so a broad open area keeps just its frontier.
+    inside.bits.fill(true);
+    let mut frontier = VecDeque::new();
+    let mut visit = |i: usize, queue: &mut VecDeque<usize>| {
+        if inside.bits[i] && pm.pixels()[i].alpha() == 0 {
+            inside.bits[i] = false;
+            queue.push_back(i);
+        }
+    };
     for x in 0..w {
-        stack.push(x);
-        stack.push((h - 1) * w + x);
+        visit(x, &mut frontier);
+        visit((h - 1) * w + x, &mut frontier);
     }
     for y in 0..h {
-        stack.push(y * w);
-        stack.push(y * w + w - 1);
+        visit(y * w, &mut frontier);
+        visit(y * w + w - 1, &mut frontier);
     }
-    while let Some(i) = stack.pop() {
-        if out[i] || wall[i] {
-            continue;
-        }
-        out[i] = true;
+    while let Some(i) = frontier.pop_front() {
         let (x, y) = (i % w, i / w);
         if x > 0 {
-            stack.push(i - 1);
+            visit(i - 1, &mut frontier);
         }
         if x + 1 < w {
-            stack.push(i + 1);
+            visit(i + 1, &mut frontier);
         }
         if y > 0 {
-            stack.push(i - w);
+            visit(i - w, &mut frontier);
         }
         if y + 1 < h {
-            stack.push(i + w);
+            visit(i + w, &mut frontier);
         }
     }
-    inside.bits = out.iter().map(|reached| !reached).collect();
     inside
 }
 
@@ -262,7 +264,8 @@ thread_local! {
 ///
 /// # Errors
 ///
-/// Fails on an unknown net, an empty list (`invalid_request`) or a frame that cannot be made.
+/// Fails on an unknown net, an empty list (`invalid_request`), a frame that cannot be made,
+/// or more than [`MAX_TOTAL_PIXELS`](crate::MAX_TOTAL_PIXELS) across the layer maps.
 pub fn courtyards(board: &Board, request: &CourtyardRequest) -> Result<CourtyardReport> {
     courtyards_in(&BoardRenderer::new(board), request)
 }
@@ -281,7 +284,6 @@ pub(super) fn courtyards_in(
     check_choice("kinds", request.kinds.as_deref())?;
     check_choice("components", request.components.as_deref())?;
     let frame = Frame::for_board(board, &request.frame)?;
-    let d = on.layers();
     let kinds = request
         .kinds
         .clone()
@@ -292,6 +294,8 @@ pub(super) fn courtyards_in(
             .clone()
             .unwrap_or_else(|| board.copper_layers()),
     );
+    check_count(&frame, layers.len(), false)?;
+    let d = on.layers();
     let maps: Vec<(Layer, NetMap)> = layers
         .iter()
         .map(|&l| (l, net_map_in(d, &frame, l, Some(&kinds))))
@@ -396,6 +400,30 @@ type Rule = (Option<usize>, Option<usize>, Layer, KeepOut, Vec<Prim>);
 /// Where a keep-out hit is counted: zone, graphic, layer, kind, net.
 type HitKey = (Option<usize>, Option<usize>, Layer, ItemKind, Option<usize>);
 
+/// A rule on a non-copper layer applies to every foil.
+fn forbidden<'a>(
+    copper: &'a [Layer],
+    layer: &'a Layer,
+    rule: KeepOut,
+) -> impl Iterator<Item = (Layer, ItemKind)> + 'a {
+    let layers = if layer.is_copper() {
+        std::slice::from_ref(layer)
+    } else {
+        copper
+    };
+    let kinds = [
+        (rule.tracks, ItemKind::Track),
+        (rule.vias, ItemKind::Via),
+        (rule.pads, ItemKind::Pad),
+        (rule.pours, ItemKind::Zone),
+    ];
+    layers.iter().flat_map(move |&l| {
+        kinds
+            .into_iter()
+            .filter_map(move |(on, kind)| on.then_some((l, kind)))
+    })
+}
+
 /// What to check in keep-outs.
 #[derive(Debug, Clone, PartialEq, Default)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
@@ -457,7 +485,8 @@ pub struct KeepoutReport {
 ///
 /// # Errors
 ///
-/// Fails on a frame that cannot be made.
+/// Fails on a frame that cannot be made, or more than [`MAX_TOTAL_PIXELS`](crate::MAX_TOTAL_PIXELS)
+/// across the distinct maps of forbidden copper.
 pub fn keepouts(board: &Board, request: &KeepoutRequest) -> Result<KeepoutReport> {
     keepouts_in(&BoardRenderer::new(board), request)
 }
@@ -472,7 +501,6 @@ pub(super) fn keepouts_in(
 ) -> Result<KeepoutReport> {
     let board = on.board;
     let frame = Frame::for_board(board, &request.frame)?;
-    let d = on.layers();
     let copper = board.copper_layers();
     let mut rules: Vec<Rule> = Vec::new();
     for (i, z) in board.zones.iter().enumerate() {
@@ -487,6 +515,13 @@ pub(super) fn keepouts_in(
             rules.push((None, Some(i), g.layer, k, prims));
         }
     }
+    // Many rules share a single map. Charge each layer and kind once, before drawing.
+    let planes: BTreeSet<_> = rules
+        .iter()
+        .flat_map(|(_, _, layer, rule, _)| forbidden(&copper, layer, *rule))
+        .collect();
+    check_count(&frame, planes.len(), false)?;
+    let d = on.layers();
     let mut maps: HashMap<(Layer, ItemKind), NetMap> = HashMap::new();
     let mut acc: BTreeMap<HitKey, Acc> = BTreeMap::new();
     let mut hit = Mask::new(&frame);
@@ -496,34 +531,18 @@ pub(super) fn keepouts_in(
         for &i in &area {
             areas.bits[i] = true;
         }
-        let layers: Vec<Layer> = if layer.is_copper() {
-            vec![*layer]
-        } else {
-            copper.clone()
-        };
-        let forbidden: Vec<ItemKind> = [
-            (k.tracks, ItemKind::Track),
-            (k.vias, ItemKind::Via),
-            (k.pads, ItemKind::Pad),
-            (k.pours, ItemKind::Zone),
-        ]
-        .into_iter()
-        .filter_map(|(on, kind)| on.then_some(kind))
-        .collect();
-        for l in layers {
-            for &kind in &forbidden {
-                let map = maps
-                    .entry((l, kind))
-                    .or_insert_with(|| net_map_in(d, &frame, l, Some(&[kind])));
-                #[cfg(test)]
-                VISITED.with(|v| v.set(v.get() + area.len()));
-                for &i in &area {
-                    let Some(net) = map.net(i) else { continue };
-                    hit.bits[i] = true;
-                    acc.entry((*zone, *graphic, l, kind, net))
-                        .or_default()
-                        .add(i, frame.width);
-                }
+        for (l, kind) in forbidden(&copper, layer, *k) {
+            let map = maps
+                .entry((l, kind))
+                .or_insert_with(|| net_map_in(d, &frame, l, Some(&[kind])));
+            #[cfg(test)]
+            VISITED.with(|v| v.set(v.get() + area.len()));
+            for &i in &area {
+                let Some(net) = map.net(i) else { continue };
+                hit.bits[i] = true;
+                acc.entry((*zone, *graphic, l, kind, net))
+                    .or_default()
+                    .add(i, frame.width);
             }
         }
     }
@@ -600,6 +619,22 @@ mod tests {
             max_width: 2000,
             max_height: 2000,
             ..FrameSpec::default()
+        }
+    }
+
+    #[test]
+    fn courtyard_fill_stops_at_closed_walls_and_flows_through_gaps() {
+        let frame = crate::raster::tests::frame_10();
+        let outline = |closed| Prim::Stroke {
+            points: vec![[5.0, 5.0], [15.0, 5.0], [15.0, 15.0], [5.0, 15.0]],
+            width: 0.4,
+            closed,
+        };
+        for closed in [true, false] {
+            let mask = not_outside(&frame, &[outline(closed)]);
+            assert_eq!(mask.at(&frame, [10.0, 10.0]), closed);
+            assert!(mask.at(&frame, [10.0, 5.0]));
+            assert!(!mask.at(&frame, [4.0, 10.0]));
         }
     }
 

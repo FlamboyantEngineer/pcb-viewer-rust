@@ -15,6 +15,11 @@ Sources: `crates/ecad-raster/src/`. Tests: the test modules in those files.
   No side may exceed 16 384 pixels, no image 16 megapixels (`MAX_PIXELS`) and no fixed scale 4096 pixels
   per millimetre; all pictures and planes of one request together stay within 64 megapixels
   (`MAX_TOTAL_PIXELS`). More is the error `image_too_large`, before anything is drawn.
+  A frame supplied directly or read from JSON must also satisfy the side and pixel limits
+  and have finite, positive extents and scale. The total limit counts each distinct map held
+  for courtyard checks (by layer) or keep-outs (by layer and kind), even without pictures.
+  On an invalid frame, masks and net maps have
+  no pixels and `render_styled` returns `invalid_frame`.
 - **1.4** The bottom side is not mirrored unless `mirrored` is set. Pixels of both sides then lie over
   each other.
 - **1.5** `Frame::to_px`, `to_mm`, `pixel_center` and `pixel_of` convert. Pixel rows run from the top.
@@ -70,8 +75,8 @@ Lists stop at `limit` entries, 50 when it is 0.
 - **3.4** `edge` needs a board outline that encloses an area. A distance is a lower bound (`capped`)
   only where the board goes on past the frame. Its picture ends at 1 mm by default.
 - **3.5** `courtyards` skips parts without a courtyard and counts them. A part's own nets do not
-  count. An outline of any size is checked, one larger than 8192 pixels on a coarser picture. A layer
-  named twice counts once.
+  count. An outline of any size is checked. An outline over 8192 pixels per side or
+  `MAX_PIXELS` in area uses a coarser picture. A layer named twice counts once.
 - **3.6** `keepouts` checks tracks, vias, pads and pours. The restriction on footprints is not checked.
 - **3.7** Distance pictures run from red (close) to blue (far); `HEAT_LEGEND` has the colours.
 - **3.8** `compare_layers` takes a `CompareRequest`: for each side layers (every copper layer by default),
