@@ -1,10 +1,12 @@
 //! Resource bounds for STEP trimming. Keep the CAD kernel's analytic surfaces
 //! and trim topology, but sample splines with finite budgets in each direction.
 
+use std::collections::HashSet;
 use std::f64::consts::TAU;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 
-use super::geometry::{Conic, Curve, ElementarySurface, StepSurface, SweptCurve};
+use super::cone;
+use super::geometry::{Cone, Conic, Curve, ElementarySurface, StepSurface, SweptCurve};
 use super::normalize_spline_domain;
 use truck_geometry::prelude::{Processor, RevolutedCurve};
 use truck_meshalgo::prelude::*;
@@ -24,13 +26,22 @@ const MIN_RELATIVE_TOLERANCE: f64 = 1e-5;
 /// The mesh of a shell before its faces are placed.
 pub(super) type Meshed = CompressedShell<Point3, PolylineCurve<Point3>, Option<PolygonMesh>>;
 
-/// Makes a shell safe to mesh, and gives the places its remaining faces had. `mm_per_unit` is
+/// A face that remains of a shell.
+#[derive(Debug, Clone, Copy)]
+pub(super) struct Kept {
+    /// Its place among the faces the shell had.
+    pub place: usize,
+    /// The tip of its cone, where it can reach that.
+    pub tip: Option<Point3>,
+}
+
+/// Makes a shell safe to mesh, and gives its remaining faces. `mm_per_unit` is
 /// the largest scale it is drawn at.
 pub(super) fn prepare(
     mut shell: CompressedShell<Point3, Curve, StepSurface>,
     tol: f64,
     mm_per_unit: f64,
-) -> (CompressedShell<Point3, Curve, Surface>, Vec<usize>) {
+) -> (CompressedShell<Point3, Curve, Surface>, Vec<Kept>) {
     for edge in &mut shell.edges {
         let range = match &edge.curve {
             Curve::Conic(_) => Some(edge.curve.range_tuple()),
@@ -76,12 +87,21 @@ pub(super) fn prepare(
                 return None;
             }
             normalize_spline_domain(&mut f.surface);
+            let mut tip = None;
+            if let StepSurface::ElementarySurface(e) = &mut f.surface
+                && let ElementarySurface::Cone(cone) = e.as_mut()
+            {
+                let used = || f.boundaries.iter().flatten().map(|e| e.index);
+                let is_joined = used().collect::<HashSet<_>>().len() < used().count();
+                let edges = used().map(|e| &shell.edges[e].curve);
+                tip = cone::start_at_tip(cone, edges, is_joined);
+            }
             // A surface with no finite frame (a plane with a degenerate reference
             // direction) never finishes meshing (S4-2); leave the face out.
             if !has_size(&f.surface) || !evaluates(&f.surface) || !spline_near(&f.surface, near) {
                 return None;
             }
-            kept.push(i);
+            kept.push(Kept { place: i, tip });
             Some(CompressedFace {
                 boundaries: f.boundaries,
                 orientation: f.orientation,
@@ -293,6 +313,17 @@ fn revolved<C: ParametricCurve3D>(
 pub(super) struct Surface(StepSurface, f64);
 
 impl Surface {
+    /// The surface, when it is a cone up to its tip.
+    fn cone(&self) -> Option<&Cone> {
+        match &self.0 {
+            StepSurface::ElementarySurface(e) => match e.as_ref() {
+                ElementarySurface::Cone(cone) => cone::has_tip(cone).then_some(cone),
+                _ => None,
+            },
+            _ => None,
+        }
+    }
+
     fn spline(&self) -> bool {
         matches!(
             self.0,
@@ -350,6 +381,9 @@ impl SearchParameter<D2> for Surface {
         hint: H,
         trials: usize,
     ) -> Option<(f64, f64)> {
+        if let Some(cone) = self.cone() {
+            return cone::parameters(cone, point, hint.into());
+        }
         if !self.spline() {
             return self.0.search_parameter(point, hint, trials);
         }
@@ -464,7 +498,13 @@ mod tests {
             ],
         };
         let (safe, kept) = prepare(shell, 0.01, 1.0);
-        assert_eq!(kept, [1]);
+        assert!(matches!(
+            kept[..],
+            [Kept {
+                place: 1,
+                tip: None
+            }]
+        ));
         let Curve::Polyline(line) = &safe.edges[0].curve else {
             panic!()
         };

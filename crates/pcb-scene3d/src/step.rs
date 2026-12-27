@@ -5,6 +5,7 @@
 //! placements from `REPRESENTATION_RELATIONSHIP_WITH_TRANSFORMATION`, so multi-part
 //! manufacturer models land where they belong.
 
+mod cone;
 mod convert;
 mod exchange;
 mod geometry;
@@ -202,7 +203,7 @@ fn mesh_shells(
 
     for id in shell::all(&index) {
         let converted = shell::convert(&index, trimmed, id);
-        let outlines = flat_outlines(&converted.shell);
+        let outlines = outlines(&converted.shell);
         let unplaced = [Instance::new(fallback)];
         let instances = placements.get(&id).map_or(&unplaced[..], Vec::as_slice);
         // Tessellate once at the finest tolerance required by any instance.
@@ -230,25 +231,28 @@ fn mesh_shells(
         let turned = index.turned_shells.contains(&id);
         let mut faces = Vec::with_capacity(meshed.faces.len());
         for (fi, face) in meshed.faces.iter().enumerate() {
-            let outline = outlines[kept[fi]]
-                .iter()
-                .flatten()
-                .flat_map(|e| meshed.edges[*e].curve.as_slice());
-            let is_beyond = |poly: &PolygonMesh| {
-                Reach::of(outline.clone(), tol).is_some_and(|r| !r.contains(poly.positions()))
+            let tessellation::Kept { place, tip } = kept[fi];
+            let Outline { edges, is_flat } = &outlines[place];
+            let outline = edges.iter().flat_map(|e| meshed.edges[*e].curve.as_slice());
+            // Nothing of a flat face is beyond its edges, nor of a cone beyond its edges and tip.
+            let own = match &tip {
+                Some(tip) => Reach::of(outline.clone().chain([tip]), 2.0 * tol),
+                None if *is_flat => Reach::of(outline.clone(), tol),
+                None => None,
             };
+            let is_beyond = |poly: &PolygonMesh| own.is_some_and(|r| !r.contains(poly.positions()));
             let (poly, is_thin) = match &face.surface {
                 Some(poly) if !is_beyond(poly) => (poly, false),
                 // Between edges with the same chords there is nothing to trim a plane by.
-                _ if is_line(outline.clone(), tol) => (&nothing, true),
+                _ if *is_flat && is_line(outline.clone(), tol) => (&nothing, true),
                 _ => continue,
             };
             // A face whose trim was lost is meshed over its whole parameter range, which
             // for an extrusion with a long direction vector reaches far outside the part.
-            if reach.is_some_and(|r| !r.contains(poly.positions())) {
+            if own.or(reach).is_some_and(|r| !r.contains(poly.positions())) {
                 continue;
             }
-            let id = converted.faces[kept[fi]];
+            let id = converted.faces[place];
             faces.push(FaceMesh {
                 id,
                 color: colors.get(&id).copied().or(shell_color),
@@ -274,17 +278,24 @@ fn mesh_shells(
     Ok(())
 }
 
-/// The edges of each flat face, which has no point beyond them; `None` for a face of another form.
-fn flat_outlines<C>(shell: &CompressedShell<Point3, C, StepSurface>) -> Vec<Option<Vec<usize>>> {
+/// What bounds a face.
+struct Outline {
+    edges: Vec<usize>,
+    /// Whether the face is on a plane.
+    is_flat: bool,
+}
+
+/// The outline of each face of a shell.
+fn outlines<C>(shell: &CompressedShell<Point3, C, StepSurface>) -> Vec<Outline> {
     let is_flat = |surface: &StepSurface| match surface {
         StepSurface::ElementarySurface(e) => matches!(**e, ElementarySurface::Plane(_)),
         _ => false,
     };
-    let edges = |face: &CompressedFace<StepSurface>| {
-        let edges = face.boundaries.iter().flatten();
-        is_flat(&face.surface).then(|| edges.map(|e| e.index).collect())
+    let outline = |face: &CompressedFace<StepSurface>| Outline {
+        edges: face.boundaries.iter().flatten().map(|e| e.index).collect(),
+        is_flat: is_flat(&face.surface),
     };
-    shell.faces.iter().map(edges).collect()
+    shell.faces.iter().map(outline).collect()
 }
 
 /// Whether all points lie on one straight line. Not when there are none.
