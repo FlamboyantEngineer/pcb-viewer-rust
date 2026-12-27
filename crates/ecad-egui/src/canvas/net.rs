@@ -193,7 +193,7 @@ pub(super) fn coats(layer: &DrawLayer, nets: &[usize]) -> Vec<(usize, Option<Tes
 /// of them that can touch them, in drawing order.
 pub(super) fn net_layer(layer: &DrawLayer, on: &[usize], clears: &[(usize, Bounds)]) -> DrawLayer {
     let mut out = DrawLayer {
-        grid_pitch: None,
+        grid: None,
         ..layer.emptied()
     };
     // Merge the net's items with the clear operations in file order. Avoid

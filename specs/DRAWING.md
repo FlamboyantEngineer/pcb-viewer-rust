@@ -37,6 +37,9 @@ Sources: `crates/ecad-draw/src/`. Tests: `crates/ecad-draw/tests/`, mainly `draw
 - **1.11** With the feature `images`, `Image::pixels` reads an embedded PNG, JPEG or BMP, told by its
   bytes and not by its stated type, and makes it smaller than a side the caller names. An image
   over 8192 pixels a side or 64 MiB, a damaged one and any other format give `None`.
+- **1.12** `DrawLayer::grid` is a grid behind a layer, inside the frame, with every tenth line stronger. It is
+  counted from its `origin`, or from the top left corner of the frame, as on paper. Its `color` is that of the
+  strong lines; the others have 45 % of its opacity. A sheet has the grid that its file shows.
 
 ## PV-DRAW-2 Boards
 
@@ -145,7 +148,7 @@ Sources: `crates/ecad-draw/src/`. Tests: `crates/ecad-draw/tests/`, mainly `draw
 - **4.3** Items of a hidden layer, and pads and parts of the far side, are not picked.
 - **4.4** A component is hit inside its courtyard, or its silkscreen or fabrication outline when it has
   none, and on its pads.
-- **4.5** `intersecting` lists what a selection box touches.
+- **4.5** `intersecting` lists what a selection box touches, `enclosed_in` what lies wholly inside one.
 - **4.6** `Owner::kind` is the kind of an object and `OwnerKinds` a set of kinds. A view that lets a
   person choose what can be picked takes the first owner of a hit that `OwnerKinds::allow`s, for the
   pointer and for a click alike.

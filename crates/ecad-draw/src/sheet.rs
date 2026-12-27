@@ -17,7 +17,7 @@ mod pin_pads;
 use crate::board::readable;
 use crate::font::{AUTOMATIC_THICKNESS, StrokeStyle};
 use crate::{
-    Anchor, Bounds, DrawLayer, Drawing, HAIRLINE, Image, Item, LayerKind, Owner, Prim, Rgba,
+    Anchor, Bounds, DrawLayer, Drawing, Grid, HAIRLINE, Image, Item, LayerKind, Owner, Prim, Rgba,
     TextFont, contour_pts, flatten_shape, len, line_width, pt, shape_prims, text_prim, wrap_words,
 };
 
@@ -1648,7 +1648,7 @@ pub fn sheet_drawing_in(sheet: &Sheet, path: &str, theme: &SheetTheme) -> Drawin
         true,
     );
     layer.items = b.items;
-    layer.grid_pitch = sheet.visible_grid.filter(|&v| v > 0).map(len);
+    layer.grid = (sheet.visible_grid.filter(|&v| v > 0)).map(|pitch| Grid::new(len(pitch)));
     let frame = if sheet.paper.is_some() {
         page
     } else {

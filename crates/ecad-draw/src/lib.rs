@@ -924,6 +924,31 @@ pub enum LayerKind {
     Schematic,
 }
 
+/// The lines behind a layer, inside the frame of the drawing. Every tenth is stronger.
+#[derive(Debug, Clone, Copy, PartialEq)]
+#[non_exhaustive]
+pub struct Grid {
+    /// From one line to the next, in millimetres.
+    pub pitch: f32,
+    /// A point where two of the strong lines cross, such as the origin of a footprint. `None` for the top
+    /// left corner of the [frame](Drawing::frame), as on paper.
+    pub origin: Option<Pt>,
+    /// Colour of the strong lines. The others have less than half of its opacity. `None` for a faint grey made
+    /// for white paper.
+    pub color: Option<Rgba>,
+}
+
+impl Grid {
+    /// A grid from the corner of the frame, in grey.
+    pub fn new(pitch: f32) -> Self {
+        Self {
+            pitch,
+            origin: None,
+            color: None,
+        }
+    }
+}
+
 /// One named layer of a drawing.
 #[derive(Debug, Clone, PartialEq)]
 pub struct DrawLayer {
@@ -939,8 +964,8 @@ pub struct DrawLayer {
     pub color: Rgba,
     /// Shown when the drawing opens.
     pub visible: bool,
-    /// Optional background grid pitch in millimetres, relative to the drawing frame.
-    pub grid_pitch: Option<f32>,
+    /// The grid behind it.
+    pub grid: Option<Grid>,
     /// Items in drawing order.
     pub items: Vec<Item>,
 }
@@ -961,7 +986,7 @@ impl DrawLayer {
             kind,
             color,
             visible,
-            grid_pitch: None,
+            grid: None,
             items: Vec::new(),
         }
     }
@@ -976,7 +1001,7 @@ impl DrawLayer {
             kind: self.kind,
             color: self.color,
             visible: self.visible,
-            grid_pitch: self.grid_pitch,
+            grid: self.grid,
             items: Vec::new(),
         }
     }
@@ -1224,6 +1249,16 @@ impl Drawing {
             .collect();
         hits.sort();
         hits
+    }
+
+    /// Pickable owners that lie wholly inside a marquee, from cached visible owner bounds.
+    pub fn enclosed_in(&self, owners: &HashMap<Owner, Bounds>, area: &Bounds) -> Vec<Owner> {
+        let mut inside = self.intersecting_in(owners, area);
+        inside.retain(|o| {
+            let b = owners.get(o);
+            b.is_some_and(|b| area.contains(b.min) && area.contains(b.max))
+        });
+        inside
     }
 }
 

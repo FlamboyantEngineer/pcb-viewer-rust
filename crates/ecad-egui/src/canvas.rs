@@ -7,7 +7,7 @@ use std::sync::Arc;
 use ecad_draw::board::RatsnestLines;
 use ecad_draw::tess::Mesh2;
 use ecad_draw::{
-    Bounds, DrawLayer, Drawing, Item, ItemBounds, Owner, OwnerKinds, Prim, Pt, Rgba, TextFont,
+    Bounds, DrawLayer, Drawing, Grid, Item, ItemBounds, Owner, OwnerKinds, Prim, Pt, Rgba, TextFont,
 };
 use ecad_model::geometry::{HAlign, VAlign};
 use egui::epaint::{Mesh, TextShape, Vertex};
@@ -49,6 +49,10 @@ const ORIGIN_ARM: f32 = 10.0;
 const ORIGIN_COLOR: Color32 = Color32::from_rgb(255, 38, 226);
 /// Opacity of a sheet's artwork that is not selected under [`Highlight::dim_others`].
 const SHEET_DIM: f32 = 0.35;
+/// The strong lines of a grid that has no colour of its own, on white paper.
+const GRID_INK: Rgba = Rgba([92, 99, 112, 38]);
+/// Opacity of the other lines of a grid, as a share of that.
+const GRID_FINE: f32 = 0.45;
 /// Boxes a [`BoxList`] tests one by one; past this many it answers by their common box, so
 /// that a sheet with many items is not compared pair by pair.
 const MAX_BOXES: usize = 1024;
@@ -1141,8 +1145,8 @@ impl DrawingView {
 
     /// The visible grid is clipped to paper, independent of picking, and cached
     /// with the projected drawing. Never enumerate the entire grid at extreme zoom.
-    fn paper_grid(&self, rect: Rect, pitch: f32, shapes: &mut Vec<Shape>) {
-        let step = pitch * self.camera.scale;
+    fn paper_grid(&self, rect: Rect, grid: Grid, shapes: &mut Vec<Shape>) {
+        let step = grid.pitch * self.camera.scale;
         if !step.is_finite() || step < 3.5 {
             return;
         }
@@ -1152,9 +1156,12 @@ impl DrawingView {
             return;
         }
         // Draw one hairline per row and column instead of a quad at each
-        // intersection. Count from the paper origin so major lines stay put.
-        let origin = paper.min;
-        let mut grid = Mesh::default();
+        // intersection. Count from the grid's origin so major lines stay put.
+        let origin = grid.origin.filter(|p| p.iter().all(|v| v.is_finite()));
+        let origin = origin.map_or(paper.min, |p| self.camera.to_screen(rect, p));
+        let ink = grid.color.unwrap_or(GRID_INK);
+        let fine = (f32::from(ink.0[3]) * GRID_FINE).round() as u8;
+        let mut lines = Mesh::default();
         for axis in 0..2 {
             let first = ((clip.min[axis] - origin[axis]) / step).ceil() as i64;
             let last = ((clip.max[axis] - origin[axis]) / step).floor() as i64;
@@ -1166,15 +1173,16 @@ impl DrawingView {
                 let mut line = clip;
                 line.min[axis] = at - 0.5;
                 line.max[axis] = at + 0.5;
-                let alpha = if index % 10 == 0 { 38 } else { 17 };
-                grid.add_colored_rect(
-                    line.intersect(clip),
-                    Color32::from_rgba_unmultiplied(92, 99, 112, alpha),
-                );
+                let ink = if index % 10 == 0 {
+                    ink
+                } else {
+                    ink.with_alpha(fine)
+                };
+                lines.add_colored_rect(line.intersect(clip), c32(ink));
             }
         }
-        if !grid.is_empty() {
-            shapes.push(Shape::mesh(grid));
+        if !lines.is_empty() {
+            shapes.push(Shape::mesh(lines));
         }
     }
 
@@ -1339,8 +1347,8 @@ impl DrawingView {
                 self.ratsnest_shapes(rect, layer, net, &mut shapes);
                 continue;
             }
-            if let Some(pitch) = layer.grid_pitch {
-                self.paper_grid(rect, pitch, &mut shapes);
+            if let Some(grid) = layer.grid {
+                self.paper_grid(rect, grid, &mut shapes);
             }
             let alpha = if self
                 .active_layer
@@ -2596,17 +2604,18 @@ mod tests {
 
     #[test]
     fn paper_grid_follows_the_view_but_omits_dense_or_invisible_lines() {
+        use ecad_draw::Grid;
         use egui::{Pos2, Rect, vec2};
         let mut v = DrawingView::new(arc(board_view_drawing(Side::Top)));
         let rect = Rect::from_min_size(Pos2::ZERO, vec2(800.0, 600.0));
         let mut shapes = Vec::new();
         v.camera.fit(rect, &v.drawing.frame);
-        v.paper_grid(rect, 0.000_001, &mut shapes);
+        v.paper_grid(rect, Grid::new(0.000_001), &mut shapes);
         assert_eq!(shapes.len(), 0);
         for scale in [10.0, 20.0] {
             v.camera.scale = scale;
             shapes.clear();
-            v.paper_grid(rect, 2.54, &mut shapes);
+            v.paper_grid(rect, Grid::new(2.54), &mut shapes);
             let [egui::Shape::Mesh(lines)] = shapes.as_slice() else {
                 panic!("expected grid lines drawn as one mesh");
             };
@@ -2615,8 +2624,42 @@ mod tests {
         }
         shapes.clear();
         v.camera.center = [10_000.0, 10_000.0];
-        v.paper_grid(rect, 2.54, &mut shapes);
+        v.paper_grid(rect, Grid::new(2.54), &mut shapes);
         assert_eq!(shapes.len(), 0);
+    }
+
+    /// PV-DRAW-1.12: a grid goes through the origin it is given, in its colour, on either side of a board.
+    #[test]
+    fn a_grid_goes_through_its_origin_in_its_colour() {
+        use super::c32;
+        use ecad_draw::{Grid, Rgba};
+        use egui::epaint::Vertex;
+        use egui::{Pos2, Rect, Shape, vec2};
+        let mut v = DrawingView::new(arc(board_view_drawing(Side::Top)));
+        let rect = Rect::from_min_size(Pos2::ZERO, vec2(800.0, 600.0));
+        v.camera.fit(rect, &v.drawing.frame);
+        v.camera.scale = 20.0;
+        let origin = [v.drawing.frame.min[0] + 3.17, v.camera.center[1]];
+        v.camera.center[0] = origin[0] + 2.0;
+        let mut grid = Grid::new(1.27);
+        grid.origin = Some(origin);
+        grid.color = Some(Rgba([130, 151, 172, 200]));
+        for mirrored in [false, true] {
+            v.camera.mirrored = mirrored;
+            let mut shapes = Vec::new();
+            v.paper_grid(rect, grid, &mut shapes);
+            let [Shape::Mesh(lines)] = shapes.as_slice() else {
+                panic!("expected grid lines drawn as one mesh");
+            };
+            let place = v.camera.to_screen(rect, origin);
+            let colour = |x: f32| {
+                let at = |q: &[Vertex]| (q[0].pos.x + 0.5 - x).abs() < 0.01 && q[0].pos.y < 1.0;
+                (lines.vertices.chunks(4).find(|q| at(q))).map(|q| q[0].color)
+            };
+            assert_eq!(colour(place.x), Some(c32(Rgba([130, 151, 172, 200]))));
+            let next = place.x + 1.27 * 20.0;
+            assert_eq!(colour(next), Some(c32(Rgba([130, 151, 172, 90]))));
+        }
     }
 
     /// A context where the layer shaders cannot be built (GL 2, WebGL 1) reports it through
