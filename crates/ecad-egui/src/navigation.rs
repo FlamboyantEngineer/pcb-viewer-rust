@@ -5,6 +5,8 @@
 //! on it and [`NavigationScheme::bindings`] reads the legend from it, so a legend cannot name a
 //! gesture that a view does not have.
 
+use std::fmt;
+
 use egui::{
     Event, EventFilter, InputState, Key, Modifiers, PointerButton, Pos2, Response, Vec2, vec2,
 };
@@ -71,12 +73,53 @@ pub enum WheelMotion {
 }
 
 /// One line of a navigation legend.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Binding {
     /// What it does.
     pub motion: Motion,
-    /// How it is done, such as `Shift+Right drag`.
-    pub gesture: String,
+    /// How it is done.
+    pub gesture: Gesture,
+}
+
+/// What a hand does with the mouse. [`Display`](std::fmt::Display) names it, such as `Shift+Right drag`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct Gesture {
+    /// The keys held.
+    pub modifiers: Modifiers,
+    /// What the hand moves.
+    pub input: GestureInput,
+}
+
+/// The part of the mouse that makes a [`Gesture`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum GestureInput {
+    /// Turns the wheel.
+    Wheel,
+    /// Moves the mouse with this button down.
+    Drag(PointerButton),
+}
+
+impl fmt::Display for Gesture {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        for (held, key) in [
+            (self.modifiers.ctrl || self.modifiers.command, "Ctrl+"),
+            (self.modifiers.shift, "Shift+"),
+            (self.modifiers.alt, "Alt+"),
+        ] {
+            if held {
+                f.write_str(key)?;
+            }
+        }
+        f.write_str(match self.input {
+            GestureInput::Wheel => "Wheel",
+            GestureInput::Drag(PointerButton::Primary) => "Left drag",
+            GestureInput::Drag(PointerButton::Middle) => "Middle drag",
+            GestureInput::Drag(PointerButton::Secondary) => "Right drag",
+            GestureInput::Drag(PointerButton::Extra1) => "Back button drag",
+            GestureInput::Drag(PointerButton::Extra2) => "Forward button drag",
+        })
+    }
 }
 
 impl Motion {
@@ -219,29 +262,24 @@ impl NavigationScheme {
     }
 
     /// The simplest gesture for `motion`: with the fewest modifiers, and the wheel for a zoom.
-    fn gesture(self, kind: ViewKind, motion: Motion) -> Option<String> {
-        const KEYS: [(&str, Modifiers); 3] = [
-            ("", Modifiers::NONE),
-            ("Shift+", Modifiers::SHIFT),
-            ("Ctrl+", Modifiers::CTRL),
+    fn gesture(self, kind: ViewKind, motion: Motion) -> Option<Gesture> {
+        const KEYS: [Modifiers; 3] = [Modifiers::NONE, Modifiers::SHIFT, Modifiers::CTRL];
+        const BUTTONS: [PointerButton; 3] = [
+            PointerButton::Primary,
+            PointerButton::Middle,
+            PointerButton::Secondary,
         ];
-        const BUTTONS: [(&str, PointerButton); 3] = [
-            ("Left", PointerButton::Primary),
-            ("Middle", PointerButton::Middle),
-            ("Right", PointerButton::Secondary),
-        ];
+        let zooms = |m: &Modifiers| self.wheel(kind, *m) == WheelMotion::Zoom;
         if motion == Motion::Zoom
-            && let Some((key, _)) = KEYS
-                .iter()
-                .find(|(_, m)| self.wheel(kind, *m) == WheelMotion::Zoom)
+            && let Some(modifiers) = KEYS.into_iter().find(zooms)
         {
-            return Some(format!("{key}Wheel"));
+            let input = GestureInput::Wheel;
+            return Some(Gesture { modifiers, input });
         }
-        KEYS.iter().find_map(|(key, m)| {
-            let (button, _) = BUTTONS
-                .iter()
-                .find(|(_, b)| self.drag(kind, *b, *m) == Some(motion))?;
-            Some(format!("{key}{button} drag"))
+        KEYS.into_iter().find_map(|modifiers| {
+            let does = |b: &PointerButton| self.drag(kind, *b, modifiers) == Some(motion);
+            let input = GestureInput::Drag(BUTTONS.into_iter().find(does)?);
+            Some(Gesture { modifiers, input })
         })
     }
 }
@@ -277,6 +315,9 @@ pub(crate) fn dragged(
     scheme: NavigationScheme,
     kind: ViewKind,
 ) -> Option<(Motion, Vec2)> {
+    if pinching(response) {
+        return None;
+    }
     let m = response.ctx.input(|i| i.modifiers);
     let camera = |button, m| {
         scheme
@@ -300,10 +341,53 @@ pub(crate) fn dragged(
     .map(|motion| (motion, response.drag_delta()))
 }
 
+/// Whether two fingers move the view, or did and one of them is still down. egui takes the first for the
+/// left button, whose drag is then nobody's.
+pub(crate) fn pinching(response: &Response) -> bool {
+    let id = response.id.with("pinching");
+    let (two, any) = (response.ctx).input(|i| (i.multi_touch().is_some(), i.any_touches()));
+    response.ctx.data_mut(|d| {
+        let pinching = two || any && d.get_temp(id).unwrap_or(false);
+        if pinching {
+            d.insert_temp(id, true);
+        } else {
+            d.remove::<bool>(id);
+        }
+        pinching
+    })
+}
+
 /// The zoom factor of a drag of `delta` points that zooms.
 pub(crate) fn drag_zoom(delta: Vec2) -> f32 {
     (-delta.y / 120.0).exp()
 }
+
+/// Which gestures and keys a 2D view takes for its camera and its selection box: all by default. A host that
+/// uses one itself turns it off, in each frame anew if it likes, and reads
+/// [`ViewEvents::response`](crate::ViewEvents::response). Clicks and the pointer are always reported.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct Gestures {
+    /// Drags with any button: to pan, to zoom and to select with a box.
+    pub drag: bool,
+    /// The wheel, and two fingers.
+    pub wheel: bool,
+    /// The arrow keys, Home, plus and minus. The arrow keys do not move the focus out of the view either way.
+    pub keys: bool,
+}
+
+impl Default for Gestures {
+    fn default() -> Self {
+        Self {
+            drag: true,
+            wheel: true,
+            keys: true,
+        }
+    }
+}
+
+/// How much one step zooms: a press of the plus key or of a button.
+pub(crate) const ZOOM_STEP: f32 = 1.25;
 
 /// What the wheel and a pinch ask for in one frame.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -314,6 +398,8 @@ pub(crate) struct Scroll {
     pub zoom_points: f32,
     /// Points to pan by.
     pub pan: Vec2,
+    /// The middle of two fingers, which a zoom keeps in its place.
+    pub center: Option<Pos2>,
 }
 
 /// Reads the wheel. egui turns Ctrl+wheel into a zoom before a widget sees it; that part of the
@@ -325,7 +411,8 @@ pub(crate) fn scroll(
     scheme: NavigationScheme,
     kind: ViewKind,
 ) -> Scroll {
-    let pinch = i.multi_touch().map_or_else(
+    let touch = i.multi_touch();
+    let pinch = touch.map_or_else(
         || {
             let factors = i.events.iter().filter_map(|e| match e {
                 Event::Zoom(factor) => Some(*factor),
@@ -344,6 +431,7 @@ pub(crate) fn scroll(
         zoom: pinch,
         zoom_points: 0.0,
         pan: Vec2::ZERO,
+        center: touch.map(|t| t.center_pos),
     };
     let points = if by_wheel {
         vec2(0.0, turned.ln() / scroll_zoom_speed)
@@ -357,6 +445,7 @@ pub(crate) fn scroll(
         WheelMotion::Sideways => out.pan = vec2(points.x + points.y, 0.0),
         WheelMotion::UpAndDown => out.pan = vec2(0.0, points.x + points.y),
     }
+    out.pan += touch.map_or(Vec2::ZERO, |t| t.translation_delta);
     out
 }
 
@@ -371,12 +460,10 @@ pub(crate) struct Keys {
     pub zoom: f32,
 }
 
-/// The navigation keys pressed for a view, when it takes them ([`crate::takes_keys`]).
-pub(crate) fn keys(view: &Response) -> Option<Keys> {
-    const STEP: f32 = 40.0;
+/// Gives the arrow keys to a view that has the focus: egui would move the focus with them, and the
+/// next Enter would press another widget. Tab still leaves the view.
+pub(crate) fn hold_arrows(view: &Response) {
     if view.has_focus() {
-        // The arrow keys belong to the view: egui would move the focus with them, and the
-        // next Enter would press another widget. Tab still leaves the view.
         let arrows = EventFilter {
             horizontal_arrows: true,
             vertical_arrows: true,
@@ -385,6 +472,12 @@ pub(crate) fn keys(view: &Response) -> Option<Keys> {
         view.ctx
             .memory_mut(|m| m.set_focus_lock_filter(view.id, arrows));
     }
+}
+
+/// The navigation keys pressed for a view, when it takes them ([`crate::takes_keys`]).
+pub(crate) fn keys(view: &Response) -> Option<Keys> {
+    const STEP: f32 = 40.0;
+    hold_arrows(view);
     crate::takes_keys(view).then(|| {
         view.ctx.input(|i| {
             let mut pan = Vec2::ZERO;
@@ -400,10 +493,10 @@ pub(crate) fn keys(view: &Response) -> Option<Keys> {
             }
             let mut zoom = 1.0;
             if i.key_pressed(Key::Plus) || i.key_pressed(Key::Equals) {
-                zoom *= 1.25;
+                zoom *= ZOOM_STEP;
             }
             if i.key_pressed(Key::Minus) {
-                zoom *= 0.8;
+                zoom /= ZOOM_STEP;
             }
             Keys {
                 fit: i.key_pressed(Key::Home),
@@ -423,7 +516,7 @@ mod tests {
         for scheme in NavigationScheme::ALL {
             for binding in scheme.bindings(ViewKind::Drawing) {
                 assert!(
-                    scheme.help().contains(&binding.gesture),
+                    scheme.help().contains(&binding.gesture.to_string()),
                     "{scheme:?}: {binding:?}"
                 );
             }

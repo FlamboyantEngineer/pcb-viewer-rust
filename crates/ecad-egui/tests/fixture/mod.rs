@@ -300,6 +300,11 @@ impl Harness {
         out
     }
 
+    /// Runs one frame and returns its shapes.
+    pub fn shapes(&mut self, ui_fn: impl FnMut(&mut egui::Ui)) -> Vec<egui::epaint::ClippedShape> {
+        self.output(ui_fn).shapes
+    }
+
     /// A pinch or Ctrl+wheel zoom by `factor` at the pointer.
     pub fn zoom(&mut self, factor: f32) {
         self.events.push(egui::Event::Zoom(factor));

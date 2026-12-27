@@ -1,5 +1,6 @@
 //! Screen-space feedback kept separate from cached document artwork.
 
+use super::look::{DrawingLook, ink, veil};
 use super::{
     Bounds, BoxList, Color32, DrawingView, Highlight, Mesh2, Owner, Pos2, Prim, Rect, Rgba,
     SHEET_DIM, Shape, Stroke, StrokeKind, Tess, c32, is_area, is_stroke_text, net, vec2,
@@ -21,6 +22,9 @@ pub enum SelectionLook {
     /// Like Altium: on sheets green dashed boxes around symbols and text and a dashed line
     /// along wires; on boards a white veil over the whole footprint.
     Altium,
+    /// A line around each selected object of any kind, in [`DrawingLook::selected`], and nothing on its
+    /// artwork, whose colours and hatches stay to be seen.
+    Outline,
 }
 
 impl SelectionLook {
@@ -313,12 +317,6 @@ fn grip(shapes: &mut Vec<Shape>, at: Pos2, fill: Color32) {
     ));
 }
 
-const GOLD: Rgba = Rgba::hex(0xff_ce58);
-const LABEL: Rgba = Rgba::hex(0x8c_e4ff);
-const FIELD: Rgba = Rgba::hex(0xba_68ff);
-const DETAIL: Rgba = Rgba::hex(0xff_8b24);
-const HOVER: Rgba = Rgba::hex(0x00_c2ff);
-
 fn box_owner(owner: Owner) -> bool {
     matches!(
         owner,
@@ -331,14 +329,20 @@ fn box_owner(owner: Owner) -> bool {
     )
 }
 
-fn marked_box(shapes: &mut Vec<Shape>, bounds: Rect, owner: Owner, hover: bool) {
+fn marked_box(
+    shapes: &mut Vec<Shape>,
+    bounds: Rect,
+    owner: Owner,
+    hover: bool,
+    look: &DrawingLook,
+) {
     if matches!(owner, Owner::Field { .. }) {
-        let ink = if hover { HOVER } else { FIELD };
+        let ink = if hover { look.hover } else { look.field };
         shapes.push(Shape::Rect(egui::epaint::RectShape::new(
             bounds.expand(2.5),
             0.0,
-            c32(ink.with_alpha(0x47)),
-            Stroke::new(if hover { 1.5 } else { 2.5 }, c32(ink)),
+            c32(veil(ink, 0x47)),
+            Stroke::new(if hover { 1.5 } else { 2.5 }, ink),
             StrokeKind::Middle,
         )));
         return;
@@ -347,7 +351,7 @@ fn marked_box(shapes: &mut Vec<Shape>, bounds: Rect, owner: Owner, hover: bool) 
         shapes.push(Shape::rect_stroke(
             bounds.expand(2.0),
             0.0,
-            Stroke::new(2.0, Color32::from_rgb(50, 133, 195)),
+            Stroke::new(2.0, look.hover_link),
             StrokeKind::Outside,
         ));
         return;
@@ -360,12 +364,12 @@ fn marked_box(shapes: &mut Vec<Shape>, bounds: Rect, owner: Owner, hover: bool) 
     };
     let rect = Rect::from_center_size(bounds.center(), size);
     let (ink, alpha, width) = if hover {
-        (HOVER, 0x24, 1.5)
+        (look.hover, 0x24, 1.5)
     } else if label {
-        (LABEL, 0x55, 2.0)
+        (look.label, 0x55, 2.0)
     } else {
         (
-            GOLD,
+            look.selected,
             if matches!(owner, Owner::Component(_)) {
                 0
             } else {
@@ -383,20 +387,20 @@ fn marked_box(shapes: &mut Vec<Shape>, bounds: Rect, owner: Owner, hover: bool) 
         ));
     }
     if alpha > 0 {
-        shapes.push(Shape::rect_filled(rect, 3.0, c32(ink.with_alpha(alpha))));
+        shapes.push(Shape::rect_filled(rect, 3.0, c32(veil(ink, alpha))));
     }
     shapes.push(Shape::rect_stroke(
         rect,
         3.0,
-        Stroke::new(width, c32(ink)),
+        Stroke::new(width, ink),
         StrokeKind::Inside,
     ));
 }
 
-fn add_detail(mesh: &mut Mesh2, prim: &Prim, scale: f32, hover: bool) {
+fn add_detail(mesh: &mut Mesh2, prim: &Prim, scale: f32, hover: bool, look: &DrawingLook) {
     let pen = (if hover { 1.5 } else { 2.5 }) / scale;
-    let ink = if hover { HOVER } else { DETAIL };
-    let fill = ink.with_alpha(0x47);
+    let color = if hover { look.hover } else { look.detail };
+    let (ink, fill) = (ink(color), veil(color, 0x47));
     match prim {
         Prim::Fill { rings } => {
             mesh.fill(rings, fill);
@@ -524,7 +528,8 @@ impl DrawingView {
                 {
                     continue;
                 }
-                add_detail(&mut mesh, &item.prim, self.camera.scale, hovered.is_some());
+                let scale = self.camera.scale;
+                add_detail(&mut mesh, &item.prim, scale, hovered.is_some(), &self.look);
             }
         }
         mesh
@@ -544,6 +549,7 @@ impl DrawingView {
         match (self.selection_look, sheet) {
             (SelectionLook::Markers, _) => self.marker_boxes(rect, h, &mut shapes),
             (SelectionLook::KiCad, _) => {}
+            (SelectionLook::Outline, _) => self.outlines(rect, h, &mut shapes),
             (SelectionLook::Altium, true) => {
                 shapes.extend(self.altium_sheet_shapes(painter, rect, h));
             }
@@ -564,7 +570,7 @@ impl DrawingView {
             _ => 0.0,
         };
         let mut hasher = std::collections::hash_map::DefaultHasher::new();
-        (self.selection_look, sheet).hash(&mut hasher);
+        (self.selection_look, self.look, sheet).hash(&mut hasher);
         h.selected.hash(&mut hasher);
         self.visible.hash(&mut hasher);
         self.active_layer.hash(&mut hasher);
@@ -581,7 +587,7 @@ impl DrawingView {
                 }
                 (SelectionLook::KiCad, true) => self.glow_mesh(h, width),
                 (SelectionLook::KiCad, false) => self.lift_mesh(h, true),
-                (SelectionLook::Altium, true) => Mesh2::default(),
+                (SelectionLook::Altium, true) | (SelectionLook::Outline, _) => Mesh2::default(),
                 (SelectionLook::Altium, false) => self.lift_mesh(h, false),
             };
             self.selection_tessellations += 1;
@@ -1013,7 +1019,21 @@ impl DrawingView {
             if box_owner(owner)
                 && let Some(b) = self.mark_bounds(owner)
             {
-                marked_box(shapes, self.screen_rect(rect, &b), owner, false);
+                marked_box(shapes, self.screen_rect(rect, &b), owner, false, &self.look);
+            }
+        }
+    }
+
+    /// Outline look: a line around each selected object and nothing on it.
+    fn outlines(&mut self, rect: Rect, h: &Highlight, shapes: &mut Vec<Shape>) {
+        for &owner in &h.selected {
+            if let Some(b) = self.mark_bounds(owner) {
+                shapes.push(Shape::rect_stroke(
+                    self.screen_rect(rect, &b).expand(1.0),
+                    1.0,
+                    Stroke::new(2.0, self.look.selected),
+                    StrokeKind::Outside,
+                ));
             }
         }
     }
@@ -1026,11 +1046,12 @@ impl DrawingView {
         h: &Highlight,
         hovered: Option<Owner>,
     ) {
+        let mut hasher = std::collections::hash_map::DefaultHasher::new();
+        (key, self.look).hash(&mut hasher);
+        let key = hasher.finish();
         if h.selected.is_empty() {
             self.highlight_cache = None;
         } else {
-            let mut hasher = std::collections::hash_map::DefaultHasher::new();
-            key.hash(&mut hasher);
             self.selection_look.hash(&mut hasher);
             h.selected.hash(&mut hasher);
             let hash = hasher.finish();
@@ -1061,7 +1082,13 @@ impl DrawingView {
                 && let Some(b) = self.mark_bounds(owner)
             {
                 let mut shapes = Vec::new();
-                marked_box(&mut shapes, self.screen_rect(rect, &b), owner, true);
+                marked_box(
+                    &mut shapes,
+                    self.screen_rect(rect, &b),
+                    owner,
+                    true,
+                    &self.look,
+                );
                 painter.extend(shapes);
             }
         }
@@ -1137,15 +1164,16 @@ mod tests {
     #[test]
     fn component_highlights_keep_board_artwork_visible() {
         let rect = Rect::from_min_size(pos2(10.0, 20.0), Vec2::splat(5.0));
+        let look = DrawingLook::default();
         for (owner, count) in [(Owner::Component(0), 2), (Owner::Symbol(0), 3)] {
             let mut shapes = Vec::new();
-            marked_box(&mut shapes, rect, owner, false);
+            marked_box(&mut shapes, rect, owner, false, &look);
             assert_eq!(shapes.len(), count);
             let Some(Shape::Rect(border)) = shapes.last() else {
                 panic!("missing highlight")
             };
             assert_eq!(border.rect.size(), Vec2::splat(20.0));
-            assert_eq!(border.stroke.color, c32(GOLD));
+            assert_eq!(border.stroke.color, look.selected);
             assert_eq!(border.fill, Color32::TRANSPARENT);
         }
     }
@@ -1153,7 +1181,8 @@ mod tests {
     #[test]
     fn field_marker_retains_its_own_colour_and_screen_padding() {
         let rect = Rect::from_min_size(pos2(10.0, 20.0), Vec2::splat(5.0));
-        for (hover, ink) in [(true, HOVER), (false, FIELD)] {
+        let look = DrawingLook::default();
+        for (hover, ink) in [(true, look.hover), (false, look.field)] {
             let mut shapes = Vec::new();
             marked_box(
                 &mut shapes,
@@ -1163,13 +1192,14 @@ mod tests {
                     field: 2,
                 },
                 hover,
+                &look,
             );
             let [Shape::Rect(marker)] = shapes.as_slice() else {
                 panic!("one field marker expected")
             };
             assert_eq!(marker.rect, rect.expand(2.5));
-            assert_eq!(marker.fill, c32(ink.with_alpha(0x47)));
-            assert_eq!(marker.stroke.color, c32(ink));
+            assert_eq!(marker.fill, c32(veil(ink, 0x47)));
+            assert_eq!(marker.stroke.color, ink);
         }
     }
 
@@ -1338,7 +1368,7 @@ mod tests {
         let Some(Shape::Mesh(hover)) = view.detail_shape(rect, &h, Some(Owner::Pad(0))) else {
             panic!("hover mesh expected")
         };
-        assert!(hover.vertices.iter().any(|v| v.color == c32(HOVER)));
+        assert!(hover.vertices.iter().any(|v| v.color == view.look.hover));
     }
     #[test]
     fn selected_pad_keeps_translucent_fill_and_contrasting_edge() {
@@ -1350,10 +1380,12 @@ mod tests {
             },
             4.0,
             false,
+            &DrawingLook::default(),
         );
-        assert!(mesh.colors.contains(&DETAIL));
-        assert!(mesh.colors.contains(&DETAIL.with_alpha(0x47)));
-        assert!(mesh.colors.iter().all(|c| c.0[0..3] == DETAIL.0[0..3]));
+        let detail = ink(DrawingLook::default().detail);
+        assert!(mesh.colors.contains(&detail));
+        assert!(mesh.colors.contains(&detail.with_alpha(0x47)));
+        assert!(mesh.colors.iter().all(|c| c.0[0..3] == detail.0[0..3]));
     }
 
     fn sheet_view(
@@ -1414,7 +1446,7 @@ mod tests {
             assert!(c.contains(&c32(Rgba::hex(0x84_0000))), "outline redrawn");
             // The body is lit in the artwork, under everything drawn on it.
             let bounds = shape.visual_bounding_rect();
-            view.prepare_visible();
+            view.prepare();
             view.prepare_repaint(&h, false);
             let repaint = view.repaint.as_ref().expect("lit body");
             let paper = repaint.paper(0).expect("lit paper");

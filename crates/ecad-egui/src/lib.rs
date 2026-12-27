@@ -85,8 +85,8 @@ pub use ecad_scene;
 
 pub use camera::Camera2d;
 pub use canvas::{
-    DrawingView, FitArea, Highlight, LayerStyle, NET_DIM, Overlay, OverlayKind, OverlayLook,
-    SelectionLook, ViewEvents, ViewPadLabels, ViewState,
+    BoxArea, DrawingLook, DrawingView, FitArea, GpuLayers, Highlight, LayerStyle, NET_DIM, Overlay,
+    OverlayKind, OverlayLook, SelectionLook, ViewEvents, ViewPadLabels, ViewState,
 };
 /// What [`DrawingView::pickable`] is made of.
 pub use ecad_draw::{OwnerKind, OwnerKinds};
@@ -96,7 +96,7 @@ pub use item::{FootprintControls, ItemEvents, ItemModel, ItemPanes, ItemView};
 #[cfg(feature = "legend")]
 pub use legend::{layer_legend, navigation_legend};
 pub use material::{MaterialMap, MaterialView, material_legend};
-pub use navigation::{NavigationScheme, ViewKind};
+pub use navigation::{Gesture, GestureInput, Gestures, NavigationScheme, ViewKind};
 pub use scene3d::{
     Clip, ComponentBatches, GpuMemory, HighlightedMesh, MemoryModels, MeshHighlight, MeshId,
     NET_FADE, NetHighlighter, NetOverlay, OrbitCamera, PlaneEvent, PlaneGrip, PlaneHandle,
@@ -147,14 +147,17 @@ fn gpu_default_id() -> egui::Id {
 }
 
 /// Whether 2D views shown in `ctx` keep their layers on the GPU when their host does not say
-/// otherwise with [`DrawingView::set_gpu`]. Off until this is called. Call it with `true` once
-/// the application paints with egui's `glow` renderer; the views draw nothing on another one.
-pub fn use_gpu(ctx: &egui::Context, on: bool) {
-    ctx.data_mut(|d| d.insert_temp(gpu_default_id(), on));
+/// otherwise with [`DrawingView::set_gpu`]. Off until this is called. Call it with `true`
+/// ([`GpuLayers::Auto`]) once the application paints with egui's `glow` renderer; the views draw
+/// nothing on another one.
+pub fn use_gpu(ctx: &egui::Context, layers: impl Into<GpuLayers>) {
+    let layers = layers.into();
+    ctx.data_mut(|d| d.insert_temp(gpu_default_id(), layers));
 }
 
-fn gpu_default(ctx: &egui::Context) -> bool {
-    ctx.data(|d| d.get_temp(gpu_default_id())).unwrap_or(false)
+fn gpu_default(ctx: &egui::Context) -> GpuLayers {
+    ctx.data(|d| d.get_temp(gpu_default_id()))
+        .unwrap_or_default()
 }
 
 /// Frees the buffers and textures that dropped 2D and 3D views left in `gl`. A paint of any of
