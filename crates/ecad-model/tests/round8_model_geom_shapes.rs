@@ -430,3 +430,20 @@ fn cut_off_base64_is_an_error() {
     assert!(read("TWE").is_ok(), "{:?}", read("TWE"));
     assert!(read("TWFuT").is_err(), "{:?}", read("TWFuT"));
 }
+
+#[test]
+fn an_area_does_not_depend_on_where_the_shape_lies() {
+    // Coordinates of 100 mm multiply to more than a float can hold to the last digit.
+    let (w, h) = (300_002, 500_006);
+    let corners = [(0, 0), (w, 0), (w, h), (0, h)];
+    for (x, y) in [
+        (0, 0),
+        (mm(123.456_789), mm(-98.765_431)),
+        (-1_999_999_999, 1_999_999_997),
+    ] {
+        let mut ring = corners.map(|(dx, dy)| Point::new(x + dx, y + dy));
+        assert_eq!(signed_area(&ring), w as f64 * h as f64, "at {x}, {y}");
+        ring.reverse();
+        assert_eq!(signed_area(&ring), -(w as f64 * h as f64), "at {x}, {y}");
+    }
+}
