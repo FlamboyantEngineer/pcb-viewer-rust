@@ -19,6 +19,10 @@ protocol, and what it reports can grow without breaking a program.
 New in `ecad_model::files`: `FoundDesign` and `FoundKind`, what the readers find in a folder or an upload; `PathList`, which
 finds a file in the spelling that a design uses; and `Folder::paths`, the files of a folder on disk.
 
+### Sources
+
+New in `SourceFormat`: `OrCad`, `Eagle` and `Pads`. An older version of the crates reads their names as `Other`.
+
 ### Generators
 
 New: the crate `ecad-generate`, the interface of generators of parts drawn in copper. A program shows and runs all of them

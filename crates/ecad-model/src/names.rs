@@ -24,6 +24,9 @@ impl SourceFormat {
             Self::Altium => "altium",
             Self::Gerber => "gerber",
             Self::OdbPlusPlus => "odb_plus_plus",
+            Self::OrCad => "orcad",
+            Self::Eagle => "eagle",
+            Self::Pads => "pads",
             Self::Other => "other",
         }
     }
@@ -126,6 +129,9 @@ mod tests {
             SourceFormat::Altium,
             SourceFormat::Gerber,
             SourceFormat::OdbPlusPlus,
+            SourceFormat::OrCad,
+            SourceFormat::Eagle,
+            SourceFormat::Pads,
             SourceFormat::Other,
         ] {
             assert_eq!(v.as_str(), name(&v));
