@@ -66,7 +66,7 @@ fn an_assembly_tells_which_models_of_its_boards_are_missing() -> Result<(), Fail
 
 /// PV-V3D-2.17
 #[test]
-fn an_instance_number_is_given_once() -> Result<(), Failure> {
+fn an_instance_number_is_given_once() {
     let board = board();
     let mut scene = Scene3dData::default();
     let mut add = |number| scene.append(&board, &Transform::IDENTITY, number, 0);
@@ -76,7 +76,6 @@ fn an_instance_number_is_given_once() -> Result<(), Failure> {
     let twice = [7, 7].map(|number| (number, &board, Transform::IDENTITY));
     let twice = Scene3dData::assembled(twice).err();
     assert_eq!(twice, Some(AssemblyError::InstanceTaken));
-    Ok(())
 }
 
 fn is_near(a: V3, b: V3) -> bool {

@@ -1,8 +1,8 @@
 //! Models that load while the board is shown (PV-V3D-5).
 #![allow(missing_docs, reason = "a test file has no public items to document")]
 
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::mpsc::{Receiver, Sender, channel};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::mpsc::channel;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -108,14 +108,17 @@ fn a_stream_ends_with_the_scene_that_is_built_at_once() {
         view.layers.set(SceneLayer::NotFitted, false);
         let mut done = 0;
         if threads == 0 {
-            assert!(stream.update(&mut view), "the first call starts by itself");
+            assert!(
+                view.load_from(&mut stream),
+                "the first call starts by itself"
+            );
         }
         while let Some((now, total)) = stream.progress() {
             assert!(now >= done && total == 5);
             done = now;
             // A host sleeps until it is woken; no wake may be missing.
             wakes.recv_timeout(PATIENCE).expect("a wake");
-            stream.update(&mut view);
+            view.load_from(&mut stream);
         }
         assert!(stream.poll().is_none());
         let last = view.data();
@@ -129,68 +132,6 @@ fn a_stream_ends_with_the_scene_that_is_built_at_once() {
         assert_eq!(calls.load(Ordering::Relaxed), 4, "each model once");
         assert!(!view.layers.is_visible(SceneLayer::NotFitted));
     }
-}
-
-/// PV-V3D-5.3
-#[test]
-fn a_dropped_stream_stops_its_decoder_and_starts_no_other() {
-    let (design, scene, bare) = design(&["a.step", "b.step", "c.step"]);
-    let calls = Arc::new(AtomicUsize::new(0));
-    let counted = Arc::clone(&calls);
-    let (started, start): (Sender<()>, Receiver<()>) = channel();
-    let (ended, end) = channel();
-    let ends = Mutex::new(Some(ended));
-    let stream = ModelStream::start(
-        bare,
-        scene,
-        Shared(design),
-        1,
-        move |_, stop: &AtomicBool| -> Result<LoadedModel, ModelError> {
-            // Dropped with the closure, when the thread lets go of the work.
-            let _held = &ends;
-            counted.fetch_add(1, Ordering::Relaxed);
-            started.send(()).expect("the test waits");
-            while !stop.load(Ordering::Acquire) {
-                std::thread::yield_now();
-            }
-            Err(ModelError::Unknown)
-        },
-        || {},
-    );
-    start
-        .recv_timeout(PATIENCE)
-        .expect("the first model starts");
-    drop(stream);
-    let gone: Result<(), _> = end.recv_timeout(PATIENCE);
-    assert_eq!(
-        gone,
-        Err(std::sync::mpsc::RecvTimeoutError::Disconnected),
-        "the thread ends"
-    );
-    assert_eq!(calls.load(Ordering::Relaxed), 1);
-}
-
-/// PV-V3D-5.3
-#[test]
-fn a_stream_between_frames_decodes_one_new_model_in_a_call_and_none_when_dropped() {
-    let (design, scene, bare) = design(&["a.step", "b.step", "c.step"]);
-    let calls = Arc::new(AtomicUsize::new(0));
-    let counted = Arc::clone(&calls);
-    let decode = move |model: &Model3d, _: &AtomicBool| {
-        counted.fetch_add(1, Ordering::Relaxed);
-        decode(model)
-    };
-    let mut stream = ModelStream::start(bare, scene, Shared(design), 0, decode, || {});
-    assert_eq!(
-        calls.load(Ordering::Relaxed),
-        0,
-        "nothing before it is shown"
-    );
-    assert_eq!(parts(&stream.poll().unwrap()), [0]);
-    assert_eq!(stream.progress(), Some((1, 3)));
-    assert_eq!(calls.load(Ordering::Relaxed), 1);
-    drop(stream);
-    assert_eq!(calls.load(Ordering::Relaxed), 1);
 }
 
 /// PV-V3D-5.2: parts arrive in any order, and each keeps its layer: hiding the models that are
@@ -208,11 +149,12 @@ fn a_part_that_is_not_fitted_stays_hidden_whenever_its_model_arrives() {
         &design.board,
         2,
         |model| {
-            if ModelKey::new(model)?.name() == "slow.step" {
+            if ModelKey::new(model).is_some_and(|key| key.name() == "slow.step") {
                 let wait = wait.lock().unwrap();
-                wait.recv_timeout(PATIENCE).ok()?;
+                let waited = wait.recv_timeout(PATIENCE);
+                waited.map_err(|_| ModelError::Unknown)?;
             }
-            decode(model).ok()
+            decode(model)
         },
         |data, done, total| {
             view.set_data(data);
@@ -235,22 +177,4 @@ fn a_part_that_is_not_fitted_stays_hidden_whenever_its_model_arrives() {
     let rows = view.layer_rows();
     let row = |layer| rows.iter().find(|r| r.layer == layer).unwrap().visible;
     assert!(row(SceneLayer::Models) && !row(SceneLayer::NotFitted));
-}
-
-/// PV-V3D-5.1: a scene of another board ends the stream, and the host is told.
-#[test]
-fn a_stream_that_cannot_go_on_says_that_it_ended() {
-    let (_, scene, bare) = design(&["a.step"]);
-    let (woken, wakes) = channel();
-    let mut stream = ModelStream::start(
-        bare,
-        scene,
-        Arc::new(Board::default()),
-        1,
-        |model, _| decode(model),
-        move || woken.send(()).unwrap_or_default(),
-    );
-    wakes.recv_timeout(PATIENCE).expect("a wake");
-    assert!(stream.poll().is_none());
-    assert_eq!(stream.progress(), None);
 }

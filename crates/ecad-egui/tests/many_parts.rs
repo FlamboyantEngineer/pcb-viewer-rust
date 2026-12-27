@@ -135,7 +135,7 @@ fn many_parts_of_a_known_model_are_there_after_few_calls() {
     let mut stream = ModelStream::start(bare, Arc::new(scene), board, 0, decode, || {});
     let mut calls = 0;
     while stream.progress().is_some() {
-        stream.update(&mut view);
+        view.load_from(&mut stream);
         calls += 1;
     }
     assert_eq!(view.data().components.len(), 2000);

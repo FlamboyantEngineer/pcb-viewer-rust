@@ -31,7 +31,8 @@ Sources: `scene3d.rs` and `scene3d/` in `crates/ecad-scene/src/` and in `crates/
 
 - **2.1** `Scene3dData::build(board, &options, &mut loader)` builds the scene and loads every model.
 - **2.2** `Scene3dData::board_only` gives the board first. `component_batches` then adds components
-  between frames, and `load_components_parallel` decodes on threads.
+  between frames, and `load_components_parallel` decodes on threads. An error of its decoder is the `missing_reason` of the
+  model.
 - **2.3** `filtered` leaves meshes out, for example by layer (`CpuMesh::layer`).
 - **2.4** `MemoryModels` loads models from bytes keyed by path, for hosts without a file system. A path
   with a variable is also looked up by the part after it, then by file name alone. As with files on
@@ -62,7 +63,8 @@ Sources: `scene3d.rs` and `scene3d/` in `crates/ecad-scene/src/` and in `crates/
   bodies (PV-CONTACT-6.4).
 - **2.14** `from_meshes` makes a scene of bodies that are no board, each with its material. Its bodies are models
   whatever they are named: `show_components`, `wireframe` and the layer of the models are for them, and they are
-  cut as closed bodies.
+  cut as closed bodies. `from_model` does so for one loaded model, whose meshes have the materials that they name. One
+  that names none is gray, as on a board.
 - **2.15** `CpuMesh::id` names a mesh: the instance, the component and the number within it. The same
   scene built again, filtered or loaded in steps gives the same names.
 - **2.16** `Scene3dData::revision` changes with each build and stays through `filtered` and loading in
@@ -192,10 +194,10 @@ Sources: `scene3d.rs` and `scene3d/` in `crates/ecad-scene/src/` and in `crates/
 
 ## PV-V3D-5 Models in the background
 
-- **5.1** `ModelStream` loads the models of a board while the view is shown. `update` in each frame brings
-  what is ready into the view, and `progress` tells how many components are complete until nothing more will
-  come. An `update` stops after a measure of work, by the triangles it placed, so many copies of small models come
-  in one frame and large ones over several. `wake` asks for a frame. It decodes on threads, or with 0 threads and on the web one new model
+- **5.1** `ModelStream` of `ecad-scene` loads the models of a board beside the thread of the host, with or without
+  a view. `poll` gives the scene with what is ready, and `progress` tells how many components are complete until
+  nothing more will come. `Scene3dView::load_from` in each frame brings it into a view. Without threads a `poll` stops after a measure of work, by the triangles it placed, so many copies of small models come
+  in one frame and large ones over several. `wake` asks for a `poll`. It decodes on threads, or with 0 threads and on the web one new model
   per frame. The board is not copied.
 - **5.2** At the end the scene is the one that `Scene3dData::build` gives. An unfitted part stays on
   its layer whenever its model arrives.

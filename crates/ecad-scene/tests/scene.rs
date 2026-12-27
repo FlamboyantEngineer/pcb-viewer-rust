@@ -7,6 +7,7 @@ use ecad_scene::contact::clearances;
 use ecad_scene::measure::{BodyId, BodyPart};
 use ecad_scene::{InstanceLook, MemoryModels, OrbitCamera, Projection, Scene3dData, ray_box};
 use pcb_scene3d::contact::{Class, Settings};
+use pcb_scene3d::loaders::LoadedModel;
 use pcb_scene3d::math::translate;
 use pcb_scene3d::mesh::Mesh;
 use pcb_scene3d::{Material, Scene};
@@ -234,6 +235,30 @@ fn clearances_leave_out_the_pairs_within_an_instance() -> Result<(), Failure> {
     assert_eq!(found.bodies.len(), 2);
     assert_eq!((found.report.pairs.len(), found.report.left_out), (0, 1));
     Ok(())
+}
+
+/// PV-V3D-2.14
+#[test]
+fn a_model_file_is_a_scene_of_its_own() {
+    let paint = |name: &str, color| Material::from_srgb_f32(name, color, 0.25, 0.5);
+    let (red, blue) = ([1.0, 0.0, 0.0, 1.0], [0.0, 0.0, 1.0, 0.5]);
+    let meshes = [(1, 0.0), (0, 2.0), (9, 4.0)].map(|(material, x)| {
+        let mut mesh = Mesh::block("body", [x, 0.0, 0.0], [x + 1.0, 1.0, 1.0]);
+        mesh.material = material;
+        mesh
+    });
+    let model = LoadedModel {
+        materials: vec![paint("red", red), paint("copper_top", blue)],
+        meshes: meshes.to_vec(),
+    };
+    let scene = Scene3dData::from_model(model);
+    let shade = |color: [f32; 4]| color.map(|v| (v * 1e4).round());
+    let colors: Vec<_> = scene.meshes.iter().map(|m| shade(m.color)).collect();
+    assert_eq!(colors, [blue, red, [0.7, 0.7, 0.7, 1.0]].map(shade));
+    assert!(scene.meshes.iter().all(ecad_scene::CpuMesh::is_model));
+    assert_eq!(scene.bounds, ([0.0; 3], [5.0, 1.0, 1.0]));
+    let names: Vec<_> = scene.meshes.iter().map(|m| m.id.index).collect();
+    assert_eq!(names, [0, 1, 2]);
 }
 
 #[cfg(feature = "serde")]

@@ -14,5 +14,4 @@ pub use crate::scene3d::data::{EMPTY_BOX, grow, m32, normal_matrix, place_key};
 pub use crate::scene3d::instance::{corners, join, joined};
 pub use crate::scene3d::layers::Looks;
 pub use crate::scene3d::picking::{BufferKey, Candidate, Picker, Spot, slack};
-pub use crate::scene3d::progressive::{Limit, Progress, Snapshot};
 pub use crate::scene3d::wire::{edges, ink, outline, shared_edges};
