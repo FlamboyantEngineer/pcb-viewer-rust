@@ -64,6 +64,7 @@ pub mod nearest;
 #[cfg(feature = "picture")]
 pub mod picture;
 mod regions;
+mod snapshot;
 #[cfg(feature = "step")]
 pub mod step;
 mod surface;
@@ -71,6 +72,7 @@ mod sweep;
 pub mod vrml;
 
 pub use layer::SceneLayer;
+pub use snapshot::SnapshotError;
 
 use std::collections::BTreeSet;
 

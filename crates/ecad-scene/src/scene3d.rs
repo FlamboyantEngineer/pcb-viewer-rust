@@ -14,6 +14,7 @@ mod net;
 pub(crate) mod picking;
 pub(crate) mod progressive;
 mod replace;
+pub mod snapshot;
 mod surface;
 pub(crate) mod wire;
 
@@ -26,6 +27,7 @@ pub use models::MemoryModels;
 pub use net::{NetHighlighter, NetOverlay};
 pub use pcb_scene3d::SceneLayer;
 pub use progressive::ComponentBatches;
+pub use snapshot::SceneSnapshot;
 pub use surface::Surface;
 
 pub(crate) use data::{EMPTY_BOX, grow, m32, next_generation};

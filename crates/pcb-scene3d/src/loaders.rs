@@ -66,6 +66,47 @@ impl std::fmt::Display for ModelError {
 
 impl std::error::Error for ModelError {}
 
+/// What [`ModelError::TooLarge`] names in this crate.
+const LIMITED: [&str; 5] = [
+    "assembly placements",
+    "nesting",
+    "repeated shapes",
+    "triangles",
+    "uncompressed size",
+];
+
+impl ModelError {
+    /// A name to save it by, such as `damaged` or `too large: triangles`.
+    pub fn code(self) -> String {
+        let name = match self {
+            Self::NotFound => "not found",
+            Self::Unsupported => "unsupported",
+            Self::Damaged => "damaged",
+            Self::Empty => "empty",
+            Self::TooLarge(what) => return format!("too large: {what}"),
+            Self::Unknown => "unknown",
+        };
+        name.to_owned()
+    }
+
+    /// The error with a [`Self::code`]. A text that is none gives [`Self::Unknown`]. Of a limit that a
+    /// loader outside this crate has named, only that there was one is left.
+    pub fn from_code(code: &str) -> Self {
+        match code {
+            "not found" => Self::NotFound,
+            "unsupported" => Self::Unsupported,
+            "damaged" => Self::Damaged,
+            "empty" => Self::Empty,
+            _ => code
+                .strip_prefix("too large: ")
+                .map_or(Self::Unknown, |what| {
+                    let known = LIMITED.into_iter().find(|name| *name == what);
+                    Self::TooLarge(known.unwrap_or("over a limit of its loader"))
+                }),
+        }
+    }
+}
+
 /// Cache identity of a loadable asset. Placements belong to individual components,
 /// while embedded files with matching names and sizes can still have different meshes.
 ///
@@ -711,6 +752,24 @@ mod tests {
             let same = found[0].as_os_str();
             assert!(same.eq_ignore_ascii_case(dir.join(present)), "{found:?}");
         }
+    }
+
+    /// PV-V3D-8.5
+    #[test]
+    fn an_error_is_known_by_its_code() {
+        for error in [
+            ModelError::NotFound,
+            ModelError::Unsupported,
+            ModelError::Damaged,
+            ModelError::Empty,
+            ModelError::TooLarge("triangles"),
+            ModelError::Unknown,
+        ] {
+            assert_eq!(ModelError::from_code(&error.code()), error);
+        }
+        assert_eq!(ModelError::from_code("other"), ModelError::Unknown);
+        let foreign = ModelError::from_code(&ModelError::TooLarge("pages").code());
+        assert!(matches!(foreign, ModelError::TooLarge(_)), "{foreign:?}");
     }
 
     #[test]
