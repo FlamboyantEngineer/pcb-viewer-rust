@@ -60,6 +60,7 @@ pub mod board;
 pub mod fields;
 pub mod files;
 pub mod geometry;
+pub mod kicad;
 pub mod layer;
 pub mod length;
 pub mod lettering;
