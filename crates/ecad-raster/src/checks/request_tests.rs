@@ -321,38 +321,42 @@ fn a_bad_value_is_refused_by_the_name_of_its_field() {
     );
 }
 
-/// PV-RAST-1.3: retained copper maps share a budget even without output pictures.
+/// PV-RAST-1.3: the picture shares the pixel budget with the retained copper maps.
 #[test]
 fn courtyard_and_keepout_planes_are_bounded_before_drawing() {
     use crate::raster::FLATTENED;
     let mut board = busy_board();
-    board.copper_layer_count = 10;
-    board.zones.last_mut().unwrap().layer = Layer::KeepOut;
     let before = FLATTENED.get();
-    let frame = FrameSpec {
-        window: Some([0.0, 0.0, 20.0, 20.0]),
-        max_width: 3000,
-        max_height: 3000,
-        ..FrameSpec::default()
-    };
-    let yards = CourtyardRequest {
-        frame: frame.clone(),
-        no_images: true,
-        ..CourtyardRequest::default()
-    };
-    let rules = KeepoutRequest {
-        frame,
-        no_images: true,
-        ..KeepoutRequest::default()
-    };
-    assert_eq!(
-        courtyards(&board, &yards).unwrap_err().code,
-        "image_too_large"
-    );
-    assert_eq!(
-        keepouts(&board, &rules).unwrap_err().code,
-        "image_too_large"
-    );
+    // Four layers or four forbidden kinds fill the budget. The last case exceeds
+    // it with maps alone, as the keep-out then applies to every layer.
+    for (layers, layer, no_images) in [(4, Layer::TOP_COPPER, false), (6, Layer::KeepOut, true)] {
+        board.copper_layer_count = layers;
+        board.zones.last_mut().unwrap().layer = layer;
+        let frame = FrameSpec {
+            window: Some([0.0, 0.0, 16.0, 16.0]),
+            max_width: 4096,
+            max_height: 4096,
+            ..FrameSpec::default()
+        };
+        let yards = CourtyardRequest {
+            frame: frame.clone(),
+            no_images,
+            ..CourtyardRequest::default()
+        };
+        let rules = KeepoutRequest {
+            frame,
+            no_images,
+            ..KeepoutRequest::default()
+        };
+        assert_eq!(
+            courtyards(&board, &yards).unwrap_err().code,
+            "image_too_large"
+        );
+        assert_eq!(
+            keepouts(&board, &rules).unwrap_err().code,
+            "image_too_large"
+        );
+    }
     assert_eq!(FLATTENED.get(), before);
 }
 

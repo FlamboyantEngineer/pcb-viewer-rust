@@ -16,8 +16,9 @@ Sources: `crates/ecad-raster/src/`. Tests: the test modules in those files.
   per millimetre; all pictures and planes of one request together stay within 64 megapixels
   (`MAX_TOTAL_PIXELS`). More is the error `image_too_large`, before anything is drawn.
   A frame supplied directly or read from JSON must also satisfy the side and pixel limits
-  and have finite, positive extents and scale. The total limit counts each distinct map held
-  for courtyard checks (by layer) or keep-outs (by layer and kind), even without pictures.
+  and have finite, positive extents and scale. Courtyard checks count one map per distinct
+  layer. Keep-out checks count one per distinct combination of layer and copper kind.
+  The report picture adds one frame to the total unless `no_images` is set.
   On an invalid frame, masks and net maps have
   no pixels and `render_styled` returns `invalid_frame`.
 - **1.4** The bottom side is not mirrored unless `mirrored` is set. Pixels of both sides then lie over

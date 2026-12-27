@@ -12,7 +12,7 @@ use super::axes::Points;
 use super::{Canvas, NetRef, distinct, palette};
 use crate::capture::{check_choice, check_net_choice};
 use crate::frame::check_count;
-use crate::raster::{ItemKind, mask_items, net_map_in, new_pixmap, paint, shape};
+use crate::raster::{ItemKind, layer_mask_in, mask_items, net_map_in, new_pixmap, paint, shape};
 use crate::renderer::BoardRenderer;
 use crate::{Frame, FrameSpec, Image, Mask, NetMap, Result, board_mask};
 
@@ -259,13 +259,19 @@ thread_local! {
     static VISITED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
+/// The maps and the optional single picture share the pixel limit. Only the latter
+/// counts against the separate limit on the number of pictures.
+fn check_map_count(frame: &Frame, maps: usize, no_images: bool) -> Result<()> {
+    check_count(frame, maps + usize::from(!no_images), false)
+}
+
 /// Finds copper (tracks and vias by default) of other nets under each component's
 /// courtyard, on every copper layer: traces under a crystal, an inductor, a connector.
 ///
 /// # Errors
 ///
 /// Fails on an unknown net, an empty list (`invalid_request`), a frame that cannot be made,
-/// or more than [`MAX_TOTAL_PIXELS`](crate::MAX_TOTAL_PIXELS) across the layer maps.
+/// or more than [`MAX_TOTAL_PIXELS`](crate::MAX_TOTAL_PIXELS) across the layer maps and picture.
 pub fn courtyards(board: &Board, request: &CourtyardRequest) -> Result<CourtyardReport> {
     courtyards_in(&BoardRenderer::new(board), request)
 }
@@ -294,14 +300,13 @@ pub(super) fn courtyards_in(
             .clone()
             .unwrap_or_else(|| board.copper_layers()),
     );
-    check_count(&frame, layers.len(), false)?;
+    check_map_count(&frame, layers.len(), request.no_images)?;
     let d = on.layers();
     let maps: Vec<(Layer, NetMap)> = layers
         .iter()
         .map(|&l| (l, net_map_in(d, &frame, l, Some(&kinds))))
         .collect();
-    let mut outlines: Vec<Prim> = Vec::new();
-    let mut hit = Mask::new(&frame);
+    let mut picture = (!request.no_images).then(|| (Vec::new(), Mask::new(&frame)));
     let mut acc: BTreeMap<(usize, Layer, Option<usize>), Acc> = BTreeMap::new();
     let (mut checked, mut without) = (0, 0);
     for (ci, comp) in board.components.iter().enumerate() {
@@ -330,7 +335,9 @@ pub(super) fn courtyards_in(
             .filter_map(|p| p.net)
             .collect();
         let inside = enclosed(&frame, &prims);
-        outlines.extend(prims);
+        if let Some((outlines, _)) = &mut picture {
+            outlines.extend(prims);
+        }
         for (l, map) in &maps {
             for &i in &inside {
                 let Some(net) = map.net(i) else { continue };
@@ -342,7 +349,9 @@ pub(super) fn courtyards_in(
                 {
                     continue;
                 }
-                hit.bits[i] = true;
+                if let Some((_, hit)) = &mut picture {
+                    hit.bits[i] = true;
+                }
                 acc.entry((ci, *l, net)).or_default().add(i, frame.width);
             }
         }
@@ -371,10 +380,10 @@ pub(super) fn courtyards_in(
         request.limit
     });
     let mut images = Vec::new();
-    if !request.no_images {
+    if let Some((outlines, hit)) = picture {
         let mut c = Canvas::new(&frame, palette::BACKGROUND);
         c.mask(&board_mask(board, &frame), palette::BOARD);
-        for (_, m) in &maps {
+        for (_, m) in maps {
             c.mask(&m.copper(), palette::OTHER_COPPER);
         }
         c.mask(&hit, palette::HIT);
@@ -486,7 +495,7 @@ pub struct KeepoutReport {
 /// # Errors
 ///
 /// Fails on a frame that cannot be made, or more than [`MAX_TOTAL_PIXELS`](crate::MAX_TOTAL_PIXELS)
-/// across the distinct maps of forbidden copper.
+/// across the distinct maps of forbidden copper and the picture.
 pub fn keepouts(board: &Board, request: &KeepoutRequest) -> Result<KeepoutReport> {
     keepouts_in(&BoardRenderer::new(board), request)
 }
@@ -520,16 +529,17 @@ pub(super) fn keepouts_in(
         .iter()
         .flat_map(|(_, _, layer, rule, _)| forbidden(&copper, layer, *rule))
         .collect();
-    check_count(&frame, planes.len(), false)?;
+    check_map_count(&frame, planes.len(), request.no_images)?;
     let d = on.layers();
     let mut maps: HashMap<(Layer, ItemKind), NetMap> = HashMap::new();
     let mut acc: BTreeMap<HitKey, Acc> = BTreeMap::new();
-    let mut hit = Mask::new(&frame);
-    let mut areas = Mask::new(&frame);
+    let mut masks = (!request.no_images).then(|| (Mask::new(&frame), Mask::new(&frame)));
     for (zone, graphic, layer, k, prims) in &rules {
         let area = covered_pixels(&frame, prims);
-        for &i in &area {
-            areas.bits[i] = true;
+        if let Some((areas, _)) = &mut masks {
+            for &i in &area {
+                areas.bits[i] = true;
+            }
         }
         for (l, kind) in forbidden(&copper, layer, *k) {
             let map = maps
@@ -539,13 +549,17 @@ pub(super) fn keepouts_in(
             VISITED.with(|v| v.set(v.get() + area.len()));
             for &i in &area {
                 let Some(net) = map.net(i) else { continue };
-                hit.bits[i] = true;
+                if let Some((_, hit)) = &mut masks {
+                    hit.bits[i] = true;
+                }
                 acc.entry((*zone, *graphic, l, kind, net))
                     .or_default()
                     .add(i, frame.width);
             }
         }
     }
+    // The picture needs all copper, so release the filtered maps before rendering it.
+    drop(maps);
     let mut hits: Vec<KeepoutHit> = acc
         .into_iter()
         .map(|((zone, graphic, layer, kind, net), a)| KeepoutHit {
@@ -566,12 +580,12 @@ pub(super) fn keepouts_in(
         request.limit
     });
     let mut images = Vec::new();
-    if !request.no_images {
+    if let Some((areas, hit)) = masks {
         let mut c = Canvas::new(&frame, palette::BACKGROUND);
         c.mask(&board_mask(board, &frame), palette::BOARD);
         for l in &copper {
             c.mask(
-                &net_map_in(d, &frame, *l, None).copper(),
+                &layer_mask_in(d, &frame, *l, None, None),
                 palette::OTHER_COPPER,
             );
         }
@@ -623,6 +637,45 @@ mod tests {
     }
 
     #[test]
+    fn a_report_picture_uses_one_of_four_full_size_planes() {
+        let frame = Frame::fit(
+            ecad_draw::Bounds {
+                min: [0.0, 0.0],
+                max: [16.0, 16.0],
+            },
+            4096,
+            4096,
+        )
+        .unwrap();
+        assert_eq!(frame.len() as u64 * 4, crate::MAX_TOTAL_PIXELS);
+        assert!(check_map_count(&crate::raster::tests::frame_10(), 8, false).is_ok());
+        assert!(check_map_count(&frame, 4, true).is_ok());
+        assert!(check_map_count(&frame, 3, false).is_ok());
+        assert_eq!(
+            check_map_count(&frame, 4, false).unwrap_err().code,
+            "image_too_large"
+        );
+    }
+
+    #[test]
+    fn coarse_fill_uses_walls_beyond_the_window() {
+        let frame = crate::raster::tests::frame_10();
+        // At 10 px/mm both ends of this 10,000 px outline are off screen.
+        for closed in [true, false] {
+            let outline = Prim::Stroke {
+                points: vec![[-500.0, 5.0], [500.0, 5.0], [500.0, 15.0], [-500.0, 15.0]],
+                width: 0.8,
+                closed,
+            };
+            let pixels = enclosed(&frame, &[outline]);
+            for x in [0, frame.width - 1] {
+                assert_eq!(pixels.contains(&((100 * frame.width + x) as usize)), closed);
+                assert!(!pixels.contains(&((10 * frame.width + x) as usize)));
+            }
+        }
+    }
+
+    #[test]
     fn courtyard_fill_stops_at_closed_walls_and_flows_through_gaps() {
         let frame = crate::raster::tests::frame_10();
         let outline = |closed| Prim::Stroke {
@@ -667,14 +720,11 @@ mod tests {
                 keepout: None,
             });
         }
-        let r = courtyards(
-            &b,
-            &CourtyardRequest {
-                frame: frame(),
-                ..CourtyardRequest::default()
-            },
-        )
-        .unwrap();
+        let mut request = CourtyardRequest {
+            frame: frame(),
+            ..CourtyardRequest::default()
+        };
+        let mut r = courtyards(&b, &request).unwrap();
         assert_eq!((r.components_checked, r.without_courtyard), (1, 0));
         assert_eq!(r.hits.len(), 1, "{:?}", r.hits);
         let h = &r.hits[0];
@@ -682,6 +732,10 @@ mod tests {
         assert_eq!(h.net.as_ref().unwrap().name, "SIG");
         assert!((h.area_mm2 - 0.8).abs() < 0.1, "{h:?}");
         assert!((h.center[0] - 12.0).abs() < 0.1);
+        assert_eq!(r.images.len(), 1);
+        r.images.clear();
+        request.no_images = true;
+        assert_eq!(courtyards(&b, &request).unwrap(), r);
     }
 
     #[test]
@@ -702,14 +756,11 @@ mod tests {
             component: None,
             name: None,
         });
-        let r = keepouts(
-            &b,
-            &KeepoutRequest {
-                frame: frame(),
-                ..KeepoutRequest::default()
-            },
-        )
-        .unwrap();
+        let mut request = KeepoutRequest {
+            frame: frame(),
+            ..KeepoutRequest::default()
+        };
+        let mut r = keepouts(&b, &request).unwrap();
         assert_eq!(r.keepouts, 1);
         assert_eq!(r.hits.len(), 1, "{:?}", r.hits);
         let h = &r.hits[0];
@@ -718,6 +769,10 @@ mod tests {
         // The keep-out's own outline is not copper.
         let pours = net_map(&b, &r.frame, Layer::TOP_COPPER, Some(&[ItemKind::Zone]));
         assert!(pours.ids.iter().all(|i| *i == 0));
+        assert_eq!(r.images.len(), 1);
+        r.images.clear();
+        request.no_images = true;
+        assert_eq!(keepouts(&b, &request).unwrap(), r);
     }
 
     #[test]

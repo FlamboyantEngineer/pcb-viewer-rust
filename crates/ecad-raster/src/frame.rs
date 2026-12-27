@@ -102,7 +102,7 @@ pub const MAX_SIDE: u32 = 16_384;
 /// this size at once, and a 32-bit web build has to find room for them.
 pub const MAX_PIXELS: u64 = 4096 * 4096;
 
-/// Most pixels of all pictures of one request together.
+/// Most pixels across the pictures and planes of one request.
 pub const MAX_TOTAL_PIXELS: u64 = 4 * MAX_PIXELS;
 
 /// Largest fixed scale of [`FrameSpec::px_per_mm`].
