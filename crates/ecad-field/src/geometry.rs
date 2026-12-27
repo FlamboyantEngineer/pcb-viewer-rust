@@ -141,6 +141,8 @@ impl Transform {
 /// An oriented plane with its own axes. `u`, `v` and the normal are perpendicular, of length 1
 /// and right-handed: `u` × `v` is the normal.
 #[derive(Debug, Clone, Copy, PartialEq)]
+#[cfg_attr(feature = "serde", derive(serde::Deserialize))]
+#[cfg_attr(feature = "serde", serde(try_from = "crate::json::RawPlane"))]
 pub struct Plane {
     origin: V3,
     u: V3,
@@ -183,6 +185,23 @@ impl Plane {
             u,
             v: cross(n, u),
         })
+    }
+
+    /// The plane with these axes, bit for bit.
+    ///
+    /// # Errors
+    /// [`FieldError::Transform`] when the axes are not perpendicular and of length 1, or a number
+    /// is not finite.
+    #[cfg(feature = "serde")]
+    pub(crate) fn with_axes(origin: V3, u: V3, v: V3) -> Result<Self, FieldError> {
+        let off = [dot(u, u) - 1.0, dot(v, v) - 1.0, dot(u, v)];
+        // Written so that a NaN is refused too.
+        let square = off.iter().all(|d| d.abs() < 1e-9);
+        if square && origin.iter().all(|v| v.is_finite()) {
+            Ok(Self { origin, u, v })
+        } else {
+            Err(FieldError::Transform)
+        }
     }
 
     /// The point where both coordinates are 0.

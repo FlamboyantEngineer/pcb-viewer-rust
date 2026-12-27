@@ -58,6 +58,8 @@ where
 /// Why a sample has no value to show, or that it has one.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 #[repr(u8)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[cfg_attr(feature = "serde", serde(rename_all = "snake_case"))]
 pub enum Validity {
     /// The value counts, also when it is 0.
     #[default]
@@ -72,6 +74,8 @@ pub enum Validity {
 
 /// What a field holds at a place.
 #[derive(Debug, Clone, Copy, PartialEq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[cfg_attr(feature = "serde", serde(rename_all = "snake_case"))]
 pub enum Reading<T = f32> {
     /// The value.
     Value(T),
@@ -161,6 +165,14 @@ enum Numbers<T> {
 /// [`Self::version`], and what it is stored as has a [`Self::stamp`], by which a renderer knows what
 /// it has already uploaded.
 #[derive(Debug, Clone)]
+#[cfg_attr(feature = "serde", derive(serde::Deserialize))]
+#[cfg_attr(
+    feature = "serde",
+    serde(
+        try_from = "crate::json::RawSamples<T>",
+        bound(deserialize = "T: Value + serde::Deserialize<'de>")
+    )
+)]
 pub struct Samples<T = f32> {
     numbers: Numbers<T>,
     version: u64,

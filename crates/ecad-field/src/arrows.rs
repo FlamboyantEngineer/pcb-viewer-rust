@@ -261,7 +261,7 @@ pub fn on_grid(
     let size = grid.size();
     let mut stride = grid.step().map(|s| {
         // The cast saturates; no side has that many samples.
-        ((style.spacing_mm / length(s) - 1e-9).ceil() as usize).clamp(1, crate::grid::MAX_SIDE)
+        ((style.spacing_mm / length(s) - 1e-9).ceil() as usize).clamp(1, crate::volume::MAX_SAMPLES)
     });
     let count = |stride: [usize; 2]| size[0].div_ceil(stride[0]) * size[1].div_ceil(stride[1]);
     if style.most == 0 {

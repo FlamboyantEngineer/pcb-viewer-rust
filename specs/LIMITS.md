@@ -41,7 +41,9 @@ panics. Constants named here are in the code of the crate given.
 | Highlighted nets on the GPU (`ecad-egui`) | net ids below 2^24 | a net with a larger id is not lit |
 | Models kept decoded (`ecad-egui`) | the bytes the caller allows | the longest unused are decoded again |
 | Highlighted nets in 3D (`ecad-egui`) | 20 000 triangles per call, 8 nets cached | built over several frames |
-| Field grids (`ecad-field`) | 4096 samples per side | refused, `FieldError::Size` |
+| Field grids and volumes (`ecad-field`) | 268 435 456 samples (2^28) | refused, `FieldError::Size` |
+| Slices of volumes (`ecad-field`) | 16 777 216 places (2^24) | refused, `FieldError::Size` |
+| Field grids drawn in 3D (`ecad-egui`) | the largest texture side of the driver | not drawn, a warning in the log |
 | Isolines (`ecad-field`) | 1000 lines on one scale | refused, `FieldError::Range` |
 | Bounds of a colour scale (`ecad-field`) | ±4e37 | refused, `FieldError::Range` |
 

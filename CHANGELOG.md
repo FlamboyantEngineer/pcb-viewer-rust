@@ -248,6 +248,15 @@ fn lines(events: &Scene3dEvents, unit: LengthUnit) -> Vec<String> {
 `render_drawing_on` draws any display list on a `Frame`. `CheckColors` are the colours of the check pictures.
 Without default features `ecad-raster` has no bundled fonts.
 
+### Fields
+
+| Before | Now |
+| --- | --- |
+| `grid::MAX_SIDE` | A `Grid2` has any side, and at most `volume::MAX_SAMPLES` samples in all |
+| Four palettes | `Palette::Custom` has the colours of the host, so a `match` needs an arm for it |
+
+With the feature `serde`, `ecad-field` writes and reads samples, grids, planes, colour scales and results.
+
 ### New
 
 - **Without a window** (`ecad-scene`): `assembly::{AlignSession, AlignStage}` and

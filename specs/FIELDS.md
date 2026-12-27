@@ -23,6 +23,12 @@ modules in those files, and `field-viewer --verify` for the pixels.
 - **1.6** A `Cycle` keeps what a number or the length of a vector has of the cosine and of the sine.
   `Cycle::at` gives the samples of an angle without working them out, and they read as those that
   `phasor::instant` makes. All angles share one `Samples::stamp`. `Cycle::stats` holds every moment.
+- **1.8** The number of samples of a grid is bounded (LIMITS.md), not the length of a side. A renderer that
+  cannot hold a long side says so itself.
+- **1.9** With the feature `serde`, samples, `Grid2`, `Grid3`, `Plane`, `ColorScale`, `FrameId`, statistics, ticks,
+  hot spots and profiles are written and read, with names in snake_case. A sample without a value has its
+  reason and the number 0. What is read passes the checks of the constructors: data that they refuse is
+  an error. A moment of a `Cycle` is written as its numbers.
 
 ## PV-FIELD-2 Colour scale
 
@@ -39,7 +45,9 @@ modules in those files, and `field-viewer --verify` for the pixels.
   A value past a bound by no more than a millionth, as interpolation leaves it, is at the bound.
 - **2.5** Isolines are counted from 0, or as lines for each decade. A bound that is a level has its line,
   also far from 0.
-- **2.6** Viridis, a diverging and a cyclic palette are built in.
+- **2.6** Viridis, Magma, a diverging and a cyclic palette are built in. `Palette::Custom` takes the colours of
+  a host, in equal steps. The text of a review does not hold them (PV-FIELD-44.4). As JSON they are written
+  and not read.
 - **2.7** `color_legend` shows the bar, ticks, unit, isolines and each special case that the data has,
   for a `Cycle` at any moment.
 

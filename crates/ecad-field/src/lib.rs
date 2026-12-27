@@ -23,6 +23,9 @@
 //! - [`hotspot`]: the most extreme samples.
 //! - [`gaps`]: samples without a value that lie together.
 //!
+//! With the feature `serde` samples, grids, planes, scales and results are written as JSON or the
+//! like. What is read back passes the checks of the constructors.
+//!
 //! Nothing here computes a field quantity, converts a unit or reads a file.
 //!
 //! Specification: [fields](https://github.com/FlamboyantEngineer/pcb-viewer-rust/blob/main/specs/FIELDS.md).
@@ -48,6 +51,8 @@ pub mod gaps;
 pub mod geometry;
 pub mod grid;
 pub mod hotspot;
+#[cfg(feature = "serde")]
+mod json;
 pub mod palette;
 pub mod phasor;
 pub mod playback;

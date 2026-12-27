@@ -12,6 +12,15 @@ keywords = ["pcb", "simulation", "field", "colormap", "streamline"]
 categories = ["visualization", "science"]
 
 [dependencies]
+serde = { workspace = true, optional = true }
+
+[dev-dependencies]
+serde_json = { workspace = true }
+
+[features]
+default = []
+# Write and read samples, grids, planes, colour scales and results.
+serde = ["dep:serde"]
 
 [lints]
 workspace = true
