@@ -60,7 +60,9 @@ Sources: `crates/ecad-model/src/serde_util.rs` and the types themselves. Tests: 
   that cannot be read. Closures and maps of bytes are such sources.
 - **5.2** `files::Tracked` remembers which files were read and which were missing, for `files::Loaded`. It can borrow a source.
 - **5.3** `files::Folder` is the source for a folder on disk. A file that is not there is missing, and any other failure is an
-  error. With `ignoring_case` it also finds names that differ in case only, the exact one first.
+  error. With `ignoring_case` it tries the exact spelling of each name first, then other spellings in name order.
+  If a folder lacks the requested file, the search continues with the next spelling. Errors listing a folder or
+  checking a matching file reach the reader.
 
 ## PV-JSON-6 Drawings
 

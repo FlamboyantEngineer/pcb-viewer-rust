@@ -241,12 +241,12 @@ impl DesignIndex {
         self.pads.get(&net).map_or(&[], Vec::as_slice)
     }
 
-    /// The part and the net of an object of the board: the part of a component or pad, and the net of a pad, track, via
-    /// or zone. `board` is that of the design.
+    /// The part and the net of an object of the board. A footprint hole identifies its part,
+    /// a track, via or zone its net, and a pad can give both. `board` is that of the design.
     pub fn board_hit<'a>(&'a self, board: &'a Board, owner: Owner) -> Hit<'a> {
         let part = match owner {
             // The copper of a footprint is a net to whoever points at it.
-            Owner::Track(_) | Owner::Zone(_) => None,
+            Owner::Track(_) | Owner::Via(_) | Owner::Zone(_) => None,
             _ => owner.component(board),
         };
         let part = part.and_then(|i| board.components.get(i));

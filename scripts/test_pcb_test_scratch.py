@@ -52,6 +52,24 @@ class Fixtures(unittest.TestCase):
             self.assertFalse(folder.exists())
         self.assertEqual(self.sample.read_bytes(), b"original")
 
+    def test_altium_project_with_mixed_case_paths(self):
+        # Match a_folder_and_a_map_give_the_same_project in Altium's project_documents.rs.
+        names = ("MAIN.pcbdoc", "p.PrjPcb", "sheets/Top.SchDoc")
+        for keep in (False, True):
+            with self.job() as (folder, output):
+                project = folder / "job-2-0"
+                (project / "sheets").mkdir(parents=True)
+                for name in names:
+                    (project / name).touch()
+                if keep:
+                    (project / "mine.PcbDoc").write_bytes(b"personal")
+            self.assertEqual(folder.exists(), keep)
+            if keep:
+                self.assertEqual((project / "mine.PcbDoc").read_bytes(), b"personal")
+                self.assertTrue(output.exists())
+                for name in names:
+                    self.assertTrue((project / name).is_file())
+
     def test_surviving_child_and_locked_output(self):
         for lock_output in (False, True):
             with contextlib.ExitStack() as locks:
@@ -102,7 +120,7 @@ class Fixtures(unittest.TestCase):
                 folder = Path(env[scratch.ENV])
                 job = folder / "job-27-1"
                 job.mkdir()
-                for name in scratch.FILES[root.name]:
+                for name in scratch.FILES[root.name].union(known):
                     item = job / name
                     item.parent.mkdir(parents=True, exist_ok=True)
                     item.touch()
@@ -111,13 +129,78 @@ class Fixtures(unittest.TestCase):
             self.assertEqual(folder.exists(), keep)
             if keep:
                 self.assertEqual((job / unknown).read_bytes(), b"personal")
-                self.assertTrue((job / known).exists())
+                for name in known:
+                    self.assertTrue((job / name).is_file(), name)
+
+    def test_kicad_board_and_sheet_edits(self):
+        # Include the files removed midway through edit.rs and edit_fields.rs.
+        names = (
+            "sensor-module.kicad_pcb", "sensor-module.kicad_pcb.bak", "sensor-module.kicad_pro",
+            "sensor-module.kicad_pcb.editing", "~sensor-module.kicad_pcb.lck",
+            "s.kicad_sch", "s.kicad_sch.bak", "~s.kicad_sch.lck", "main.kicad_pro",
+            "~main.kicad_pcb.lck", "~main.kicad_sch.lck", "parts/power.kicad_pro",
+            "parts/power/s.kicad_sch", "parts/power/s.kicad_pro",
+        )
+        self.check_fixture_scope("kicad-tools-rust", names, "parts/power/mine.kicad_sch")
+
+    def test_kicad_interrupted_unreadable_board_or_sheet(self):
+        root = self.base / "kicad-tools-rust"
+        subprocess.run(["git", "init", "-q", str(root)], check=True, timeout=10)
+        for name, other in (("p.kicad_pcb", "p.kicad_sch"), ("p.kicad_sch", "p.kicad_pcb")):
+            for keep in (False, True):
+                with self.subTest(name=name, keep=keep), contextlib.ExitStack() as locks:
+                    with scratch.test_fixtures(root, {}, API) as env:
+                        folder = Path(env[scratch.ENV])
+                        locks.enter_context(API["exclusive"](folder / ".lease"))
+                        job = folder / "job-12-0"
+                        job.mkdir()
+                        (job / other).touch()
+                        (job / name).mkdir()
+                        if keep:
+                            personal = job / name / "notes.txt"
+                            personal.write_bytes(b"personal")
+                    self.assertTrue(folder.exists())
+                scratch.recover(root, API)
+                self.assertEqual(folder.exists(), keep)
+                if keep:
+                    self.assertEqual(personal.read_bytes(), b"personal")
+                    self.assertTrue((job / other).is_file())
+
+    def test_kicad_unreadable_files_must_be_empty_directories(self):
+        root = self.base / "kicad-tools-rust"
+        subprocess.run(["git", "init", "-q", str(root)], check=True, timeout=10)
+        for case in ("empty", "nonempty", "file"):
+            with self.subTest(case=case), scratch.test_fixtures(root, {}, API) as env:
+                folder = Path(env[scratch.ENV])
+                job = folder / "job-12-0"
+                job.mkdir()
+                (job / "p.kicad_pcb").touch()
+                (job / "c1.kicad_sch").mkdir()
+                (job / "p.kicad_dru").mkdir()
+                project = job / "p.kicad_pro"
+                if case != "file":
+                    project.mkdir()
+                if case != "empty":
+                    personal = project if case == "file" else project / "p.kicad_pcb"
+                    personal.write_bytes(b"personal")
+            if case == "empty":
+                self.assertFalse(folder.exists())
+            else:
+                self.assertEqual(personal.read_bytes(), b"personal")
+                self.assertTrue((job / "p.kicad_pcb").is_file())
+                self.assertTrue((job / "c1.kicad_sch").is_dir())
 
     def test_schematic_cli_keeps_unrecognized_libraries(self):
-        self.check_fixture_scope("schematic-tools-rust", "locked.lib", "mine.lib")
+        names = (
+            "locked.lib", "r.json", "sub/core.lib", "top.lib", "Pa.toml", "W.ckt",
+            "good.lib", "bad.lib", "odd.lib", "part.ibs", "demo/demo.kicad_pro",
+            "demo/lib/A.kicad_sym", "demo/lib/DX.mdl", "scripts/B.kicad_sym", "scripts/DX.mdl",
+        )
+        self.check_fixture_scope("schematic-tools-rust", names, "mine.lib")
 
     def test_scene_keeps_unrecognized_models(self):
-        self.check_fixture_scope("pcb-viewer-rust", "shared/item.step", "shared/mine.step")
+        names = ("shared/item.step", "secret.stl", "project/part.stl", "project/models/inner.stl")
+        self.check_fixture_scope("pcb-viewer-rust", names, "shared/mine.step")
 
     @unittest.skipUnless(os.name == "nt", "Windows file sharing")
     def test_open_backup_keeps_entire_job(self):

@@ -12,6 +12,7 @@ import uuid
 # Only files written by the test fixtures. An unexpected item keeps the whole run.
 FILES = {
     "pcb-viewer-rust": {
+        "secret.stl", "project/part.stl", "project/models/inner.stl",
         "outside.step", "shared/item.step", "shared/notes.txt", "shared/any.step",
         "own/mine.step", "programs/not-a-version/readme.txt",
         "programs/8.0/share/kicad/3dmodels/old.step",
@@ -24,20 +25,35 @@ FILES = {
     "altium-tools-rust": {
         "board.PcbDoc", "board.PcbDoc.bak", "board.PcbDoc.2.bak", "board.PcbDoc.editing",
         "a.SchDoc", "a.SchDoc.bak", "Case.PrjPcb", "Frame.SchDot", "Sub/power.SchDoc",
+        "MAIN.pcbdoc", "p.PrjPcb", "sheets/Top.SchDoc",
         "shared/Top.SchDoc", "proj/p.PrjPcb", "sheets/a.SCHDOC", "É.SchDoc",
         "Sheets/a.SCHDOC", "SHEETS/a.SCHDOC",
         "real/board.PcbDoc", "real/board.PcbDoc.bak", "real/board.PcbDoc.new",
     },
     "kicad-tools-rust": {
-        "p.kicad_pcb", "p.kicad_sch", "c1.kicad_sch", "p.kicad_pro", "p.kicad_dru",
+        "sensor-module.kicad_pcb", "sensor-module.kicad_pro", "~sensor-module.kicad_pcb.lck",
+        "sensor-module.kicad_pcb.bak", "sensor-module.kicad_pcb.editing",
+        "s.kicad_sch", "s.kicad_sch.bak", "~s.kicad_sch.lck",
+        "main.kicad_pro", "~main.kicad_sch.lck", "~main.kicad_pcb.lck",
+        "parts/power.kicad_pro", "parts/power/s.kicad_pro", "parts/power/s.kicad_sch",
+        "p.kicad_pcb", "p.kicad_sch",
         "c.kicad_sch", "r.kicad_sch", "sub/x.kicad_sch", "sub/deep/y.kicad_sch",
         "kicad-cli", "roundtrip.tmp",
     },
     "pcb-autorouter-rust": {"request.json", "result.json", "result.json.part"},
     "schematic-tools-rust": {
+        "r.json", "sub/core.lib", "top.lib", "Pa.toml", "W.ckt",
+        "good.lib", "bad.lib", "odd.lib", "part.ibs", "demo/demo.kicad_pro",
+        "demo/lib/A.kicad_sym", "demo/lib/DX.mdl", "scripts/B.kicad_sym", "scripts/DX.mdl",
         "locked.lib", "DX.mdl", "Pa.DX.mdl", "a.toml", "b.toml", "P.kicad_sym",
         "P.SchLib", "Q.kicad_sym", "DZ.mdl", "bad.SchLib", "m.lib", "M.ckt",
         "u.lib", "a.lib", "enc.lib", "up.JSON", "B.kicad_sym", "big.lib",
+    },
+}
+# round8_kicad_core_project.rs simulates unreadable files with empty directories.
+EMPTY_DIRS = {
+    "kicad-tools-rust": {
+        "p.kicad_pcb", "p.kicad_sch", "c1.kicad_sch", "p.kicad_pro", "p.kicad_dru",
     },
 }
 RUN = re.compile(r"\.pcb-test-[0-9a-f]{32}")
@@ -64,19 +80,23 @@ def sample_hashes(api, root):
     return hashes
 
 
-def inspect(api, job, allowed, folder):
+def inspect(api, job, allowed, folder, empty_dirs):
     api["check"](api["directory"](folder), f"missing directory {folder}")
     for path in folder.iterdir():
         name = path.relative_to(job).as_posix()
-        if name in allowed:
-            info = api["info"](path)
+        info = api["info"](path)
+        if name in empty_dirs and info and stat.S_ISDIR(info.st_mode):
+            api["check"](api["directory"](path) and not any(path.iterdir()),
+                         f"expected an empty directory {path}")
+            yield path, None
+        elif name in allowed:
             if not info or not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
                 raise ValueError(f"unsafe entry {path}")
             api["check_consumers"](path)
             with api["exclusive"](path):
                 yield path, info
         elif any(item.startswith(name + "/") for item in allowed):
-            yield from inspect(api, job, allowed, path)
+            yield from inspect(api, job, allowed, path, empty_dirs)
         else:
             raise ValueError(f"unknown file {path}")
     yield folder, None
@@ -97,18 +117,20 @@ def discard(api, folder):
               "unverified owner")
         with api["exclusive"](lease):
             allowed = FILES[folder.parent.name]
+            empty_dirs = EMPTY_DIRS.get(folder.parent.name, ())
             entries = []
             for job in folder.iterdir():
                 if job in (marker, lease):
                     continue
                 check(JOB.fullmatch(job.name), f"unexpected item {job}")
-                entries.extend(inspect(api, job, allowed, job))
+                entries.extend(inspect(api, job, allowed, job, empty_dirs))
             check(not api["git"](folder.parent, "ls-files", "--", folder.name),
                   f"tracked files in {folder}")
             # Never recursively remove new or unexpected content.
             for path, before in entries:
                 check(api["directory"](path.parent), f"changed parent of {path}")
                 if before is None:
+                    check(api["directory"](path), f"changed directory {path}")
                     path.rmdir()
                 else:
                     now = api["info"](path)

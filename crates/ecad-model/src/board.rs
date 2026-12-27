@@ -591,30 +591,46 @@ impl Board {
         b
     }
 
-    /// The box around the copper of some parts and nets, for looking at them: the pads of both, and the tracks, vias,
-    /// graphics and zones of the nets. A part counts with its position too, so that one without pads is found. Empty
-    /// when the board has none of them.
+    // Tracks and graphics on negative planes remove copper.
+    pub(crate) fn draws_copper(&self, layer: Layer) -> bool {
+        layer.is_copper() && !self.negative_planes.contains(&layer)
+    }
+
+    /// The box around the pads, tracks, vias, copper graphics and zones of the selected parts or nets.
+    /// A part counts with its position too, so that one without pads is found. Empty when the board has none of them.
     pub fn bbox_of(&self, parts: &BTreeSet<ComponentId>, nets: &BTreeSet<NetId>) -> BBox {
         let mut b = BBox::EMPTY;
-        let on = |net: Option<NetId>| net.is_some_and(|n| nets.contains(&n));
-        let of = |part: Option<ComponentId>| part.is_some_and(|c| parts.contains(&c));
+        let selected = |part: Option<ComponentId>, net: Option<NetId>| {
+            net.is_some_and(|n| nets.contains(&n))
+                || part.is_some_and(|c| c < self.components.len() && parts.contains(&c))
+        };
         for part in parts.iter().filter_map(|&i| self.components.get(i)) {
             b.include(part.position);
         }
-        for p in self.pads.iter().filter(|p| on(p.net) || of(p.component)) {
-            p.include_copper(&mut b);
+        for p in &self.pads {
+            if p.copper.is_some() && selected(p.component, p.net) {
+                p.include_copper(&mut b);
+            }
         }
-        for t in self.tracks.iter().filter(|t| on(t.net)) {
-            t.include_bounds(&mut b);
+        for t in &self.tracks {
+            if selected(t.component, t.net) && self.draws_copper(t.layer) {
+                t.include_bounds(&mut b);
+            }
         }
-        for v in self.vias.iter().filter(|v| on(v.net)) {
-            v.include_bounds(&mut b);
+        for v in &self.vias {
+            if selected(v.component, v.net) {
+                v.include_bounds(&mut b);
+            }
         }
-        for g in self.graphics.iter().filter(|g| on(g.net)) {
-            b.union(&grown(g.shape.bbox(), g.stroke.width.max(0) / 2));
+        for g in &self.graphics {
+            if selected(g.component, g.net) && g.adds_copper(self) {
+                b.union(&grown(g.shape.bbox(), g.stroke.width.max(0) / 2));
+            }
         }
-        for z in self.zones.iter().filter(|z| on(z.net)) {
-            z.include_bounds(&mut b);
+        for z in &self.zones {
+            if selected(z.component, z.net) && z.is_copper() {
+                z.include_bounds(&mut b);
+            }
         }
         b
     }
@@ -1608,6 +1624,10 @@ impl Via {
 }
 
 impl Zone {
+    pub(crate) fn is_copper(&self) -> bool {
+        self.keepout.is_none() && self.layer.is_copper()
+    }
+
     /// Adds the outline and the fill.
     fn include_bounds(&self, bounds: &mut BBox) {
         let fills = self.fill.iter().map(|poly| &poly.outline);
@@ -2813,6 +2833,10 @@ pub struct Graphic {
 }
 
 impl Graphic {
+    pub(crate) fn adds_copper(&self, board: &Board) -> bool {
+        !self.clear && self.keepout.is_none() && board.draws_copper(self.layer)
+    }
+
     /// An outline that is not filled and belongs to no part and no net.
     pub fn new(layer: Layer, shape: Shape, stroke: Stroke) -> Self {
         Self {

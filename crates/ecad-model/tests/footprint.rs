@@ -273,6 +273,59 @@ fn copper_and_openings_of_a_bottom_part_are_where_its_frame_has_them() {
 }
 
 #[test]
+fn a_selected_footprint_is_framed_by_all_its_copper() {
+    // PV-BOARD-2.6
+    use ecad_model::board::KeepOut;
+    use ecad_model::geometry::BBox;
+    use std::collections::BTreeSet;
+
+    let mut library = footprint();
+    // Each edge comes from a different object, all without nets.
+    library.vias[0].position = at(9.0, 0.0);
+    library.tracks[0].shape = Shape::Line {
+        start: at(-9.0, 0.0),
+        end: Point::ZERO,
+    };
+    library.zones[0].outline = Contour::rect(at(0.0, -9.0), at(1.0, -8.0));
+    let graphic = &mut library.graphics[0];
+    graphic.layer = Layer::TOP_COPPER;
+    graphic.shape = Shape::Circle {
+        center: at(0.0, 9.0),
+        radius: mm(1.0),
+    };
+    graphic.stroke.width = mm(0.2);
+
+    let far = at(100.0, 100.0);
+    library.graphics[1].shape = Shape::Line {
+        start: Point::ZERO,
+        end: far,
+    };
+    library.graphics.push(Graphic {
+        layer: Layer::TOP_COPPER,
+        clear: true,
+        ..library.graphics[1].clone()
+    });
+    library.zones.push(Zone {
+        keepout: Some(KeepOut::ALL),
+        ..Zone::new(Layer::TOP_COPPER, Contour::rect(Point::ZERO, far))
+    });
+    library.pads[0].copper = None;
+    library.pads[0].position = far;
+
+    let mut board = board();
+    let part = board.place_footprint(&library, at(20.0, 20.0), 90.0, Side::Bottom);
+    // The bottom placement exchanges X and Y.
+    let bounds = board.bbox_of(&[part].into(), &BTreeSet::new());
+    assert_eq!(
+        bounds,
+        BBox {
+            min: at(11.0, 10.9),
+            max: at(30.1, 29.3),
+        }
+    );
+}
+
+#[test]
 fn a_footprint_has_nothing_of_the_placed_part() {
     // PV-BOARD-12.1
     let mut board = board();

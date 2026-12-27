@@ -33,26 +33,22 @@ pub(super) fn by_net(board: &Board) -> BTreeMap<NetId, NetCopper> {
             list(nets.entry(net).or_default()).push(index);
         }
     };
-    // On a negative plane everything but the zones is missing copper.
-    let drawn = |layer: Layer| layer.is_copper() && !board.negative_planes.contains(&layer);
     for (i, pad) in board.pads.iter().enumerate() {
         file(pad.net.filter(|_| pad.copper.is_some()), i, |n| &mut n.pads);
     }
     for (i, track) in board.tracks.iter().enumerate() {
-        file(track.net.filter(|_| drawn(track.layer)), i, |n| {
-            &mut n.tracks
-        });
+        let copper = track.net.filter(|_| board.draws_copper(track.layer));
+        file(copper, i, |n| &mut n.tracks);
     }
     for (i, via) in board.vias.iter().enumerate() {
         file(via.net, i, |n| &mut n.vias);
     }
     for (i, zone) in board.zones.iter().enumerate() {
-        let copper = zone.keepout.is_none() && zone.layer.is_copper();
-        file(zone.net.filter(|_| copper), i, |n| &mut n.zones);
+        file(zone.net.filter(|_| zone.is_copper()), i, |n| &mut n.zones);
     }
     for (i, g) in board.graphics.iter().enumerate() {
-        let copper = !g.clear && g.keepout.is_none() && drawn(g.layer);
-        file(g.net.filter(|_| copper), i, |n| &mut n.graphics);
+        let copper = g.net.filter(|_| g.adds_copper(board));
+        file(copper, i, |n| &mut n.graphics);
     }
     nets
 }

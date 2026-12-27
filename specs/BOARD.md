@@ -58,7 +58,9 @@ files and `crates/ecad-model/tests`.
   geometry has an empty box. A contour without segments never counts, and a zone counts with its
   outline and its fill.
 - **2.6** `Board::bbox_of` is the box around the copper of some parts and nets, and the positions of
-  the parts, for looking at them. It is empty when the board has none of them.
+  the parts, for looking at them. A footprint contributes its pads, tracks, vias, copper graphics and copper zones
+  even when they have no net. Ancillary artwork, keep-outs and graphics that erase copper do not count.
+  It is empty when the board has none of them.
 - **2.7** `Outlines::open` has the two ends of each open chain, where a view can mark the gap.
 
 ## PV-BOARD-3 Nets

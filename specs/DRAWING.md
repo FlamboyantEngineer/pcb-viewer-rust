@@ -32,8 +32,8 @@ Sources: `crates/ecad-draw/src/`. Tests: `crates/ecad-draw/tests/`, mainly `draw
   `tess::resolve_fill` does the same for other rings.
 - **1.10** `Owner` is a type of `ecad-model`, so that an analysis can answer for what is drawn.
   `Owner::net` and `Owner::component` give the net and the component behind a board owner: the
-  component of a pad, and of a track, zone, graphic or text that is part of a footprint. An index the board does
-  not have, and an owner on a sheet, give `None`.
+  component of a pad, track, via, hole, zone, graphic or text that is part of a footprint. An index the board
+  does not have, and an owner on a sheet, give `None`.
 - **1.11** With the feature `images`, `Image::pixels` reads an embedded PNG, JPEG or BMP, told by its
   bytes and not by its stated type, and makes it smaller than a side the caller names. An image
   over 8192 pixels a side or 64 MiB, a damaged one and any other format give `None`.

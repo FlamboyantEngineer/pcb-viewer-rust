@@ -202,14 +202,15 @@ impl Owner {
         }
     }
 
-    /// The component this is or belongs to, by index in `Board::components`: that of a pad, and
-    /// of a track, zone, graphic or text that is part of a footprint. `None` for an object that belongs to no
-    /// component, one that `board` does not have, a via, a hole and everything on a sheet.
+    /// The component this is or belongs to, by index in `Board::components`.
+    /// Loose items, missing items and components, and everything on a sheet give `None`.
     pub fn component(self, board: &Board) -> Option<usize> {
         match self {
             Owner::Component(i) => Some(i),
             Owner::Pad(i) => board.pads.get(i)?.component,
             Owner::Track(i) => board.tracks.get(i)?.component,
+            Owner::Via(i) => board.vias.get(i)?.component,
+            Owner::Hole(i) => board.holes.get(i)?.component,
             Owner::Zone(i) => board.zones.get(i)?.component,
             Owner::Graphic(i) => board.graphics.get(i)?.component,
             Owner::Text(i) => board.texts.get(i)?.component,
