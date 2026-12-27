@@ -1,8 +1,9 @@
 //! Parts taken off a board and put on one (`PV-BOARD-12`).
 
 use ecad_model::board::{
-    Board, BoardText, Component, Drill, Graphic, Hole, Jumper, Model3d, ModelFormat, ModelSource,
-    Pad, PadCopper, PadShape, Track, Via, ViaMask, ViaProtection, Zone,
+    Board, BoardText, Component, Drill, Graphic, Hole, Islands, Jumper, Model3d, ModelFormat,
+    ModelSource, Pad, PadCopper, PadJoin, PadShape, Thermal, Track, Via, ViaMask, ViaProtection,
+    Zone, ZoneSettings,
 };
 use ecad_model::geometry::{
     Contour, Point3, Polygon, Shape, Size, Stroke, Text, mm, normalize_degrees,
@@ -312,6 +313,7 @@ fn layers_have_their_other_side_on_the_board() {
     }
 }
 
+#[cfg(feature = "serde")]
 #[test]
 fn what_only_a_source_knows_of_an_item_is_kept_as_json() {
     // PV-BOARD-4.9, PV-BOARD-4.10, PV-BOARD-5.11, PV-BOARD-1.9
@@ -341,25 +343,39 @@ fn what_only_a_source_knows_of_an_item_is_kept_as_json() {
     assert!(track.get("id").is_none());
 }
 
-#[test]
-fn an_area_keeps_how_it_is_filled() {
-    // PV-BOARD-8.4
-    use ecad_model::board::{Islands, PadJoin, Thermal, ZoneSettings};
-    let mut zone = footprint().zones.remove(0);
-    let plain = serde_json::to_value(&zone).unwrap();
-    assert!(plain.get("settings").is_none());
+/// How a power area with large pads is filled.
+fn own_settings() -> ZoneSettings {
     let relief = Thermal {
         gap: mm(0.5),
         spoke: mm(0.3),
     };
-    zone.settings = Some(ZoneSettings {
+    ZoneSettings {
         clearance: Some(mm(3.0)),
         pads: Some(PadJoin::ThermalHoles(relief)),
         islands: Some(Islands::RemoveBelow {
             area: 10_000_000_000_000,
         }),
         ..ZoneSettings::default()
-    });
+    }
+}
+
+#[test]
+fn an_area_keeps_how_it_is_filled_off_the_board() {
+    // PV-BOARD-8.4
+    let mut board = footprint();
+    board.zones[0].settings = Some(own_settings());
+    let off = board.footprint_of(0).unwrap();
+    assert_eq!(off.zones[0].settings, Some(own_settings()));
+}
+
+#[cfg(feature = "serde")]
+#[test]
+fn an_area_keeps_how_it_is_filled_as_json() {
+    // PV-BOARD-8.4
+    let mut zone = footprint().zones.remove(0);
+    let plain = serde_json::to_value(&zone).unwrap();
+    assert!(plain.get("settings").is_none());
+    zone.settings = Some(own_settings());
     let json = serde_json::to_value(&zone).unwrap();
     let settings = serde_json::json!({
         "clearance": 3_000_000,
@@ -368,11 +384,6 @@ fn an_area_keeps_how_it_is_filled() {
     });
     assert_eq!(json["settings"], settings);
     assert_eq!(serde_json::from_value::<Zone>(json).unwrap(), zone);
-    // A part that is taken off a board keeps those of its copper.
-    let mut board = footprint();
-    board.zones[0].settings.clone_from(&zone.settings);
-    let off = board.footprint_of(0).unwrap();
-    assert_eq!(off.zones[0].settings, zone.settings);
 }
 
 #[test]
