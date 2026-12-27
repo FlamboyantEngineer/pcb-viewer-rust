@@ -62,6 +62,19 @@ pub enum Shape {
 }
 
 impl Shape {
+    /// The name of its kind, which it has in JSON too.
+    #[must_use]
+    pub fn name(&self) -> &'static str {
+        match self {
+            Self::Plane { .. } => "plane",
+            Self::Cylinder { .. } => "cylinder",
+            Self::Line { .. } => "line",
+            Self::Circle { .. } => "circle",
+            Self::Freeform => "freeform",
+            Self::Ambiguous => "ambiguous",
+        }
+    }
+
     /// The shape after a rigid transform.
     #[must_use]
     pub fn placed(&self, by: &Transform) -> Self {
