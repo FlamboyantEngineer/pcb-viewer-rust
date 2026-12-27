@@ -19,4 +19,4 @@ Features: `serde` (on by default) for changes, snapshots and conflicts as JSON.
 - Specification: [EDIT](../../specs/EDIT.md)
 - Part of [PCB Viewer Rust](../../README.md), which has the build steps.
 
-Licensed under [MIT](../../LICENSE-MIT) or [Apache-2.0](../../LICENSE-APACHE), at your option.
+Licensed under [MIT](LICENSE-MIT) or [Apache-2.0](LICENSE-APACHE), at your option.

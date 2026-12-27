@@ -53,6 +53,7 @@ jobs:
         run: |
           python -B scripts/test_check_slop.py
           python scripts/check-slop.py
+          python scripts/check-packages.py
       - uses: taiki-e/install-action@v2
         with:
           tool: cargo-deny@0.22.3,cargo-machete@0.10.1
@@ -95,6 +96,17 @@ jobs:
           ::: test --locked -p ecad-draw -p ecad-svg
           ::: test --locked -p ecad-raster --no-default-features
           ::: build --locked -p ecad-scene -p ecad-egui --all-features --target wasm32-unknown-unknown
+          ::: check --locked -p ecad-project -p ecad-edit -p ecad-svg -p ecad-raster --all-features --target wasm32-unknown-unknown
+      # Packs every crate that others can depend on and builds it from its package. It uploads nothing.
+      # ecad-egui needs rusty-components, which is on no registry.
+      - name: Build the packages
+        working-directory: pcb-viewer-rust
+        run: >-
+          python scripts/clean-build.py
+          package --locked --workspace
+          --exclude ecad-egui --exclude pcb-viewer-examples --exclude viewer-shell
+          --exclude analysis-viewer --exclude assembly-viewer --exclude contact-viewer
+          --exclude field-viewer --exclude material-viewer --exclude measure-viewer
       - name: Build the API documentation
         working-directory: pcb-viewer-rust
         env:

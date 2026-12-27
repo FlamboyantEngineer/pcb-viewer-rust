@@ -11,4 +11,4 @@ draw SVG documents. For pictures of 3D models see [`pcb-scene3d`](../pcb-scene3d
 - Specification: [RASTER](../../specs/RASTER.md)
 - Part of [PCB Viewer Rust](../../README.md), which has pictures, examples and the build steps.
 
-Licensed under [MIT](../../LICENSE-MIT) or [Apache-2.0](../../LICENSE-APACHE), at your option.
+Licensed under [MIT](LICENSE-MIT) or [Apache-2.0](LICENSE-APACHE), at your option.
