@@ -277,3 +277,12 @@ fn a_second_data_section_is_read_and_coloured() {
     assert_eq!(colored.matches("ENDSEC;").count(), 3);
     assert_eq!(parts(&colored).expect("reads")[0].color, Some(black));
 }
+
+/// PV-MOD-3.14
+#[test]
+fn an_exponent_may_be_a_small_letter() {
+    let text = part();
+    let small = text.replace("(1.0,0.0,0.0)", "(10.e-1,0.0E0,0.e0)");
+    assert!(small.contains("10.e-1"));
+    assert_eq!(parts(&small).expect("reads"), parts(&text).expect("reads"));
+}

@@ -274,4 +274,19 @@ pub(crate) mod tests {
         let file = gzip(&piece, None).repeat(40);
         assert_eq!(gunzip(&file, MAX_INFLATED), Ok(piece.repeat(40)));
     }
+
+    /// PV-MOD-3.12
+    #[cfg(feature = "step")]
+    #[test]
+    fn the_parts_of_a_compressed_file_are_read_and_coloured() {
+        use crate::step::{parts, recolor};
+
+        let step = include_bytes!("../tests/step-models/dimpled-tab.step");
+        let packed = gzip(step, None);
+        let list = parts(&packed).unwrap();
+        assert_eq!(Ok(&list), parts(step).as_ref());
+        let red = [1.0, 0.0, 0.0, 1.0];
+        let colored = recolor(&packed, &[(&list[0], red)]).unwrap();
+        assert_eq!(parts(&colored).unwrap()[0].color, Some(red));
+    }
 }

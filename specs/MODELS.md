@@ -80,9 +80,10 @@ Sources: `crates/pcb-scene3d/src/{loaders,kicad,step,vrml,gzip}.rs`. Tests:
   whichever way its axis points and wherever on the cone its surface is given. A `VERTEX_LOOP` at the tip
   changes nothing.
 - **3.11** A file may have several `DATA` sections. All are read as one, and what `step::recolor` adds goes into the last.
-- **3.12** All of the reader takes bytes. A file that is not UTF-8 is read as ISO 8859-1, and `step::recolor` keeps every byte
+- **3.12** All of the reader takes bytes, compressed ones too; `step::recolor` gives a file that is not compressed. A file that is not UTF-8 is read as ISO 8859-1, and `step::recolor` keeps every byte
   that it does not change.
 - **3.13** `FACE_SURFACE`, the general form of `ADVANCED_FACE`, is a face of its part like that one.
+- **3.14** The exponent of a number may be a small `e`, which some writers use though the standard has only `E`.
 
 ## PV-MOD-4 VRML
 
