@@ -53,5 +53,5 @@ pub use change::{Change, ChangeError, copper};
 pub use check::{Violation, ViolationKind};
 pub use merge::{Conflict, Detached, Merge, Reason, merge};
 pub use plan::{Plan, PlanError, Planned};
-pub use snapshot::{BoardIds, Content, ItemId, NetRule, Rules, Snapshot};
+pub use snapshot::{BoardIds, Content, ItemId, NetRule, PairRule, Rules, Snapshot};
 pub use target::{Access, Applied, ApplyError, Options, Report, RunError, Target, preview, run};

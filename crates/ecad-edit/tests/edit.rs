@@ -2,12 +2,13 @@
 
 use ecad_edit::{
     Access, Applied, ApplyError, BoardIds, Change, ChangeError, Conflict, Detached, NetRule,
-    Options, Plan, PlanError, Reason, Rules, RunError, Snapshot, Target, ViolationKind, copper,
-    merge, preview, run,
+    Options, PairRule, Plan, PlanError, Reason, Rules, RunError, Snapshot, Target, ViolationKind,
+    copper, merge, preview, run,
 };
 use ecad_model::board::{
-    Board, BoardText, Component, EdgeContour, Graphic, KeepOut, Model3d, ModelSource, Net, Pad,
-    PadCopper, PadShape, PlatedEdge, TextRole, Track, Via, ViaMask, ViaProtection, Zone,
+    Board, BoardText, Component, DiffPair, EdgeContour, Graphic, KeepOut, Model3d, ModelSource,
+    Net, Pad, PadCopper, PadShape, PlatedEdge, TextRole, Track, ValueSource, Via, ViaMask,
+    ViaProtection, Zone,
 };
 use ecad_model::geometry::{Contour, Point, Polygon, Shape, Size, Stroke, Text, TextStyle, mm};
 use ecad_model::layer::{Layer, LayerSpan, Side};
@@ -1657,4 +1658,35 @@ fn a_check_says_what_making_the_changes_would() {
         let error = s.with(&list).unwrap_err();
         assert_eq!(s.check(&list), Err(error));
     }
+}
+
+#[test]
+fn the_two_nets_of_a_pair_may_come_as_near_as_their_gap() {
+    // PV-EDIT-4.7
+    let mut s = board();
+    s.rules.default.pair = Some(PairRule {
+        width: mm(0.2),
+        gap: mm(0.12),
+    });
+    let mut plan = Plan::new(&s);
+    let top = Layer::TOP_COPPER;
+    for (net, y) in [("A", 15.0), ("B", 15.32)] {
+        plan.track(Some(net), top, &[at(2.0, y), at(8.0, y)], Some(mm(0.2)))
+            .unwrap();
+    }
+    let changes = plan.finish().unwrap().changes;
+    assert_ne!(merge(&s, &s, &changes).warnings, []);
+    s.board.diff_pairs = vec![DiffPair {
+        name: "D".into(),
+        positive: 0,
+        negative: 1,
+        classes: Vec::new(),
+        source: ValueSource::Inferred,
+    }];
+    assert_eq!(merge(&s, &s, &changes).warnings, []);
+    s.rules.default.pair = Some(PairRule {
+        width: mm(0.2),
+        gap: mm(0.15),
+    });
+    assert_ne!(merge(&s, &s, &changes).warnings, []);
 }

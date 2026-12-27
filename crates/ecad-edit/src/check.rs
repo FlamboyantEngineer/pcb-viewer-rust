@@ -718,13 +718,15 @@ impl Checker<'_> {
 
     fn pair(&self, change: usize, item: &Item, other: &Item, out: &mut Vec<Found>) {
         let now = self.now;
-        let rule = |item: &Item| {
+        let nets = |item: &Item| {
             let nets = item.nets.iter().map(|n| Some(*n));
-            let nets = nets.chain(item.nets.is_empty().then_some(None));
-            let clearances = nets.map(|net| now.rules.of(&now.board, net).clearance);
-            clearances.max().unwrap_or(0)
+            nets.chain(item.nets.is_empty().then_some(None))
+                .collect::<Vec<_>>()
         };
-        let clearance = rule(item).max(rule(other));
+        let [own, others] = [item, other].map(nets);
+        let each = own.iter().flat_map(|a| others.iter().map(|b| [*a, *b]));
+        let clearance = each.map(|nets| now.rules.clearance(&now.board, nets));
+        let clearance = clearance.max().unwrap_or(0);
         let limit = self.reach;
         let mut note = |kind, gap: f64, needed: Coord, form: &Form, holes: bool| {
             let [x, y] = form.first().unwrap_or_default();

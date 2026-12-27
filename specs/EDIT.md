@@ -70,6 +70,8 @@ New copper and moved parts are checked against the board as it is now.
 - **4.5** The time grows with the number of changes, not with changes times items.
 - **4.6** A visible text on a copper layer counts as the box around it. The box is an estimate, so copper in it is a
   distance under the rules, never a short. Copper that was planned over a text is applied with a warning.
+- **4.7** The two nets of a pair in `Board::diff_pairs` may come as near to each other as the gap of their rule
+  (`NetRule::pair`), where that is less than their clearance, as in KiCad.
 
 ## PV-EDIT-5 Rounds
 
