@@ -9,7 +9,8 @@ use crate::SnapshotError;
 /// An [`Analysis`] to be saved. Its ids, contacts, conductors and findings come back as they are.
 ///
 /// The host chooses the file. The feature `serde` writes and reads all of it; the format has to keep
-/// every bit of an `f64`, as `serde_json` does with its feature `float_roundtrip`.
+/// every bit of an `f64`, as `serde_json` does with its feature `float_roundtrip`. Without that,
+/// [`Self::restore`] gives [`SnapshotError::Revision`].
 #[derive(Debug, Clone, PartialEq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct AnalysisSnapshot {
@@ -21,7 +22,7 @@ pub struct AnalysisSnapshot {
 
 impl AnalysisSnapshot {
     /// The form that this version writes and reads. It goes up when the meaning of a part changes.
-    pub const SCHEMA: u32 = 1;
+    pub const SCHEMA: u32 = 2;
 
     /// The analysis, after a check of all that code relies on: the solids are closed prisms sorted by id, contacts and
     /// conductors name solids that are there, the conductors are those that the contacts give, and the
@@ -73,9 +74,7 @@ impl AnalysisSnapshot {
             ));
         }
         if all.revision != solids::revision(&all.solids) {
-            return Err(SnapshotError::Contradiction(
-                "the solids are not those of the revision",
-            ));
+            return Err(SnapshotError::Revision);
         }
         Ok(())
     }

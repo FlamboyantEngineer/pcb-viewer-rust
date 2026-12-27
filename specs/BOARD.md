@@ -218,6 +218,8 @@ files.
   figures that are not from the design. `summary` describes the board and `via_notes` a make of vias, a line for each
   thing. `StackEntry::kind_label` has the words for a layer and `length_text` those for a thickness: µm below 1 mm, mm from
   there, or mil with three decimals.
+- **11.13** `SurfaceFinish::kind` sorts the finish by its name as gold, tin, bare copper or unknown, for programs that
+  colour it or choose a material. What it cannot tell is `FinishKind::Unknown` and not a guess.
 
 ## PV-BOARD-12 Plating
 

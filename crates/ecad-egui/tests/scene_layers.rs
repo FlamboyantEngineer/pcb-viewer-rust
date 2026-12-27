@@ -161,7 +161,7 @@ fn every_mesh_knows_its_layer_without_the_scene() {
     let b = board();
     let scene = build_scene(&b, &options());
     let data = Scene3dData::from_scene(&scene, &b, &mut NoModels);
-    let named = scene.meshes.iter().map(|m| (m.layer(), m.requires()));
+    let named = scene.meshes.iter().map(|m| (m.layer, m.requires));
     let of_board = data.meshes.iter().filter(|m| m.component.is_none());
     assert!(of_board.map(|m| (m.layer, m.requires)).eq(named));
     let layer = |part| data.meshes.iter().find(|m| m.component == Some(part));

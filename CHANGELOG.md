@@ -331,6 +331,21 @@ With the feature `serde`, `ecad-field` writes and reads samples, grids, planes, 
 | `layer_heights` gives a middle for a body that is no board | It lists boards only |
 | `Hit` | It has `triangle`, for `Features::face_at` |
 
+### Boards, solids and contacts
+
+| Before | Now |
+| --- | --- |
+| `Mesh::layer_id()`, `mesh::layer_id(name)` | `mesh.layer.id()`. `Mesh::layer` is a field, `SceneLayer::Board` when nothing is set; `Mesh::on(layer)` sets it |
+| `Mesh::requires_layer()`, `Mesh::requires()`, `mesh::requires_layer(name)` | The field `Mesh::requires` |
+| A mesh of a host is on the layer that its name spells, such as `copper_top` | It is on `Mesh::layer`, whatever its name |
+| `SceneLayer::id()` is a `Cow` | It is a `&'static str` |
+| Both sides have the colour of `mat::FINISH` | The bottom has `mat::BOTTOM_FINISH`, a material that was added at the end |
+| `analysis::{Part, Finding, Thickness, EdgeProblem}` with unnamed fields, such as `Finding::HoleSpan(3)` | Named fields, such as `Finding::HoleSpan { hole: 3 }`. `Finding` can grow: a `match` needs a `_` arm |
+| `AnalysisSnapshot::SCHEMA` 1 | 2. A snapshot of an analysis from before is refused: make it again from the board |
+| `ecad_egui::contact::class_name(class)` | `class.to_string()`; `Class::name` is the name for files |
+| `ContactFilter::list` gives indices into the pairs of a report | It gives the pairs |
+| `pairs` of a report sorted by the host | `Report::worst_first` |
+
 ### New
 
 - **Without a window** (`ecad-scene`): `assembly::{AlignSession, AlignStage}` and
@@ -349,8 +364,7 @@ With the feature `serde`, `ecad-field` writes and reads samples, grids, planes, 
 - **Model files** (`pcb-scene3d`): `loaders::missing_models` lists what a board lacks before anything is loaded,
   `loaders::MemoryModels` loads from bytes and `kicad::read_models` reads the files that a board names.
 - **JSON**: `serde` covers `Shape`, `Feature`, `SuppliedFeature`, `AssemblyError`, the settings, states and events of
-  assembly editing, `Clip`, `RegionId`, `GeometryRevision` and `pcb_scene3d::contact`. `Clearances` and `contact::Report`
-  are written only.
+  assembly editing, `Clip`, `RegionId`, `GeometryRevision` and `pcb_scene3d::contact`. `Clearances` are written only.
 - **Names that can be saved**: `MeshId` and `FeatureId` are written as text and read back, and `serde` covers
   `Query`, `Annotation`, `SectionPlane` and `AxisSection`. `Query::rebound` and `FeatureId::rebound` find the same in a scene that was
   built again, as long as `Features::VERSION` is the same.
@@ -366,5 +380,13 @@ With the feature `serde`, `ecad-field` writes and reads samples, grids, planes, 
   pan as well as zoom, and draw no selection box.
 - **Other languages**: `translate(ctx, words)` puts the words of the host in the lists, buttons and titles beside
   the views.
+- **Names that stay** (`pcb-scene3d`): `Role`, `Severity`, `Finding`, `Class` and `Reason` have `name()`, which is also their
+  name in JSON, and all but `Finding` are written as words for people. `Class::WORST_FIRST` is their order. `serde` covers
+  reports of contacts.
+- **Long work** (`pcb-scene3d`): `analysis::build_while` can be stopped and tells how far it is. `jobs::with_limit` bounds the
+  threads of what is called in it.
+- **Solids** (`pcb-scene3d`): `Solid::{area, area_in}`, `Finding::{origins, layer}` and `Analysis::scene_with`, which takes the
+  colours of the host.
+- **Finish** (`ecad-model`): `SurfaceFinish::kind`.
 - **Layer lists**: `layer_legend_with_overlays` and `scene_legend_with_overlays` list the markers of the host
   (`legend::OverlayLayer`) above the layers.

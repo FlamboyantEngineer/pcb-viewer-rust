@@ -33,6 +33,9 @@ fn write_mesh(w: &mut impl Write, mesh: &Mesh) -> io::Result<()> {
         positions,
         normals,
         indices,
+        // Those of a model are the component's.
+        layer: _layer,
+        requires: _requires,
     } = mesh;
     write_name(w, name)?;
     write_count(w, *material)?;
@@ -127,6 +130,7 @@ fn read_mesh(r: &mut io::Take<impl Read>) -> io::Result<Mesh> {
             .into_iter()
             .map(|[i]| u32::from_le_bytes(i))
             .collect(),
+        ..Mesh::default()
     })
 }
 

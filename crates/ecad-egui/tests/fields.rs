@@ -375,7 +375,7 @@ fn a_function_that_bends_is_read_everywhere_on_copper_and_on_bodies() {
         }
     }
     let on_faces = ["top_copper", "bottom_copper"];
-    let grids = data.meshes.iter().filter_map(|m| m.layer_id());
+    let grids = data.meshes.iter().filter_map(CpuMesh::layer_id);
     let flat = grids.filter(|l| on_faces.contains(l)).count();
     let others = data
         .meshes

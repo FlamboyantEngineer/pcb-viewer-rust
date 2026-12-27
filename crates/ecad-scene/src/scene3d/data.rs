@@ -112,17 +112,15 @@ impl CpuMesh {
         self.color[3] > 0.0
     }
 
-    /// The layer of a board mesh, as [`Mesh::layer_id`] gives it; `None` for a component or another
-    /// body.
-    pub fn layer_id(&self) -> Option<&str> {
-        (self.id.component.is_none() && !self.is_model())
-            .then(|| pcb_scene3d::mesh::layer_id(&self.name))
+    /// The [`SceneLayer::id`] of a board mesh; `None` for a component or another body.
+    pub fn layer_id(&self) -> Option<&'static str> {
+        (self.id.component.is_none() && !self.is_model()).then(|| self.layer.id())
     }
 
-    /// The foil that must be shown too for this mesh to be shown ([`Mesh::requires_layer`]).
+    /// The [`SceneLayer::id`] of the foil that must be shown too for this mesh to be shown.
     pub fn requires_layer(&self) -> Option<&'static str> {
-        let own = self.id.component.is_none() && !self.is_model();
-        own.then(|| pcb_scene3d::mesh::requires_layer(&self.name))?
+        self.layer_id()?;
+        self.requires.map(SceneLayer::id)
     }
 
     /// Where the vertices are, in the mesh's own frame and in the order samples are given.
@@ -202,7 +200,8 @@ impl CpuMesh {
             vertices.extend_from_slice(n);
         }
         let material = materials.get(m.material);
-        let surface = if model {
+        let is_body = model || matches!(m.layer, SceneLayer::Models | SceneLayer::NotFitted);
+        let surface = if is_body {
             Surface::Model
         } else {
             material.map_or(Surface::Model, |m| Surface::from_name(&m.name))
@@ -218,8 +217,8 @@ impl CpuMesh {
             color: material.map_or([0.7, 0.7, 0.7, 1.0], |m| to_srgb(m.color)),
             transform: m32(&pcb_scene3d::math::IDENTITY),
             component: None,
-            layer: if model { SceneLayer::Models } else { m.layer() },
-            requires: if model { None } else { m.requires() },
+            layer: if model { SceneLayer::Models } else { m.layer },
+            requires: if model { None } else { m.requires },
             bounds: EMPTY_BOX,
         }
     }

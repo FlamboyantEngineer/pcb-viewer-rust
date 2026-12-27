@@ -17,7 +17,7 @@ Sources: `crates/ecad-model/src/serde_util.rs` and the types themselves. Tests: 
 - **1.5** Many optional fields are left out when empty, and read back as their default.
 - **1.6** Numbers are written in full. A program that compares designs after loading must enable
   `float_roundtrip` of `serde_json`; without it some numbers read back off by one in the last place.
-- **1.7** Enumerations that tools print have `as_str`, which is the name in this form; for the
+- **1.7** Enumerations that tools print have `as_str` or `name`, which is the name in this form; for the
   types of IPC-4761 it is `Ipc4761::name`. `PadShape::label` is a word for people.
 - **1.8** A program that writes this form states what a thing cannot be without: the position, `size` and `shape` of a pad, the
   layer, width and shape of a track, the position, diameter, drill, span and mask of a via, the layer and outline of a zone,
@@ -49,7 +49,7 @@ Sources: `crates/ecad-model/src/serde_util.rs` and the types themselves. Tests: 
 | `ecad-draw` | off by default | drawings, to write only |
 | `ecad-field` | off by default | samples, grids, planes, colour scales and results, checked when read |
 | `ecad-raster` | off by default | capture requests, also with names, and reports, in camelCase, without pixels |
-| `pcb-scene3d` | off by default | names of scene layers, the solids of the analysis, the results of a contact check |
+| `pcb-scene3d` | off by default | scenes, solids for analysis with their findings, checks of contacts and their reports |
 | `ecad-scene` | off by default | cameras, layers, poses, clips, sections, dimensions, features, alignments, materials, clearances and whole scenes, in camelCase |
 
 - **4.1** The readers and renderers use `ecad-model` with `default-features = false`.

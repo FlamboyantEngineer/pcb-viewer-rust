@@ -1,185 +1,17 @@
 //! The list of pairs with its filters.
 
-use std::cmp::Ordering;
 use std::ops::Range;
 use std::sync::Arc;
 
+use ecad_scene::contact::{ContactFilter, describe};
 use egui::text::{LayoutJob, TextWrapping};
 use egui::{ComboBox, DragValue, Grid, Rect, RichText, ScrollArea, TextStyle, Ui, vec2};
-use pcb_scene3d::contact::{
-    BodyId, Class, ContactShape, Coverage, PairResult, Reason, Report, Validity,
-};
+use pcb_scene3d::contact::{BodyId, Class, ContactShape, Coverage, PairResult, Report, Validity};
 
 use crate::assembly::LengthUnit;
-use crate::measure::Unit;
-
-/// The classes in the order they are listed: what most needs a look comes first.
-const CLASSES: [Class; 5] = [
-    Class::Overlapping,
-    Class::Unresolved,
-    Class::Touching,
-    Class::WithinTolerance,
-    Class::Separated,
-];
 
 /// Bodies that the report does not cover up to which their names are shown at once.
 const FEW: usize = 3;
-
-/// What a class is called.
-pub fn class_name(class: Class) -> &'static str {
-    match class {
-        Class::Separated => "Apart",
-        Class::WithinTolerance => "Small gap",
-        Class::Touching => "Touching",
-        Class::Overlapping => "Overlap",
-        Class::Unresolved => "Unresolved",
-    }
-}
-
-/// A result in a few words, such as `faces, 60 mm²`.
-pub fn describe(pair: &PairResult, unit: LengthUnit) -> String {
-    let approximate = if pair.uncertainty > 0.0 {
-        format!(" ± {}", unit.text(pair.uncertainty))
-    } else {
-        String::new()
-    };
-    match pair.class {
-        Class::Separated | Class::WithinTolerance => {
-            format!("{}{approximate}", unit.text(pair.separation))
-        }
-        Class::Touching => touching(pair, unit),
-        Class::Overlapping => {
-            let Some(overlap) = &pair.overlap else {
-                return "in one place".to_owned();
-            };
-            let volume = (overlap.volume).map_or(String::new(), |v| about(v.value, unit));
-            format!("{} thick{volume}", unit.text(overlap.thickness))
-        }
-        Class::Unresolved => {
-            let why = match pair.reason {
-                Some(Reason::Approximation) => "fit finer than the triangles",
-                Some(Reason::OpenSurface) | None => "a surface is open",
-            };
-            if pair.separation > 0.0 {
-                format!("{why}, {} apart", unit.text(pair.separation))
-            } else {
-                why.to_owned()
-            }
-        }
-    }
-}
-
-/// An estimated volume in cubic millimetres, with three digits that count.
-fn about(volume: f64, unit: LengthUnit) -> String {
-    let volume = unit.from_mm(unit.from_mm(unit.from_mm(volume)));
-    let decimals = (2.0 - volume.max(1e-12).log10().floor()).clamp(0.0, 12.0) as usize;
-    format!(", about {volume:.decimals$} {}³", unit.symbol())
-}
-
-fn touching(pair: &PairResult, unit: LengthUnit) -> String {
-    let area = pair.area();
-    if area > 0.0 {
-        return format!("faces, {}", Unit::SquareMillimetre.text(area, unit));
-    }
-    let lines = pair.contacts.iter().map(|c| match c.shape {
-        ContactShape::Line { length, .. } => length,
-        ContactShape::Face { .. } | ContactShape::Point { .. } => 0.0,
-    });
-    let long: f64 = lines.sum();
-    if long > 0.0 {
-        return format!("along {}", unit.text(long));
-    }
-    match pair.contacts.len() {
-        0 | 1 => "at a point".to_owned(),
-        count => format!("at {count} points"),
-    }
-}
-
-/// Which pairs are listed.
-#[derive(Debug, Clone, PartialEq)]
-pub struct ContactFilter {
-    /// The classes listed. Pairs that are apart are not, by default.
-    pub classes: Vec<Class>,
-    /// Only pairs with this body.
-    pub body: Option<BodyId>,
-    /// Pairs that have a small gap or are apart, by more than this, are left out, millimetres. Those
-    /// that touch, overlap or are unresolved stay.
-    pub largest_gap: f64,
-    /// Overlaps thinner than this are left out, millimetres.
-    pub least_overlap: f64,
-}
-
-impl Default for ContactFilter {
-    fn default() -> Self {
-        Self {
-            classes: CLASSES[..4].to_vec(),
-            body: None,
-            largest_gap: f64::INFINITY,
-            least_overlap: 0.0,
-        }
-    }
-}
-
-impl ContactFilter {
-    /// Whether a pair is listed.
-    pub fn has(&self, pair: &PairResult) -> bool {
-        let thickness = pair.overlap.as_ref().map_or(0.0, |o| o.thickness);
-        let is_near = match pair.class {
-            Class::Separated | Class::WithinTolerance => pair.separation <= self.largest_gap,
-            Class::Overlapping => thickness >= self.least_overlap,
-            Class::Touching | Class::Unresolved => true,
-        };
-        is_near
-            && self.classes.contains(&pair.class)
-            && self.body.is_none_or(|b| pair.bodies.contains(&b))
-    }
-
-    /// The pairs listed, in the order of [`ContactPanel`]: overlaps from the thickest, unresolved
-    /// ones, contacts from the largest, then gaps from the smallest.
-    pub fn list<'a>(&self, report: &'a Report) -> Vec<&'a PairResult> {
-        let places = self.places(&report.pairs).into_iter();
-        let pairs = places.filter_map(|i| report.pairs.get(i));
-        pairs.map(Arc::as_ref).collect()
-    }
-
-    /// The places of the pairs listed in `pairs`, in the order of [`Self::list`].
-    fn places(&self, pairs: &[Arc<PairResult>]) -> Vec<usize> {
-        let listed = pairs.iter().enumerate().filter(|(_, p)| self.has(p));
-        let mut order: Vec<(Rank, usize)> = listed.map(|(i, p)| (Rank::of(p), i)).collect();
-        order.sort_by(|(a, _), (b, _)| a.order(b));
-        order.into_iter().map(|(_, i)| i).collect()
-    }
-}
-
-/// What a pair is listed by, worked out once for each.
-struct Rank {
-    class: usize,
-    thickness: f64,
-    area: f64,
-    separation: f64,
-    bodies: [BodyId; 2],
-}
-
-impl Rank {
-    fn of(pair: &PairResult) -> Self {
-        let class = CLASSES.iter().position(|c| *c == pair.class);
-        Self {
-            class: class.unwrap_or(CLASSES.len()),
-            thickness: pair.overlap.as_ref().map_or(0.0, |o| o.thickness),
-            area: pair.area(),
-            separation: pair.separation,
-            bodies: pair.bodies,
-        }
-    }
-
-    fn order(&self, other: &Self) -> Ordering {
-        (self.class.cmp(&other.class))
-            .then_with(|| other.thickness.total_cmp(&self.thickness))
-            .then_with(|| other.area.total_cmp(&self.area))
-            .then_with(|| self.separation.total_cmp(&other.separation))
-            .then_with(|| self.bodies.cmp(&other.bodies))
-    }
-}
 
 /// What was done in the panel this frame.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -212,10 +44,10 @@ struct Listed {
     filter: Option<ContactFilter>,
     /// The results it was made of. Reports share those that stay.
     pairs: Vec<Arc<PairResult>>,
-    /// The places of the pairs listed, in their order.
-    order: Arc<[usize]>,
-    /// How many pairs have each of [`CLASSES`], without those that are apart by their boxes.
-    counts: [usize; CLASSES.len()],
+    /// Those listed, in their order.
+    order: Arc<[Arc<PairResult>]>,
+    /// How many pairs have each of [`Class::WORST_FIRST`], without those that are apart by their boxes.
+    counts: [usize; Class::WORST_FIRST.len()],
 }
 
 impl Listed {
@@ -226,10 +58,10 @@ impl Listed {
         if !same {
             self.pairs.clone_from(&report.pairs);
             let count = |class| report.pairs.iter().filter(|p| p.class == class).count();
-            self.counts = CLASSES.map(count);
+            self.counts = Class::WORST_FIRST.map(count);
         }
         if !same || self.filter.as_ref() != Some(filter) {
-            self.order = filter.places(&report.pairs).into();
+            self.order = filter.list(report).into_iter().cloned().collect();
             self.filter = Some(filter.clone());
         }
     }
@@ -265,7 +97,7 @@ impl ContactPanel {
             };
             ui.weak(text);
         }
-        self.rows(ui, report, &name, &mut events);
+        self.rows(ui, &name, &mut events);
         ui.separator();
         if let Some(pair) = self.result(report) {
             details(ui, report, pair, self.unit, &name);
@@ -289,13 +121,7 @@ impl ContactPanel {
     }
 
     /// The rows of the list. Only those in view are laid out.
-    fn rows(
-        &mut self,
-        ui: &mut Ui,
-        report: &Report,
-        name: &impl Fn(BodyId) -> String,
-        events: &mut ContactEvents,
-    ) {
+    fn rows(&mut self, ui: &mut Ui, name: &impl Fn(BodyId) -> String, events: &mut ContactEvents) {
         // Room for the details below, whichever pair is picked.
         let height = (ui.available_height() - 190.0).max(120.0);
         let font = TextStyle::Button.resolve(ui.style());
@@ -303,7 +129,7 @@ impl ContactPanel {
         let row_height = lines + 2.0 * ui.spacing().button_padding.y;
         let step = row_height + ui.spacing().item_spacing.y;
         let order = Arc::clone(&self.listed.order);
-        let pair_at = |row: usize| report.pairs.get(*order.get(row)?).map(Arc::as_ref);
+        let pair_at = |row: usize| order.get(row).map(Arc::as_ref);
         let area = ScrollArea::vertical().max_height(height);
         let area = area.auto_shrink([false, true]);
         area.show_rows(ui, row_height, order.len(), |ui, rows: Range<usize>| {
@@ -321,8 +147,8 @@ impl ContactPanel {
             for pair in rows.filter_map(pair_at) {
                 let [a, b] = pair.bodies;
                 let title = one_line(ui, format!("{} / {}", name(a), name(b)));
-                let class = class_name(pair.class);
-                let result = one_line(ui, format!("{class}: {}", describe(pair, self.unit)));
+                let result = format!("{}: {}", pair.class, describe(pair, self.unit));
+                let result = one_line(ui, result);
                 let is_picked = self.selected == Some(pair.bodies);
                 let row = ui.selectable_label(is_picked, format!("{title}\n{result}"));
                 if row.clicked() {
@@ -339,7 +165,7 @@ impl ContactPanel {
 
     fn filters(&mut self, ui: &mut Ui, report: &Report, name: &impl Fn(BodyId) -> String) {
         ui.horizontal_wrapped(|ui| {
-            for (class, count) in CLASSES.into_iter().zip(self.listed.counts) {
+            for (class, count) in Class::WORST_FIRST.into_iter().zip(self.listed.counts) {
                 let count = match class {
                     Class::Separated => count + report.separated_by_box,
                     Class::WithinTolerance
@@ -348,7 +174,7 @@ impl ContactPanel {
                     | Class::Unresolved => count,
                 };
                 let is_on = self.filter.classes.contains(&class);
-                let text = format!("{} {}", class_name(class), count);
+                let text = format!("{class} {count}");
                 if ui.selectable_label(is_on, text).clicked() {
                     if is_on {
                         self.filter.classes.retain(|c| *c != class);
@@ -450,11 +276,7 @@ fn details(
 ) {
     let [a, b] = pair.bodies;
     ui.label(RichText::new(format!("{} / {}", name(a), name(b))).strong());
-    ui.label(format!(
-        "{}: {}",
-        class_name(pair.class),
-        describe(pair, unit)
-    ));
+    ui.label(format!("{}: {}", pair.class, describe(pair, unit)));
     let count =
         |is: fn(&ContactShape) -> bool| pair.contacts.iter().filter(|c| is(&c.shape)).count();
     let counts = [

@@ -230,7 +230,7 @@ impl Display for ReviewState {
         let mut words: Vec<_> = layers.map(|(layer, on)| (layer.id(), on)).collect();
         let changed = switches(&mut view).into_iter().zip(switches(&mut new));
         let changed = changed.filter(|((_, on), (_, usual))| on != usual);
-        words.extend(changed.map(|((name, on), _)| (name.into(), *on)));
+        words.extend(changed.map(|((name, on), _)| (name, *on)));
         if !(is_new && words.is_empty()) {
             write!(f, "\nshow others={}", switch(self.view.layers.others()))?;
             (words.iter()).try_for_each(|(name, on)| write!(f, " {name}={}", switch(*on)))?;

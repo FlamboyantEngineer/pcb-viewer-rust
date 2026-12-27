@@ -24,6 +24,8 @@ Sources: `crates/pcb-scene3d/src/`. Tests: `crates/pcb-scene3d/tests/`, mainly `
 - **2.4** Stack regions have their own heights, measured from the midplane of the board. A region
   without height or without copper is not built: the board's own stack and heights go on through it,
   also under parts. A region of one foil has no laminate.
+- **2.5** A board whose number of copper layers is known to be one has copper on the side that its layers
+  name. The other side is bare: it has no foil, no finish and no height of copper under its mask.
 
 ## PV-SCN-3 Meshes
 
@@ -31,15 +33,17 @@ Sources: `crates/pcb-scene3d/src/`. Tests: `crates/pcb-scene3d/tests/`, mainly `
   every layer, plated barrels, mask with openings, paste, silkscreen and component nodes.
 - **3.2** Curves are within `tolerance`, 0.01 mm by default, also when it is not a number. A round hole
   has 8 to 96 sides; all discs of one via have the same number, at least 16.
-- **3.3** `Mesh::layer_id()` groups meshes for switching: `board`, `vias`, `top_copper`,
+- **3.3** `SceneLayer::id()` of `Mesh::layer` groups meshes for switching: `board`, `vias`, `top_copper`,
   `inner_copper_1`, `bottom_copper`, `top_soldermask`, `top_paste`, `top_silkscreen` and so on. These
   are not the names of `Layer::key()`.
 - **3.4** Colours come from the options, then the stack-up, then the board: green mask and white
   silkscreen when nothing is set.
 - **3.5** The finish name sets exposed copper: tin for HASL, tin and silver, copper for OSP and bare
   copper, gold otherwise. The words `OSP`, `bare copper` and `bare Cu` count anywhere in the name,
-  `copper` and `Cu` only alone. `finish_color` overrides it.
-- **3.6** Clear artwork, negative planes and knockout text follow PV-CONV-7.
+  `copper` and `Cu` only alone (PV-BOARD-11.13). Each side has the finish that the stack-up gives it, with its
+  colour when it has one: `mat::FINISH` on top and `mat::BOTTOM_FINISH` below. `finish_color` overrides both.
+- **3.6** Clear artwork, negative planes and knockout text follow PV-CONV-7. Clear artwork is taken away only where
+  it can meet what is drawn, which changes no shape.
 - **3.7** `build_net_overlay(board, &options, &NetFilter)` builds the copper of one net, by layer and
   barrels. Knockout text cuts it as it cuts the board's copper.
 - **3.8** A polygon covers what its outline encloses by the non-zero rule, less its holes. Holes that
@@ -61,14 +65,17 @@ Sources: `crates/pcb-scene3d/src/`. Tests: `crates/pcb-scene3d/tests/`, mainly `
   over it. The fill then stays 0.01 mm below them.
 - **3.15** A covered side (`ViaProtection::covered`) has no mask opening of the via's own. A hole with a
   protection and no via opens the mask only where the mask artwork does.
-- **3.16** `Mesh::layer` and `Mesh::requires` give the same groups as a `SceneLayer`, which also has
-  layers for the models of parts that are fitted and that are not. It has a stable `id`, a `label` for
+- **3.16** `Mesh::layer` is the `SceneLayer` a mesh belongs to, and `Mesh::requires` the one it is shown together
+  with, if any. The name of a mesh is for people and decides nothing. `SceneLayer::of` finds the group of a `Layer`.
+  There are layers for the models of parts that are fitted and that are not. It has a stable `id`, a `label` for
   a legend (an inner foil has the name the board gives it) and the `Layer` that the 2D views show. Its
   order is that of a legend, from the component side to the solder side.
 - **3.17** A plated edge (PV-BOARD-12.1) is copper on the outside of the board, the mesh `edge_plating` in
   layer `vias`, over its part of the contour and its layers. The laminate ends behind it. A net overlay
   has the plated edges of its net.
 - **3.18** Without plated edges the scene is the same as before, whatever `Board::plating` says.
+- **3.19** Outlines that enclose nothing are treated as if there were none: the board is the box around its
+  content, and nothing is left out for lying outside.
 
 ## PV-SCN-4 Components
 

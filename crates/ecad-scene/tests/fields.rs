@@ -18,7 +18,7 @@ const TOP: f64 = 0.8;
 
 /// A strip of copper from the origin to (10, 4).
 fn strip() -> Result<(Scene3dData, MeshId), Failure> {
-    let mut mesh = Mesh::new("copper_top", 0);
+    let mut mesh = Mesh::new("copper_top", 0).on(pcb_scene3d::SceneLayer::TopCopper);
     let [a, b, c, d] = [[0.0, 0.0], [10.0, 0.0], [10.0, 4.0], [0.0, 4.0]].map(|[x, y]| [x, y, TOP]);
     mesh.triangle(a, b, c);
     mesh.triangle(a, c, d);

@@ -225,7 +225,7 @@ pub fn pick(
 mod tests {
     use super::*;
     use crate::scene3d::m32;
-    use pcb_scene3d::{math::IDENTITY, mesh::Mesh};
+    use pcb_scene3d::{SceneLayer, math::IDENTITY, mesh::Mesh};
 
     trait PickComponent {
         fn pick_component(
@@ -264,7 +264,7 @@ mod tests {
         let all = SceneState::default();
         let identity = m32(&IDENTITY);
         d.push(
-            &rectangle("silkscreen_top", -6.0, 6.0, 0.1),
+            &rectangle("silkscreen_top", -6.0, 6.0, 0.1).on(SceneLayer::TopSilkscreen),
             &[],
             identity,
             None,

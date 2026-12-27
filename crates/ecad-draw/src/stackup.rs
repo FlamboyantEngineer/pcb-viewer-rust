@@ -7,8 +7,8 @@ use ecad_model::board::HoleFill;
 use ecad_model::geometry::{HAlign, TextMetrics, VAlign};
 use ecad_model::layer::{Layer, StackEntry, StackMaterial};
 use ecad_model::stackup::{
-    DielectricKind, KnownMaterial, Stackup, SurfaceFinish, TableOptions, ViaKind, ViaType, summary,
-    table, via_notes,
+    DielectricKind, FinishKind, KnownMaterial, Stackup, SurfaceFinish, TableOptions, ViaKind,
+    ViaType, summary, table, via_notes,
 };
 
 use crate::board::hole_color;
@@ -543,16 +543,11 @@ fn finish_color(finish: &SurfaceFinish) -> Rgba {
     if let Some(c) = finish.color {
         return Rgba([c.r, c.g, c.b, 255]);
     }
-    let name = finish.name.to_ascii_lowercase();
-    Rgba::hex(
-        if name.contains("gold") || name.contains("enig") || name.contains("enepig") {
-            0xe8_c33a
-        } else if name.contains("osp") {
-            0xd9_9a6c
-        } else {
-            0xc4_c9cf
-        },
-    )
+    Rgba::hex(match finish.kind() {
+        FinishKind::Gold => 0xe8_c33a,
+        FinishKind::Copper => 0xd9_9a6c,
+        FinishKind::Tin | FinishKind::Unknown => 0xc4_c9cf,
+    })
 }
 
 /// Draws `stack` from the side with the makes of `vias` ([`ecad_model::Board::via_types`]). The layers are owned by

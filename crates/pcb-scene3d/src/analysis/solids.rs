@@ -8,7 +8,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use ecad_model::board::{Board, NetId, ValueSource, ViaProtection, text_bbox};
-use ecad_model::geometry::Shape;
+use ecad_model::geometry::{Contour, Shape};
 use ecad_model::layer::{Layer, LayerSpan, Side, StackEntry, StackMaterial};
 use i_overlay::core::{fill_rule::FillRule, overlay_rule::OverlayRule};
 use i_overlay::float::single::SingleFloatOverlay;
@@ -19,9 +19,10 @@ use super::{
     Analysis, AnalysisOptions, HoleRef, Origin, Part, Role, Solid, SolidId, holds, region_area,
 };
 use crate::copper::Foil;
-use crate::drills::{Bore, is_through};
+use crate::drills::{Bore, encloses, is_through};
 use crate::edges::{Band, SAME_LINE, segments};
 use crate::feature::Revision;
+use crate::jobs::Watch;
 use crate::levels::Levels;
 use crate::mesh::Xy;
 use crate::regions::{Section, is_built, run_jobs};
@@ -101,12 +102,12 @@ fn slabs(board: &Board, section: &Section<'_>, foil: f64) -> (Vec<Slab>, Vec<Fin
     };
     let mut findings = Vec::new();
     let mut foils: Vec<Slab> = Vec::new();
-    for (i, f) in section.stack.iter().enumerate() {
+    for (i, f) in (section.stack.iter().enumerate()).filter(|(_, f)| f.is_real) {
         let row = row_of(f.layer);
         let given = row.map(|r| rows[r].thickness).filter(|t| *t > 0);
         let thickness = given.map_or(foil, |t| t as f64 / 1e6);
         if given.is_none() {
-            let what = Thickness::Foil(f.layer);
+            let what = Thickness::Foil { layer: f.layer };
             let value = thickness;
             findings.push(Finding::AssumedThickness { what, value });
         }
@@ -127,7 +128,7 @@ fn slabs(board: &Board, section: &Section<'_>, foil: f64) -> (Vec<Slab>, Vec<Fin
         {
             // Rounding of heights is no overlap.
             if top - above.bottom > 1e-6 {
-                findings.push(Finding::LayersOverlap(f.layer));
+                findings.push(Finding::LayersOverlap { layer: f.layer });
             }
             top = above.bottom;
         }
@@ -170,7 +171,9 @@ fn slabs(board: &Board, section: &Section<'_>, foil: f64) -> (Vec<Slab>, Vec<Fin
             let layer = above.map(|(_, layer)| layer);
             if !is_given {
                 findings.push(Finding::AssumedThickness {
-                    what: Thickness::Dielectric(layer.unwrap_or(Layer::TOP_COPPER)),
+                    what: Thickness::Dielectric {
+                        layer: layer.unwrap_or(Layer::TOP_COPPER),
+                    },
                     value: gap,
                 });
             }
@@ -639,7 +642,8 @@ fn part_nets(foils: &mut [(Option<NetId>, Region)]) -> Vec<([NetId; 2], f64)> {
 }
 
 /// The copper of one layer by net, before holes are taken out, with the objects it is made of.
-fn artwork(b: &Builder<'_>, foil: &Foil, area: &Region) -> Vec<Artwork> {
+/// `None` when it was stopped.
+fn artwork(b: &Builder<'_>, foil: &Foil, area: &Region, watch: &Watch<'_>) -> Option<Vec<Artwork>> {
     let board = b.board;
     let layer = foil.layer;
     let mut texts = board
@@ -670,12 +674,12 @@ fn artwork(b: &Builder<'_>, foil: &Foil, area: &Region) -> Vec<Artwork> {
     (by_net(board, foil).into_iter())
         .map(|((_, net), origins)| {
             let objects = origins.into_iter().map(|o| (o, area_of(b, foil, o)));
-            let objects: Vec<_> = objects.collect();
-            Artwork {
+            let objects: Vec<_> = watch.go().then(|| objects.collect())?;
+            Some(Artwork {
                 net,
                 metal: metal(net, &objects),
                 objects,
-            }
+            })
         })
         .collect()
 }
@@ -686,6 +690,7 @@ struct Artwork {
     objects: Vec<(Origin, Region)>,
 }
 
+/// The areas of one slab, or `None` when it was stopped.
 fn layout(
     b: &Builder<'_>,
     section: &Section<'_>,
@@ -693,7 +698,8 @@ fn layout(
     slabs: &[Slab],
     shafts: &[Shaft<'_>],
     strips: &[Strip<'_>],
-) -> Layout {
+    watch: &Watch<'_>,
+) -> Option<Layout> {
     let area = &section.area;
     // Everything of holes, with the copper on their walls.
     let mut taken = Region::new();
@@ -740,7 +746,10 @@ fn layout(
         let mut copper = Vec::new();
         let mut objects = Vec::new();
         let taken_boxes: Vec<_> = taken.iter().map(|shape| bounds(shape)).collect();
-        for art in artwork(b, foil, area) {
+        for art in artwork(b, foil, area, watch)? {
+            if !watch.go() {
+                return None;
+            }
             let metal = clipped(art.metal, area, &Region::new());
             let boxes = || metal.iter().filter_map(|shape| bounds(&shape[..1]));
             let Some(all) = box_of(boxes()) else { continue };
@@ -773,13 +782,13 @@ fn layout(
         rest.retain(|shape| is_piece(shape));
         rest
     };
-    Layout {
+    Some(Layout {
         walls,
         strips: plated,
         foils,
         rest,
         overlaps: shared,
-    }
+    })
 }
 
 /// Whether a shape is more than what rounding leaves between two areas that share an edge: a
@@ -878,8 +887,15 @@ impl Collector<'_> {
         }
     }
 
-    /// Builds one section: its slabs side by side, then the bodies that cross them.
-    fn section(&mut self, b: &Builder<'_>, section: &Section<'_>, bands: &[Band]) {
+    /// Builds one section: its slabs side by side, then the bodies that cross them. `None` when it was
+    /// stopped.
+    fn section(
+        &mut self,
+        b: &Builder<'_>,
+        section: &Section<'_>,
+        bands: &[Band],
+        watch: &Watch<'_>,
+    ) -> Option<()> {
         self.region = section.index;
         let (slabs, findings) = slabs(self.board, section, self.options.foil);
         for finding in findings {
@@ -896,8 +912,9 @@ impl Collector<'_> {
             })
             .collect();
         let layouts = run_jobs(slabs.len(), |i| {
-            layout(&b.fork(), section, i, &slabs, &shafts, &strips)
+            watch.try_step(|| layout(&b.fork(), section, i, &slabs, &shafts, &strips, watch))
         });
+        let layouts: Vec<Layout> = layouts.into_iter().collect::<Option<_>>()?;
         let mut walls: Vec<Vec<Prism>> = shafts.iter().map(|_| Vec::new()).collect();
         let mut plating: Vec<Vec<Prism>> = strips.iter().map(|_| Vec::new()).collect();
         for (slab, layout) in slabs.iter().zip(layouts) {
@@ -916,7 +933,7 @@ impl Collector<'_> {
             let row = slab.row.map(Origin::StackRow);
             let label = Label {
                 part: match layer {
-                    Some(layer) => Part::Resin(layer),
+                    Some(layer) => Part::Resin { layer },
                     None => Part::Dielectric {
                         below: slab.place.0,
                         row: slab.place.1,
@@ -930,7 +947,7 @@ impl Collector<'_> {
                 source: slab.source,
             };
             if let Some(layer) = layer.filter(|_| !layout.rest.is_empty()) {
-                self.note(Finding::ResinInGaps(layer));
+                self.note(Finding::ResinInGaps { layer });
             }
             self.push(&label, vec![prism(layout.rest)]);
             let Some(layer) = layer else { continue };
@@ -945,7 +962,7 @@ impl Collector<'_> {
                 for (shape, mut origins) in region.into_iter().zip(origins) {
                     origins.extend(row);
                     let label = Label {
-                        part: Part::Foil(layer, net),
+                        part: Part::Foil { layer, net },
                         role: Role::Foil,
                         net,
                         origins,
@@ -962,6 +979,7 @@ impl Collector<'_> {
             self.hole_wall(&shafts[i], prisms);
             self.closed_hole(&shafts, i, section, &slabs);
         }
+        Some(())
     }
 
     fn plated_edge(&mut self, band: &Band, prisms: Vec<Prism>) {
@@ -969,13 +987,13 @@ impl Collector<'_> {
             return;
         }
         if band.is_assumed {
-            self.assume(Thickness::Edge(band.edge), band.thickness);
+            self.assume(Thickness::Edge { edge: band.edge }, band.thickness);
         }
         if band.net.is_none() {
-            self.note(Finding::EdgeWithoutNet(band.edge));
+            self.note(Finding::EdgeWithoutNet { edge: band.edge });
         }
         let label = Label {
-            part: Part::Edge(band.edge),
+            part: Part::Edge { edge: band.edge },
             role: Role::EdgePlating,
             net: band.net,
             layer: None,
@@ -1001,7 +1019,7 @@ impl Collector<'_> {
             region_area(&less(&disc, &self.area)) > LEAST_PIECE
         };
         if is_castellated {
-            self.note(Finding::Castellated(hole));
+            self.note(Finding::Castellated { hole });
         }
         let given = self.board.plating.hole_wall.filter(|t| *t > 0);
         let thickness = given.map_or(self.options.hole_wall, |t| t as f64 / 1e6);
@@ -1009,7 +1027,7 @@ impl Collector<'_> {
             self.assume(Thickness::HoleWall, thickness);
         }
         let label = Label {
-            part: Part::HoleWall(hole),
+            part: Part::HoleWall { hole },
             role: Role::HoleWall { is_castellated },
             net: self.net_of(hole),
             layer: None,
@@ -1051,8 +1069,10 @@ impl Collector<'_> {
         };
         let ends = [first, last].map(|s| slabs[s].foil.map(|f| section.stack[f].layer));
         let label = Label {
-            part: Part::Fill(hole),
-            role: Role::Fill(self.board.plating.fill),
+            part: Part::Fill { hole },
+            role: Role::Fill {
+                material: self.board.plating.fill,
+            },
             net: None,
             layer: None,
             origins: vec![hole.into()],
@@ -1074,7 +1094,7 @@ impl Collector<'_> {
                 self.note(Finding::CapThinned { hole, thickness });
             }
             if !protection.filled {
-                self.note(Finding::CapWithoutFill(hole));
+                self.note(Finding::CapWithoutFill { hole });
             }
             open = (bottom + cap, top - cap);
             for (side, layer, depths) in [
@@ -1082,7 +1102,7 @@ impl Collector<'_> {
                 (Side::Bottom, ends[1], (bottom, open.0)),
             ] {
                 let label = Label {
-                    part: Part::Cap(hole, side),
+                    part: Part::Cap { hole, side },
                     role: Role::Cap,
                     net: self.net_of(hole),
                     layer,
@@ -1107,14 +1127,14 @@ impl Collector<'_> {
             for (side, ends) in [Side::Top, Side::Bottom].into_iter().zip(ends) {
                 if protection.plugged[side as usize] {
                     let label = Label {
-                        part: Part::Plug(hole, side),
+                        part: Part::Plug { hole, side },
                         source: ValueSource::Estimate,
                         ..label.clone()
                     };
                     self.push(&label, body(ends));
                 }
             }
-            self.note(Finding::PlugDepth(hole));
+            self.note(Finding::PlugDepth { hole });
         }
         if self.board.plating.fill.is_none() && (protection.filled || is_plugged) {
             self.unknown_fills.insert(hole);
@@ -1124,16 +1144,19 @@ impl Collector<'_> {
     /// What the board leaves out or contradicts, whatever its section.
     fn check_board(&mut self) {
         let board = self.board;
-        if board
-            .outlines
-            .iter()
-            .all(ecad_model::geometry::Contour::is_empty)
-        {
+        let tolerance = self.options.tolerance * 1e6;
+        let is_board = |outline: &Contour| encloses(outline, tolerance);
+        if !board.outlines.iter().any(is_board) {
             self.note(Finding::NoOutline);
+        }
+        for (outline, contour) in board.outlines.iter().enumerate() {
+            if !is_board(contour) {
+                self.note(Finding::OutlineWithoutArea { outline });
+            }
         }
         for (i, region) in board.stack_regions.iter().enumerate() {
             if !is_built(region) {
-                self.note(Finding::RegionNotBuilt(i));
+                self.note(Finding::RegionNotBuilt { region: i });
             }
         }
         let layers = board.copper_layers();
@@ -1145,19 +1168,21 @@ impl Collector<'_> {
         };
         for (i, via) in board.vias.iter().enumerate() {
             if via.drill <= 0 {
-                self.note(Finding::ViaWithoutDrill(i));
+                self.note(Finding::ViaWithoutDrill { via: i });
             } else if !is_known(via.span) {
-                self.note(Finding::ViaSpan(i));
+                self.note(Finding::ViaSpan { via: i });
             }
         }
         for (i, hole) in board.holes.iter().enumerate() {
             if hole.span.is_some_and(|span| !is_known(span)) {
-                self.note(Finding::HoleSpan(i));
+                self.note(Finding::HoleSpan { hole: i });
             }
         }
         for (i, track) in board.tracks.iter().enumerate() {
             if track.layer.is_copper() && track.width <= 0 {
-                self.note(Finding::NoWidth(Origin::Track(i)));
+                self.note(Finding::NoWidth {
+                    origin: Origin::Track(i),
+                });
             }
         }
         for (i, g) in board.graphics.iter().enumerate() {
@@ -1170,14 +1195,16 @@ impl Collector<'_> {
             );
             let is_line = g.stroke.width == 0 && (is_open || !g.filled);
             if g.layer.is_copper() && g.keepout.is_none() && is_line {
-                self.note(Finding::NoWidth(Origin::Graphic(i)));
+                self.note(Finding::NoWidth {
+                    origin: Origin::Graphic(i),
+                });
             }
         }
         for (i, zone) in board.zones.iter().enumerate() {
             let is_poured = zone.keepout.is_none() && zone.layer.is_copper();
             let is_plane = ecad_draw::board::is_negative_plane(board, zone.layer);
             if is_poured && !is_plane && zone.fill.is_empty() {
-                self.note(Finding::ZoneWithoutFill(i));
+                self.note(Finding::ZoneWithoutFill { zone: i });
             }
         }
     }
@@ -1275,7 +1302,12 @@ pub(super) fn revision(solids: &[Solid]) -> Revision {
     }))
 }
 
-pub(super) fn analyse(board: &Board, options: &AnalysisOptions) -> Analysis {
+/// `None` when it was stopped.
+pub(super) fn analyse(
+    board: &Board,
+    options: &AnalysisOptions,
+    watch: &Watch<'_>,
+) -> Option<Analysis> {
     let default = AnalysisOptions::default();
     let options = AnalysisOptions {
         tolerance: positive(options.tolerance, default.tolerance),
@@ -1313,9 +1345,12 @@ pub(super) fn analyse(board: &Board, options: &AnalysisOptions) -> Analysis {
     for (edge, problem) in problems {
         collector.note(Finding::PlatedEdge { edge, problem });
     }
-    for section in b.sections(whole) {
+    let sections = b.sections(whole);
+    let layers = |section| slabs(board, section, options.foil).0.len();
+    watch.expect(sections.iter().map(layers).sum());
+    for section in sections {
         b.enter(&section);
-        collector.section(&b, &section, &bands);
+        collector.section(&b, &section, &bands, watch)?;
     }
     let holes = collector.unknown_fills.len();
     if holes > 0 {
@@ -1331,7 +1366,7 @@ pub(super) fn analyse(board: &Board, options: &AnalysisOptions) -> Analysis {
         mut findings,
         ..
     } = collector;
-    let contacts = contacts(&solids);
+    let contacts = contacts(&solids, watch)?;
     let conductors = conductors(&solids, &contacts);
     for conductor in conductors.iter().filter(|c| c.nets.len() > 1) {
         let nets = conductor.nets.clone();
@@ -1339,7 +1374,7 @@ pub(super) fn analyse(board: &Board, options: &AnalysisOptions) -> Analysis {
     }
     findings.push(Finding::CoatingsNotBuilt);
     findings.sort_by_key(|f| std::cmp::Reverse::<Severity>(f.severity()));
-    Analysis {
+    Some(Analysis {
         origin: b.scene.origin,
         thickness: b.scene.thickness,
         revision: revision(&solids),
@@ -1347,5 +1382,5 @@ pub(super) fn analyse(board: &Board, options: &AnalysisOptions) -> Analysis {
         contacts,
         conductors,
         findings,
-    }
+    })
 }
