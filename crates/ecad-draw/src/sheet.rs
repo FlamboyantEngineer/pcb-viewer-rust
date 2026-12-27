@@ -8,8 +8,8 @@ use ecad_model::geometry::{
 };
 use ecad_model::schematic::{
     FieldRole, LabelKind, LabelShape, NetLabel, PageFrame, Pin, PinDecoration, PinElectrical,
-    SchArea, SchAreaKind, SchGraphic, SchHyperlink, SchImage, SchTextBox, Sheet, SheetSymbol, Wire,
-    unit_letters,
+    SchArea, SchAreaKind, SchGraphic, SchHyperlink, SchImage, SchSymbol, SchTextBox, Sheet,
+    SheetSymbol, Wire, unit_letters,
 };
 
 mod pin_pads;
@@ -87,6 +87,11 @@ pub struct SheetTheme {
     pub no_connect: Rgba,
     /// Default line width, millimetres.
     pub line: f32,
+    /// Draw the border and the title block on a sheet with paper, as far as its own
+    /// [`Sheet::frame`] asks for them. Without them the paper is still the area to frame.
+    pub page_frame: bool,
+    /// Grey and cross out the parts that are not populated.
+    pub mark_unfitted: bool,
 }
 
 impl SheetTheme {
@@ -120,6 +125,8 @@ impl SheetTheme {
             sheet_pin: Rgba::hex(0x00_6464),
             no_connect: Rgba::hex(0x00_0084),
             line: 0.1524,
+            page_frame: true,
+            mark_unfitted: true,
         }
     }
 
@@ -152,6 +159,8 @@ impl SheetTheme {
             sheet_pin: Rgba::hex(0x00_0000),
             no_connect: Rgba::hex(0xff_0000),
             line: 0.254,
+            page_frame: true,
+            mark_unfitted: false,
         }
     }
 
@@ -1310,6 +1319,18 @@ pub fn sheet_drawing(sheet: &Sheet, theme: &SheetTheme) -> Drawing {
     sheet_drawing_in(sheet, "", theme)
 }
 
+/// `unit` of a library symbol as [`sheet_drawing`] draws it on a sheet without paper, for a library
+/// browser. `None` when the symbol has no such unit. The symbol is `Owner::Symbol(0)`, and
+/// `Owner::Pin` indexes the pins of the unit.
+pub fn symbol_drawing(symbol: &SchSymbol, unit: u32, theme: &SheetTheme) -> Option<Drawing> {
+    let shown = symbol.units().find(|u| u.unit == unit)?;
+    let sheet = Sheet {
+        symbols: vec![shown],
+        ..Sheet::default()
+    };
+    Some(sheet_drawing(&sheet, theme))
+}
+
 /// Sheet instance `path` ([`ecad_model::schematic::SheetInstance::path`]) of `sheet` as a
 /// single-layer drawing (KS20): each symbol shows the unit of that instance
 /// ([`SchSymbol::graphics_in`], [`SchSymbol::pins_in`], the unit letter of
@@ -1340,7 +1361,7 @@ pub fn sheet_drawing_in(sheet: &Sheet, path: &str, theme: &SheetTheme) -> Drawin
             max: [297.0, 210.0],
         };
     }
-    if sheet.paper.is_some() {
+    if sheet.paper.is_some() && theme.page_frame {
         match theme.style {
             SheetStyle::KiCad => default_frame(&mut b, page, sheet, path),
             SheetStyle::Altium => altium_frame(&mut b, page, sheet, path),
@@ -1519,7 +1540,7 @@ pub fn sheet_drawing_in(sheet: &Sheet, path: &str, theme: &SheetTheme) -> Drawin
                 }
             }
         }
-        if theme.style == SheetStyle::KiCad && sym.states_in(path).dnp {
+        if theme.mark_unfitted && sym.states_in(path).dnp {
             // Dim just this placement, including its fields. Do not extend the cross
             // to long values, or recolour wires that pass through the symbol.
             for item in &mut b.items[start..] {
@@ -1988,10 +2009,29 @@ const FRAME_SHORTEST_NAMED: f32 = 5.0;
 /// Line width of the default frame and its title block, millimetres.
 const FRAME_PEN: f32 = 0.1524;
 
-/// The frame of a sheet that brings none of its own: a double border with a strip of zone marks
-/// between its lines, columns numbered from the left and rows lettered from the top, and a title
-/// block in the lower right corner.
+/// The frame of a sheet in the KiCad style: a double border with a strip of zone marks between its
+/// lines, columns numbered from the left and rows lettered from the top, and a title block in the
+/// lower right corner. A sheet with settings of its own ([`Sheet::frame`]) can leave out either
+/// and choose the colour.
 fn default_frame(b: &mut B<'_>, page: Bounds, sheet: &Sheet, path: &str) {
+    if let Some(color) = sheet.frame.and_then(|f| f.color) {
+        b.theme_frame = Some(Rgba::from(color));
+    }
+    let asked = |part: fn(&PageFrame) -> bool| sheet.frame.as_ref().is_none_or(part);
+    if asked(|f| f.border) {
+        default_border(b, page);
+    }
+    if asked(|f| f.title_block) {
+        let inner = FRAME_MARGIN + FRAME_STRIP;
+        let corner = [page.max[0] - inner, page.min[1] + inner];
+        let room = page.size().map(|side| side - 2.0 * inner);
+        title_block(b, corner, room, &title_rows(page, sheet, path));
+    }
+    b.theme_frame = None;
+}
+
+/// The border of [`default_frame`] with its zones.
+fn default_border(b: &mut B<'_>, page: Bounds) {
     let inset = |d: f32| {
         rect_pts(
             [page.min[0] + d, page.min[1] + d],
@@ -2018,9 +2058,6 @@ fn default_frame(b: &mut B<'_>, page: Bounds, sheet: &Sheet, path: &str) {
     frame_zones(b, h, [&left, &right], |i| {
         char::from(b'A' + (i % 26) as u8).to_string()
     });
-    let corner = [page.max[0] - inner, page.min[1] + inner];
-    let room = [w - 2.0 * inner, h - 2.0 * inner];
-    title_block(b, corner, room, &title_rows(page, sheet, path));
 }
 
 /// Marks the zones along two opposite sides of a page, `length` long: a tick between two zones
