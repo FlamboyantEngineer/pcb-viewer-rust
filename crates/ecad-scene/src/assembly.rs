@@ -74,6 +74,8 @@ pub enum AssemblyError {
     Incomplete,
     /// The faces and edges of a large part are being looked for. A later frame has them.
     Pending,
+    /// The number for a new instance is 0, which is the scene's own board, or has an instance already.
+    InstanceTaken,
 }
 
 impl std::fmt::Display for AssemblyError {
@@ -94,6 +96,7 @@ impl std::fmt::Display for AssemblyError {
             Self::Incompatible => "these two features cannot be aligned with each other",
             Self::Incomplete => "choose a source and a target first",
             Self::Pending => "its faces and edges are being looked for",
+            Self::InstanceTaken => "the number for a new instance is 0 or has one already",
         })
     }
 }

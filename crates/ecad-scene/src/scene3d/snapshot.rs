@@ -138,6 +138,12 @@ pub struct SavedInstance {
     pub revision: u64,
     /// [`Scene3dData::instance_own_bounds`].
     pub bounds: Option<Box3>,
+    /// The board point at its origin, of [`Scene3dData::instance_board`].
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub origin: [f32; 2],
+    /// The thickness of its board, of [`Scene3dData::instance_board`].
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub thickness: f32,
     /// The side of each component before the instance is turned, by its number in the scene.
     pub sides: Vec<(usize, Side)>,
     /// Its meshes, also those that were left out of the scene.
@@ -289,6 +295,8 @@ impl SavedInstance {
             pivot: instance.pivot,
             revision: instance.revision,
             bounds: filled(instance.bounds),
+            origin: instance.origin,
+            thickness: instance.thickness,
             sides: sorted(instance.sides.iter().map(|(c, side)| (*c, *side))),
             parts: parts.collect(),
         }
@@ -300,6 +308,8 @@ impl SavedInstance {
         }
         self.place()?;
         finite(self.pivot, "the pivot of an instance")?;
+        let size = [self.origin[0], self.origin[1], self.thickness];
+        finite(size, "the origin or the thickness of a board")?;
         boxed(self.bounds)?;
         let mut names = HashSet::new();
         for part in &self.parts {
@@ -353,6 +363,8 @@ impl SavedInstance {
             parts: Arc::new(parts.collect()),
             sides: Arc::new(self.sides.into_iter().collect()),
             bounds: self.bounds.unwrap_or(EMPTY_BOX),
+            origin: self.origin,
+            thickness: self.thickness,
         })
     }
 }

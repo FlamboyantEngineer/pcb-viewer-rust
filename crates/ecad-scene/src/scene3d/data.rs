@@ -15,6 +15,7 @@ use pcb_scene3d::{SceneOptions, build_scene};
 
 use super::{SceneLayer, Surface, instance, picking};
 use crate::ParseNameError;
+use crate::assembly::AssemblyError;
 
 /// Names a mesh of a scene. Filtering, progressive loading and building the same board again with
 /// the same options and models keep it; its place in [`Scene3dData::meshes`] they do not.
@@ -236,7 +237,7 @@ pub struct Scene3dData {
     pub meshes: Vec<CpuMesh>,
     /// Scene bounds.
     pub bounds: ([f32; 3], [f32; 3]),
-    /// Board point at the scene origin, millimetres.
+    /// Board point at the scene origin, millimetres. That of an added board is in [`Self::instance_board`].
     pub origin: [f32; 2],
     /// Board thickness, millimetres.
     pub thickness: f32,
@@ -446,15 +447,14 @@ impl Scene3dData {
     /// 0 and stay in place, so start from an empty scene to move every board.
     ///
     /// # Errors
-    /// [`FieldError`](ecad_field::FieldError) when the number is 0 or taken, or the transform is
-    /// not usable.
+    /// [`AssemblyError::InstanceTaken`] when the number is 0 or has an instance already.
     pub fn append(
         &mut self,
         other: &Self,
         placement: &ecad_field::Transform,
         instance: u32,
         first_component: usize,
-    ) -> Result<(), ecad_field::FieldError> {
+    ) -> Result<(), AssemblyError> {
         // Of meshes that a host put into the list itself nothing else tells the number.
         let is_taken = self.meshes.iter().any(|m| m.id.instance == instance);
         self.add(other, placement, instance, first_component, is_taken)?;
@@ -477,12 +477,9 @@ impl Scene3dData {
         instance: u32,
         first_component: usize,
         is_taken: bool,
-    ) -> Result<(), ecad_field::FieldError> {
+    ) -> Result<(), AssemblyError> {
         if instance == 0 || is_taken || self.instances.contains_key(&instance) {
-            return Err(ecad_field::FieldError::Index {
-                index: instance as usize,
-                len: self.meshes.len(),
-            });
+            return Err(AssemblyError::InstanceTaken);
         }
         if self.meshes.is_empty() && !other.meshes.is_empty() {
             self.bounds = EMPTY_BOX;
@@ -529,7 +526,17 @@ impl Scene3dData {
             parts: Arc::new(parts),
             sides: Arc::new(sides),
             bounds: other.bounds,
+            origin: other.origin,
+            thickness: other.thickness,
         };
+        for name in &other.missing_models {
+            if self.missing_models.contains(name) {
+                continue;
+            }
+            self.missing_models.push(name.clone());
+            let reason = other.missing_reason(name);
+            self.reasons.extend(reason.map(|r| (name.clone(), r)));
+        }
         self.arrangement = (self.arrangement).wrapping_add(added.place_number(instance));
         self.instances.insert(instance, added);
         Ok(())
@@ -543,7 +550,7 @@ impl Scene3dData {
     /// As [`Self::append`].
     pub fn assembled<'a>(
         parts: impl IntoIterator<Item = (u32, &'a Self, ecad_field::Transform)>,
-    ) -> Result<Self, ecad_field::FieldError> {
+    ) -> Result<Self, AssemblyError> {
         let mut scene = Self::default();
         let mut first = 0;
         for (instance, part, placement) in parts {
@@ -556,12 +563,13 @@ impl Scene3dData {
     }
 
     /// Converts a scene point to board millimetres (X, Y) and height above the board
-    /// midplane (Z).
+    /// midplane (Z), for the scene's own board, instance 0. [`Self::to_board_of`] does so for any board.
     pub fn to_board(&self, p: [f32; 3]) -> [f32; 3] {
         [p[0] + self.origin[0], p[1] + self.origin[1], p[2]]
     }
 
-    /// Converts board millimetres and height above the midplane to a scene point.
+    /// Converts board millimetres and height above the midplane to a scene point, for the scene's own
+    /// board, instance 0. [`Self::from_board_of`] does so for any board.
     pub fn from_board(&self, p: [f32; 3]) -> [f32; 3] {
         [p[0] - self.origin[0], p[1] - self.origin[1], p[2]]
     }

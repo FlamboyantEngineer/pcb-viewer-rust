@@ -67,10 +67,17 @@ Sources: `scene3d.rs` and `scene3d/` in `crates/ecad-scene/src/` and in `crates/
   scene built again, filtered or loaded in steps gives the same names.
 - **2.16** `Scene3dData::revision` changes with each build and stays through `filtered` and loading in
   steps. A host that knows two builds to be alike says so with `with_revision`.
-- **2.17** `append` puts another scene beside this one, moved and turned, with its own instance number.
+- **2.17** `append` puts another scene beside this one, moved and turned, with its own instance number. 0 and a
+  number that has an instance already are refused (`AssemblyError::InstanceTaken`).
 - **2.18** Values on the surfaces of a scene are in [FIELDS.md](FIELDS.md).
 - **2.19** `Scene3dData::instance_bounds` gives the box of an instance in the scene where it is now, and
   `instance_own_bounds` the one in its own frame, which no move changes. An instance without a mesh has none.
+- **2.20** `missing_models` and `missing_reason` of an assembly have those of every scene that was added, each
+  name once.
+- **2.21** Every instance keeps the frame of its board. `to_board_of` and `from_board_of` convert between the
+  scene and the millimetres of the board of an instance, where that is now, and `instance_board` gives its origin
+  and thickness. An instance that is not there has none, also instance 0 of a scene that began empty.
+  A snapshot saves them; one from before this has 0 for both.
 
 ## PV-V3D-3 Camera and input
 
