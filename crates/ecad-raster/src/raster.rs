@@ -5,7 +5,7 @@ use std::collections::BTreeSet;
 use ecad_draw::board::{BoardOptions, HOLES_KEY, board_area, board_drawing};
 use ecad_draw::{DrawLayer, Drawing, Item, Owner, Prim, Pt};
 use ecad_model::layer::LayerSpan;
-use ecad_model::{Board, Layer, Side};
+use ecad_model::{Board, Layer};
 use tiny_skia::{
     BlendMode, Color, FillRule, LineCap, LineJoin, Paint, Path, PathBuilder, Pixmap, Shader,
     Stroke, Transform,
