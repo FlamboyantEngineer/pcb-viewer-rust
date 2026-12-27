@@ -44,6 +44,8 @@ struct Typed {
 pub struct Viewer {
     pub(crate) view: Scene3dView,
     pub(crate) document: Document,
+    pub(crate) markers: Option<crate::markers::Lab>,
+    pub(crate) theme: egui::Theme,
     typed: Option<Typed>,
     /// Why something was not done.
     message: Option<String>,
@@ -79,6 +81,8 @@ impl Viewer {
         Ok(Self {
             view,
             document: Document::new(parts),
+            markers: None,
+            theme: egui::Theme::Dark,
             typed: None,
             message: supplied.err().map(|e| e.to_string()),
         })
@@ -393,6 +397,9 @@ impl Viewer {
     }
 
     fn panel(&mut self, ui: &mut Ui) {
+        if let Some(lab) = &self.markers {
+            lab.controls(&mut self.view, ui);
+        }
         self.parts(ui);
         ui.separator();
         self.settings(ui);
@@ -430,7 +437,11 @@ impl Viewer {
     /// Draws one frame.
     pub fn show(&mut self, ui: &mut Ui) {
         // The same picture whatever theme the system or the browser has.
-        ui.ctx().set_theme(egui::Theme::Dark);
+        ui.ctx().set_theme(self.theme);
+        if self.theme == egui::Theme::Light {
+            self.view.background = ui.visuals().panel_fill;
+            self.view.look = ecad_egui::Scene3dLook::light();
+        }
         self.leave_if_done(ui);
         let panel = if ui.available_width() < NARROW {
             egui::Panel::bottom("panel").exact_size(ui.available_height() * 0.45)
@@ -444,6 +455,9 @@ impl Viewer {
         if !events.assembly.is_empty() {
             // The panel was laid out before the view.
             ui.ctx().request_repaint();
+        }
+        if let Some(lab) = &mut self.markers {
+            lab.take(&mut self.view, &events, ui);
         }
         self.take(events.assembly);
     }

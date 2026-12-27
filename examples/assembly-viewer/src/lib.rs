@@ -14,6 +14,7 @@
 )]
 
 mod document;
+mod markers;
 #[cfg(not(target_arch = "wasm32"))]
 mod native;
 mod parts;

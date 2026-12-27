@@ -305,6 +305,30 @@ Sources: `scene3d.rs` and `scene3d/` in `crates/ecad-scene/src/` and in `crates/
   fill a view and the layers of the boards are drawn around them where the view asks for it. With no model shown the boards
   fill it.
 
+## PV-V3D-10 Markers for physical setup
+
+- **10.1** The host gives `Scene3dView::setup` a list of `SetupMarker`s. The ID is opaque and
+  unique in the list. Labels may repeat. A `SetupAnchor::World` holds coordinates in the scene.
+  `Local`, `Surface` and `Solid` hold coordinates in their instance. Both frames use millimetres.
+  Surface names are assembly `FeatureId`s. Solids and board layers have the `RegionId`s of
+  `Scene3dData::regions`. See PV-V3D-8.7 for revisions. A move keeps the reference and moves the
+  marker with it. A missing or revised instance, an unknown face or region and invalid coordinates
+  are reported by ID in `Scene3dEvents::unresolved` even if the marker is disabled. Save the
+  geometry revision and `Features::VERSION` with inferred faces.
+- **10.2** A marker takes eight screen points around its centre for clicks. It has a ring and
+  a label while selected or hovered. It is drawn and picked only inside the view, when enabled,
+  in front of obstructions by the rules of field pins, and on shown geometry. A global clip applies
+  to every point. A selective cut applies to the meshes of the target only. The last marker drawn
+  under the pointer wins and `setup_clicked` gives its ID. `focus_setup` can centre a marker
+  behind another part. The host can pass the result of `setup_highlight` to `set_highlight`
+  to show a picked solid in a colour of its own.
+- **10.3** With `placement` set to `Point`, `Surface` or `Solid`, the pointer previews a pick on
+  the physical scene, ignoring field samples. A primary click gives a `candidate` in that frame
+  only. No setup item, selection or pose changes. A miss and a temporary cut face give no candidate.
+  A free point needs explicit world coordinates from the host. Escape clears placement and sets
+  `cancelled`. The host may clear placement itself, or keep it for another pick. Camera controls,
+  the view cube, Measure and Align retain their interactions. Existing board overlays are independent.
+
 ## Desktop checks
 
 On Windows 11 24H2 (26100.9911), Intel UHD Graphics 770, driver 32.0.101.7088, OpenGL 3.3,

@@ -16,7 +16,7 @@ use super::{
     AssemblyEvent, AssemblySettings, Clip, CpuMesh, Filter, Hit, LayerVisibility, Looks,
     MeasureEvent, MeasureSettings, MeshHighlight, NET_FADE, NetHighlighter, NetOverlay,
     OrbitCamera, Overlay3d, PlaneEvent, PlaneHandle, Projection, Scene3dData, Scene3dLook,
-    SceneContext, ViewCube, cut, fields, gl, marks, materials, turn, vectors,
+    SceneContext, ViewCube, cut, fields, gl, marks, materials, setup, turn, vectors,
 };
 use crate::assembly::LengthUnit;
 use crate::field::vectors::VectorProbe;
@@ -56,6 +56,16 @@ pub struct Scene3dEvents {
     pub assembly: Vec<AssemblyEvent>,
     /// What was picked and measured in Measure mode, in order ([`Scene3dView::set_measuring`]).
     pub measure: Vec<MeasureEvent>,
+    /// The host ID of the setup marker clicked. No body or field is selected with it.
+    pub setup_clicked: Option<String>,
+    /// A valid placement under the pointer. Nothing has been added to the scene.
+    pub preview: Option<setup::SetupAnchor>,
+    /// The placement that was clicked. The host decides whether to keep it.
+    pub candidate: Option<setup::SetupAnchor>,
+    /// Escape ended placement. There is no candidate in this frame.
+    pub cancelled: bool,
+    /// Host IDs with no matching geometry, or a point outside the range of the view's numbers.
+    pub unresolved: Vec<String>,
     /// The marker under the pointer, by its index in the list given to
     /// [`Scene3dView::show_with`]: the last one there, which is on top. A click on a marker is
     /// reported as [`Self::clicked`] too, with what is behind it.
@@ -279,6 +289,11 @@ pub struct Scene3dView {
     pub measure: MeasureSettings,
     /// How meshes without a field are shown while a field is.
     pub surroundings: Surroundings,
+    /// Markers supplied by the host, independent of board overlays and field pins.
+    pub setup: Vec<setup::SetupMarker>,
+    /// Which geometry clicks propose to the host. Align and Measure take priority.
+    /// Clear it to end placement. Escape also clears it.
+    pub placement: Option<setup::Placement>,
     /// Probes that stay on the picture.
     pub pins: Vec<Pin>,
     /// The samples that stand out ([`FieldLayer::hotspots`](crate::FieldLayer::hotspots)), marked
@@ -336,6 +351,8 @@ impl Scene3dView {
             assembly: AssemblySettings::default(),
             measure: MeasureSettings::default(),
             surroundings: Surroundings::default(),
+            setup: Vec::new(),
+            placement: None,
             pins: Vec::new(),
             hotspots: Vec::new(),
             profile: None,
@@ -638,7 +655,9 @@ impl Scene3dView {
             ev.response = Some(whole);
             return ev;
         }
+        let placing = self.placement.is_some();
         let (response, is_captured) = self.input(ui, &whole);
+        ev.cancelled = placing && self.placement.is_none();
         let pass = Pass {
             ui,
             rect,
@@ -647,8 +666,9 @@ impl Scene3dView {
             filter: self.filter(),
         };
         self.picture.selected = Arc::new(selected.clone());
-        let overlays = self.pointer(&pass, overlays, &mut ev);
-        self.paint(&pass, &overlays, ev.overlay);
+        let mut markers = setup::Markers::default();
+        let overlays = self.pointer(&pass, overlays, &mut ev, &mut markers);
+        self.paint(&pass, &overlays, ev.overlay, &markers);
         ev.plane = std::mem::take(&mut self.tools.plane_state.events);
         ev.assembly = std::mem::take(&mut self.tools.editor.events);
         ev.measure = self.tools.measuring.dimensions.take_events();
@@ -662,6 +682,7 @@ impl Scene3dView {
         pass: &Pass<'_>,
         overlays: &'a [Overlay3d],
         ev: &mut Scene3dEvents,
+        markers: &mut setup::Markers,
     ) -> Vec<Option<(&'a Overlay3d, marks::Placed)>> {
         if (self.picture.cuts).update(self.clip.as_ref(), &self.data, self.given.net.as_deref()) {
             // The rest of a large scene is cut in the next frames.
@@ -669,10 +690,11 @@ impl Scene3dView {
         }
         self.picture.last = (pass.rect, self.view_proj(pass.rect.aspect_ratio()));
         self.begin_work(pass.ui.ctx());
-        if !pass.is_captured && !self.is_choosing() {
+        let taken = self.setup_pointer(pass, markers, ev);
+        if !taken && !pass.is_captured && !self.is_choosing() {
             self.scene_pointer(pass, ev);
         }
-        self.tool_pointer(pass);
+        self.tool_pointer(pass, taken);
         self.end_work(pass.ui.ctx());
         let placed = overlays.iter().map(|o| Some((o, self.place_overlay(o)?)));
         let placed: Vec<_> = placed.collect();
@@ -740,6 +762,7 @@ impl Scene3dView {
         pass: &Pass<'_>,
         overlays: &[Option<(&Overlay3d, marks::Placed)>],
         pointed: Option<usize>,
+        markers: &setup::Markers,
     ) {
         let (rect, filter) = (pass.rect, &pass.filter);
         self.paint_scene(pass);
@@ -756,6 +779,7 @@ impl Scene3dView {
                 placed.paint(&painter, overlay, pointed == Some(i));
             }
         }
+        self.paint_setup(pass, markers);
         self.paint_cube(pass.ui, rect);
         self.paint_unavailable(&painter, rect);
     }

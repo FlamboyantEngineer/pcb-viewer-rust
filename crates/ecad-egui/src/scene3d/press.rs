@@ -126,7 +126,10 @@ impl Scene3dView {
             Press::Plane(_) => self.plane_knobs(rect).is_empty(),
             Press::Instance(drag) => {
                 let is_locked = self.assembly.locked.contains(&drag.instance);
-                is_locked || self.is_choosing() || self.plane_handle.is_some_and(|p| p.turns)
+                is_locked
+                    || self.placement.is_some()
+                    || self.is_choosing()
+                    || self.plane_handle.is_some_and(|p| p.turns)
             }
         }
     }
