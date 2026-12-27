@@ -152,6 +152,14 @@ pub struct Board {
         serde(default, skip_serializing_if = "Vec::is_empty")
     )]
     pub negative_planes: Vec<Layer>,
+    /// Clearance of the antipads on the [negative planes](Board::negative_planes), from the edge
+    /// of the hole to the plane, when the source sets one. The model has one value for the whole
+    /// board, not one per net or hole.
+    #[cfg_attr(
+        feature = "serde",
+        serde(default, skip_serializing_if = "Option::is_none")
+    )]
+    pub plane_clearance: Option<Coord>,
     /// Board outlines. Usually one; panels and multi-board files have several. An outline may
     /// lie inside a cut-out (a board island in a panel frame, nesting depth 2, 4, …): it is
     /// solid board again. Use [`crate::outline::board_regions`] to pair every outline with the
@@ -3838,8 +3846,10 @@ mod tests {
         };
         let previous = serde_json::to_value(&board).unwrap();
         assert!(previous.get("negative_planes").is_none());
+        assert!(previous.get("plane_clearance").is_none());
         assert_eq!(serde_json::from_value::<Board>(previous).unwrap(), board);
         board.negative_planes.push(Layer::Copper(2));
+        board.plane_clearance = Some(200_000);
         let stored = serde_json::to_value(&board).unwrap();
         assert_eq!(serde_json::from_value::<Board>(stored).unwrap(), board);
     }

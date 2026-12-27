@@ -14,8 +14,8 @@ Sources: `crates/ecad-draw/src/`. Tests: `crates/ecad-draw/tests/`, mainly `draw
 - **1.2** `Drawing::layers` runs from back to front. Within a layer, items are in drawing order.
 - **1.3** A primitive is a fill (an outline and holes, 1.9), a stroke (round caps and joins), a
   circle, a text or an image.
-- **1.4** An `Item` has a colour, an `Owner` (pad, track, via, zone, component, symbol, pin, wire,
-  label and so on), a net, and flags for clear items (PV-CONV-7.2), lettering and keep-outs.
+- **1.4** An `Item` has a colour, an `Owner` (pad, track, via, zone, component, hole, graphic, text,
+  symbol, pin, wire, label and so on), a net, and flags for clear items (PV-CONV-7.2), lettering and keep-outs.
 - **1.5** Curves become chords within 5 µm; an arc uses 12 to 720 steps per turn, an ellipse 48 to
   720, a Bézier 24 to 720.
 - **1.6** A hairline (width 0) has a nominal width of 0.05 mm.
@@ -32,11 +32,15 @@ Sources: `crates/ecad-draw/src/`. Tests: `crates/ecad-draw/tests/`, mainly `draw
   `tess::resolve_fill` does the same for other rings.
 - **1.10** `Owner` is a type of `ecad-model`, so that an analysis can answer for what is drawn.
   `Owner::net` and `Owner::component` give the net and the component behind a board owner: the
-  component of a pad, and of a track or zone that is part of a footprint. An index the board does
+  component of a pad, and of a track, zone, graphic or text that is part of a footprint. An index the board does
   not have, and an owner on a sheet, give `None`.
 - **1.11** With the feature `images`, `Image::pixels` reads an embedded PNG, JPEG or BMP, told by its
   bytes and not by its stated type, and makes it smaller than a side the caller names. An image
   over 8192 pixels a side or 64 MiB, a damaged one and any other format give `None`.
+
+- **1.12** An `Owner` is written as its kind and indices, `pad-12` or `pin-3-7`, and reads back from that text.
+- **1.13** `Drawing::new(layers, background)` makes a drawing of layers the host filled, framed by their items. The other
+  fields are empty.
 
 ## PV-DRAW-2 Boards
 
@@ -48,26 +52,29 @@ Sources: `crates/ecad-draw/src/`. Tests: `crates/ecad-draw/tests/`, mainly `draw
 - **2.3** Layers without items are left out, except copper.
 - **2.4** Visible by default: copper, silkscreen, outline and holes. When the board has no silkscreen
   graphics on either side, the near side's fabrication layer is shown too.
-- **2.5** Copper that is not on the near side is drawn with alpha 170 of 255.
+- **2.5** Copper that is not on the near side is drawn with alpha 170 of 255 (`BoardColors::rear_copper_alpha`).
 - **2.6** Within a copper layer the order is zones, tracks, graphics, pads, vias, text.
-- **2.7** A layer colour from the source wins over the built-in palette.
+- **2.7** The colour of a layer is the one in `BoardColors::layers`, or else that of the source unless
+  `source_layers` is off, or else that of the built-in palette.
 - **2.8** A zone without copper and a keep-out are drawn as dashed hairline outlines.
-- **2.9** On a negative plane the antipad is 0.508 mm (20 mil) wide, since the model has no value for
-  it. Where two plane areas overlap, the higher priority wins, then the area inside the other, then
+- **2.9** On a negative plane the antipad reaches `Board::plane_clearance` beyond the hole, or 0.508 mm (20 mil)
+  where the source sets none. It is one value for the board: rules for single nets or holes are not in the model. Where two plane areas overlap, the higher priority wins, then the area inside the other, then
   the later one.
 - **2.10** Items are clipped to the stack regions that contain their layer. Via lands, texts and
   dots (strokes without length) are kept or left out whole, by their centre. Flexible regions have
   their own substrate colour.
-- **2.11** `board_drawing_with_drill_spans` also returns the copper span of each item in the `holes`
-  layer.
+- **2.11** Every item in the `holes` layer has the pad, via or hole of the board as its owner, which also says the copper
+  layers it goes through.
 - **2.12** `Board::outlines` and `cutouts` give the filled board area, `Drawing::substrate`. The outline
   layer shows the graphics on `Layer::BoardOutline`; without such graphics there is no outline line.
 - **2.13** An open hole is dark when plated and cyan, KiCad's colour, when not: without copper around it a dark
   hole would not show on a dark board. A closed hole is grey-beige when filled, copper-coloured when filled and
   capped, and dark grey-brown when only plugged (`board::hole_color`). Mask over a hole does not change it.
 - **2.14** `Drawing::seen_from(board, &options)` turns a drawing into what `board_drawing` gives with
-  these options, such as the other side. The layers change order, opacity and default visibility;
+  these options, such as the other side. The layers change order, colour and default visibility;
   their items are neither made again nor copied.
+  Its colours become those of the options, which the holes, the pad labels and the areas under the layers follow.
+  The ratsnest stays as it was drawn.
 - **2.15** `DrawLayer::layer` is the board layer a drawing layer shows, `None` for the holes, the ratsnest,
   the pad labels and a sheet; `Drawing::layer_of` finds it. `DrawLayer::is_chosen` says whether a picture
   of some layers shows it: the holes follow their own switch, and without a choice the layers
@@ -76,6 +83,9 @@ Sources: `crates/ecad-draw/src/`. Tests: `crates/ecad-draw/tests/`, mainly `draw
 - **2.16** `Drawing::physical_order(board)` lists the layers from the top face down, the same from
   either side: the stackup, then `Board::layers`, each in the order of the source, then the rest,
   the holes last.
+- **2.17** `BoardOptions::colors` (`BoardColors`, by default `BoardColors::kicad()`) holds every colour of a board
+  drawing except those of the ratsnest: background, board area, flexible areas, layers, the five kinds of holes and the
+  text on pads with its rim. Alpha 0 paints nothing. Text keeps a colour of its own from the source.
 
 ## PV-DRAW-3 Sheets
 
@@ -87,7 +97,9 @@ Sources: `crates/ecad-draw/src/`. Tests: `crates/ecad-draw/tests/`, mainly `draw
   symbols and label shapes after the two tools. `SheetTheme::for_format` picks one.
 - **3.3** Lines are 0.1524 mm (KiCad) or 0.254 mm (Altium) unless the item says otherwise; buses are twice
   as wide.
-- **3.4** A frame is drawn only when the paper size is known. The Altium frame has 4 × 4 zones by default.
+- **3.4** A frame is drawn only when the paper size is known and `SheetTheme::page_frame` is on (it is). In both styles
+  `Sheet::frame` can leave out the border or the title block and set the colour. Without a frame the paper is still the
+  area to frame. The Altium frame has 4 × 4 zones by default.
   A sheet in the KiCad style gets this library's own frame:
   - a double border, 10 and 12 mm inside the paper, with a tick between its lines every 50 mm from
     the top left corner;
@@ -106,7 +118,8 @@ Sources: `crates/ecad-draw/src/`. Tests: `crates/ecad-draw/tests/`, mainly `draw
   and the sheet's file name. One that names nothing is drawn as it is, in grey. They and Altium's
   title block take the canonical key (`title`) before the source's own parameter (`Title`), and the
   page number of the sheet instance.
-- **3.6** In the KiCad style a part that is not populated is greyed and crossed out in red.
+- **3.6** A part that is not populated is greyed and crossed out in red when `SheetTheme::mark_unfitted` is on, as in
+  the KiCad look. The Altium look has it off.
 - **3.7** Compile masks are drawn as a translucent area over their content.
 - **3.8** Label parameters, harness connectors, text boxes, hyperlinks and images are drawn too. A
   hyperlink is underlined over the width of its text, at any angle.
@@ -135,12 +148,14 @@ Sources: `crates/ecad-draw/src/`. Tests: `crates/ecad-draw/tests/`, mainly `draw
   place of its number. Past them, toward the free end of the pin, comes its own number in grey, in
   parentheses and 0.6 times as high, with the tops of both lines level. Measured on a picture of Altium's
   symbol editor.
+- **3.13** `symbol_drawing(symbol, unit, &theme)` draws one unit of a library symbol as on a sheet without paper, or
+  gives `None` for a unit it does not have. Its pins are `Owner::Pin` of symbol 0.
 
 ## PV-DRAW-4 Picking
 
 - **4.1** `Drawing::hit(point, tolerance, visible)` lists the owners at a point, best first: pins,
-  pads, sheet entries and fields; labels and vias; tracks and wires; components and symbols; zones;
-  sheet symbols. Within a group the smallest comes first.
+  pads, sheet entries and fields; labels, vias and holes; tracks and wires; components and symbols;
+  zones; graphics and texts of a board; sheet symbols. Within a group the smallest comes first.
 - **4.2** Fields and pads are hit only inside their shape, without tolerance.
 - **4.3** Items of a hidden layer, and pads and parts of the far side, are not picked.
 - **4.4** A component is hit inside its courtyard, or its silkscreen or fabrication outline when it has
@@ -150,6 +165,8 @@ Sources: `crates/ecad-draw/src/`. Tests: `crates/ecad-draw/tests/`, mainly `draw
   person choose what can be picked takes the first owner of a hit that `OwnerKinds::allow`s, for the
   pointer and for a click alike.
 - **4.7** `Bounds::around` is the box around several owners, for framing them.
+- **4.8** A hole of the board, and a graphic or text that is part of no footprint, are owners of their own. Artwork of a
+  footprint is picked as its component. Texts, graphics, junctions, no-connects and buses of a sheet have no owner.
 
 ## PV-DRAW-5 Triangles
 
@@ -185,7 +202,7 @@ Sources: `crates/ecad-draw/src/`. Tests: `crates/ecad-draw/tests/`, mainly `draw
 - **7.3** `PadLabel::lines` gives the lines that fit between a smallest and a largest font size: the
   number, and the net below it where both fit. The net drops out first.
 - **7.4** `BoardOptions::pad_labels` (off) writes the numbers, or numbers and nets, of the side in view in
-  the layer `pad_labels` over all others: white with a dark rim, readable from that side, and not
+  the layer `pad_labels` over all others: in `BoardColors::label` (white) with a rim (black), readable from that side, and not
   pickable.
 
 ## PV-DRAW-8 Stack-up from the side

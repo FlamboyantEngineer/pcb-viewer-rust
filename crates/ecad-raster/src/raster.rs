@@ -2,7 +2,7 @@
 
 use std::collections::BTreeSet;
 
-use ecad_draw::board::{BoardOptions, HOLES_KEY, board_area, board_drawing_with_drill_spans};
+use ecad_draw::board::{BoardOptions, HOLES_KEY, board_area, board_drawing};
 use ecad_draw::{DrawLayer, Drawing, Item, Owner, Prim, Pt, TextFont, lettering};
 use ecad_model::layer::LayerSpan;
 use ecad_model::{Board, Layer, Side};
@@ -503,7 +503,7 @@ thread_local! {
 pub(crate) fn drawing(board: &Board, side: Side) -> BoardDrawing {
     #[cfg(test)]
     FLATTENED.with(|n| n.set(n.get() + 1));
-    let (mut drawing, spans) = board_drawing_with_drill_spans(
+    let mut drawing = board_drawing(
         board,
         &BoardOptions {
             side,
@@ -518,7 +518,19 @@ pub(crate) fn drawing(board: &Board, side: Side) -> BoardDrawing {
                 .collect();
         }
     }
+    let holes = drawing.layer(HOLES_KEY).into_iter().flat_map(|l| &l.items);
+    let spans = holes.map(|it| drill_span(board, it.owner)).collect();
     BoardDrawing { drawing, spans }
+}
+
+/// The copper layers that the hole of `owner` goes through: all of them for a pad.
+fn drill_span(board: &Board, owner: Option<Owner>) -> LayerSpan {
+    match owner {
+        Some(Owner::Via(i)) => board.vias.get(i).map(|v| v.span),
+        Some(Owner::Hole(i)) => board.holes.get(i).and_then(|h| h.span),
+        _ => None,
+    }
+    .unwrap_or_default()
 }
 
 fn is_outline_text(it: &Item) -> bool {
@@ -531,7 +543,11 @@ pub(crate) fn inked_text(it: Item, mono: Option<&lettering::Typeface<'_>>) -> Ve
     if !is_outline_text(&it) {
         return vec![it];
     }
-    lettering::text_ink_in(&it.prim, mono)
+    let fonts = lettering::Fonts {
+        mono,
+        ..lettering::Fonts::default()
+    };
+    lettering::text_ink_with(&it.prim, &fonts)
         .unwrap_or_default()
         .into_iter()
         .map(|rings| Item {

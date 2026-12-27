@@ -549,6 +549,8 @@ dependencies = [
  "ecad-model",
  "i_overlay",
  "image",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]

@@ -5,6 +5,7 @@
 
 use std::fmt::Write as _;
 
+use ecad_draw::lettering::{Fonts, text_ink_with};
 use ecad_draw::tess::resolve_fill;
 use ecad_draw::{Bounds, DrawLayer, Drawing, Item, Prim, Pt, Rgba, TextFont};
 use ecad_model::geometry::{HAlign, VAlign};
@@ -110,10 +111,29 @@ const STROKES: &str = r#"fill="none" stroke-linecap="round" stroke-linejoin="rou
 /// it out of any text.
 const DOC: &str = "\u{1}";
 
+/// How a drawing is written.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct SvgOptions<'a> {
+    /// Writes outline text as filled paths with the string in `aria-label`, so that it looks the
+    /// same in every reader. Otherwise it is `<text>` in the fonts of the reader. The letters are
+    /// those of [`fonts`](Self::fonts) and of the bundled faces, which need the feature
+    /// `liberation-fonts`: without either, text stays `<text>`.
+    pub text_as_paths: bool,
+    /// Fonts of the host. A stroke text with a character that only these have is written in their
+    /// letters whether [`text_as_paths`](Self::text_as_paths) is set or not.
+    pub fonts: Fonts<'a>,
+    /// Says on each element what it belongs to: `data-owner`, the text of an
+    /// [`Owner`](ecad_draw::Owner) such as `pad-12`, and `data-net`, the index of its net.
+    pub owners: bool,
+}
+
 struct W<'a> {
     out: String,
     mirrored: bool,
     drawing: &'a Drawing,
+    options: &'a SvgOptions<'a>,
+    /// Attributes of the elements of the item being written, each after a space.
+    marks: String,
 }
 
 impl W<'_> {
@@ -157,9 +177,22 @@ impl W<'_> {
         self.out.push_str("\"/>");
     }
 
+    /// Opens the element `name` of the item being written.
+    fn open(&mut self, name: &str) {
+        self.out.push('<');
+        self.out.push_str(name);
+        self.out.push_str(&self.marks);
+        self.out.push(' ');
+    }
+
     /// An area filled by the even-odd rule.
     fn area(&mut self, rings: &[Vec<Pt>], color: Rgba) {
-        self.out.push_str("<path ");
+        self.open("path");
+        self.filled(rings, color);
+    }
+
+    /// The rest of the open `<path` of an area.
+    fn filled(&mut self, rings: &[Vec<Pt>], color: Rgba) {
         self.path(rings, true);
         self.out.push(' ');
         paint(&mut self.out, "fill", color);
@@ -167,7 +200,16 @@ impl W<'_> {
     }
 
     fn item(&mut self, it: &Item, layer_color: Rgba) {
+        if self.options.owners {
+            if let Some(owner) = it.owner {
+                let _ = write!(self.marks, r#" data-owner="{owner}""#);
+            }
+            if let Some(net) = it.net {
+                let _ = write!(self.marks, r#" data-net="{net}""#);
+            }
+        }
         self.prim(&it.prim, it.color.unwrap_or(layer_color));
+        self.marks.clear();
     }
 
     /// The items of a clear run as they go into a mask.
@@ -255,7 +297,7 @@ impl W<'_> {
                 width,
                 closed,
             } => {
-                self.out.push_str("<path ");
+                self.open("path");
                 self.path(std::slice::from_ref(points), *closed);
                 self.stroke(color, *width);
             }
@@ -275,11 +317,8 @@ impl W<'_> {
                     return;
                 }
                 let x = self.x(center[0]);
-                for (name, v) in [
-                    ("<circle cx=\"", x),
-                    ("\" cy=\"", -center[1]),
-                    ("\" r=\"", radius),
-                ] {
+                self.open("circle");
+                for (name, v) in [("cx=\"", x), ("\" cy=\"", -center[1]), ("\" r=\"", radius)] {
                     self.out.push_str(name);
                     num(&mut self.out, v);
                 }
@@ -322,19 +361,17 @@ impl W<'_> {
                 if *opacity < 1.0 {
                     let _ = write!(extra, r#" opacity="{}""#, n(opacity.max(0.0)));
                 }
+                self.open("image");
                 let _ = write!(
                     self.out,
-                    r#"<image x="{}" y="{}" width="{}" height="{}"{extra} href="data:{};base64,"#,
+                    r#"x="{}" y="{}" width="{}" height="{}"{extra} href="data:{};base64,"#,
                     n(x0),
                     n(-max[1]),
                     n(max[0] - min[0]),
                     n(max[1] - min[1]),
                     esc(&img.mime)
                 );
-                // Stream into the document instead of allocating and copying
-                // a second string the size of the encoded picture.
-                self.out.reserve(img.data.len().div_ceil(3) * 4);
-                base64_encode(&img.data, &mut self.out);
+                img.write_base64(&mut self.out);
                 self.out.push_str(r#"" preserveAspectRatio="none"/>"#);
             }
         }
@@ -352,10 +389,19 @@ impl W<'_> {
         else {
             return;
         };
+        // Text drawn as ink keeps its string findable.
+        if (self.options.text_as_paths || *font == TextFont::Stroke)
+            && let Some(shapes) = text_ink_with(prim, &self.options.fonts)
+        {
+            self.open("path");
+            let _ = write!(self.out, r#"aria-label="{}" "#, esc(text));
+            self.filled(&shapes.concat(), color);
+            return;
+        }
         if let Some(t) = prim.stroke_text() {
-            // Stroke-font text is ink: draw its strokes, and keep the string findable.
             if t.strokes.iter().any(|s| !s.is_empty()) {
-                let _ = write!(self.out, r#"<path aria-label="{}" "#, esc(text));
+                self.open("path");
+                let _ = write!(self.out, r#"aria-label="{}" "#, esc(text));
                 self.path(&t.strokes, false);
                 self.stroke(color, t.pen);
             }
@@ -399,9 +445,10 @@ impl W<'_> {
         } else {
             ""
         };
+        self.open("text");
         let _ = write!(
             self.out,
-            r#"<text xml:space="preserve" transform="{transform}" font-family="{family}" font-size="{}" text-anchor="{h}" dominant-baseline="{baseline}" "#,
+            r#"xml:space="preserve" transform="{transform}" font-family="{family}" font-size="{}" text-anchor="{h}" dominant-baseline="{baseline}" "#,
             n(em)
         );
         paint(&mut self.out, "fill", color);
@@ -455,12 +502,24 @@ impl W<'_> {
 }
 
 /// Renders the layers of `drawing` for which `visible` holds, back to front, over its
-/// background and substrate, framed by [`Drawing::frame`].
+/// background and substrate, framed by [`Drawing::frame`]. A background or substrate with alpha 0
+/// is left out.
 pub fn render_drawing(drawing: &Drawing, visible: &dyn Fn(&DrawLayer) -> bool) -> String {
+    render_drawing_with(drawing, visible, &SvgOptions::default())
+}
+
+/// [`render_drawing`] as `options` say.
+pub fn render_drawing_with(
+    drawing: &Drawing,
+    visible: &dyn Fn(&DrawLayer) -> bool,
+    options: &SvgOptions<'_>,
+) -> String {
     let mut w = W {
         out: String::new(),
         mirrored: drawing.mirrored,
         drawing,
+        options,
+        marks: String::new(),
     };
     let (min, max) = frame(drawing);
     let (x0, x1) = (w.x(min[0]), w.x(max[0]));
@@ -468,21 +527,28 @@ pub fn render_drawing(drawing: &Drawing, visible: &dyn Fn(&DrawLayer) -> bool) -
     let (width, height) = (max[0] - min[0], max[1] - min[1]);
     let _ = write!(
         w.out,
-        r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="{} {} {} {}" width="{}mm" height="{}mm"><rect x="{}" y="{}" width="{}" height="{}" "#,
+        r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="{} {} {} {}" width="{}mm" height="{}mm">"#,
         n(x),
         n(y),
         n(width),
         n(height),
-        n(width),
-        n(height),
-        n(x),
-        n(y),
         n(width),
         n(height)
     );
-    paint(&mut w.out, "fill", drawing.background);
-    w.out.push_str("/>");
-    for (rings, color) in drawing.substrate.iter().chain(&drawing.substrate_regions) {
+    if drawing.background.0[3] > 0 {
+        let _ = write!(
+            w.out,
+            r#"<rect x="{}" y="{}" width="{}" height="{}" "#,
+            n(x),
+            n(y),
+            n(width),
+            n(height)
+        );
+        paint(&mut w.out, "fill", drawing.background);
+        w.out.push_str("/>");
+    }
+    let under = drawing.substrate.iter().chain(&drawing.substrate_regions);
+    for (rings, color) in under.filter(|(_, color)| color.0[3] > 0) {
         w.area(rings, *color);
     }
     let mut masks = 0;
@@ -550,25 +616,6 @@ pub fn render_drawing(drawing: &Drawing, visible: &dyn Fn(&DrawLayer) -> bool) -
 
 /// Most clear items held back for one shared mask.
 const MAX_HELD: usize = 256;
-
-fn base64_encode(data: &[u8], out: &mut String) {
-    const T: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-    for chunk in data.chunks(3) {
-        let b = [
-            chunk[0],
-            chunk.get(1).copied().unwrap_or(0),
-            chunk.get(2).copied().unwrap_or(0),
-        ];
-        let v = (u32::from(b[0]) << 16) | (u32::from(b[1]) << 8) | u32::from(b[2]);
-        for i in 0..4 {
-            if i <= chunk.len() {
-                out.push(T[(v >> (18 - 6 * i)) as usize & 63] as char);
-            } else {
-                out.push('=');
-            }
-        }
-    }
-}
 
 #[cfg(test)]
 mod tests {

@@ -4,7 +4,8 @@ use ecad_model::Board;
 use ecad_model::layer::{Layer, Side};
 
 use super::{
-    BoardOptions, Look, PAD_LABELS_KEY, board_frame, mounted_behind, pad_labels, stack_order,
+    BoardOptions, HOLES_KEY, Look, PAD_LABELS_KEY, board_frame, color_holes, mounted_behind,
+    pad_labels, stack_order,
 };
 use crate::{DrawLayer, Drawing};
 
@@ -18,8 +19,8 @@ fn place(order: &[Layer], layer: &DrawLayer) -> usize {
 
 impl Drawing {
     /// This drawing of `board` as [`board_drawing`](super::board_drawing) makes it with
-    /// `options`, without drawing anything again: the layers change their order, opacity and
-    /// visibility and keep their items. `board` is the one this drawing was made from.
+    /// `options`, without drawing anything again: the layers change their order, colour and
+    /// visibility and keep their items. The ratsnest stays as it is. `board` is the one this drawing was made from.
     #[must_use]
     pub fn seen_from(mut self, board: &Board, options: &BoardOptions) -> Drawing {
         let front = options.side;
@@ -29,19 +30,23 @@ impl Drawing {
         let look = Look::new(board, front);
         for l in &mut self.layers {
             if let Some(layer) = l.layer {
-                l.color = look.color(board, layer);
+                l.color = options.colors.layer(board, layer, front);
                 l.visible = look.visible(layer);
+            } else if l.key == HOLES_KEY {
+                color_holes(l, board, &options.colors);
             }
         }
         self.frame = board_frame(board, &self.layers, options.margin);
         self.targets.opposite = mounted_behind(board, front);
-        self.background = options.background;
+        self.background = options.colors.background;
         if let Some((_, color)) = &mut self.substrate {
-            *color = options.substrate;
+            *color = options.colors.substrate;
+        }
+        for (_, color) in &mut self.substrate_regions {
+            *color = options.colors.flex;
         }
         self.mirrored = front == Side::Bottom;
-        self.layers
-            .extend(pad_labels::label_layer(board, front, options.pad_labels));
+        self.layers.extend(pad_labels::label_layer(board, options));
         self
     }
 

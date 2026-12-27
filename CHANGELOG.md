@@ -57,6 +57,24 @@ the parts that a variant leaves out. A design in JSON can leave out empty lists 
 
 The return path check no longer takes a signal such as `GND_SENSE` for a ground, and takes `EARTH` for one.
 
+### Drawings and SVG
+
+| Before | Now |
+| --- | --- |
+| `BoardOptions::{background, substrate}` | `BoardOptions::colors`, a `BoardColors` with every colour of a board |
+| `ecad_svg::PcbOptions { view, margin, .. }`, margin in nanometres | `PcbOptions { board: BoardOptions { side, margin, .. }, .. }`, margin in millimetres |
+| `board_drawing_with_drill_spans` | `board_drawing`; the owner of an item in the `holes` layer names the pad, via or hole |
+| `lettering::text_ink_in(prim, mono)` | `lettering::text_ink_with(prim, &Fonts { mono, ..Fonts::default() })` |
+| A hole, graphic or text of a board without a part had no owner | `Owner::Hole`, `Owner::Graphic` and `Owner::Text`. To keep them from being picked, take them out of `DrawingView::pickable` |
+
+`Owner` and `OwnerKind` are `#[non_exhaustive]`. `SheetTheme` has `page_frame` and `mark_unfitted`: use `..SheetTheme::kicad()`
+in a literal. A sheet drawn in the KiCad style now follows the border, title block and colour of `Sheet::frame`.
+
+New: `SvgOptions` writes text as shapes, in fonts of the host too, and names the object of each element.
+`Fonts::fallback` sets characters that the built-in fonts lack. `symbol_drawing` and `render_symbol` draw a library symbol.
+`Board::plane_clearance` sizes the antipads of negative planes. `ecad-draw` has a feature `serde` that writes a drawing
+as JSON.
+
 ### Clicks and hovering
 
 | Before | Now |

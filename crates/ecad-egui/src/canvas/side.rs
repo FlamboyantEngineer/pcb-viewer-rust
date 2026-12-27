@@ -3,8 +3,8 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use ecad_draw::board::BoardOptions;
-use ecad_draw::{Item, ItemBounds};
+use ecad_draw::board::{BoardOptions, HOLES_KEY};
+use ecad_draw::{Drawing, Item, ItemBounds};
 use ecad_model::Board;
 
 use super::{DrawingView, no_drawing};
@@ -20,7 +20,7 @@ impl DrawingView {
     }
 
     /// Shows `board`, of which this view has a drawing, from the side in `options`
-    /// ([`Drawing::seen_from`](ecad_draw::Drawing::seen_from)).
+    /// ([`Drawing::seen_from`]).
     ///
     /// The view keeps its place, its zoom, its active layer and the layers that were switched;
     /// a layer still at its default takes that of the new side. A switched layer comes back as
@@ -44,7 +44,17 @@ impl DrawingView {
                 self.switched.insert(layer.key.clone(), shown);
             }
         }
+        let hole_colors = |d: &Drawing| -> Vec<_> {
+            let holes = d.layer(HOLES_KEY).into_iter().flat_map(|l| &l.items);
+            holes.map(|it| it.color).collect()
+        };
+        let before = hole_colors(&drawing);
         let drawing = Arc::unwrap_or_clone(drawing).seen_from(board, options);
+        if hole_colors(&drawing) != before
+            && let Some((_, mesh, _)) = prepared.get_mut(HOLES_KEY)
+        {
+            *mesh = None;
+        }
         let mut meshes = Vec::with_capacity(drawing.layers.len());
         let mut bounds = ItemBounds::default();
         for layer in &drawing.layers {
@@ -68,8 +78,9 @@ mod tests {
     use super::super::fixture::{Harness, arc, board, digest, p};
     use super::*;
     use crate::Highlight;
+    use ecad_draw::Rgba;
     use ecad_draw::board::board_drawing;
-    use ecad_model::board::Graphic;
+    use ecad_model::board::{Drill, Graphic, Hole};
     use ecad_model::geometry::{Shape, Stroke, mm};
     use ecad_model::layer::{Layer, Side};
 
@@ -150,6 +161,29 @@ mod tests {
         new.follow_camera(&turned);
         assert!(new.camera.mirrored);
         assert_eq!(picture(&mut turned), picture(&mut new));
+    }
+
+    /// PV-V2D-1.11: new colours reach what is prepared, also those of single holes.
+    #[test]
+    fn a_view_takes_the_colours_of_the_options() {
+        let mut b = fabricated();
+        b.holes.push(Hole {
+            position: p(5.0, 5.0),
+            drill: Drill {
+                diameter: mm(3.0),
+                ..Drill::default()
+            },
+            ..Hole::default()
+        });
+        let mut options = from(Side::Top);
+        let mut changed = DrawingView::new(arc(board_drawing(&b, &options)));
+        let before = picture(&mut changed);
+        options.colors.hole_unplated = Rgba::hex(0xff_00ff);
+        changed.set_side(&b, &options);
+        let after = picture(&mut changed);
+        assert_ne!(after, before);
+        let mut new = DrawingView::new(arc(board_drawing(&b, &options)));
+        assert_eq!(after, picture(&mut new));
     }
 
     /// PV-V2D-1.11: what a person switched stays, and the rest follows the side.
