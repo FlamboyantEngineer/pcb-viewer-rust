@@ -13,6 +13,8 @@ protocol, and what it reports can grow without breaking a program.
 
 `pcb_scene3d::refine` says which colours and which writing a STEP or VRML model has, with a recommendation for each,
 and writes the model with the finishes and without the marks that were chosen ([REFINE.md](specs/REFINE.md)).
+For a model of one colour, `pieces` lists its bodies, volumes and faces, finds them by place, direction, size or
+neighbours, and `Choices::areas` gives them finishes; `picture::draw_pieces` shows them and says which one is at a pixel.
 Models show metallic materials as metal. The material of STEP surfaces without a colour is named `uncolored`.
 
 ### Types that can grow

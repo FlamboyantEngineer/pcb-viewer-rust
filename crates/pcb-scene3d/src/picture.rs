@@ -9,6 +9,7 @@ use ecad_model::Board;
 use crate::loaders::{LoadedModel, ModelError, ModelKey, ModelLoader};
 use crate::math::{Mat4, apply, cross, dot, mul, normalize, rotate_x, rotate_z, sub};
 use crate::mesh::Mesh;
+use crate::refine::Pieces;
 use crate::{Material, SceneOptions, build_scene};
 
 /// Most pixels along one side of a view.
@@ -79,6 +80,8 @@ struct Triangle {
     corners: [[f64; 3]; 3],
     color: [f32; 4],
     is_metal: bool,
+    /// The number of what it belongs to, for [`draw_pieces`].
+    id: u32,
 }
 
 fn collect(
@@ -111,6 +114,7 @@ fn collect(
                 corners,
                 color,
                 is_metal,
+                id: 0,
             });
         }
     }
@@ -184,20 +188,97 @@ pub fn render(
         width: width as usize,
         colors: vec![linear(BACKGROUND); (width * size) as usize],
         depth: vec![f64::MIN; (width * size) as usize],
+        ids: Vec::new(),
     };
     for (i, view) in views.iter().enumerate() {
         canvas.left = i * canvas.size;
         let around: &[Triangle] = if view.board { &around } else { &[] };
-        canvas.draw(view, &models, around);
+        canvas.draw(view, &models, around, None);
     }
-    let rgba = canvas.colors.iter().flat_map(|c| {
-        let [r, g, b] = c.map(|v| (v.clamp(0.0, 1.0).powf(1.0 / GAMMA) * 255.0).round() as u8);
-        [r, g, b, 255]
-    });
-    Ok(Picture {
-        width,
-        height: size,
-        rgba: rgba.collect(),
+    Ok(canvas.picture())
+}
+
+/// How [`draw_pieces`] shows a face.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Shade {
+    /// Its colour.
+    pub color: [u8; 3],
+    /// Whether it shines as metal does.
+    pub is_metal: bool,
+}
+
+/// A picture of the pieces of a model, with the face at each pixel.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PiecesPicture {
+    /// The picture, with a dark line where two faces meet.
+    pub picture: Picture,
+    /// For each pixel, rows from the top, the number of the face as in its name: 12 for `f12`, and 0
+    /// where there is none.
+    pub faces: Vec<u32>,
+}
+
+impl PiecesPicture {
+    /// The place in [`Pieces::faces`] of what is seen at a pixel, from the top left corner.
+    pub fn face_at(&self, x: u32, y: u32) -> Option<usize> {
+        if x >= self.picture.width {
+            return None;
+        }
+        let at = (y as usize) * (self.picture.width as usize) + x as usize;
+        (*self.faces.get(at)?).checked_sub(1).map(|f| f as usize)
+    }
+}
+
+/// Draws the faces of a model from one side, `size` pixels wide and high. [`View::board`] has no meaning
+/// here. `shades` has one for each face. The model fills the picture, or with `around` the box
+/// between these two corners does.
+///
+/// # Errors
+///
+/// When there is nothing to draw, or the picture or the model would be too large.
+pub fn draw_pieces(
+    pieces: &Pieces,
+    shades: &[Shade],
+    view: &View,
+    size: u32,
+    around: Option<[[f64; 3]; 2]>,
+) -> Result<PiecesPicture, PictureError> {
+    if !(1..=MAX_SIZE).contains(&size) {
+        return Err(PictureError::Size);
+    }
+    let mut models = Vec::new();
+    for (i, face) in pieces.faces.iter().enumerate() {
+        let shade = shades.get(i).copied().unwrap_or(Shade {
+            color: [150; 3],
+            is_metal: false,
+        });
+        let [r, g, b] = linear(shade.color).map(|v| v as f32);
+        if models.len() + face.triangles.len() > MAX_TRIANGLES {
+            return Err(PictureError::Triangles);
+        }
+        models.extend(face.triangles.iter().map(|corners| Triangle {
+            corners: *corners,
+            color: [r, g, b, 1.0],
+            is_metal: shade.is_metal,
+            id: i as u32 + 1,
+        }));
+    }
+    if models.is_empty() {
+        return Err(PictureError::NoModel(None));
+    }
+    let count = (size as usize).pow(2);
+    let mut canvas = Canvas {
+        left: 0,
+        size: size as usize,
+        width: size as usize,
+        colors: vec![linear(BACKGROUND); count],
+        depth: vec![f64::MIN; count],
+        ids: vec![0; count],
+    };
+    canvas.draw(view, &models, &[], around);
+    canvas.outline();
+    Ok(PiecesPicture {
+        picture: canvas.picture(),
+        faces: canvas.ids,
     })
 }
 
@@ -215,15 +296,55 @@ struct Canvas {
     width: usize,
     colors: Vec<[f64; 3]>,
     depth: Vec<f64>,
+    /// What is seen at each pixel, when somebody asks.
+    ids: Vec<u32>,
 }
 
 impl Canvas {
-    fn draw(&mut self, view: &View, models: &[Triangle], around: &[Triangle]) {
+    fn picture(&self) -> Picture {
+        let rgba = self.colors.iter().flat_map(|c| {
+            let [r, g, b] = c.map(|v| (v.clamp(0.0, 1.0).powf(1.0 / GAMMA) * 255.0).round() as u8);
+            [r, g, b, 255]
+        });
+        Picture {
+            width: self.width as u32,
+            height: self.size as u32,
+            rgba: rgba.collect(),
+        }
+    }
+
+    /// Darkens the pixels where one face ends and another one begins.
+    fn outline(&mut self) {
+        for at in 0..self.ids.len() {
+            let right = (at + 1) % self.width != 0;
+            let beside = right.then(|| self.ids[at + 1]);
+            let below = self.ids.get(at + self.width).copied();
+            let is_edge = |other: Option<u32>| other.is_some_and(|o| o != self.ids[at]);
+            if is_edge(beside) || is_edge(below) {
+                self.colors[at] = self.colors[at].map(|v| v * 0.25);
+            }
+        }
+    }
+
+    fn draw(
+        &mut self,
+        view: &View,
+        models: &[Triangle],
+        around: &[Triangle],
+        focus: Option<[[f64; 3]; 2]>,
+    ) {
         // Z points at the eye after the turn.
         let camera = mul(&rotate_x(view.tilt), &rotate_z(view.turn));
         let seen = |t: &Triangle| t.corners.map(|p| apply(&camera, p));
         let (mut low, mut high) = ([f64::MAX; 2], [f64::MIN; 2]);
-        for corner in models.iter().flat_map(seen) {
+        let corners = focus.map(|b| {
+            [0, 1, 2, 3, 4, 5, 6, 7].map(|i| {
+                let corner = [0, 1, 2].map(|k| b[(i >> k) & 1][k]);
+                apply(&camera, corner)
+            })
+        });
+        let all = models.iter().filter(|_| corners.is_none()).flat_map(seen);
+        for corner in corners.into_iter().flatten().chain(all) {
             for k in 0..2 {
                 low[k] = low[k].min(corner[k]);
                 high[k] = high[k].max(corner[k]);
@@ -265,20 +386,20 @@ impl Canvas {
             if alpha < 0.999 {
                 clear.push((at, color, alpha));
             } else {
-                self.fill(&at, color, None);
+                self.fill(&at, color, None, triangle.id);
             }
         }
         // What is seen through comes after all that is not, the farthest first.
         let height = |t: &[[f64; 3]; 3]| t[0][2] + t[1][2] + t[2][2];
         clear.sort_by(|a, b| height(&a.0).total_cmp(&height(&b.0)));
         for (at, color, alpha) in clear {
-            self.fill(&at, color, Some(alpha));
+            self.fill(&at, color, Some(alpha), 0);
         }
     }
 
     /// Fills a triangle where nothing nearer has been drawn. One with an `alpha` is mixed with
     /// what lies behind it and hides nothing.
-    fn fill(&mut self, p: &[[f64; 3]; 3], color: [f64; 3], alpha: Option<f64>) {
+    fn fill(&mut self, p: &[[f64; 3]; 3], color: [f64; 3], alpha: Option<f64>, id: u32) {
         let area = |a: [f64; 3], b: [f64; 3], x: f64, y: f64| {
             (b[0] - a[0]) * (y - a[1]) - (b[1] - a[1]) * (x - a[0])
         };
@@ -316,6 +437,9 @@ impl Canvas {
                 } else {
                     self.depth[at] = z;
                     self.colors[at] = color;
+                    if let Some(own) = self.ids.get_mut(at) {
+                        *own = id;
+                    }
                 }
             }
         }
