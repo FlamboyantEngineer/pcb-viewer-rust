@@ -8,7 +8,7 @@ use std::rc::Rc;
 
 use ecad_egui::InstanceLook;
 use ecad_egui::assembly::{AlignStep, Axis, FeatureFilter, Handle, LengthUnit, Pose, Shape};
-use ecad_egui::scene3d::Projection;
+use ecad_egui::scene3d::{Placement, Projection, SetupAnchor};
 use ecad_field::V3;
 use ecad_field::geometry::{length, sub};
 use eframe::egui::{self, Event, Key, Pos2, Ui, Vec2};
@@ -38,7 +38,8 @@ enum Act {
     By(Seen<Vec2>),
     Button(bool),
     Press(Key),
-    Shot(&'static str),
+    Shot(String),
+    Size([f32; 2]),
 }
 
 /// The example, led through the tour.
@@ -49,11 +50,12 @@ pub struct Tour {
     count: usize,
     frames: u32,
     pointer: Pos2,
-    waiting: Option<&'static str>,
+    waiting: Option<String>,
     saved: Vec<PathBuf>,
     /// Why an act of the pointer could not be done.
     failed: Option<String>,
     pictures: Pictures,
+    size: Option<[f32; 2]>,
 }
 
 fn seen(viewer: &Viewer, p: V3) -> Option<Pos2> {
@@ -108,7 +110,7 @@ impl Script {
     }
 
     fn shot(&mut self, name: &'static str) {
-        self.0.push_back(Act::Shot(name));
+        self.0.push_back(Act::Shot(name.to_owned()));
     }
 
     fn press(&mut self) {
@@ -179,6 +181,72 @@ impl Script {
                 });
             }
         }
+    }
+
+    fn markers() -> VecDeque<Act> {
+        let mut s = Self::default();
+        for size in [[1440.0, 900.0], [1100.0, 700.0]] {
+            for theme in [egui::Theme::Dark, egui::Theme::Light] {
+                let shot = |state: &str| Act::Shot(format!("{theme:?}-{}-{state}", size[0]));
+                s.0.push_back(Act::Size(size));
+                s.run(move |v| {
+                    *v = Viewer::new().map_err(|e| e.to_string())?;
+                    v.theme = theme;
+                    Ok(())
+                });
+                s.0.push_back(shot("before"));
+                s.run(|v| {
+                    v.markers = Some(crate::markers::Lab::default());
+                    Ok(())
+                });
+                s.0.push_back(shot("empty"));
+                for (kind, instance, point) in [
+                    (Placement::Point, BOARD_1, [-5.0, 8.0, 0.8]),
+                    (Placement::Point, BOARD_2, [-5.0, 8.0, 0.8]),
+                    (Placement::Solid, STANDOFF, [1.8, 0.0, 5.0]),
+                    (Placement::Surface, ENCLOSURE, [-6.0, 0.0, 0.0]),
+                ] {
+                    s.run(move |v| {
+                        v.view.placement = Some(kind);
+                        Ok(())
+                    });
+                    s.click(instance, point);
+                    s.run(move |v| {
+                        expect(v.view.placement.is_none(), || {
+                            format!("{kind:?} missed {instance}")
+                        })
+                    });
+                }
+                s.0.push_back(shot("selected"));
+                s.run(|v| {
+                    let [a, b, c, d] = v.view.setup.as_mut_slice() else {
+                        return Err("missing placements".to_owned());
+                    };
+                    expect(a.label == b.label && a.id != b.id, || {
+                        "two probes need distinct IDs".to_owned()
+                    })?;
+                    expect(
+                        matches!(c.anchor, SetupAnchor::Solid { .. })
+                            && matches!(d.anchor, SetupAnchor::Surface { .. }),
+                        || "expected a solid and face".to_owned(),
+                    )?;
+                    if let SetupAnchor::Local { revision, .. } = &mut a.anchor {
+                        *revision = revision.wrapping_sub(1);
+                    }
+                    Ok(())
+                });
+                s.0.push_back(shot("stale"));
+                s.run(|v| {
+                    expect(
+                        v.markers
+                            .as_ref()
+                            .is_some_and(|lab| lab.unresolved == ["M1"]),
+                        || "stale marker was not reported".to_owned(),
+                    )
+                });
+            }
+        }
+        s.0
     }
 
     fn all() -> VecDeque<Act> {
@@ -352,8 +420,12 @@ fn step(viewer: &mut Viewer, wanted: AlignStep) -> Check {
 
 impl Tour {
     /// A tour that saves into `folder`, which has to exist.
-    pub fn new(viewer: Viewer, folder: PathBuf) -> Self {
-        let acts = Script::all();
+    pub fn new(viewer: Viewer, folder: PathBuf, markers: bool) -> Self {
+        let acts = if markers {
+            Script::markers()
+        } else {
+            Script::all()
+        };
         Self {
             viewer,
             folder,
@@ -365,12 +437,13 @@ impl Tour {
             saved: Vec::new(),
             failed: None,
             pictures: Pictures::default(),
+            size: None,
         }
     }
 
     /// Takes the next act, if it is one of the pointer or a key, and makes its events.
     fn input(&mut self) -> Result<Vec<Event>, String> {
-        let is_input = |act: &mut Act| !matches!(act, Act::Do(_) | Act::Shot(_));
+        let is_input = |act: &mut Act| !matches!(act, Act::Do(_) | Act::Shot(_) | Act::Size(_));
         if self.frames < SETTLE || self.waiting.is_some() {
             return Ok(Vec::new());
         }
@@ -383,7 +456,7 @@ impl Tour {
             Act::By(way) => way(&self.viewer).map(|w| self.pointer + w),
             Act::Button(pressed) => return Ok(vec![viewer_shell::primary(self.pointer, pressed)]),
             Act::Press(key) => return Ok(viewer_shell::key(key).into()),
-            Act::Do(_) | Act::Shot(_) => return Ok(Vec::new()),
+            Act::Do(_) | Act::Shot(_) | Act::Size(_) => return Ok(Vec::new()),
         };
         self.pointer = place.ok_or("there is no such place in the view")?;
         Ok(vec![Event::PointerMoved(self.pointer)])
@@ -394,15 +467,20 @@ impl Tour {
         if let Some(image) = self.pictures.take()?
             && let Some(name) = self.waiting.take()
         {
-            let path = viewer_shell::save(&self.folder, name, &image)?;
+            let path = viewer_shell::save(&self.folder, &name, &image)?;
             self.saved.push(path);
         }
         if self.frames < SETTLE || self.waiting.is_some() {
             self.frames += 1;
             return Ok(());
         }
-        let is_call = |act: &mut Act| matches!(act, Act::Do(_) | Act::Shot(_));
+        let is_call = |act: &mut Act| matches!(act, Act::Do(_) | Act::Shot(_) | Act::Size(_));
         match self.acts.pop_front_if(is_call) {
+            Some(Act::Size(size)) => {
+                self.frames = 0;
+                self.size = Some(size);
+                Ok(())
+            }
             Some(Act::Do(call)) => {
                 self.frames = 0;
                 call(&mut self.viewer)
@@ -428,7 +506,14 @@ impl viewer_shell::Script for Tour {
 
     fn step(&mut self, ui: &mut Ui, _: &mut eframe::Frame) -> Result<Option<String>, String> {
         let ctx = ui.ctx().clone();
-        ctx.set_pixels_per_point(DENSITY);
+        if let Some(size) = self.size {
+            if !self.pictures.sized(&ctx, size, 1.0) {
+                self.pictures.take()?;
+                return Ok(None);
+            }
+        } else {
+            ctx.set_pixels_per_point(DENSITY);
+        }
         self.viewer.show(ui);
         let done = self.failed.take().map_or_else(|| self.act(&ctx), Err);
         let (at, count) = (self.count - self.acts.len(), self.count);

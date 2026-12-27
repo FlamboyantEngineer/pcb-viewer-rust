@@ -59,6 +59,8 @@ pub enum NoHandles {
     Aligning,
     /// Measure mode is on: the clicks choose what is measured.
     Measuring,
+    /// Placement is active, so the picked body stays put.
+    Placing,
     /// The handles that turn a plane are there. They look alike and lie in the middle of the picture too.
     PlaneTurns,
     /// Nothing is selected.
@@ -75,6 +77,7 @@ impl std::fmt::Display for NoHandles {
             Self::Off => "there is nothing to move",
             Self::Aligning => "faces and edges are chosen for an alignment",
             Self::Measuring => "clicks choose what is measured",
+            Self::Placing => "a marker is being placed",
             Self::PlaneTurns => "the handles of the plane are shown",
             Self::NothingSelected => "nothing is selected",
             Self::Fixed(problem) => return problem.fmt(f),
@@ -96,6 +99,9 @@ impl Scene3dView {
             Tool::Select => {}
             Tool::Align(_) => return Some(NoHandles::Aligning),
             Tool::Measure(_) => return Some(NoHandles::Measuring),
+        }
+        if self.placement.is_some() {
+            return Some(NoHandles::Placing);
         }
         if of == HandlesOf::Plane {
             return None;
@@ -168,7 +174,7 @@ impl Scene3dView {
         let was_typing = std::mem::replace(&mut self.tools.was_typing, is_typing);
         self.release_locked();
         let has_use = match &self.tools.on {
-            Tool::Select => false,
+            Tool::Select => self.placement.is_some(),
             Tool::Align(_) => true,
             Tool::Measure(session) => session.has_picks(),
         };
@@ -177,7 +183,9 @@ impl Scene3dView {
             && !was_typing
             && ui.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape))
         {
-            if self.is_aligning() {
+            if !self.is_choosing() {
+                self.placement = None;
+            } else if self.is_aligning() {
                 if !self.cancel_alignment() {
                     self.switch_to(Tool::Select);
                 }
@@ -189,8 +197,8 @@ impl Scene3dView {
     }
 
     /// The tool that is on gets the pointer, unless a handle has it.
-    pub(super) fn tool_pointer(&mut self, pass: &Pass<'_>) {
-        if !pass.is_captured {
+    pub(super) fn tool_pointer(&mut self, pass: &Pass<'_>, taken: bool) {
+        if !pass.is_captured && !taken {
             match self.tools.on {
                 Tool::Select => self.select_pointer(pass),
                 Tool::Align(_) => self.align_pointer(pass),

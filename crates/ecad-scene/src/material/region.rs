@@ -232,7 +232,7 @@ impl Fingerprints {
 }
 
 /// The region that a mesh is of without a word of the host.
-fn own_region(mesh: &CpuMesh) -> RegionId {
+pub fn own_region(mesh: &CpuMesh) -> RegionId {
     // An added body has no board material, and is no laminate although it has its layer.
     let feature = if mesh.id.component.is_none() && mesh.surface != Surface::Model {
         Feature::Layer(mesh.layer)
