@@ -11,7 +11,7 @@ use crate::Material;
 use crate::mesh::Mesh;
 
 /// The first bytes, with the version of the form at the end.
-const MAGIC: [u8; 8] = *b"PSLMODL\x01";
+const MAGIC: [u8; 8] = *b"PSLMODL\x02";
 
 /// Values converted at a time.
 const CHUNK: usize = 4096;
@@ -30,6 +30,7 @@ fn write_mesh(w: &mut impl Write, mesh: &Mesh) -> io::Result<()> {
     let Mesh {
         name,
         material,
+        pin,
         positions,
         normals,
         indices,
@@ -39,6 +40,8 @@ fn write_mesh(w: &mut impl Write, mesh: &Mesh) -> io::Result<()> {
     } = mesh;
     write_name(w, name)?;
     write_count(w, *material)?;
+    // A pin without a number is none.
+    write_name(w, pin.as_deref().unwrap_or_default())?;
     write_count(w, positions.len())?;
     write_words(w, positions)?;
     write_count(w, normals.len())?;
@@ -117,6 +120,7 @@ fn read_name(r: &mut io::Take<impl Read>) -> io::Result<String> {
 fn read_mesh(r: &mut io::Take<impl Read>) -> io::Result<Mesh> {
     let name = read_name(r)?;
     let material = read_count(r)?;
+    let pin = Some(read_name(r)?).filter(|pin| !pin.is_empty());
     let positions = read_points(r)?;
     let normals = read_points(r)?;
     let n = read_count(r)?;
@@ -124,6 +128,7 @@ fn read_mesh(r: &mut io::Take<impl Read>) -> io::Result<Mesh> {
     Ok(Mesh {
         name,
         material,
+        pin,
         positions,
         normals,
         indices: indices
@@ -253,7 +258,7 @@ pub(crate) mod parts {
     use crate::step::StepPart;
 
     /// [`super::MAGIC`] for the parts of a STEP file.
-    const PARTS: [u8; 8] = *b"PSLPART\x01";
+    const PARTS: [u8; 8] = *b"PSLPART\x02";
 
     pub(crate) fn write(parts: &[StepPart], w: &mut impl Write) -> io::Result<()> {
         w.write_all(&PARTS)?;
@@ -385,6 +390,7 @@ mod tests {
     fn sample() -> LoadedModel {
         let mut lead = Mesh::new("lead", 1);
         lead.triangle([0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.25]);
+        lead.pin = Some("A2".into());
         let mut body = Mesh::new("Gehäuse", 0);
         // More vertices than are converted at a time.
         for i in 0..CHUNK {

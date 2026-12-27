@@ -29,6 +29,9 @@ pub struct Mesh {
     pub layer: SceneLayer,
     /// Another layer that has to be shown too: the relief of the solder mask lies on copper.
     pub requires: Option<SceneLayer>,
+    /// The pin that it is the lead or the contact of in a model whose maker knows that: the number of its pads.
+    /// A model file does not say it.
+    pub pin: Option<String>,
     /// Vertex positions, millimetres.
     pub positions: Vec<[f32; 3]>,
     /// Vertex normals.

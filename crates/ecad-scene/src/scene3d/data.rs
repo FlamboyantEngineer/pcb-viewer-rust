@@ -74,6 +74,9 @@ pub struct CpuMesh {
     pub id: MeshId,
     /// The name it was built with, such as `copper_top`. Models have the names of their files.
     pub name: Arc<str>,
+    /// The number of the pin that it is the lead or the contact of, when the loader of its model knew that
+    /// ([`Mesh::pin`]). A click on it is then one on that pin: [`Hit::mesh`](super::Hit::mesh) names the mesh.
+    pub pin: Option<Arc<str>>,
     /// `x y z nx ny nz` per vertex.
     pub vertices: Arc<[f32]>,
     /// Triangles.
@@ -179,6 +182,7 @@ impl CpuMesh {
         Self {
             id,
             name: name.into(),
+            pin: None,
             vertices: vertices.into(),
             indices: indices.into(),
             color: [0.7, 0.7, 0.7, 1.0],
@@ -209,6 +213,7 @@ impl CpuMesh {
         Self {
             id: MeshId::default(),
             name: Arc::from(m.name.as_str()),
+            pin: m.pin.as_deref().map(Arc::from),
             surface,
             metallic: material.map_or(0.0, |m| m.metallic),
             roughness: material.map_or(0.5, |m| m.roughness),
@@ -626,6 +631,7 @@ pub(super) mod tests {
         CpuMesh {
             id: MeshId::default(),
             name: "".into(),
+            pin: None,
             component,
             layer: component.map_or(SceneLayer::Board, |_| SceneLayer::Models),
             requires: None,
@@ -669,6 +675,7 @@ pub(super) mod tests {
         CpuMesh {
             id: MeshId::default(),
             name: "".into(),
+            pin: None,
             vertices: Arc::default(),
             indices: Arc::default(),
             color: [1.0; 4],

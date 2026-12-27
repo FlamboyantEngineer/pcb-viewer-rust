@@ -10,7 +10,10 @@ use ecad_scene::measure::{
     Annotations, BodyId, BodyPart, MeasureError, MeasureEvent, MeasureSession, MeasureSettings,
     MeasureStage, Measurer, PickFilter, Quantity, Query, Subject,
 };
-use ecad_scene::{InstanceLook, MemoryModels, OrbitCamera, Projection, Scene3dData, Wake, ray_box};
+use ecad_scene::{
+    InstanceLook, MemoryModels, OrbitCamera, Projection, Raycaster, Scene3dData, SceneState, Wake,
+    ray_box,
+};
 use pcb_scene3d::contact::{Class, Settings};
 use pcb_scene3d::loaders::LoadedModel;
 use pcb_scene3d::math::translate;
@@ -467,4 +470,46 @@ fn what_can_be_measured_and_picked_is_listed_with_names() {
         assert_eq!(different.len(), names.len(), "{names:?}");
         assert!(names.iter().all(|name| !name.is_empty()));
     }
+}
+
+/// PV-V3D-2.23: a mesh without triangles before a lead takes neither its place nor its pin, and both are kept in a
+/// snapshot.
+#[test]
+fn a_click_on_a_lead_finds_its_pin() -> Result<(), Failure> {
+    let metal = Material::from_srgb_f32("lead", [0.7, 0.7, 0.7, 1.0], 0.9, 0.35);
+    let plastic = Material::from_srgb_f32("body", [0.1, 0.1, 0.1, 1.0], 0.0, 0.6);
+    let lead = |x: f64, pin: &str| Mesh {
+        pin: Some(pin.into()),
+        ..Mesh::block("lead", [x - 1.0, -1.0, 0.0], [x + 1.0, 1.0, 1.0])
+    };
+    let mut body = Mesh::block("body", [-2.0, 3.0, 0.0], [2.0, 5.0, 2.0]);
+    body.material = 1;
+    let missing = Mesh {
+        pin: Some("7".into()),
+        ..Mesh::new("lead", 0)
+    };
+    let model = LoadedModel {
+        materials: vec![metal, plastic],
+        meshes: vec![lead(-5.0, "1"), missing, lead(5.0, "A2"), body],
+    };
+    let scene = Scene3dData::from_model(model);
+    let mut rays = Raycaster::default();
+    let mut found = |scene: &Scene3dData, x: f64, y: f64| {
+        let hit = rays.pick(
+            scene,
+            &SceneState::default(),
+            None,
+            [x, y, 20.0],
+            [0.0, 0.0, -1.0],
+        );
+        let mesh = scene.mesh(hit?.mesh)?;
+        Some((mesh.pin.as_deref().map(str::to_owned), mesh.metallic > 0.5))
+    };
+    let restored = scene.snapshot()?.restore()?;
+    for scene in [&scene, &restored] {
+        assert_eq!(found(scene, -5.0, 0.0), Some((Some("1".into()), true)));
+        assert_eq!(found(scene, 5.0, 0.0), Some((Some("A2".into()), true)));
+        assert_eq!(found(scene, 0.0, 4.0), Some((None, false)));
+    }
+    Ok(())
 }

@@ -88,6 +88,12 @@ pub struct SavedMesh {
     pub id: MeshId,
     /// [`CpuMesh::name`].
     pub name: String,
+    /// [`CpuMesh::pin`]. A snapshot from before there were any has none.
+    #[cfg_attr(
+        feature = "serde",
+        serde(default, skip_serializing_if = "Option::is_none")
+    )]
+    pub pin: Option<String>,
     /// Its place in [`SceneSnapshot::geometry`].
     pub geometry: usize,
     /// [`CpuMesh::color`].
@@ -236,6 +242,7 @@ impl Scene3dData {
         let meshes = scene.meshes.iter().map(|mesh| SavedMesh {
             id: mesh.id,
             name: mesh.name.to_string(),
+            pin: mesh.pin.as_deref().map(str::to_owned),
             geometry: saved(mesh),
             color: mesh.color,
             surface: mesh.surface,
@@ -537,6 +544,7 @@ impl Scene3dData {
         let mut mesh = CpuMesh {
             id: saved.id,
             name: saved.name.into(),
+            pin: saved.pin.map(Into::into),
             vertices: Arc::clone(&geometry.vertices),
             indices: Arc::clone(&geometry.indices),
             color: saved.color,

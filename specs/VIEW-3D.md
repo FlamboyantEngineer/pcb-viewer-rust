@@ -84,6 +84,9 @@ Sources: `scene3d.rs` and `scene3d/` in `crates/ecad-scene/src/` and in `crates/
   A snapshot saves them; one from before this has 0 for both.
 - **2.20** A component whose material is metallic reflects light as the metal of the board does; all others look
   like plastic. While a component is highlighted it has the plain light of a highlight.
+- **2.23** A loader that knows which pin of its component a mesh of a model is the lead or the contact of says so in `Mesh::pin`, and
+  `CpuMesh::pin` has it in the scene and in its snapshots. `Hit::mesh` with `Scene3dData::mesh` gives the pin under the
+  pointer. Places in the list of the model do not: a mesh without triangles is left out. Whether it is metal is in its material (2.20).
 
 ## PV-V3D-3 Camera and input
 
