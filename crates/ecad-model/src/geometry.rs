@@ -890,18 +890,21 @@ fn total_order(v: f64) -> i64 {
     bits ^ (((bits >> 63) as u64) >> 1) as i64
 }
 
-/// Signed area of a vertex loop, positive when counter-clockwise.
+/// Signed area of a vertex loop, positive when counter-clockwise. It is the same wherever the loop lies.
 pub fn signed_area(points: &[Point]) -> f64 {
-    let n = points.len();
-    if n < 3 {
+    let Some(&origin) = points.first().filter(|_| points.len() >= 3) else {
         return 0.0;
-    }
-    let mut sum = 0.0;
-    for i in 0..n {
-        let a = points[i];
-        let b = points[(i + 1) % n];
-        sum += (a.x as f64) * (b.y as f64) - (b.x as f64) * (a.y as f64);
-    }
+    };
+    // From the first point: the products of large coordinates do not fit a float to the last digit.
+    let from = |v: Coord, origin: Coord| (i128::from(v) - i128::from(origin)) as f64;
+    let local = |p: &Point| (from(p.x, origin.x), from(p.y, origin.y));
+    let next = points.iter().cycle().skip(1);
+    let sum: f64 = (points.iter().zip(next))
+        .map(|(a, b)| {
+            let ((ax, ay), (bx, by)) = (local(a), local(b));
+            ax * by - bx * ay
+        })
+        .sum();
     sum / 2.0
 }
 
