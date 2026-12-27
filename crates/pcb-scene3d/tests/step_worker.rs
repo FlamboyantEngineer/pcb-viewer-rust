@@ -28,9 +28,8 @@ mod tests {
             // It takes the file, says nothing and goes on until it is ended.
             "--hang" => {
                 stdin().lock().read_to_end(&mut Vec::new())?;
-                loop {
-                    std::thread::park();
-                }
+                let (_open, never) = std::sync::mpsc::channel::<()>();
+                never.recv().map_err(std::io::Error::other)
             }
             "--noise" => {
                 println!("no model, and too short");
@@ -64,18 +63,21 @@ mod tests {
         assert_eq!(ModelError::from(refused), ModelError::Empty);
     }
 
+    /// Counts when it is let go.
+    struct Held(Arc<AtomicUsize>);
+
+    impl Drop for Held {
+        fn drop(&mut self) {
+            self.0.fetch_add(1, Ordering::Relaxed);
+        }
+    }
+
     /// PV-MOD-7.7
     fn a_stop_and_the_deadline_end_the_process() {
         // More than a pipe holds.
         let bytes = vec![b' '; 1 << 20];
         let mut worker = worker("--hang");
         let ended = Arc::new(AtomicUsize::new(0));
-        struct Held(Arc<AtomicUsize>);
-        impl Drop for Held {
-            fn drop(&mut self) {
-                self.0.fetch_add(1, Ordering::Relaxed);
-            }
-        }
         let count = Arc::clone(&ended);
         worker.on_spawn = Some(Arc::new(move |_| Ok(Box::new(Held(Arc::clone(&count))))));
         worker.limits.time = Duration::from_millis(300);

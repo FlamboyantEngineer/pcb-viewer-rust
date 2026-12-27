@@ -329,6 +329,7 @@ impl Drop for Process {
 }
 
 /// What stands before the file.
+#[derive(Clone, Copy)]
 struct Head {
     question: Question,
     /// The largest answer.

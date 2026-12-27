@@ -106,7 +106,7 @@ impl<'a> Reader<'a> {
     /// The line where the reading stands, from 1.
     fn line(&self) -> u32 {
         let read = self.text.get(..self.at).unwrap_or(self.text);
-        let ends = read.iter().filter(|b| **b == b'\n').count();
+        let ends = read.split(|b| *b == b'\n').count() - 1;
         u32::try_from(ends).unwrap_or(u32::MAX).saturating_add(1)
     }
 

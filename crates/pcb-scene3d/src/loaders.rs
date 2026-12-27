@@ -318,9 +318,10 @@ impl FileLoader {
         let env = env.unwrap_or_default();
         let expanded = expand(path, |name| self.variable(name, &env));
         let real = |root: &PathBuf| root.canonicalize().ok();
-        let roots: Vec<PathBuf> = match self.only_roots {
-            true => self.roots.iter().filter_map(real).collect(),
-            false => Vec::new(),
+        let roots: Vec<PathBuf> = if self.only_roots {
+            self.roots.iter().filter_map(real).collect()
+        } else {
+            Vec::new()
         };
         let is_there = |file: &Path| {
             let inside = |file: PathBuf| roots.iter().any(|root| file.starts_with(root));

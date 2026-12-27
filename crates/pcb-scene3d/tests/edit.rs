@@ -1768,15 +1768,14 @@ mod saved {
             edges: hole(editor.model()),
         };
         let candidate = stage(&editor, close).expect("a candidate");
-        let report: &Report = candidate.report();
-        let json = json_of(report);
+        let json = json_of::<Report>(candidate.report());
         assert_eq!(
             (&json["checks"][0]["kind"], &json["checks"][0]["state"]),
             (&json!("reimport"), &json!("passed"))
         );
         assert_eq!(json["inferred"][0]["kind"], "plane");
-        let mapping: &Mapping = candidate.mapping();
-        let json = json_of(mapping);
+        let mapping = candidate.mapping();
+        let json = json_of::<Mapping>(mapping);
         let kept = mapping
             .iter()
             .find(|(_, fate)| **fate == Fate::Kept)

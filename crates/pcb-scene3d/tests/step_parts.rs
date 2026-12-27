@@ -215,7 +215,7 @@ fn a_file_in_an_old_alphabet_keeps_its_bytes_when_it_is_coloured() {
     assert_eq!(list[0].name, "Geh\u{e4}use");
     let red = [1.0, 0.0, 0.0, 1.0];
     let colored = step::recolor(&file, &[(&list[0], red)]).expect("colours");
-    let count = |bytes: &[u8]| bytes.iter().filter(|b| **b == 0xe4).count();
+    let count = |bytes: &[u8]| bytes.split(|b| *b == 0xe4).count() - 1;
     assert!(count(&file) > 0);
     assert_eq!(count(&colored), count(&file));
     assert!(!colored.windows(3).any(|w| w == "\u{fffd}".as_bytes()));

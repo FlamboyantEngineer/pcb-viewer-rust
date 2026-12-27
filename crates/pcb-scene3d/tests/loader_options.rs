@@ -72,7 +72,7 @@ fn a_coarse_tolerance_gives_a_lighter_mesh() {
         model
             .meshes
             .iter()
-            .map(|m| m.triangle_count())
+            .map(pcb_scene3d::mesh::Mesh::triangle_count)
             .sum::<usize>()
     };
     assert!(count(0.2) < count(0.01), "{} {}", count(0.2), count(0.01));

@@ -23,7 +23,7 @@ fn seen<'a>(scene: &'a Scene3dData, state: &SceneState) -> Vec<Seen<'a>> {
         (alpha > 0.0).then(|| Seen {
             mesh,
             material: Material::from_srgb_f32(
-                &*mesh.name,
+                &mesh.name,
                 [r, g, b, alpha],
                 mesh.metallic,
                 mesh.roughness,
