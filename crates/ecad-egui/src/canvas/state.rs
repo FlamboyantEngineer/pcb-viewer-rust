@@ -17,6 +17,9 @@ pub struct ViewState {
     pub camera: Option<Camera2d>,
     /// Layer visibility by key.
     pub visible: BTreeMap<String, bool>,
+    /// The layers that were switched, as they were left: on the other side of the board that can be the
+    /// default.
+    pub switched: BTreeMap<String, bool>,
     /// The active layer.
     pub active_layer: Option<String>,
 }
@@ -27,6 +30,7 @@ impl DrawingView {
         ViewState {
             camera: (self.pending == Pending::Nothing).then_some(self.camera),
             visible: self.visible.clone(),
+            switched: self.switched_layers(),
             active_layer: self.active_layer.clone(),
         }
     }
@@ -47,6 +51,10 @@ impl DrawingView {
             if let Some(&on) = state.visible.get(&layer.key) {
                 self.visible.insert(layer.key.clone(), on);
             }
+            match state.switched.get(&layer.key) {
+                Some(&on) => self.switched.insert(layer.key.clone(), on),
+                None => self.switched.remove(&layer.key),
+            };
         }
         self.active_layer = state
             .active_layer
