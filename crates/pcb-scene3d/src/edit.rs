@@ -45,6 +45,7 @@ mod check;
 mod map;
 mod model;
 mod overlap;
+mod reason;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
@@ -56,6 +57,7 @@ use ecad_model::board::ModelFormat;
 pub use check::{Check, CheckKind, Report, State};
 pub use map::{Fate, Mapping};
 pub use model::{BodyEntry, Fetched, Inventory, Model, Totals};
+pub use reason::{Inferred, Mismatch, Missing, Obstacle};
 
 use crate::feature::{Feature, Revision};
 use crate::loaders::ModelError;
@@ -91,7 +93,7 @@ pub struct Geometry {
 pub enum Operation {
     /// Puts another file in place of the whole model.
     ReplaceModel {
-        /// The file.
+        /// The file. One of triangles has the unit that the active model was read with.
         bytes: Arc<Vec<u8>>,
         /// Its format.
         format: ModelFormat,
@@ -147,6 +149,11 @@ pub struct Edit {
 
 /// Why an edit was not made. The active model is as it was.
 #[derive(Debug, Clone, PartialEq)]
+#[cfg_attr(
+    feature = "serde",
+    derive(serde::Serialize, serde::Deserialize),
+    serde(tag = "kind", content = "details", rename_all = "snake_case")
+)]
 #[non_exhaustive]
 pub enum EditError {
     /// The edit is for other contents than the active ones.
@@ -176,21 +183,21 @@ pub enum EditError {
     /// The edit does not say enough.
     Ambiguous {
         /// What is missing.
-        message: String,
+        reason: Missing,
         /// Edges that could be meant. None of them was chosen.
         candidates: Vec<Vec<u64>>,
     },
     /// New and old geometry do not meet.
     Boundary {
-        /// Where and why.
-        message: String,
+        /// Why.
+        reason: Mismatch,
         /// The edges of the model it is about.
         edges: Vec<u64>,
         /// How far apart they are, where that is the reason.
         gap_mm: Option<f64>,
     },
     /// Something in the file that this cannot edit.
-    Unsupported(String),
+    Unsupported(Obstacle),
     /// The geometry given does not read.
     Damaged(ModelError),
     /// The edited file does not read back.
@@ -228,25 +235,22 @@ impl fmt::Display for EditError {
                 "the geometry has {given} mm per unit and {needed} are needed: write it again in \
                  that unit"
             ),
-            Self::Ambiguous {
-                message,
-                candidates,
-            } => {
-                f.write_str(message)?;
+            Self::Ambiguous { reason, candidates } => {
+                write!(f, "{reason}")?;
                 for edges in candidates {
                     write!(f, "; possible: {}", list(edges))?;
                 }
                 Ok(())
             }
             Self::Boundary {
-                message,
+                reason,
                 edges,
                 gap_mm,
             } => {
-                write!(f, "{message}: {}", list(edges))?;
+                write!(f, "{reason}: {}", list(edges))?;
                 gap_mm.map_or(Ok(()), |gap| write!(f, " ({gap:.4} mm apart)"))
             }
-            Self::Unsupported(why) => f.write_str(why),
+            Self::Unsupported(why) => write!(f, "{why}"),
             Self::Damaged(why) => write!(f, "the geometry given: {why}"),
             Self::Reimport(why) => write!(f, "the edited file does not read back: {why}"),
             Self::Cancelled => f.write_str("stopped"),
@@ -261,7 +265,22 @@ impl fmt::Display for EditError {
     }
 }
 
-impl std::error::Error for EditError {}
+impl std::error::Error for EditError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::Damaged(why) | Self::Reimport(why) => Some(why),
+            Self::Stale { .. }
+            | Self::NotFound(_)
+            | Self::Shared { .. }
+            | Self::Units { .. }
+            | Self::Ambiguous { .. }
+            | Self::Boundary { .. }
+            | Self::Unsupported(_)
+            | Self::Cancelled
+            | Self::Rejected(_) => None,
+        }
+    }
+}
 
 /// An edited model that is not active yet. Drop it to discard the edit.
 #[derive(Debug)]
@@ -316,6 +335,15 @@ pub struct Editor {
     model: Arc<Model>,
 }
 
+/// Edits a model that was read with [`Model::read_with`].
+impl From<Model> for Editor {
+    fn from(model: Model) -> Self {
+        Self {
+            model: Arc::new(model),
+        }
+    }
+}
+
 impl Editor {
     /// Reads a model to edit.
     ///
@@ -323,9 +351,7 @@ impl Editor {
     ///
     /// Why the file cannot be read.
     pub fn open(bytes: impl Into<Arc<Vec<u8>>>, format: ModelFormat) -> Result<Self, ModelError> {
-        Ok(Self {
-            model: Arc::new(Model::read(bytes, format)?),
-        })
+        Model::read(bytes, format).map(Self::from)
     }
 
     /// The active model.
@@ -362,14 +388,12 @@ impl Editor {
             going().err().unwrap_or_else(|| or(why))
         };
         let (edited, model) = if let Operation::ReplaceModel { bytes, format } = &edit.operation {
-            let model = Model::read(Arc::clone(bytes), *format).map_err(EditError::Damaged)?;
+            let model = Model::read_with(Arc::clone(bytes), *format, active.options);
+            let model = model.map_err(EditError::Damaged)?;
             (None, model)
         } else {
-            let source = active.source().ok_or_else(|| {
-                EditError::Unsupported(
-                    "a model of triangles alone can only be replaced whole".to_owned(),
-                )
-            })?;
+            let source = active.source();
+            let source = source.ok_or(EditError::Unsupported(Obstacle::TrianglesAlone))?;
             (source.shape(stop)).map_err(|why| or_stopped(why, EditError::Damaged))?;
             let edited = edited(source, edit, stop)?;
             going()?;
@@ -464,7 +488,7 @@ fn edited(source: &Source, edit: &Edit, stop: &AtomicBool) -> Result<Edited, Edi
     let checked = |body: Option<u64>| -> Result<u64, EditError> {
         let Some((id, read)) = body.and_then(|b| Some((b, source.bodies().get(&b)?))) else {
             return Err(EditError::Ambiguous {
-                message: "name what to change".to_owned(),
+                reason: Missing::Target,
                 candidates: Vec::new(),
             });
         };
@@ -484,10 +508,11 @@ fn edited(source: &Source, edit: &Edit, stop: &AtomicBool) -> Result<Edited, Edi
         first.and_then(|f| source.body_of(f))
     };
     match &edit.operation {
-        // The caller has taken this one.
-        Operation::ReplaceModel { .. } => Err(EditError::Unsupported(
-            "a whole model is not edited".to_owned(),
-        )),
+        // The caller has taken this one, which names no part.
+        Operation::ReplaceModel { .. } => Err(EditError::Ambiguous {
+            reason: Missing::Target,
+            candidates: Vec::new(),
+        }),
         Operation::ReplaceBodies { bodies, with } => {
             let bodies = set(bodies, Feature::Body)?;
             for body in &bodies {
@@ -537,7 +562,7 @@ fn has(source: &Source, feature: Feature) -> bool {
 fn holes(source: &Source) -> EditError {
     let loops = source.shells().keys().flat_map(|s| source.open_loops(*s));
     EditError::Ambiguous {
-        message: "name the edges of the hole to close, or the faces to replace".to_owned(),
+        reason: Missing::Hole,
         candidates: loops
             .map(|l| l.edges.iter().map(|e| e.edge).collect())
             .collect(),
@@ -586,11 +611,7 @@ fn given(source: &Source, body: u64, geometry: &Geometry) -> Result<Source, Edit
         };
         let first = to.first().copied().unwrap_or(IDENTITY);
         if !to.iter().all(|m| near(m, &first)) {
-            return Err(EditError::Unsupported(format!(
-                "body #{id} of the geometry, or the one it is for, stands in several places, so \
-                 that its coordinates in the model are not clear; give it once and in the frame of \
-                 the body"
-            )));
+            return Err(EditError::Unsupported(Obstacle::SeveralPlaces { body: id }));
         }
         let known = ways.iter().position(|m| near(m, &first));
         way_of.insert(id, known.unwrap_or(ways.len()));

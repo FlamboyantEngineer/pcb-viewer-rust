@@ -30,6 +30,7 @@ pub type Bounds = (Vec3, Vec3);
 
 /// An origin with two directions at right angles; the third is `axis` × `reference`.
 #[derive(Debug, Clone, Copy, PartialEq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct Frame {
     /// The origin.
     pub origin: Vec3,
@@ -39,12 +40,66 @@ pub struct Frame {
     pub reference: Vec3,
 }
 
+/// Saves the values that have no name of their own beside the ones that have.
+#[cfg(feature = "serde")]
+mod saved {
+    pub(super) mod frame {
+        use super::super::Frame;
+
+        #[derive(serde::Serialize, serde::Deserialize)]
+        struct Named {
+            frame: Frame,
+        }
+
+        pub(crate) fn serialize<S: serde::Serializer>(
+            frame: &Frame,
+            to: S,
+        ) -> Result<S::Ok, S::Error> {
+            serde::Serialize::serialize(&Named { frame: *frame }, to)
+        }
+
+        pub(crate) fn deserialize<'de, D: serde::Deserializer<'de>>(
+            from: D,
+        ) -> Result<Frame, D::Error> {
+            <Named as serde::Deserialize>::deserialize(from).map(|named| named.frame)
+        }
+    }
+
+    pub(super) mod name {
+        use std::borrow::Cow;
+
+        #[derive(serde::Serialize, serde::Deserialize)]
+        struct Named<'a> {
+            name: Cow<'a, str>,
+        }
+
+        pub(crate) fn serialize<S: serde::Serializer>(
+            name: &str,
+            to: S,
+        ) -> Result<S::Ok, S::Error> {
+            serde::Serialize::serialize(&Named { name: name.into() }, to)
+        }
+
+        pub(crate) fn deserialize<'de, D: serde::Deserializer<'de>>(
+            from: D,
+        ) -> Result<String, D::Error> {
+            <Named<'_> as serde::Deserialize>::deserialize(from)
+                .map(|named| named.name.into_owned())
+        }
+    }
+}
+
 /// The surface a face lies on.
 #[derive(Debug, Clone, PartialEq)]
+#[cfg_attr(
+    feature = "serde",
+    derive(serde::Serialize, serde::Deserialize),
+    serde(tag = "kind", rename_all = "snake_case")
+)]
 #[non_exhaustive]
 pub enum Surface {
     /// A plane; the axis is its normal.
-    Plane(Frame),
+    Plane(#[cfg_attr(feature = "serde", serde(with = "saved::frame"))] Frame),
     /// A cylinder about the axis.
     Cylinder {
         /// Its axis.
@@ -78,11 +133,16 @@ pub enum Surface {
         minor: f64,
     },
     /// Any other surface, by its name in the file.
-    Other(String),
+    Other(#[cfg_attr(feature = "serde", serde(with = "saved::name"))] String),
 }
 
 /// The curve an edge runs along.
 #[derive(Debug, Clone, PartialEq)]
+#[cfg_attr(
+    feature = "serde",
+    derive(serde::Serialize, serde::Deserialize),
+    serde(tag = "kind", rename_all = "snake_case")
+)]
 #[non_exhaustive]
 pub enum Curve {
     /// A straight line between the ends.
@@ -97,11 +157,12 @@ pub enum Curve {
         reversed: bool,
     },
     /// Any other curve, by its name in the file.
-    Other(String),
+    Other(#[cfg_attr(feature = "serde", serde(with = "saved::name"))] String),
 }
 
 /// An edge.
 #[derive(Debug, Clone, PartialEq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct Edge {
     /// Where it starts and ends; the same point for a closed one.
     pub ends: [Vec3; 2],
@@ -113,6 +174,7 @@ pub struct Edge {
 
 /// An edge as a loop runs along it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct Coedge {
     /// The edge.
     pub edge: u64,
@@ -122,6 +184,7 @@ pub struct Coedge {
 
 /// A closed outline of a face.
 #[derive(Debug, Clone, PartialEq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct Loop {
     /// Whether the file names it the outer one.
     pub is_outer: bool,
@@ -131,6 +194,7 @@ pub struct Loop {
 
 /// A face.
 #[derive(Debug, Clone, PartialEq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct Face {
     /// The shell it belongs to.
     pub shell: u64,
@@ -161,6 +225,11 @@ pub struct Shell {
 
 /// What a body is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(
+    feature = "serde",
+    derive(serde::Serialize, serde::Deserialize),
+    serde(rename_all = "snake_case")
+)]
 pub enum BodyKind {
     /// A solid.
     Solid,
@@ -170,8 +239,20 @@ pub enum BodyKind {
     Triangles,
 }
 
+impl BodyKind {
+    /// A stable name, the one in the serde form, such as `solid`.
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Solid => "solid",
+            Self::Surface => "surface",
+            Self::Triangles => "triangles",
+        }
+    }
+}
+
 /// A body.
 #[derive(Debug, Clone, PartialEq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct Body {
     /// Its name in the file or that of its product; may be empty.
     pub name: String,
@@ -191,6 +272,7 @@ pub struct Body {
 
 /// A product of the file's assembly.
 #[derive(Debug, Clone, PartialEq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct Product {
     /// Its name.
     pub name: String,
@@ -202,6 +284,7 @@ pub struct Product {
 
 /// A product used in another.
 #[derive(Debug, Clone, PartialEq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct Child {
     /// The `PRODUCT` used.
     pub product: u64,
@@ -214,6 +297,11 @@ pub struct Child {
 /// What a [`Finding`] is about. Only [`Self::MissingFace`] is a hole to fill; a hole that is merely
 /// seen in the triangles is [`Self::NotDrawn`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+#[cfg_attr(
+    feature = "serde",
+    derive(serde::Serialize, serde::Deserialize),
+    serde(rename_all = "snake_case")
+)]
 #[non_exhaustive]
 pub enum FindingKind {
     /// Edges with a face on one side only, in a shell that should enclose a volume.
@@ -235,8 +323,25 @@ pub enum FindingKind {
     Branching,
 }
 
+impl FindingKind {
+    /// A stable name, the one in the serde form, such as `missing_face`.
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::MissingFace => "missing_face",
+            Self::OpenBoundary => "open_boundary",
+            Self::Unsewn => "unsewn",
+            Self::Opening => "opening",
+            Self::NotDrawn => "not_drawn",
+            Self::Unresolved => "unresolved",
+            Self::Turned => "turned",
+            Self::Branching => "branching",
+        }
+    }
+}
+
 /// Something to know about a body before editing it.
 #[derive(Debug, Clone, PartialEq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct Finding {
     /// What it is.
     pub kind: FindingKind,
@@ -279,6 +384,7 @@ impl fmt::Display for Finding {
 
 /// Edges that a missing face would run along.
 #[derive(Debug, Clone, PartialEq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct OpenLoop {
     /// The shell.
     pub shell: u64,
@@ -291,6 +397,7 @@ pub struct OpenLoop {
 /// Faces that look like one thing standing on another, found by their form. Nothing in the file says
 /// that they are one.
 #[derive(Debug, Clone, PartialEq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct Group {
     /// The body they belong to.
     pub body: u64,

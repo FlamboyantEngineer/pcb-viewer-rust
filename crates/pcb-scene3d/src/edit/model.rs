@@ -9,6 +9,7 @@ use ecad_model::board::ModelFormat;
 
 use super::EditError;
 use super::overlap::reaches;
+use super::reason::Obstacle;
 use crate::feature::{Feature, FeatureRef, Revision};
 use crate::gzip::unpacked;
 use crate::loaders::{LoadedModel, ModelError, ReadOptions, read_bytes_with, sniff_format};
@@ -22,6 +23,7 @@ use crate::{Material, linear_to_srgb};
 
 /// Sizes of a model or a body.
 #[derive(Debug, Clone, Copy, PartialEq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct Totals {
     /// Faces.
     pub faces: usize,
@@ -38,6 +40,7 @@ pub struct Totals {
 
 /// A body in an [`Inventory`].
 #[derive(Debug, Clone, PartialEq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct BodyEntry {
     /// Its id.
     pub id: u64,
@@ -59,6 +62,7 @@ pub struct BodyEntry {
 
 /// What a model holds, without its geometry.
 #[derive(Debug, Clone, PartialEq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct Inventory {
     /// The revision that all ids belong to.
     pub revision: Revision,
@@ -83,6 +87,7 @@ pub struct Inventory {
 
 /// A part of a model with what is around it.
 #[derive(Debug, Clone, PartialEq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct Fetched {
     /// The revision that all ids belong to.
     pub revision: Revision,
@@ -105,7 +110,7 @@ pub struct Model {
     bytes: Arc<Vec<u8>>,
     format: ModelFormat,
     revision: Revision,
-    options: ReadOptions,
+    pub(super) options: ReadOptions,
     /// Whether the text of a STEP file is in the Latin alphabet of old writers, not UTF-8.
     is_latin: bool,
     contents: Contents,
@@ -500,9 +505,7 @@ impl Model {
         match (source, missing(source)) {
             (Some(source), missing) if missing.is_empty() => Ok(source),
             (Some(_), missing) => Err(EditError::NotFound(missing)),
-            (None, _) => Err(EditError::Unsupported(
-                "the model has triangles alone".to_owned(),
-            )),
+            (None, _) => Err(EditError::Unsupported(Obstacle::TrianglesAlone)),
         }
     }
 }
