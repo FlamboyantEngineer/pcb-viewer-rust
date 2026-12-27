@@ -78,6 +78,8 @@ Its [specification](../../specs/ASSEMBLY.md) says how a host checks both.
 | --- | --- |
 | `serde` | Saves and reads cameras, layers, poses, clips, sections, dimensions, features, names, materials and whole scenes, and writes clearances |
 | `step` | Loads STEP models |
+| `glb` | Writes a scene as glTF binary for other programs |
+| `picture` | Draws a scene without a graphics card |
 | `liberation-fonts` | Outline text of a board in Liberation Sans and Serif |
 
 - Specifications: [assemblies](../../specs/ASSEMBLY.md), [measurement](../../specs/MEASURE.md),

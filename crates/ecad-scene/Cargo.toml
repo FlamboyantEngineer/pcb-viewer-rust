@@ -32,6 +32,11 @@ step = ["pcb-scene3d/step"]
 ## with their assignments and interfaces, and whole scenes. Writes clearances.
 serde = ["dep:serde", "pcb-scene3d/serde"]
 
+## Writes a scene as glTF binary (`Scene3dData::to_glb`).
+glb = ["pcb-scene3d/glb"]
+## Pictures of a scene, drawn without a GPU (`Scene3dData::picture`).
+picture = ["pcb-scene3d/picture"]
+
 [[example]]
 name = "offline"
 required-features = ["serde", "step"]

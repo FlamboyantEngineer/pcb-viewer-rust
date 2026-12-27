@@ -6,6 +6,8 @@ pub(crate) mod clip;
 mod coats;
 pub(crate) mod cut;
 pub(crate) mod data;
+#[cfg(any(feature = "glb", feature = "picture"))]
+mod export;
 pub(crate) mod grid;
 pub(crate) mod instance;
 pub(crate) mod layers;
