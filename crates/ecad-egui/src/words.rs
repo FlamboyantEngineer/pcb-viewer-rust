@@ -9,7 +9,7 @@ use crate::assembly::LengthUnit;
 use crate::navigation::{Gesture, Motion, NavigationScheme};
 use crate::scene3d::{SceneWord, triangles_text};
 
-pub use panels::{ContactWord, FieldWord, MaterialWord, PlayWord, SectionWord};
+pub use panels::{ContactWord, FieldWord, FormWord, MaterialWord, PlayWord, SectionWord};
 
 /// What `ItemView`, the lists of layers and gestures, the buttons of the views, the panels, the legends of fields and
 /// materials and the rows of controls write and tell a screen reader. [`Display`](fmt::Display) has it in English, and
@@ -87,6 +87,8 @@ pub enum ViewWord<'a> {
     Material(MaterialWord<'a>),
     /// The legends, lists and plots of fields.
     Field(FieldWord<'a>),
+    /// The form of a generator.
+    Form(FormWord<'a>),
     /// The controls of a sequence of frames.
     Play(PlayWord<'a>),
     /// The controls of a section.
@@ -130,6 +132,7 @@ impl fmt::Display for ViewWord<'_> {
             Self::Contact(word) => return word.fmt(f),
             Self::Material(word) => return word.fmt(f),
             Self::Field(word) => return word.fmt(f),
+            Self::Form(word) => return word.fmt(f),
             Self::Play(word) => return word.fmt(f),
             Self::Section(word) => return word.fmt(f),
         };

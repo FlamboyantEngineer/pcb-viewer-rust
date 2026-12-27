@@ -215,6 +215,21 @@ impl Parameter {
     }
 }
 
+/// The labels of the parameters at `paths`, such as [`Diagnostic::items`] has them: `Layers` for `layers[2].turns`.
+/// Each is there once. A path that is none of a parameter is left out.
+pub fn labels<'a>(
+    parameters: &[Parameter],
+    paths: impl IntoIterator<Item = &'a str>,
+) -> Vec<&'static str> {
+    let mut labels = Vec::new();
+    for path in paths {
+        let id = path.split(['[', '.']).next().unwrap_or(path);
+        let found = parameters.iter().find(|p| p.id == id).map(|p| p.label);
+        labels.extend(found.filter(|label| !labels.contains(label)));
+    }
+    labels
+}
+
 fn problem(code: &str, path: &str, message: String) -> Diagnostic {
     Diagnostic::error(format!("generate.{code}"), message).about(path)
 }

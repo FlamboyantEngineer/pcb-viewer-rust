@@ -143,7 +143,7 @@ The same schemes in the 3D view (PV-V3D-3.2):
   or the next paint of a 3D view, frees any sizes that no view still uses. `free_dropped` does so
   for the buffers and targets of both kinds of view when no view is left to paint.
 - **4.6** The layers go into the framebuffer that is bound when egui is painted, the window's or the host's own, and it
-  is bound again afterwards.
+  is bound again afterwards. On the web it is always the canvas.
 - **4.7** `prepare` makes what the first `show` needs of the visible layers. A view can be made and prepared in a
   background thread.
 - **4.8** `legend::drawing_controls` (feature `legend`) are the buttons `Zoom out`, `Zoom in` and `Fit to view` of a drawing. They

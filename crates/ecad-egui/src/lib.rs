@@ -7,6 +7,7 @@
 //!   the `rusty-components` design system.
 //! - `item::ItemView` (feature `legend`) shows the symbol, footprint and 3D model of a library part
 //!   beside each other.
+//! - `form::parameter_form` (feature `generate`) shows the parameters of an `ecad_generate::Generator` as a form.
 //! - [`scene3d::Scene3dView`] shows a board in 3D with its component models, using OpenGL
 //!   natively and WebGL 2 on the web.
 //!
@@ -62,6 +63,8 @@ pub mod canvas;
 pub mod contact;
 pub mod field;
 pub mod fonts;
+#[cfg(feature = "generate")]
+pub mod form;
 mod glsl;
 #[cfg(feature = "legend")]
 pub mod item;
@@ -115,7 +118,8 @@ pub use section::{
     AxisSection, Section, SectionEvents, SectionPlane, SectionView, section_controls,
 };
 pub use words::{
-    ContactWord, FieldWord, MaterialWord, PlayWord, SectionWord, Translation, ViewWord, translate,
+    ContactWord, FieldWord, FormWord, MaterialWord, PlayWord, SectionWord, Translation, ViewWord,
+    translate,
 };
 
 /// Whether a view takes the keys pressed: the one under the pointer and the one that has the

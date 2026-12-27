@@ -1,6 +1,8 @@
 //! Parameters and values as a program and an agent use them.
 
-use ecad_generate::{About, Figure, Generated, Generator, Parameter, Value, Values, resolve, run};
+use ecad_generate::{
+    About, Figure, Generated, Generator, Parameter, Value, Values, labels, resolve, run,
+};
 use ecad_model::Diagnostic;
 use ecad_model::board::Board;
 
@@ -115,4 +117,14 @@ fn the_list_of_parameters_is_json_for_the_description_of_a_tool() {
         "b"
     );
     assert_eq!(text[3]["default"][0]["turns"], 2.0);
+}
+
+/// PV-GEN-2.4
+#[test]
+fn paths_have_the_labels_of_a_form() {
+    let all = Windings.parameters();
+    let list = all[3].id;
+    let paths = [format!("{list}[2].turns"), format!("{list}[0].turns")];
+    let paths = paths.iter().map(String::as_str).chain(["tap", "nothing"]);
+    assert_eq!(labels(&all, paths), [all[3].label, all[1].label]);
 }
