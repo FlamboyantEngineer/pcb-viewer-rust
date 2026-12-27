@@ -7,14 +7,13 @@ use ecad_model::layer::Side;
 use egui::{Color32, PointerButton, Pos2, Rect, Response, Sense, Ui, pos2};
 
 use super::draw::{Eye, Frame};
-use super::layers::Filter;
 use super::look::{Look, NET_COLOR};
 use super::tool::Tools;
 use super::{
-    AssemblyEvent, AssemblySettings, Clip, CpuMesh, Hit, LayerVisibility, Looks, MeasureEvent,
-    MeasureSettings, MeshHighlight, NET_FADE, OrbitCamera, Overlay3d, PlaneEvent, PlaneHandle,
-    Projection, Scene3dData, Scene3dLook, SceneContext, ViewCube, cut, fields, gl, marks,
-    materials, turn, vectors,
+    AssemblyEvent, AssemblySettings, Clip, CpuMesh, Filter, Hit, LayerVisibility, Looks,
+    MeasureEvent, MeasureSettings, MeshHighlight, NET_FADE, OrbitCamera, Overlay3d, PlaneEvent,
+    PlaneHandle, Projection, Scene3dData, Scene3dLook, SceneContext, ViewCube, cut, fields, gl,
+    marks, materials, turn, vectors,
 };
 use crate::assembly::LengthUnit;
 use crate::field::vectors::VectorProbe;
@@ -86,26 +85,6 @@ pub struct GpuMemory {
     pub fields: usize,
     /// Arrows, lines and marks.
     pub vectors: usize,
-}
-
-/// The parts of the scene a view shows.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) struct Shown {
-    pub(super) components: bool,
-    pub(super) board: bool,
-    pub(super) copper: bool,
-}
-
-impl Shown {
-    pub(super) fn has(self, m: &CpuMesh) -> bool {
-        if m.is_model() {
-            self.components
-        } else if m.surface.is_copper() {
-            self.copper
-        } else {
-            self.board
-        }
-    }
 }
 
 /// Bytes that a [`Scene3dView`] has uploaded since it was opened, to see that a change costs what it
@@ -805,7 +784,7 @@ mod tests {
     use super::*;
     use crate::canvas::fixture::Harness;
     use crate::scene3d::fixture::{self, mesh};
-    use crate::scene3d::{Surface, ViewPreset, m32};
+    use crate::scene3d::{Shown, Surface, ViewPreset, m32};
     use pcb_scene3d::mesh::Mesh;
 
     #[test]

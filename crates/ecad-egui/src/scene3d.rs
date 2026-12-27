@@ -78,14 +78,13 @@ pub use layers::LayerRow;
 pub use legend::{scene_controls, scene_legend, scene_legend_with_overlays, scene_legend_within};
 pub use look::NET_FADE;
 pub use marks::{Overlay3d, SceneContext};
-pub use picking::Hit;
 pub use tool::{HandlesOf, NoHandles};
 pub use tool_look::{Scene3dLook, SceneWord};
 pub use view::{GpuMemory, Scene3dEvents, Scene3dView, Uploads};
 
 pub use crate::section::PlaneEvent;
 pub use ecad_scene::{
-    Clip, ComponentBatches, CpuMesh, CubeArrow, CubePlace, InstanceLook, LayerVisibility,
+    Clip, ComponentBatches, CpuMesh, CubeArrow, CubePlace, Hit, InstanceLook, LayerVisibility,
     MemoryModels, MeshId, ModelCache, ModelStream, NetHighlighter, NetOverlay, OrbitCamera,
     PreparedModel, Projection, Scene3dData, SceneLayer, SceneState, Surface, ViewPreset,
     triangles_text,
@@ -108,6 +107,6 @@ pub(crate) use store::{Orphan, abandon, free_orphans};
 pub(crate) use tool_look::english;
 pub(crate) use view::Remembered;
 
-use layers::Filter;
+use ecad_scene::internal::{Filter, Shown};
 use look::is_drawn_as_lines;
-use view::{PickKey, Shown};
+use view::PickKey;

@@ -8,48 +8,9 @@ use pcb_scene3d::SceneLayer;
 
 use super::highlight::share;
 use super::{
-    CpuMesh, EMPTY_BOX, InstanceLook, LayerVisibility, Looks, Scene3dView, SceneState, Shown,
-    instance,
+    CpuMesh, EMPTY_BOX, Filter, InstanceLook, Looks, Scene3dView, SceneState, Shown, instance,
 };
 use crate::measure::Subject;
-
-/// All that decides whether a mesh is drawn and picked.
-#[derive(Debug, Clone, PartialEq)]
-pub(super) struct Filter {
-    pub shown: Shown,
-    pub layers: LayerVisibility,
-    pub not_fitted: Option<Arc<BTreeSet<usize>>>,
-    pub looks: Looks,
-}
-
-impl Filter {
-    pub fn layer(&self, m: &CpuMesh) -> SceneLayer {
-        match (m.component, &self.not_fitted) {
-            (Some(part), Some(not_fitted)) if not_fitted.contains(&part) => SceneLayer::NotFitted,
-            (Some(_), Some(_)) => SceneLayer::Models,
-            _ => m.layer,
-        }
-    }
-
-    /// How much is seen of a mesh by the switches, the layers and the look of its instance: 0 when it is
-    /// hidden. What fields, materials and highlights leave of it is in [`super::fields::FieldFrame`].
-    pub fn seen(&self, m: &CpuMesh) -> f32 {
-        let is_shown = self.shown.has(m)
-            && self.layers.is_visible(self.layer(m))
-            && m.requires.is_none_or(|l| self.layers.is_visible(l));
-        if is_shown { self.looks.seen(m.id) } else { 0.0 }
-    }
-
-    /// Whether a mesh is shown.
-    pub fn has(&self, m: &CpuMesh) -> bool {
-        self.seen(m) > 0.0
-    }
-
-    /// Whether a mesh is shown and the pointer does not go through its instance.
-    pub fn takes_pointer(&self, m: &CpuMesh) -> bool {
-        self.looks.is_pickable(m.id.instance) && self.has(m)
-    }
-}
 
 /// A layer of the scene in a view, for a legend.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

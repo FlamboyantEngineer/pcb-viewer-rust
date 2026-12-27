@@ -10,7 +10,7 @@ use super::layer::{FieldLayer, Place};
 use super::places::mixed;
 use super::plane::{FieldPlane, NOTHING};
 use crate::scene3d::{Clip, CpuMesh, MeshId, Scene3dData};
-pub(crate) use ecad_scene::internal::{Picker, Spot, slack};
+pub(crate) use ecad_scene::internal::{Picker, Spot};
 
 /// Which of the samples given a value comes from, or the nearest one when it is mixed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]

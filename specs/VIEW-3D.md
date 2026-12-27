@@ -142,6 +142,10 @@ Sources: `scene3d.rs` and `scene3d/` in `crates/ecad-scene/src/` and in `crates/
   `fit_points` frame a box or some points in a view of any shape, without a view. `Scene3dView::ray` is the ray under a
   point of the screen, and `ray_box` tells where it enters and leaves a box. In a parallel projection the ray begins
   behind the camera, so that nothing lies before its start.
+- **3.16** `ecad_scene::Raycaster::pick` finds without a view what 3.4 says of a click, for any ray and the
+  layers, switches and looks of a `SceneState`: a part that is seen before the board, what is behind something hidden, what a
+  `Clip` leaves and its cut faces. The view uses the same rules. The `Hit` has the triangle too, by which
+  `Features::face_at` gives the face for measuring and aligning. A cut face and the colours of materials have none.
 
 ## PV-V3D-4 Look
 

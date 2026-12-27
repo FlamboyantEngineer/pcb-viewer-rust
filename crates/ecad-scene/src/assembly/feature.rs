@@ -790,9 +790,12 @@ impl Features {
             .ok_or(AssemblyError::UnknownFeature)
     }
 
-    /// The face that a triangle of the scene belongs to. On a coating of a board it is the face of the
-    /// board under it.
-    #[doc(hidden)]
+    /// The face that a triangle of a mesh belongs to, `world` being the place on it, both as in a
+    /// [`Hit`](crate::Hit). On a coating of a board it is the face of the board under it.
+    ///
+    /// # Errors
+    /// [`AssemblyError::UnknownInstance`], [`AssemblyError::NotRigid`], and
+    /// [`AssemblyError::UnknownFeature`] when there is no such triangle or no face under a coating.
     pub fn face_at(
         &mut self,
         scene: &Scene3dData,

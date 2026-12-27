@@ -6,13 +6,12 @@ use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::sync::Arc;
 
 use ecad_field::V3;
-use ecad_field::geometry::{add, scaled};
 use egui::{Align2, Color32, Painter, Pos2, Rect, Shape, Stroke, pos2, vec2};
 use pcb_scene3d::math::clip_convex;
 
+use super::Filter;
 use super::flat::{contains, flat_polygon};
 use super::highlight::share;
-use super::layers::Filter;
 use super::{
     BufferKey, CpuMesh, Hit, PickKey, Remembered, Scene3dData, Scene3dEvents, Scene3dLook,
     Scene3dView, SceneWord,
@@ -569,12 +568,8 @@ impl Scene3dView {
             let region = region.and_then(|r| frame.checked.regions().get(r));
             Some(OnRegion {
                 region: region.map(|r| r.region.id),
-                hit: Hit {
-                    mesh: mesh.id,
-                    component: mesh.component,
-                    world: add(origin, scaled(dir, distance)),
-                    cut_face: *cut_face,
-                },
+                // A mesh of several materials is looked at in pieces, whose triangles have other numbers.
+                hit: Hit::new(mesh, *cut_face, None, (origin, dir), distance),
             })
         });
         self.values.materials.last_pick.put(key, hit)

@@ -1,0 +1,358 @@
+//! What a ray meets first: a component, a body or the board.
+
+use ecad_field::V3;
+use ecad_field::geometry::{add, scaled};
+
+use super::cut::{CutFrame, Cuts};
+use super::layers::{Filter, Looks};
+use super::picking::{Candidate, Picker, slack};
+use super::{Clip, CpuMesh, MeshId, Scene3dData, SceneState, Surface};
+
+/// The visible surface on a ray.
+#[derive(Debug, Clone, Copy, PartialEq)]
+#[non_exhaustive]
+pub struct Hit {
+    /// The mesh, also for the cut face in it. Its `instance` tells which part of an assembly it is of.
+    pub mesh: MeshId,
+    /// The component, by its number in the whole scene ([`CpuMesh::component`]). `None` for the board and
+    /// for a body that is no component.
+    pub component: Option<usize>,
+    /// The number of the triangle in the mesh, by which
+    /// [`Features::face_at`](crate::assembly::Features::face_at) finds the face. `None` for a cut face, and in a view
+    /// that shows materials.
+    pub triangle: Option<u32>,
+    /// Where it was hit in the scene, millimetres.
+    pub world: V3,
+    /// Whether this is the face that a [`Clip`] leaves in a body.
+    pub cut_face: bool,
+}
+
+#[doc(hidden)]
+impl Hit {
+    /// The place on a mesh, or on the cut face in it, at a distance along a ray.
+    pub fn new(
+        on: &CpuMesh,
+        cut_face: bool,
+        triangle: Option<u32>,
+        (origin, dir): (V3, V3),
+        distance: f64,
+    ) -> Self {
+        Self {
+            mesh: on.id,
+            component: on.component,
+            triangle: triangle.filter(|_| !cut_face),
+            world: add(origin, scaled(dir, distance)),
+            cut_face,
+        }
+    }
+}
+
+/// Finds what is seen where a ray goes, as a click in a view does. Keep it for the next ray: what it has
+/// worked out for the meshes and the clip is used again while the scene has the same
+/// [`Scene3dData::generation`]. A scene whose list of meshes a host has edited by hand gets another one
+/// with `filtered(|_| true)`.
+///
+/// ```
+/// use ecad_scene::assembly::Features;
+/// use ecad_scene::{OrbitCamera, Raycaster, Scene3dData, SceneState};
+/// # use pcb_scene3d::{Material, mesh::Mesh};
+/// # let block = Mesh::block("block", [-5.0; 3], [5.0; 3]);
+/// # let scene = Scene3dData::from_meshes([(block, Material::from_srgb_f32("metal", [0.7; 4], 0.9, 0.3))]);
+///
+/// // The middle of a picture that is twice as wide as high.
+/// let mut camera = OrbitCamera::default();
+/// camera.fit(scene.bounds);
+/// let (origin, dir) = camera.ray([0.0, 0.0], 2.0);
+/// let ray = [origin, dir].map(|v| v.map(f64::from));
+///
+/// let mut raycaster = Raycaster::default();
+/// let hit = raycaster.pick(&scene, &SceneState::default(), None, ray[0], ray[1]).ok_or("nothing")?;
+/// let triangle = hit.triangle.ok_or("a cut face")?;
+/// let face = Features::default().face_at(&scene, hit.mesh, triangle, hit.world)?;
+/// assert!(face.shape.normal().is_some());
+/// # Ok::<(), Box<dyn std::error::Error>>(())
+/// ```
+#[derive(Default)]
+pub struct Raycaster {
+    picker: Picker,
+    cuts: Cuts,
+    looks: Looks,
+    /// The generation of the scene and the number of the cut whose surfaces `picker` keeps.
+    kept_for: Option<(u64, u64)>,
+}
+
+impl std::fmt::Debug for Raycaster {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Raycaster")
+            .field("indexed", &self.picker.indexed())
+            .finish_non_exhaustive()
+    }
+}
+
+impl Raycaster {
+    /// The nearest component on the ray that is seen and not behind a part of the board or another body,
+    /// or else the nearest of these. Of parts at the same place it is the last one, whose pixels are the
+    /// ones seen. What `clip` takes away is not there, and its cut faces are.
+    ///
+    /// `state` says which layers and instances are shown and which let the ray through
+    /// ([`InstanceLook::pickable`](super::InstanceLook::pickable)); its camera does not matter. A mesh without a pixel is passed. Everything else
+    /// is met, however clear its own colour or its look makes it.
+    ///
+    /// The ray begins at `origin`; `dir` can have any length but 0. [`OrbitCamera::ray`](super::OrbitCamera::ray)
+    /// gives that of a point of a picture.
+    pub fn pick(
+        &mut self,
+        scene: &Scene3dData,
+        state: &SceneState,
+        clip: Option<&Clip>,
+        origin: V3,
+        dir: V3,
+    ) -> Option<Hit> {
+        let shown = Filter::of(state);
+        if self.looks != shown.looks {
+            self.looks = shown.looks.clone();
+            self.cuts.set_looks(self.looks.clone());
+        }
+        while self.cuts.update(clip, scene, None) {}
+        let now = (scene.generation, self.cuts.serial);
+        if self.kept_for.replace(now) != Some(now) {
+            let faces = self.cuts.frame.caps.iter().filter_map(|c| c.mesh());
+            self.picker.retain(scene.meshes.iter().chain(faces));
+        }
+        let seen = Seen {
+            finds: &|_, _| true,
+            is_opaque: &|_, _| true,
+            is_through: &|_| false,
+        };
+        let cut = &self.cuts.frame;
+        pick(&mut self.picker, scene, cut, &shown, &seen, origin, dir)
+    }
+}
+
+/// What a view adds to the question whether a ray finds a mesh that is shown. A mesh is given with its place
+/// in the scene, a cut face with that of the mesh it is in.
+#[doc(hidden)]
+pub struct Seen<'a> {
+    /// Whether the ray finds it.
+    pub finds: &'a dyn Fn(usize, &CpuMesh) -> bool,
+    /// Whether it hides the components behind it.
+    pub is_opaque: &'a dyn Fn(usize, &CpuMesh) -> bool,
+    /// Whether a component is seen through all that is before it.
+    pub is_through: &'a dyn Fn(usize) -> bool,
+}
+
+/// Whether a mesh of the board, or another body, hides the components behind it. Print and paste lie
+/// on what does.
+fn hides_components(m: &CpuMesh) -> bool {
+    let body = m.surface == Surface::Model && matches!(m.layer_id(), None | Some("board"));
+    m.component.is_none()
+        && (matches!(&*m.name, "board_faces" | "board_edges")
+            || matches!(m.surface, Surface::Mask | Surface::CoveredCopper)
+            || m.surface.is_copper()
+            || body)
+}
+
+/// [`Raycaster::pick`] with a cut that was made and the rules of a view.
+#[doc(hidden)]
+pub fn pick(
+    picker: &mut Picker,
+    data: &Scene3dData,
+    cut: &CutFrame,
+    shown: &Filter,
+    how: &Seen<'_>,
+    origin: V3,
+    dir: V3,
+) -> Option<Hit> {
+    let is_there = |m: &CpuMesh| shown.takes_pointer(m) && m.has_pixels();
+    let caps = || {
+        let caps = cut.caps.iter().filter(|c| !c.on_net);
+        let caps = caps.filter_map(|c| Some((c.of, c.mesh()?, true)));
+        caps.filter(|(_, m, _)| is_there(m))
+    };
+    let scene = || {
+        let meshes = data.meshes.iter().enumerate();
+        meshes.filter_map(|(i, m)| is_there(m).then_some((i, m, false)))
+    };
+    let surface = |(_, mesh, cut_face)| Candidate::<'_, ()> {
+        mesh,
+        clip: cut.of(mesh),
+        cut_face,
+        parts: Vec::new(),
+    };
+    let seen = |is_component: bool| {
+        let all = caps().chain(scene());
+        all.filter(move |(i, m, _)| m.component.is_some() == is_component && (how.finds)(*i, m))
+    };
+    let nearest = |picker: &mut Picker, is_component: bool| {
+        let surfaces = seen(is_component).map(surface);
+        let (distance, spot, on) = picker.place(surfaces, origin, dir)?;
+        let hit = Hit::new(
+            on.mesh,
+            on.cut_face,
+            Some(spot.triangle),
+            (origin, dir),
+            distance,
+        );
+        Some((hit, distance, spot.surface))
+    };
+    let bare = |picker: &mut Picker| nearest(picker, false).map(|(hit, ..)| hit);
+    let Some((part, distance, place)) = nearest(picker, true) else {
+        return bare(picker);
+    };
+    if seen(true)
+        .nth(place)
+        .is_some_and(|(i, ..)| (how.is_through)(i))
+    {
+        return Some(part);
+    }
+    // Only now, as most rays meet no component at all.
+    let opaque = |i: &usize, m: &CpuMesh| (how.is_opaque)(*i, m);
+    let board = || scene().filter(|(i, m, _)| hides_components(m) && opaque(i, m));
+    // The copper lies on the laminate, which hides the same parts with fewer triangles.
+    let is_laminate = |m: &CpuMesh| matches!(m.surface, Surface::Laminate | Surface::FlexLaminate);
+    let laminate = board().any(|(_, m, _)| is_laminate(m));
+    let board = board().filter(|(_, m, _)| !(laminate && m.surface.is_copper()));
+    let faces = caps().filter(|(i, m, _)| m.component.is_none() && opaque(i, m));
+    let before = distance - slack(distance);
+    if picker.hides(faces.chain(board).map(surface), origin, dir, before) {
+        bare(picker)
+    } else {
+        Some(part)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::scene3d::m32;
+    use pcb_scene3d::{math::IDENTITY, mesh::Mesh};
+
+    trait PickComponent {
+        fn pick_component(
+            &self,
+            origin: [f32; 3],
+            dir: [f32; 3],
+            state: &SceneState,
+        ) -> Option<usize>;
+    }
+
+    impl PickComponent for Scene3dData {
+        fn pick_component(
+            &self,
+            origin: [f32; 3],
+            dir: [f32; 3],
+            state: &SceneState,
+        ) -> Option<usize> {
+            let (origin, dir) = (origin.map(f64::from), dir.map(f64::from));
+            let hit = Raycaster::default().pick(self, state, None, origin, dir);
+            hit?.component
+        }
+    }
+
+    fn rectangle(name: &str, x0: f32, x1: f32, z: f32) -> Mesh {
+        let mut m = Mesh::new(name, 0);
+        m.positions = vec![[x0, -1.0, z], [x0, 1.0, z], [x1, 1.0, z], [x1, -1.0, z]];
+        m.normals = vec![[0.0, 0.0, 1.0]; 4];
+        m.indices = vec![0, 1, 2, 0, 2, 3];
+        m
+    }
+
+    /// PV-V3D-3.4
+    #[test]
+    fn visible_substrate_blocks_far_models_except_through_openings_and_overhangs() {
+        let mut d = Scene3dData::default();
+        let all = SceneState::default();
+        let identity = m32(&IDENTITY);
+        d.push(
+            &rectangle("silkscreen_top", -6.0, 6.0, 0.1),
+            &[],
+            identity,
+            None,
+        );
+        for (x0, x1) in [(-5.0, -0.5), (0.5, 5.0)] {
+            d.push(&rectangle("board_faces", x0, x1, 0.0), &[], identity, None);
+        }
+        let mut transform = identity;
+        transform[14] = -1.0;
+        d.push(&rectangle("far", -0.5, 6.0, 0.0), &[], transform, Some(1));
+        d.push(&rectangle("near", -3.0, -2.0, 1.0), &[], identity, Some(2));
+        let down = [0.0, 0.0, -1.0];
+        let up = [0.0, 0.0, 1.0];
+        assert_eq!(d.pick_component([1.0, 0.0, 5.0], down, &all), None);
+        assert_eq!(d.pick_component([1.0, 0.0, -5.0], up, &all), Some(1));
+        assert_eq!(d.pick_component([-2.5, 0.0, -5.0], up, &all), None);
+        assert_eq!(d.pick_component([-2.5, 0.0, 5.0], down, &all), Some(2));
+        assert_eq!(d.pick_component([0.0, 0.0, 5.0], down, &all), Some(1));
+        assert_eq!(d.pick_component([5.5, 0.0, 5.0], down, &all), Some(1));
+        assert_eq!(
+            d.pick_component([5.5, 0.0, 5.0], [-0.5, 0.0, -1.0], &all),
+            None
+        );
+        let no_board = SceneState {
+            show_board: false,
+            ..SceneState::default()
+        };
+        assert_eq!(d.pick_component([1.0, 0.0, 5.0], down, &no_board), Some(1));
+        let bare = d.filtered(|m| m.bounds.0[2] < 0.05);
+        assert_eq!(bare.pick_component([1.0, 0.0, 5.0], down, &all), None);
+        let hidden = d.filtered(|m| m.component.is_some() || m.bounds.0[2] > 0.05);
+        assert_eq!(hidden.pick_component([1.0, 0.0, 5.0], down, &all), Some(1));
+        let models_off = d.filtered(|m| m.component.is_none());
+        assert_eq!(models_off.pick_component([0.0, 0.0, 5.0], down, &all), None);
+    }
+
+    #[test]
+    fn visible_mask_occludes_only_its_printed_areas() {
+        use ecad_model::geometry::Color;
+        use pcb_scene3d::Material;
+        for name in ["mask", "mask_bottom", "covered_copper_top"] {
+            let mut d = Scene3dData::default();
+            let all = SceneState::default();
+            let identity = m32(&IDENTITY);
+            let mask = Material::srgb(name, Color::rgb(40, 110, 40), 0.0, 0.40);
+            d.push(
+                &rectangle("coating", 0.0, 1.0, 0.0),
+                &[mask],
+                identity,
+                None,
+            );
+            d.push(&rectangle("model", -1.0, 1.0, -1.0), &[], identity, Some(1));
+            let down = [0.0, 0.0, -1.0];
+            assert_eq!(d.pick_component([0.5, 0.0, 2.0], down, &all), None);
+            assert_eq!(d.pick_component([-0.5, 0.0, 2.0], down, &all), Some(1));
+            let bare = d.filtered(|m| m.component.is_some());
+            assert_eq!(bare.pick_component([0.5, 0.0, 2.0], down, &all), Some(1));
+        }
+    }
+
+    #[test]
+    fn transparent_model_surfaces_do_not_block_the_visible_part() {
+        let mut d = Scene3dData::default();
+        let all = SceneState::default();
+        let identity = m32(&IDENTITY);
+        d.push(&rectangle("back", -1.0, 1.0, 0.0), &[], identity, Some(1));
+        d.push(&rectangle("front", -1.0, 1.0, 1.0), &[], identity, Some(2));
+        let origin = [0.2, 0.0, 4.0];
+        let down = [0.0, 0.0, -1.0];
+        d.meshes[1].color[3] = 0.5;
+        assert_eq!(d.pick_component(origin, down, &all), Some(2));
+        d.meshes[1].color[3] = 0.0;
+        assert_eq!(d.pick_component(origin, down, &all), Some(1));
+        d.meshes[0].color[3] = 0.0;
+        assert_eq!(d.pick_component(origin, down, &all), None);
+    }
+
+    #[test]
+    fn empty_space_inside_a_model_box_is_not_a_hit() {
+        let mut d = Scene3dData::default();
+        let all = SceneState::default();
+        let mut mesh = rectangle("package", -1.0, 1.0, 0.0);
+        mesh.indices.truncate(3);
+        let mut transform = m32(&IDENTITY);
+        transform[12] = 10.0;
+        d.push(&mesh, &[], transform, Some(3));
+        let down = [0.0, 0.0, -1.0];
+        assert_eq!(d.pick_component([10.5, -0.5, 2.0], down, &all), None);
+        assert_eq!(d.pick_component([9.5, 0.5, 2.0], down, &all), Some(3));
+    }
+}
