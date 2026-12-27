@@ -308,6 +308,14 @@ Without default features `ecad-raster` has no bundled fonts.
 
 With the feature `serde`, `ecad-field` writes and reads samples, grids, planes, colour scales and results.
 
+### Drawings and their view
+
+| Before | Now |
+| --- | --- |
+| `DrawLayer::grid_pitch: Option<f32>` | `DrawLayer::grid: Option<Grid>`: `Grid::new(pitch)`, with an `origin` that the lines are counted from and a `color` |
+| `Binding::gesture: String` | A `Gesture { modifiers, input }`; `to_string()` has the same text |
+| `DrawingView::set_gpu(bool)` and `use_gpu(ctx, bool)` | They take `GpuLayers` too. `true` is `GpuLayers::On`, as before; `GpuLayers::Auto` leaves a board with six or more copper layers to the CPU |
+
 ### New
 
 - **Without a window** (`ecad-scene`): `assembly::{AlignSession, AlignStage}` and
@@ -325,6 +333,10 @@ With the feature `serde`, `ecad-field` writes and reads samples, grids, planes, 
   `why_no_handles`; `plane_handle_position`; `ray`; `adopt_features`; `scene_controls`; `SectionPlane::through_middle`.
 - **Shapes**: `Shape::{middle, axis, normal, radius}`.
 - **Contacts** (`pcb-scene3d`): `Assembly::{set_group, set_scope}` leave out pairs, and `Report::is_left_out` tells which.
-- **2D view**: `DrawingView::fit_area`.
+- **2D view**: `DrawingView::{fit_area, fit_to, keep_fit, gestures, look, prepare}`, `ViewEvents::box_area` with
+  `Drawing::enclosed_in`, `SelectionLook::Outline`, `legend::drawing_controls` and `legend::NavigationLegend`. Two fingers
+  pan as well as zoom, and draw no selection box.
+- **Other languages**: `translate(ctx, words)` puts the words of the host in the lists, buttons and titles beside
+  the views.
 - **Layer lists**: `layer_legend_with_overlays` and `scene_legend_with_overlays` list the markers of the host
   (`legend::OverlayLayer`) above the layers.

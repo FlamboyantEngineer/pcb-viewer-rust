@@ -19,6 +19,7 @@ use egui::{Color32, Rect};
 
 use super::Tint;
 use crate::camera::Camera2d;
+use crate::glsl::ContextId;
 
 /// Net value of a vertex that belongs to no net.
 const NO_NET: f32 = -1.0;
@@ -329,8 +330,12 @@ impl Draw {
     /// The paint callback that draws this mesh over `rect`.
     pub(super) fn shape(self, rect: Rect) -> egui::Shape {
         let cb = egui_glow::CallbackFn::new(move |info, painter| {
-            if let Ok(mut g) = SHARED.lock()
-                && !g.paint(painter.gl(), &info, &self)
+            if let Ok(mut contexts) = SHARED.lock()
+                && !of_context(&mut contexts, &ContextId::of(painter.gl())).paint(
+                    painter.gl(),
+                    &info,
+                    &self,
+                )
             {
                 self.failed.store(true, Ordering::Relaxed);
             }
@@ -342,16 +347,33 @@ impl Draw {
     }
 }
 
-/// GL resources shared by every 2D view of the process. Buffers live as long as the mesh
+/// GL resources shared by the 2D views of each context. Buffers live as long as the mesh
 /// they were made from; the next paint frees those of dropped meshes, so switching
 /// documents or closing a view does not leak them.
-static SHARED: Mutex<gl::Gpu2d> = Mutex::new(gl::Gpu2d::EMPTY);
+static SHARED: Mutex<Vec<(ContextId, gl::Gpu2d)>> = Mutex::new(Vec::new());
+
+/// What `context` has. A new one takes the place of those that are gone, whose resources went with them.
+fn of_context<'a, T: Default>(
+    contexts: &'a mut Vec<(ContextId, T)>,
+    context: &ContextId,
+) -> &'a mut T {
+    let at = contexts.iter().position(|(c, _)| c == context);
+    let at = at.unwrap_or_else(|| {
+        contexts.retain(|(c, _)| c.is_alive());
+        contexts.push((context.clone(), T::default()));
+        contexts.len() - 1
+    });
+    &mut contexts[at].1
+}
 
 /// Frees what dropped 2D drawings left in `gl`: a host that shows only the 3D view from now on
 /// has no 2D paint that would.
 pub(crate) fn sweep(gl: &Arc<egui_glow::glow::Context>) {
-    if let Ok(mut g) = SHARED.lock() {
-        g.sweep_context(gl);
+    if let Ok(mut contexts) = SHARED.lock() {
+        let context = ContextId::of(gl);
+        if let Some((_, g)) = contexts.iter_mut().find(|(c, _)| *c == context) {
+            g.sweep_all(gl);
+        }
     }
 }
 
@@ -403,7 +425,6 @@ mod gl {
     use super::{
         AtomicBool, Draw, GpuMesh, GpuVertex, HashMap, Run, SharedTarget, Weak, target_for,
     };
-    use crate::glsl::ContextId;
     use egui_glow::glow::{self, HasContext as _};
     use std::sync::Arc;
 
@@ -493,12 +514,11 @@ void main() {
         texture: glow::Texture,
     }
 
+    #[derive(Default)]
     pub(super) struct Gpu2d {
-        /// The context the resources below belong to.
-        context: Option<ContextId>,
         programs: Option<Programs>,
         failed: bool,
-        buffers: Option<HashMap<u64, Uploaded>>,
+        buffers: HashMap<u64, Uploaded>,
         targets: Vec<SharedTarget<Target>>,
         nets: Option<(u64, glow::Texture, i32, i32)>,
     }
@@ -546,8 +566,8 @@ void main() {
         }
     }
 
-    /// Makes the target of a coat. `None`, with nothing left behind and the screen's
-    /// framebuffer bound again, when the driver refuses it.
+    /// Makes the target of a coat and leaves one of its framebuffers bound. `None`, with nothing left
+    /// behind, when the driver refuses it.
     unsafe fn make_target(gl: &glow::Context, size: (i32, i32)) -> Option<Target> {
         unsafe {
             let texture = gl.create_texture().ok()?;
@@ -641,7 +661,6 @@ void main() {
             };
             if !complete {
                 log::warn!("2D: no offscreen target of {} x {} pixels", size.0, size.1);
-                gl.bind_framebuffer(glow::FRAMEBUFFER, None);
                 delete_target(gl, &target);
                 return None;
             }
@@ -650,15 +669,6 @@ void main() {
     }
 
     impl Gpu2d {
-        pub(super) const EMPTY: Self = Self {
-            context: None,
-            programs: None,
-            failed: false,
-            buffers: None,
-            targets: Vec::new(),
-            nets: None,
-        };
-
         fn programs(&mut self, gl: &glow::Context) -> Option<&Programs> {
             if self.failed {
                 return None;
@@ -701,24 +711,11 @@ void main() {
             self.programs.as_ref()
         }
 
-        /// Forgets resources of another context (they cannot be freed from this one).
-        fn adopt(&mut self, gl: &Arc<glow::Context>) {
-            let context = ContextId::of(gl);
-            if self.context.as_ref() != Some(&context) {
-                *self = Self::EMPTY;
-                self.context = Some(context);
-            }
-        }
-
-        /// [`Self::sweep`] from outside a 2D paint, when the resources belong to `gl`. The
-        /// offscreen targets, the largest objects of all, go with the last view that used them,
-        /// and all of them when no mesh is left.
-        pub(super) fn sweep_context(&mut self, gl: &Arc<glow::Context>) {
-            if self.context.as_ref() != Some(&ContextId::of(gl)) {
-                return;
-            }
+        /// [`Self::sweep`] from outside a 2D paint. The offscreen targets, the largest objects of all,
+        /// go with the last view that used them, and all of them when no mesh is left.
+        pub(super) fn sweep_all(&mut self, gl: &glow::Context) {
             self.sweep(gl);
-            let idle = self.buffers.as_ref().is_none_or(HashMap::is_empty);
+            let idle = self.buffers.is_empty();
             self.targets.retain(|t| {
                 let keep = !idle && t.users.iter().any(|u| u.strong_count() != 0);
                 if !keep {
@@ -730,8 +727,7 @@ void main() {
 
         /// Frees the buffers of meshes that no longer exist.
         fn sweep(&mut self, gl: &glow::Context) {
-            let buffers = self.buffers.get_or_insert_with(HashMap::new);
-            buffers.retain(|_, up| {
+            self.buffers.retain(|_, up| {
                 if up.mesh.strong_count() > 0 {
                     return true;
                 }
@@ -749,8 +745,7 @@ void main() {
             gl: &glow::Context,
             mesh: &Arc<GpuMesh>,
         ) -> Option<(glow::VertexArray, i32)> {
-            let buffers = self.buffers.get_or_insert_with(HashMap::new);
-            if let Some(up) = buffers.get(&mesh.id) {
+            if let Some(up) = self.buffers.get(&mesh.id) {
                 return Some((up.vao, up.count));
             }
             unsafe {
@@ -786,7 +781,7 @@ void main() {
                 gl.bind_vertex_array(None);
                 gl.bind_buffer(glow::ARRAY_BUFFER, None);
                 let count = mesh.indices.len() as i32;
-                buffers.insert(
+                self.buffers.insert(
                     mesh.id,
                     Uploaded {
                         mesh: Arc::downgrade(mesh),
@@ -870,7 +865,6 @@ void main() {
             if draw.mesh.is_empty() {
                 return true;
             }
-            self.adopt(gl);
             self.sweep(gl);
             crate::scene3d::free_orphans(gl);
             let Some(programs) = self.programs(gl) else {
@@ -920,7 +914,10 @@ void main() {
 
                 let vp = info.viewport_in_pixels();
                 let size = (vp.width_px.max(1), vp.height_px.max(1));
+                // The window's, or that of a host that draws egui onto a texture.
+                let into = gl.get_parameter_framebuffer(glow::DRAW_FRAMEBUFFER_BINDING);
                 let Some(t) = self.target(gl, &draw.failed, size) else {
+                    gl.bind_framebuffer(glow::FRAMEBUFFER, into);
                     return false;
                 };
                 let (draw_fb, resolve, texture) = (t.draw, t.resolve, t.texture);
@@ -954,7 +951,7 @@ void main() {
                     );
                 }
                 // Composite it once, faded, over what egui has drawn so far.
-                gl.bind_framebuffer(glow::FRAMEBUFFER, None);
+                gl.bind_framebuffer(glow::FRAMEBUFFER, into);
                 gl.viewport(vp.left_px, vp.from_bottom_px, vp.width_px, vp.height_px);
                 gl.enable(glow::SCISSOR_TEST);
                 gl.enable(glow::BLEND);
@@ -1146,6 +1143,23 @@ mod tests {
         drop(a);
         assert_eq!(paint(&b, 700), 3);
         assert_eq!(freed, [1, 2]);
+    }
+
+    /// PV-V2D-4.5: two contexts that take turns keep what each has.
+    #[test]
+    fn each_context_keeps_its_own_resources() {
+        let mut contexts = Vec::new();
+        let (first, second) = (Arc::new(1_u8), Arc::new(2_u8));
+        let [a, b] = [&first, &second].map(ContextId::of);
+        *of_context(&mut contexts, &a) = "a";
+        *of_context(&mut contexts, &b) = "b";
+        assert_eq!(*of_context(&mut contexts, &a), "a");
+        assert_eq!(*of_context(&mut contexts, &b), "b");
+        drop(first);
+        let third = Arc::new(3_u8);
+        assert_eq!(*of_context(&mut contexts, &ContextId::of(&third)), "");
+        assert_eq!(contexts.len(), 2, "the one that is gone made room");
+        assert_eq!(*of_context(&mut contexts, &b), "b");
     }
 
     #[test]

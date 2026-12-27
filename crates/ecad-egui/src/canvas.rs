@@ -7,7 +7,7 @@ use std::sync::Arc;
 use ecad_draw::board::RatsnestLines;
 use ecad_draw::tess::Mesh2;
 use ecad_draw::{
-    Bounds, DrawLayer, Drawing, Item, ItemBounds, Owner, OwnerKinds, Prim, Pt, Rgba, TextFont,
+    Bounds, DrawLayer, Drawing, Grid, Item, ItemBounds, Owner, OwnerKinds, Prim, Pt, Rgba, TextFont,
 };
 use ecad_model::geometry::{HAlign, VAlign};
 use egui::epaint::{Mesh, TextShape, Vertex};
@@ -17,13 +17,14 @@ use egui::{
 };
 
 use crate::camera::Camera2d;
-pub use crate::navigation::NavigationScheme;
 use crate::navigation::{self, Motion, ViewKind};
+pub use crate::navigation::{Gestures, NavigationScheme};
 
 mod field;
 mod framing;
 pub(crate) mod gpu;
 mod labels;
+mod look;
 mod net;
 mod overlay;
 #[cfg(feature = "images")]
@@ -36,6 +37,7 @@ mod state;
 mod vectors;
 pub use framing::FitArea;
 pub use labels::ViewPadLabels;
+pub use look::DrawingLook;
 pub use overlay::{Overlay, OverlayKind, OverlayLook};
 pub use selection::SelectionLook;
 pub use state::ViewState;
@@ -45,10 +47,14 @@ use net::{NetCache, Tint};
 
 /// Length of each arm of the cross at [`DrawingView::origin`], in screen points.
 const ORIGIN_ARM: f32 = 10.0;
-/// Colour of that cross: that of KiCad's anchors.
-const ORIGIN_COLOR: Color32 = Color32::from_rgb(255, 38, 226);
 /// Opacity of a sheet's artwork that is not selected under [`Highlight::dim_others`].
 const SHEET_DIM: f32 = 0.35;
+/// From this many copper layers on [`GpuLayers::Auto`] leaves the layers to the CPU.
+const MANY_COPPER_LAYERS: usize = 6;
+/// The strong lines of a grid that has no colour of its own, on white paper.
+const GRID_INK: Rgba = Rgba([92, 99, 112, 38]);
+/// Opacity of the other lines of a grid, as a share of that.
+const GRID_FINE: f32 = 0.45;
 /// Boxes a [`BoxList`] tests one by one; past this many it answers by their common box, so
 /// that a sheet with many items is not compared pair by pair.
 const MAX_BOXES: usize = 1024;
@@ -61,10 +67,32 @@ enum Pending {
     Nothing,
     /// Fit the drawing.
     Fit,
+    /// [`DrawingView::fit_to`].
+    Area(Bounds),
     /// Fit, then [`DrawingView::focus`].
     Focus(Bounds),
     /// Fit, then [`DrawingView::set_zoom_factor`].
     Factor(f32),
+}
+
+/// Which layers a view keeps on the GPU ([`DrawingView::set_gpu`]). `false` is `Off` and `true` is `On`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Hash)]
+pub enum GpuLayers {
+    /// None: egui gets their triangles.
+    #[default]
+    Off,
+    /// All of them.
+    On,
+    /// All of them on a board with fewer than six copper layers, shown or hidden. Each costs a pass over the
+    /// whole view in every frame, which many graphics processors cannot do smoothly for more, and the CPU
+    /// merges the copper of a layer only once.
+    Auto,
+}
+
+impl From<bool> for GpuLayers {
+    fn from(on: bool) -> Self {
+        if on { Self::On } else { Self::Off }
+    }
 }
 
 /// Boxes to test others against (see [`MAX_BOXES`]).
@@ -127,6 +155,28 @@ pub struct Highlight {
     pub dim_others: bool,
 }
 
+/// A finished selection box. In many programs one drawn to the right takes only what lies wholly inside:
+///
+/// ```
+/// # let drawing = ecad_draw::board::board_drawing(&Default::default(), &Default::default());
+/// # let mut view = ecad_egui::DrawingView::new(drawing.into());
+/// # let events = ecad_egui::ViewEvents::default();
+/// let mut boxed = events.boxed.unwrap_or_default();
+/// if let Some(area) = events.box_area.filter(|area| !area.to_left) {
+///     let drawing = view.drawing().clone();
+///     let inside = drawing.enclosed_in(view.owner_bounds(), &area.bounds);
+///     boxed.retain(|owner| inside.contains(owner));
+/// }
+/// ```
+#[derive(Debug, Clone, Copy, PartialEq)]
+#[non_exhaustive]
+pub struct BoxArea {
+    /// The box in the drawing.
+    pub bounds: Bounds,
+    /// Whether it ended to the left of where it began, on the screen.
+    pub to_left: bool,
+}
+
 /// What happened in the view this frame.
 #[derive(Debug, Clone, Default)]
 #[non_exhaustive]
@@ -136,8 +186,10 @@ pub struct ViewEvents {
     pub clicked: Option<Vec<Owner>>,
     /// Owners under the pointer at a double click.
     pub double_clicked: Option<Vec<Owner>>,
-    /// Owners inside a finished box selection.
+    /// Owners that a finished selection box touches.
     pub boxed: Option<Vec<Owner>>,
+    /// The box itself, whenever there is [`boxed`](Self::boxed).
+    pub box_area: Option<BoxArea>,
     /// Owner under the pointer: the first of those that a click there would report.
     pub hovered: Option<Owner>,
     /// World point under the pointer.
@@ -361,6 +413,10 @@ fn batch(l: &DrawLayer, range: std::ops::Range<usize>, on_gpu: bool) -> Batch {
 }
 
 /// An interactive viewer of one [`Drawing`]. Keep it between frames.
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "the switches of a host and what is known of the machine do not depend on each other"
+)]
 pub struct DrawingView {
     drawing: Arc<Drawing>,
     /// Tessellated layers, by layer index; a layer is prepared the first time it is shown.
@@ -370,7 +426,7 @@ pub struct DrawingView {
     /// Whether layers are kept on the GPU ([`DrawingView::set_gpu`]).
     gpu: bool,
     /// What the host chose for this view, over the default of the context.
-    gpu_choice: Option<bool>,
+    gpu_choice: Option<GpuLayers>,
     /// The driver refused the layer shaders or targets for this view.
     gpu_refused: bool,
     /// The substrate on the GPU, when layers are.
@@ -404,6 +460,8 @@ pub struct DrawingView {
     pub overlay_look: OverlayLook,
     /// Layer opacity and the fading of artwork off a highlighted net.
     pub style: LayerStyle,
+    /// The colours of the selection, the pointer and the marks.
+    pub look: DrawingLook,
     /// How selected objects are drawn ([`SelectionLook::for_format`] matches the source tool).
     pub selection_look: SelectionLook,
     /// The world point marked with a cross of constant screen size, for the origin of a library
@@ -414,7 +472,15 @@ pub struct DrawingView {
     /// leaves the lines as the drawing has them. A preference of the host, like
     /// [`style`](Self::style): [`ViewState`] does not keep it.
     pub ratsnest_lines: Option<RatsnestLines>,
+    /// Whether a view that was fitted ([`Self::fit`], [`Self::fit_to`], the Home key) and not moved since is
+    /// fitted again when its size changes, for a small picture beside other things. `false` by default: the
+    /// view keeps its centre and its zoom.
+    pub keep_fit: bool,
+    /// Which gestures move the view.
+    pub gestures: Gestures,
     pending: Pending,
+    /// The last fit and the camera that it gave.
+    fitted: Option<(Pending, Camera2d)>,
     screen: Option<(u64, Vec<Shape>)>,
     /// The font atlas fill ratio at the end of the last [`DrawingView::show`]. egui clears
     /// the atlas when it passes 80 %, which leaves the glyphs of cached text pointing at
@@ -538,9 +604,13 @@ impl DrawingView {
             pad_labels: None,
             overlay_look: OverlayLook::default(),
             style: LayerStyle::default(),
+            keep_fit: false,
+            gestures: Gestures::default(),
             pending: Pending::Fit,
+            fitted: None,
             screen: None,
             atlas_fill: 0.0,
+            look: DrawingLook::default(),
             selection_look: SelectionLook::default(),
             origin: None,
             ratsnest_lines: None,
@@ -638,9 +708,12 @@ impl DrawingView {
     /// [`DrawingView::retry_gpu`] tries again.
     ///
     /// A choice made here overrides the default of the context ([`use_gpu`](crate::use_gpu)).
-    pub fn set_gpu(&mut self, on: bool) {
-        self.gpu_choice = Some(on);
-        self.turn_gpu(on);
+    ///
+    /// `true` is [`GpuLayers::On`]. [`GpuLayers::Auto`] leaves a board with many copper layers to the CPU.
+    pub fn set_gpu(&mut self, layers: impl Into<GpuLayers>) {
+        let layers = layers.into();
+        self.gpu_choice = Some(layers);
+        self.turn_gpu(layers);
     }
 
     /// Forgets that the driver refused the GPU path, for example after the host has made a new
@@ -649,7 +722,17 @@ impl DrawingView {
         self.gpu_refused = false;
     }
 
-    fn turn_gpu(&mut self, on: bool) {
+    fn turn_gpu(&mut self, layers: GpuLayers) {
+        let on = match layers {
+            GpuLayers::Off => false,
+            GpuLayers::On => true,
+            GpuLayers::Auto => {
+                // Hidden layers count, so that a switch of one does not prepare all of the others again.
+                let copper = self.drawing.layers.iter();
+                let copper = copper.filter(|l| l.kind == ecad_draw::LayerKind::Copper);
+                copper.count() < MANY_COPPER_LAYERS
+            }
+        };
         let on = on && !self.gpu_refused;
         if self.gpu == on {
             return;
@@ -664,7 +747,8 @@ impl DrawingView {
         self.screen = None;
     }
 
-    /// Whether layers are kept on the GPU ([`DrawingView::set_gpu`]).
+    /// Whether layers are kept on the GPU now: asked for with [`DrawingView::set_gpu`], not too many for
+    /// [`GpuLayers::Auto`] and not refused by the driver.
     pub fn gpu(&self) -> bool {
         self.gpu
     }
@@ -726,11 +810,16 @@ impl DrawingView {
             return;
         }
         if !self.drawing.frame.is_empty() {
-            self.camera.fit(rect, &self.fit_frame());
+            self.fit_in(rect);
             self.pending = Pending::Nothing;
         }
         match request {
             Pending::Nothing | Pending::Fit => {}
+            Pending::Area(area) => {
+                self.camera.fit(rect, &area);
+                self.fitted = Some((request, self.camera));
+                self.pending = Pending::Nothing;
+            }
             Pending::Focus(b) => {
                 self.focus_in(rect, &b);
                 self.pending = Pending::Nothing;
@@ -809,6 +898,9 @@ impl DrawingView {
         if tiny {
             return ev;
         }
+        if self.last_rect.size() != rect.size() {
+            self.fit_again();
+        }
         self.settle(rect);
         if self.last_rect != rect && self.last_rect != Rect::NOTHING {
             // Keep the centre when the panel resizes.
@@ -874,16 +966,17 @@ impl DrawingView {
         if let Some(start) = self.drag_box {
             let let_go = |i: &InputState| navigation::releases(i, PointerButton::Primary).next();
             if let Some(cur) = ui.input(|i| let_go(i).or(i.pointer.latest_pos())) {
-                box_rect = Some(Rect::from_two_pos(start, cur));
+                box_rect = Some((Rect::from_two_pos(start, cur), cur.x < start.x));
             }
             if response.drag_stopped() || !ui.input(|i| i.pointer.primary_down()) {
-                if let Some(r) = box_rect {
+                if let Some((r, to_left)) = box_rect {
                     let mut b = Bounds::EMPTY;
                     b.include(self.camera.to_world(rect, r.min));
                     b.include(self.camera.to_world(rect, r.max));
                     let mut owners = self.drawing.intersecting_in(self.pick_owners(), &b);
                     owners.retain(|o| self.pickable.allow(*o));
                     ev.boxed = Some(owners);
+                    ev.box_area = Some(BoxArea { bounds: b, to_left });
                     ev.additive = additive;
                 }
                 self.drag_box = None;
@@ -911,12 +1004,12 @@ impl DrawingView {
         for o in overlays {
             self.paint_overlay(&painter, rect, o);
         }
-        if let Some(r) = box_rect {
+        if let Some((r, _)) = box_rect {
             painter.rect(
                 r,
                 0.0,
-                Color32::from_rgba_unmultiplied(86, 166, 223, 48),
-                Stroke::new(1.0, Color32::from_rgb(86, 166, 223)),
+                c32(look::veil(self.look.marquee, 48)),
+                Stroke::new(1.0, self.look.marquee),
                 StrokeKind::Inside,
             );
         }
@@ -929,7 +1022,7 @@ impl DrawingView {
     fn navigate(&mut self, rect: Rect, response: &Response, pointer: Option<Pos2>) {
         let before = self.camera;
         let ctx = &response.ctx;
-        if let Some(anchor) = pointer {
+        if let Some(anchor) = pointer.filter(|_| self.gestures.wheel) {
             let speed = ctx.options(|o| o.input_options.scroll_zoom_speed);
             let scroll =
                 ctx.input(|i| navigation::scroll(i, speed, self.navigation, ViewKind::Drawing));
@@ -938,15 +1031,24 @@ impl DrawingView {
             } else {
                 (scroll.zoom_points / 200.0).exp()
             };
-            self.zoom_by(rect, anchor, factor);
             self.camera.pan(scroll.pan);
+            self.zoom_by(rect, scroll.center.unwrap_or(anchor), factor);
         }
-        if let Some(keys) = navigation::keys(response) {
+        if !self.gestures.keys {
+            navigation::hold_arrows(response);
+        } else if let Some(keys) = navigation::keys(response) {
             if keys.fit {
-                self.camera.fit(rect, &self.fit_frame());
+                self.fit_in(rect);
             }
             self.camera.pan(keys.pan);
             self.zoom_by(rect, rect.center(), keys.zoom);
+        }
+        if navigation::pinching(response) || !self.gestures.drag {
+            self.drag_box = None;
+            if self.camera != before {
+                self.screen = None;
+            }
+            return;
         }
         let press = ctx.input(|i| i.pointer.press_origin());
         let modifiers = ctx.input(|i| i.modifiers);
@@ -1141,8 +1243,8 @@ impl DrawingView {
 
     /// The visible grid is clipped to paper, independent of picking, and cached
     /// with the projected drawing. Never enumerate the entire grid at extreme zoom.
-    fn paper_grid(&self, rect: Rect, pitch: f32, shapes: &mut Vec<Shape>) {
-        let step = pitch * self.camera.scale;
+    fn paper_grid(&self, rect: Rect, grid: Grid, shapes: &mut Vec<Shape>) {
+        let step = grid.pitch * self.camera.scale;
         if !step.is_finite() || step < 3.5 {
             return;
         }
@@ -1152,9 +1254,12 @@ impl DrawingView {
             return;
         }
         // Draw one hairline per row and column instead of a quad at each
-        // intersection. Count from the paper origin so major lines stay put.
-        let origin = paper.min;
-        let mut grid = Mesh::default();
+        // intersection. Count from the grid's origin so major lines stay put.
+        let origin = grid.origin.filter(|p| p.iter().all(|v| v.is_finite()));
+        let origin = origin.map_or(paper.min, |p| self.camera.to_screen(rect, p));
+        let ink = grid.color.unwrap_or(GRID_INK);
+        let fine = (f32::from(ink.0[3]) * GRID_FINE).round() as u8;
+        let mut lines = Mesh::default();
         for axis in 0..2 {
             let first = ((clip.min[axis] - origin[axis]) / step).ceil() as i64;
             let last = ((clip.max[axis] - origin[axis]) / step).floor() as i64;
@@ -1166,22 +1271,24 @@ impl DrawingView {
                 let mut line = clip;
                 line.min[axis] = at - 0.5;
                 line.max[axis] = at + 0.5;
-                let alpha = if index % 10 == 0 { 38 } else { 17 };
-                grid.add_colored_rect(
-                    line.intersect(clip),
-                    Color32::from_rgba_unmultiplied(92, 99, 112, alpha),
-                );
+                let ink = if index % 10 == 0 {
+                    ink
+                } else {
+                    ink.with_alpha(fine)
+                };
+                lines.add_colored_rect(line.intersect(clip), c32(ink));
             }
         }
-        if !grid.is_empty() {
-            shapes.push(Shape::mesh(grid));
+        if !lines.is_empty() {
+            shapes.push(Shape::mesh(lines));
         }
     }
 
-    /// Tessellates the visible layers that have not been prepared yet, in parallel. Hidden
-    /// layers (most of a large board's mechanical and fabrication artwork) cost nothing
-    /// until they are shown.
-    fn prepare_visible(&mut self) {
+    /// Prepares the visible layers that are not prepared yet, on several threads. The first
+    /// [`Self::show`] does so otherwise, which can take a second for a large board drawn on the CPU. A host
+    /// that makes its view in a background job calls this there, after [`Self::set_gpu`] and the choice of
+    /// layers. Hidden layers cost nothing until they are shown.
+    pub fn prepare(&mut self) {
         let missing: Vec<usize> = (0..self.drawing.layers.len())
             .filter(|&i| {
                 self.meshes.get(i).is_some_and(Option::is_none)
@@ -1283,7 +1390,7 @@ impl DrawingView {
     }
 
     fn build_shapes(&mut self, ui: &Ui, rect: Rect, h: &Highlight) -> Vec<Shape> {
-        self.prepare_visible();
+        self.prepare();
         #[cfg(feature = "images")]
         self.load_pictures(ui.ctx(), self.camera.visible(rect));
         let cam = self.camera;
@@ -1339,8 +1446,8 @@ impl DrawingView {
                 self.ratsnest_shapes(rect, layer, net, &mut shapes);
                 continue;
             }
-            if let Some(pitch) = layer.grid_pitch {
-                self.paper_grid(rect, pitch, &mut shapes);
+            if let Some(grid) = layer.grid {
+                self.paper_grid(rect, grid, &mut shapes);
             }
             let alpha = if self
                 .active_layer
@@ -1791,7 +1898,7 @@ impl DrawingView {
         let edge = c32(self.drawing.background);
         for (reach, width, color) in [
             (ORIGIN_ARM + 1.0, 3.5, edge),
-            (ORIGIN_ARM, 1.5, ORIGIN_COLOR),
+            (ORIGIN_ARM, 1.5, self.look.origin),
         ] {
             let stroke = Stroke::new(width, color);
             painter.line_segment([at - vec2(reach, 0.0), at + vec2(reach, 0.0)], stroke);
@@ -1837,7 +1944,7 @@ pub(crate) mod fixture;
 #[cfg(test)]
 mod tests {
     use super::fixture::{Harness, arc, board_view_drawing};
-    use super::{DrawingView, Highlight};
+    use super::{DrawingView, GpuLayers, Highlight};
     use ecad_model::layer::Side;
 
     fn show(h: &mut Harness, v: &mut DrawingView) {
@@ -2596,17 +2703,18 @@ mod tests {
 
     #[test]
     fn paper_grid_follows_the_view_but_omits_dense_or_invisible_lines() {
+        use ecad_draw::Grid;
         use egui::{Pos2, Rect, vec2};
         let mut v = DrawingView::new(arc(board_view_drawing(Side::Top)));
         let rect = Rect::from_min_size(Pos2::ZERO, vec2(800.0, 600.0));
         let mut shapes = Vec::new();
         v.camera.fit(rect, &v.drawing.frame);
-        v.paper_grid(rect, 0.000_001, &mut shapes);
+        v.paper_grid(rect, Grid::new(0.000_001), &mut shapes);
         assert_eq!(shapes.len(), 0);
         for scale in [10.0, 20.0] {
             v.camera.scale = scale;
             shapes.clear();
-            v.paper_grid(rect, 2.54, &mut shapes);
+            v.paper_grid(rect, Grid::new(2.54), &mut shapes);
             let [egui::Shape::Mesh(lines)] = shapes.as_slice() else {
                 panic!("expected grid lines drawn as one mesh");
             };
@@ -2615,8 +2723,42 @@ mod tests {
         }
         shapes.clear();
         v.camera.center = [10_000.0, 10_000.0];
-        v.paper_grid(rect, 2.54, &mut shapes);
+        v.paper_grid(rect, Grid::new(2.54), &mut shapes);
         assert_eq!(shapes.len(), 0);
+    }
+
+    /// PV-DRAW-1.12: a grid goes through the origin it is given, in its colour, on either side of a board.
+    #[test]
+    fn a_grid_goes_through_its_origin_in_its_colour() {
+        use super::c32;
+        use ecad_draw::{Grid, Rgba};
+        use egui::epaint::Vertex;
+        use egui::{Pos2, Rect, Shape, vec2};
+        let mut v = DrawingView::new(arc(board_view_drawing(Side::Top)));
+        let rect = Rect::from_min_size(Pos2::ZERO, vec2(800.0, 600.0));
+        v.camera.fit(rect, &v.drawing.frame);
+        v.camera.scale = 20.0;
+        let origin = [v.drawing.frame.min[0] + 3.17, v.camera.center[1]];
+        v.camera.center[0] = origin[0] + 2.0;
+        let mut grid = Grid::new(1.27);
+        grid.origin = Some(origin);
+        grid.color = Some(Rgba([130, 151, 172, 200]));
+        for mirrored in [false, true] {
+            v.camera.mirrored = mirrored;
+            let mut shapes = Vec::new();
+            v.paper_grid(rect, grid, &mut shapes);
+            let [Shape::Mesh(lines)] = shapes.as_slice() else {
+                panic!("expected grid lines drawn as one mesh");
+            };
+            let place = v.camera.to_screen(rect, origin);
+            let colour = |x: f32| {
+                let at = |q: &[Vertex]| (q[0].pos.x + 0.5 - x).abs() < 0.01 && q[0].pos.y < 1.0;
+                (lines.vertices.chunks(4).find(|q| at(q))).map(|q| q[0].color)
+            };
+            assert_eq!(colour(place.x), Some(c32(Rgba([130, 151, 172, 200]))));
+            let next = place.x + 1.27 * 20.0;
+            assert_eq!(colour(next), Some(c32(Rgba([130, 151, 172, 90]))));
+        }
     }
 
     /// A context where the layer shaders cannot be built (GL 2, WebGL 1) reports it through
@@ -2666,6 +2808,70 @@ mod tests {
         v.retry_gpu();
         v.set_gpu(true);
         assert!(v.gpu(), "a deliberate retry");
+    }
+
+    /// PV-V2D-4.1: with `true` many copper layers stay with the CPU, also when they are hidden, and the
+    /// host can have them on the GPU all the same.
+    #[test]
+    fn many_copper_layers_are_left_to_the_cpu_when_the_host_asks() {
+        use ecad_draw::LayerKind;
+        let board = |copper: usize| {
+            let mut d = board_view_drawing(Side::Top);
+            let is_copper = |l: &ecad_draw::DrawLayer| l.kind == LayerKind::Copper;
+            let layer = d.layers.iter().find(|l| is_copper(l)).unwrap().clone();
+            d.layers.retain(|l| !is_copper(l));
+            for i in 0..copper {
+                let mut l = layer.clone();
+                l.key = format!("copper{i}");
+                l.visible = i < 2;
+                d.layers.push(l);
+            }
+            DrawingView::new(arc(d))
+        };
+        let mut h = Harness::new();
+        for (copper, choice, on) in [
+            (5, GpuLayers::Auto, true),
+            (6, GpuLayers::Auto, false),
+            (8, true.into(), true),
+            (2, false.into(), false),
+        ] {
+            let mut v = board(copper);
+            v.set_gpu(choice);
+            let prims = h.frame(|ui| {
+                v.show(ui, &Highlight::default(), &[]);
+            });
+            let callback = |p: &egui::ClippedPrimitive| {
+                matches!(p.primitive, egui::epaint::Primitive::Callback(_))
+            };
+            assert_eq!(v.gpu(), on, "{copper} {choice:?}");
+            assert_eq!(prims.iter().any(callback), on, "{copper} {choice:?}");
+        }
+    }
+
+    /// PV-V2D-4.7: what a job in the background has prepared is not made again by the first frame.
+    #[test]
+    fn a_view_prepared_in_the_background_has_nothing_left_to_make() {
+        for gpu in [false, true] {
+            let drawing = arc(board_view_drawing(Side::Top));
+            let job = std::thread::spawn(move || {
+                let mut v = DrawingView::new(drawing);
+                v.set_gpu(gpu);
+                v.prepare();
+                v
+            });
+            let mut v = job.join().unwrap();
+            let made = |v: &DrawingView| -> Vec<_> {
+                let layers = v.drawing.layers.iter().zip(&v.meshes);
+                let visible = layers.filter(|(l, _)| v.is_visible(&l.key));
+                visible
+                    .map(|(_, m)| m.as_ref().map(|m| m.batches.as_ptr()))
+                    .collect()
+            };
+            let before = made(&v);
+            assert!(before.len() > 3 && before.iter().all(Option::is_some));
+            show(&mut Harness::new(), &mut v);
+            assert_eq!(made(&v), before);
+        }
     }
 
     #[test]
@@ -2987,7 +3193,7 @@ mod tests {
         let mut v = DrawingView::new(arc(sheet_drawing(&sheet, &SheetTheme::altium())));
         let rect = Rect::from_min_size(Pos2::ZERO, vec2(800.0, 600.0));
         v.camera.center = [10.0, 0.0];
-        v.prepare_visible();
+        v.prepare();
         for scale in [5.0, 10.0, 20.0] {
             v.camera.scale = scale;
             let Some(Shape::Mesh(mesh)) =

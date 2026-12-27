@@ -8,8 +8,9 @@ use ecad_egui::legend::{
     LegendOptions, OverlayLayer, layer_legend_with, layer_legend_with_overlays,
 };
 use ecad_egui::{
-    DrawingView, NavigationScheme, Projection, Scene3dView, ViewKind, navigation_legend,
-    scene_controls, scene_legend_with_overlays,
+    DrawingView, Highlight, NavigationLegend, NavigationScheme, Projection, Scene3dView, ViewKind,
+    ViewWord, drawing_controls, navigation_legend, scene_controls, scene_legend_with_overlays,
+    translate,
 };
 use ecad_model::layer::{Layer, Side};
 use egui::accesskit::Role;
@@ -372,4 +373,131 @@ fn the_controls_of_a_3d_view_switch_it() {
     assert!(press(&mut host, &mut v, "Wireframe") && v.wireframe);
     assert!(press(&mut host, &mut v, "Wireframe") && !v.wireframe);
     assert!(!press(&mut host, &mut v, "Fit to view"), "no switch");
+}
+
+/// PV-V2D-2.6: a host says how wide one line may be, and may show the view with another scheme than the one
+/// chosen, which the menu still marks.
+#[test]
+fn the_navigation_legend_stacks_its_gestures_where_one_line_is_too_wide() {
+    let mut host = Host::new();
+    let mut scheme = NavigationScheme::Default;
+    let mut size = |host: &mut Host, width: f32| {
+        let mut size = egui::Vec2::ZERO;
+        for _ in 0..3 {
+            host.frame(|ui| {
+                let legend = NavigationLegend::new(&mut scheme, ViewKind::Drawing);
+                let legend = legend.acting(NavigationScheme::KiCad).within(width);
+                size = legend.show(ui).rect.size();
+            });
+        }
+        size
+    };
+    let line = size(&mut host, 700.0);
+    let name = "Mouse navigation, Default: \
+        Pan · Middle drag, Zoom · Wheel, Select · Left drag";
+    let at = host.centre(Role::Button, name);
+    assert_eq!(size(&mut host, line.x), line, "just wide enough");
+    let stacked = size(&mut host, line.x - 1.0);
+    assert!(stacked.x < line.x / 2.0, "{stacked:?} {line:?}");
+    assert!(stacked.y > line.y * 2.8, "{stacked:?} {line:?}");
+    size(&mut host, 700.0);
+    host.press(at, PointerButton::Primary, Modifiers::NONE);
+    size(&mut host, 700.0);
+    let is_marked = |name| {
+        let marked = host.named(Role::MenuItemCheckBox, name).toggled();
+        marked == Some(egui::accesskit::Toggled::True)
+    };
+    assert!(is_marked("Default") && !is_marked("KiCad"));
+}
+
+/// PV-V2D-4.8: the buttons of a drawing zoom by the step of the keys and fit it again.
+#[test]
+fn the_controls_of_a_drawing_zoom_and_fit_it() {
+    let mut host = Host::new();
+    let mut v = view(Side::Top);
+    let frame = |host: &mut Host, v: &mut DrawingView| {
+        host.frame(|ui| {
+            ui.horizontal(|ui| drawing_controls(ui, v));
+            v.show(ui, &Highlight::default(), &[]);
+        });
+    };
+    frame(&mut host, &mut v);
+    for (name, zoom) in [
+        ("Zoom in", 1.25),
+        ("Zoom in", 1.5625),
+        ("Zoom out", 1.25),
+        ("Fit to view", 1.0),
+        ("Zoom out", 0.8),
+    ] {
+        let at = host.centre(Role::Button, name);
+        host.press(at, PointerButton::Primary, Modifiers::NONE);
+        for _ in 0..3 {
+            frame(&mut host, &mut v);
+        }
+        assert!(
+            (v.zoom_factor() - zoom).abs() < 1e-3,
+            "{name}: {}",
+            v.zoom_factor()
+        );
+    }
+}
+
+/// PV-V2D-4.9: with the words of a host no English is left but the names of the layers.
+#[test]
+fn everything_is_said_in_the_words_of_the_host() {
+    let mut host = Host::new();
+    translate(&host.h.ctx, |word: ViewWord<'_>| format!("<{word}>").into());
+    let mut v = view(Side::Top);
+    let mut scene = Scene3dView::new(std::sync::Arc::default());
+    let mut scheme = NavigationScheme::KiCad;
+    let mut frame = |host: &mut Host| {
+        for _ in 0..3 {
+            host.frame(|ui| {
+                navigation_legend(ui, &mut scheme, ViewKind::Drawing);
+                ui.horizontal(|ui| drawing_controls(ui, &mut v));
+                ui.horizontal(|ui| scene_controls(ui, &mut scene));
+                layer_legend_with(ui, &mut v, LegendOptions::default());
+            });
+        }
+    };
+    frame(&mut host);
+    let top = view(Side::Top);
+    let layers: Vec<&str> = top
+        .drawing()
+        .layers
+        .iter()
+        .map(|l| l.name.as_str())
+        .collect();
+    let untranslated = |host: &Host| {
+        let said = host.nodes.iter().filter_map(|(_, n)| {
+            let roles = [
+                Role::Button,
+                Role::List,
+                Role::MenuItem,
+                Role::MenuItemCheckBox,
+            ];
+            let name = n.label().filter(|_| roles.contains(&n.role()))?;
+            (!name.starts_with('<') && !layers.contains(&name)).then(|| name.to_owned())
+        });
+        said.collect::<Vec<_>>()
+    };
+    assert_eq!(untranslated(&host), [""; 0]);
+    let legend = "<Mouse navigation, KiCad>: \
+        <Pan> · <Middle drag>, <Zoom> · <Wheel>, <Select> · <Left drag>";
+    assert!(host.has(Role::Button, legend));
+    assert!(host.has(Role::Button, "<Zoom in>") && host.has(Role::Button, "<Wireframe>"));
+    assert!(host.has(Role::List, "<Layers>"));
+    let row = host.centre(Role::Button, &format!("<Show {}>", layers[0]));
+    host.press(row, PointerButton::Secondary, Modifiers::NONE);
+    frame(&mut host);
+    for name in [
+        "Show only this layer",
+        "Show all",
+        "Hide all",
+        "Copper",
+        "Defaults",
+    ] {
+        assert!(host.has(Role::MenuItem, &format!("<{name}>")), "{name}");
+    }
+    assert_eq!(untranslated(&host), [""; 0]);
 }

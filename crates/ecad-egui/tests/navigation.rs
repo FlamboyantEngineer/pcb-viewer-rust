@@ -11,7 +11,10 @@ use ecad_egui::{
     Camera2d, DrawingView, Highlight, MemoryModels, NavigationScheme, OrbitCamera, Scene3dData,
     Scene3dView, ViewKind,
 };
-use egui::{Event, Key, Modifiers, PointerButton, Pos2, Vec2, pos2, vec2};
+use egui::{
+    Event, Key, Modifiers, PointerButton, Pos2, Rect, TouchDeviceId, TouchId, TouchPhase, Vec2,
+    pos2, vec2,
+};
 use fixture::{Harness, arc, board};
 
 const PRESS: Pos2 = pos2(400.0, 300.0);
@@ -149,7 +152,7 @@ impl Subject {
             s.host.event(Event::MouseWheel {
                 unit: egui::MouseWheelUnit::Point,
                 delta: vec2(0.0, points),
-                phase: egui::TouchPhase::Move,
+                phase: TouchPhase::Move,
                 source: egui::MouseWheelSource::Wheel,
                 modifiers,
             });
@@ -184,7 +187,9 @@ fn every_gesture_does_what_the_table_and_the_legend_say() {
             let legend = scheme.bindings(kind);
             assert!(legend.len() >= 3, "{legend:?}");
             for binding in legend {
-                let found = done.iter().find(|(gesture, _)| *gesture == binding.gesture);
+                let found = done
+                    .iter()
+                    .find(|(gesture, _)| *gesture == binding.gesture.to_string());
                 assert_eq!(
                     found.and_then(|(_, motion)| *motion),
                     Some(binding.motion),
@@ -307,4 +312,83 @@ fn the_orbit_camera_can_be_moved_by_a_host() {
     }
     camera.orbit(Vec2::splat(1e4));
     assert!(camera.pitch <= 89.9);
+}
+
+/// PV-V2D-2.1: two fingers zoom and pan in every scheme, and the first of them, which egui takes for the
+/// left button, neither draws a box nor turns the board, also when it stays down for longer.
+#[test]
+fn two_fingers_zoom_and_pan_and_do_nothing_else() {
+    let window = Rect::from_min_size(Pos2::ZERO, vec2(800.0, 600.0));
+    for scheme in NavigationScheme::ALL {
+        for kind in [ViewKind::Drawing, ViewKind::Scene] {
+            let mut s = Subject::new(kind, scheme);
+            let (flat, orbit) = s.cameras();
+            let mut boxed = false;
+            // The two fingers in each frame, `None` for one that is up.
+            let at = |x: f32| Some(PRESS + vec2(x, 0.0));
+            let mut last = [None, None];
+            let mut pinched = None;
+            for fingers in [
+                [at(-40.0), None],
+                [at(-40.0), at(40.0)],
+                [at(-30.0), at(60.0)],
+                [at(-30.0), at(90.0)],
+                [at(-30.0), None],
+                [at(70.0), None],
+                [at(120.0), None],
+                [None, None],
+            ] {
+                for (i, (before, now)) in last.into_iter().zip(fingers).enumerate() {
+                    let (phase, pos) = match (before, now) {
+                        (None, None) => continue,
+                        (None, Some(p)) => (TouchPhase::Start, p),
+                        (Some(_), Some(p)) => (TouchPhase::Move, p),
+                        (Some(p), None) => (TouchPhase::End, p),
+                    };
+                    s.host.event(Event::Touch {
+                        device_id: TouchDeviceId(1),
+                        id: TouchId(i as u64),
+                        phase,
+                        pos,
+                        force: None,
+                    });
+                    if i == 0 {
+                        s.host.event(Event::PointerMoved(pos));
+                        if phase != TouchPhase::Move {
+                            s.host.event(Event::PointerButton {
+                                pos,
+                                button: PointerButton::Primary,
+                                pressed: phase == TouchPhase::Start,
+                                modifiers: Modifiers::NONE,
+                            });
+                        }
+                    }
+                }
+                boxed |= s.frame();
+                if fingers[1] == at(90.0) {
+                    pinched = Some(s.cameras());
+                }
+                last = fingers;
+            }
+            assert!(!boxed, "{scheme:?}");
+            assert_eq!(Some(s.cameras()), pinched, "{scheme:?} {kind:?}: one is up");
+            let (flat_after, orbit_after) = s.cameras();
+            match kind {
+                ViewKind::Drawing => {
+                    let zoom = flat_after.scale / flat.scale;
+                    assert!((zoom - 1.5).abs() < 1e-3, "{scheme:?}: {zoom}");
+                    // What was between the fingers still is.
+                    let between = flat.to_world(window, PRESS);
+                    let now = flat_after.to_screen(window, between);
+                    assert!((now - PRESS - vec2(30.0, 0.0)).length() < 1.0, "{now:?}");
+                }
+                ViewKind::Scene => {
+                    assert_eq!(orbit_after.yaw.to_bits(), orbit.yaw.to_bits(), "{scheme:?}");
+                    let zoom = orbit.distance / orbit_after.distance;
+                    assert!((zoom - 1.5).abs() < 1e-3, "{scheme:?}: {zoom}");
+                    assert_ne!(orbit_after.target, orbit.target, "{scheme:?}");
+                }
+            }
+        }
+    }
 }

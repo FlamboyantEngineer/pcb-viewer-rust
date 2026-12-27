@@ -11,7 +11,7 @@ use crate::camera::Camera2d;
 use crate::field::gpu::{FieldGpu, paint_flat};
 use crate::field::pick::{Bound, Candidate, Picker, bind, probe};
 use crate::field::{FieldLayer, Probe, same_layers};
-use crate::scene3d::{CpuMesh, Scene3dData};
+use crate::scene3d::{CpuMesh, Scene3dData, SceneLayer};
 
 /// The fields of a 2D view.
 pub(super) struct CanvasFields {
@@ -40,17 +40,7 @@ impl CanvasFields {
 /// walls, which a drawing does not have.
 pub(super) fn drawing_layer(mesh: &CpuMesh) -> Option<String> {
     let id = mesh.requires_layer().or_else(|| mesh.layer_id())?;
-    Some(match id {
-        "board" | "vias" => return None,
-        "top_soldermask" => "top_solder_mask".into(),
-        "bottom_soldermask" => "bottom_solder_mask".into(),
-        "top_paste" => "top_solder_paste".into(),
-        "bottom_paste" => "bottom_solder_paste".into(),
-        id => match id.strip_prefix("inner_copper_") {
-            Some(n) => format!("inner{n}_copper"),
-            None => id.into(),
-        },
-    })
+    Some(SceneLayer::from_id(id)?.layer()?.key())
 }
 
 impl DrawingView {
@@ -196,6 +186,39 @@ mod tests {
         let samples = SurfaceSamples::Triangles(Samples::new(vec![value]));
         layer.on_surface(scene, &surface, samples).unwrap();
         Arc::new(layer)
+    }
+
+    /// PV-FIELD-4.7: each layer of the scene follows the switch of the layer that the drawing has for it.
+    #[test]
+    fn the_layers_of_a_scene_are_those_of_the_drawing() {
+        use crate::scene3d::MemoryModels;
+        let mut board = super::super::fixture::board(4, 3);
+        board.copper_layer_count = 4;
+        for (i, pad) in board.pads.iter_mut().enumerate() {
+            pad.paste = [i % 2 == 0, i % 2 == 1];
+            pad.mask = pad.paste;
+            pad.copper = Some(ecad_model::layer::LayerSpan::THROUGH);
+        }
+        let options = BoardOptions::default();
+        let drawing = board_drawing(&board, &options);
+        let scene = pcb_scene3d::SceneOptions::default();
+        let scene = Scene3dData::build(&board, &scene, &mut MemoryModels::default());
+        let mut found = std::collections::BTreeSet::new();
+        for mesh in &scene.meshes {
+            let Some(key) = drawing_layer(mesh) else {
+                continue;
+            };
+            assert!(drawing.layer(&key).is_some(), "{}: {key}", mesh.name);
+            found.insert(key);
+        }
+        for key in [
+            "top_copper",
+            "inner1_copper",
+            "bottom_solder_mask",
+            "top_solder_paste",
+        ] {
+            assert!(found.contains(key), "{key}: {found:?}");
+        }
     }
 
     /// PV-FIELD-4.10
