@@ -110,10 +110,12 @@ Sources: `material/` in `crates/ecad-scene/src/`, and `material.rs`, `material/`
   the view and a box that isolates it.
 - **6.2** The regions of a group open below it. A click selects one, with Shift, Ctrl or Cmd beside
   others. Its hover text has its assignments, where they come from and why one does not hold.
-- **6.3** Interfaces have both links as text. That of the one looked at also names its two sides.
+- **6.3** Interfaces have both links as text. Below the list are the two sides of the one looked at.
 - **6.4** Every control has a name for a screen reader, and what does not fit the scene is listed as
   text. At most 100 lines of these are shown and the rest is counted.
 - **6.5** An open group shows 12 rows at a time and scrolls. Only those in view are laid out.
+- **6.6** The list of interfaces shows five at a time and scrolls. Only those in view are laid out. When
+  `MaterialView::interface` changes elsewhere, as by a click in the view, its row comes into view.
 
 ## Limits
 

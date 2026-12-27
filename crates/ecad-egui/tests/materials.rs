@@ -11,9 +11,9 @@ use std::sync::Arc;
 use ecad_egui::assembly::Pose;
 use ecad_egui::field::{FieldLayer, Probe};
 use ecad_egui::material::{
-    Assignment, Channel, Coloring, ContactPatch, Feature, GeometryRevision, Group, InterfaceSide,
-    MaterialEvent, MaterialMap, Others, Part, Problem, Region, RegionId, RegionState,
-    material_legend,
+    Assignment, Channel, Coloring, ContactPatch, Feature, GeometryRevision, Group, Interface,
+    InterfaceSide, MaterialEvent, MaterialMap, Others, Part, Problem, Region, RegionId,
+    RegionState, material_legend,
 };
 use ecad_egui::scene3d::{Scene3dData, Scene3dEvents, Scene3dView, ViewPreset};
 use ecad_egui::{Clip, MeshId};
@@ -521,6 +521,8 @@ fn the_legend_isolates_selects_and_looks_at_by_name() {
     let event = press(&mut host, &mut view, Role::Button, "plate on tray");
     assert_eq!(event, Some(MaterialEvent::Interface(Some(7))));
     assert_eq!(**view.materials().unwrap(), old);
+    expect_text(&host, "plate");
+    expect_text(&host, "left");
 
     view.set_data(Arc::new(scene(1.5)));
     settle(&mut host, &mut view);
@@ -570,6 +572,56 @@ fn a_long_group_lays_out_the_rows_in_view() {
     let rows = rows.count();
     assert!((10..20).contains(&rows), "{rows} rows");
     expect_text(&host, "Does not fit the scene (300)");
+}
+
+/// PV-MAT-6.6: a map with an interface for each of thousands of joints.
+#[test]
+fn a_long_list_of_interfaces_lays_out_the_rows_in_view() {
+    const COUNT: u64 = 5000;
+    let part = scene(1.0);
+    let mut large = map(&part);
+    let first = large.interfaces.remove(0);
+    large.interfaces = (0..COUNT)
+        .map(|id| Interface {
+            id,
+            name: format!("joint {id}").into(),
+            ..first.clone()
+        })
+        .collect();
+    let mut view = Scene3dView::new(Arc::new(part));
+    view.set_materials(Some(Arc::new(large)));
+    view.material_view.interfaces = true;
+    let mut host = Host::new();
+    settle(&mut host, &mut view);
+    let rows = |host: &Host| {
+        let names = host.nodes.iter().filter_map(|(_, n)| {
+            let is_row = n.role() == Role::Button;
+            n.label().filter(|_| is_row)?.strip_prefix("joint ")
+        });
+        let numbers: BTreeSet<u64> = names.filter_map(|n| n.parse().ok()).collect();
+        numbers
+    };
+    let seen = rows(&host);
+    assert!((5..=7).contains(&seen.len()), "{seen:?}");
+    assert_eq!(seen.first(), Some(&0));
+    let event = press(&mut host, &mut view, Role::Button, "joint 2");
+    assert_eq!(event, Some(MaterialEvent::Interface(Some(2))));
+    assert_eq!(rows(&host), seen, "one that was clicked stays in its place");
+
+    view.material_view.interface = Some(COUNT - 1);
+    // The list glides there.
+    for _ in 0..4 {
+        settle(&mut host, &mut view);
+    }
+    assert_eq!(rows(&host).last(), Some(&(COUNT - 1)));
+    let before = COUNT - 3;
+    let event = press(
+        &mut host,
+        &mut view,
+        Role::Button,
+        &format!("joint {before}"),
+    );
+    assert_eq!(event, Some(MaterialEvent::Interface(Some(before))));
 }
 
 /// PV-V3D-3.10
