@@ -313,3 +313,66 @@ fn a_part_and_a_net_are_framed_together() {
     assert!(!v.focus_items(&b, &BTreeSet::from([99]), &BTreeSet::from([99]), None));
     assert_eq!(v.camera, before);
 }
+
+/// PV-V3D-6.5
+#[test]
+fn markers_and_points_belong_to_the_board_of_their_instance() {
+    use ecad_egui::assembly::Pose;
+
+    let track = |x| Track {
+        layer: Layer::TOP_COPPER,
+        width: mm(0.5),
+        shape: Shape::Line {
+            start: Point::from_mm(x, 35.0),
+            end: Point::from_mm(x + 0.1, 35.0),
+        },
+        net: None,
+        component: None,
+    };
+    let mut b = board();
+    b.tracks.push(track(104.0));
+    let board = Scene3dData::build(&b, &SceneOptions::default(), &mut NoModels);
+    let mut data = Scene3dData::default();
+    let place = |position, rotation| Pose { position, rotation }.transform().unwrap();
+    let flat = place([0.0; 3], [0.0; 3]);
+    let turned = place([50.0, 5.0, 8.0], [0.0, 0.0, 90.0]);
+    let over = place([-50.0, 0.0, 0.0], [180.0, 0.0, 0.0]);
+    for (instance, place) in [(1, flat), (2, turned), (3, over)] {
+        data.append(&board, &place, instance, instance as usize * 10)
+            .unwrap();
+    }
+    let mut v = Scene3dView::new(Arc::new(data));
+    let mut h = Harness::new();
+    let spot = [104.05, 35.0];
+    let marks: Vec<_> = [1, 2, 3, 0, 7]
+        .map(|instance| Overlay3d {
+            instance,
+            ..Overlay3d::new(OverlayKind::Point(spot), Color32::RED)
+        })
+        .into();
+    frame(&mut h, &mut v, &marks);
+    for (i, instance) in [(0, 1), (1, 2)] {
+        // The marker is over the copper, and that place is the one of the board.
+        let copper = v.data().meshes.iter().find(|m| {
+            m.id.instance == instance && m.layer_id() == Some("top_copper") && m.vertices[5] > 0.5
+        });
+        let (low, high) = copper.unwrap().bounds;
+        let middle = [0, 1, 2].map(|k| f32::midpoint(low[k], high[k]));
+        let at = v.project(middle).unwrap();
+        let ([x, y], side) = v.board_point_of(instance, at).unwrap();
+        assert!((x - spot[0]).abs() + (y - spot[1]).abs() < 0.06, "{x} {y}");
+        assert_eq!(side, Side::Top);
+        h.hover(at.x + 2.0, at.y);
+        assert_eq!(frame(&mut h, &mut v, &marks).overlay, Some(i));
+    }
+    // The bottom of the third board is seen.
+    let side = |v: &Scene3dView| v.board_point_of(3, Pos2::new(150.0, 300.0)).unwrap().1;
+    assert_eq!(side(&v), Side::Bottom);
+    let below = v.project([-50.0 - 15.95, -15.0, 0.8]).unwrap();
+    h.hover(below.x, below.y);
+    assert_eq!(frame(&mut h, &mut v, &marks).overlay, Some(2));
+    // No board is the scene's own, so no point is one of it.
+    let events = frame(&mut h, &mut v, &marks);
+    assert_eq!(events.pointer, None);
+    assert_eq!(v.board_point_at(below), None);
+}

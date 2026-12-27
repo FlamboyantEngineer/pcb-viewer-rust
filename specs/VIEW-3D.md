@@ -226,6 +226,10 @@ Sources: `scene3d.rs` and `scene3d/` in `crates/ecad-scene/src/` and in `crates/
 - **6.4** `focus_board` frames an area of the board, for what has no model, straight from a side or in
   the direction the camera has. `focus_items` does so for parts and nets together, also for a net
   without pads and a part without a model (`Board::bbox_of`).
+- **6.5** `Overlay3d::instance` puts a marker on the board of an instance, in the millimetres of that board: it lies
+  on the face that is seen and goes along when the instance is moved. `board_point_of` gives the point of the board of
+  an instance. `board_point_at`, `pointer` and the point of `context` are those of the scene's own board, instance 0, and
+  `None` in a scene without one. `Hit::mesh` tells which board is under the pointer.
 
 ## PV-V3D-7 What is shown of each instance
 
