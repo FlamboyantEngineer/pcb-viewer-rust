@@ -184,12 +184,14 @@ files.
   sides, the plating, the build options and the spans that vias can have. `StackLayer::was` is the index that a layer
   had there, and `None` for a layer that was added since: a writer goes by it to tell a changed layer from a new one.
 - **11.2** Without a stack-up in the source it is `Stackup::standard` for the thickness and the number of copper layers, marked
-  `assumed`. A finish that the source only names is on both sides.
-- **11.3** `Stackup::issues` finds errors (structural layers without a thickness, a layer over 10 mm, a permittivity
-  below 1, a loss tangent outside 0 to 1, a coating between copper layers, two copper layers with nothing between them, no
-  copper or more than 32 layers of it) and warnings (an odd number of copper layers, a build that is not symmetric). `check_change`
-  refuses a change that brings a new error, that moves or removes an outer copper layer, that names a layer
-  twice or one that is not there, or that turns copper into something else. Errors that the board had before do not block.
+  `assumed`, with every copper layer that the board has. A finish that the source only names is on both sides.
+- **11.3** `Stackup::issues` finds errors (structural layers without a thickness, a permittivity below 1, a loss tangent
+  outside 0 to 1, a figure that is not a number, a coating between copper layers, two copper layers with nothing between
+  them, no copper or more than the 256 layers that can be numbered) and warnings (a layer over 10 mm, an odd number of copper layers, a
+  build that is not symmetric). Each has a `kind` for programs, its layer and a sentence. `check_change` refuses a change
+  that brings a new error, that moves or removes an outer copper layer, that names a layer twice or one that is
+  not there, or that turns copper into something else. An error does not block when the board had one of the same kind on
+  the same layer before, whatever the layer is called now and wherever it moved. An error on an added layer is new.
 - **11.4** After copper was added or removed, `renumber` numbers the copper layers from the top, `moved_copper` tells where
   the old ones went and `moved_span` where a via span goes. `Board::items_on_copper` counts what is in the way of
   removing a layer.
@@ -201,7 +203,21 @@ files.
   the other electrical, thermal and mechanical figures of the source in `MaterialProperties`; what has no field goes into `other`
   by its own name. `StackEntry::known_material` finds published figures by the name of the material. They are never
   part of the design. `StackEntry::material_among` takes a list of a program's own materials first, by the whole name
-  without regard to case, spaces and signs, and the published figures where those leave a gap.
+  without regard to case, spaces and signs (`same_material`), and the published figures where those leave a gap. A figure
+  that this version does not know is skipped when a board is read from JSON.
+- **11.7** `Stackup::insert` adds a layer like the nearest one of its kind, with a name that is free and no glass style, and
+  numbers the copper again. `Stackup::add_copper_pair` adds two copper layers around the middle, each with a dielectric. The
+  board stays as thick when the dielectric in the middle is thick enough and not locked, and cores and prepregs keep
+  taking turns.
+- **11.8** `StackupSupport` says what a file format stores of a layer of each material, of the finish, the plating and the build,
+  how many copper layers it has and which layers can be added and removed. The crate that writes the format gives the
+  value; the model has none for any format. `trimmed` gives a stack-up as it reads after it was written, `can_remove`
+  why a layer has to stay, and `issues` the errors that come from the format. `Stackup::lost_in` lists the figures of
+  materials that a file did not keep, by layer.
+- **11.9** `table` gives what is known of the layers as columns with a title, a unit and a cell for each layer, and marks
+  figures that are not from the design. `summary` describes the board and `via_notes` a make of vias, a line for each
+  thing. `StackEntry::kind_label` has the words for a layer and `length_text` those for a thickness: µm below 1 mm, mm from
+  there, or mil with three decimals.
 
 ## PV-BOARD-12 Plating
 

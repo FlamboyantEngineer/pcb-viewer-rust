@@ -1,10 +1,14 @@
 //! The stack-up as a list to look at and edit.
 
+use ecad_model::Severity;
 use ecad_model::board::{Board, Via, ViaMask, ViaProtection};
 use ecad_model::geometry::{Point, mm};
-use ecad_model::layer::{Layer, LayerSpan, StackEntry, StackMaterial};
+use ecad_model::layer::{Layer, LayerSpan, Side, StackEntry, StackMaterial};
 use ecad_model::stackup::{
-    DielectricKind, KnownMaterial, StackLayer, Stackup, SurfaceFinish, ViaKind, ViaSpan, moved_span,
+    BuildOptions, DielectricKind, FinishSupport, KeptLayer, KnownMaterial, LayerField,
+    MaterialProperties, StackIssue, StackIssueKind, StackLayer, Stackup, StackupSupport,
+    SurfaceFinish, TableOptions, ViaKind, ViaSpan, length_text, moved_span, same_material, summary,
+    table, via_notes,
 };
 
 fn via(from: Layer, to: Layer, drill: f64) -> Via {
@@ -68,8 +72,8 @@ fn a_finish_with_only_a_name_is_on_both_sides() {
     );
 }
 
-fn texts(stack: &Stackup) -> Vec<String> {
-    stack.issues().into_iter().map(|i| i.text).collect()
+fn kinds(issues: &[StackIssue]) -> Vec<StackIssueKind> {
+    issues.iter().map(|i| i.kind).collect()
 }
 
 /// PV-BOARD-11.3
@@ -86,18 +90,99 @@ fn faults_are_found_and_old_ones_do_not_block() {
     bad.layers[gap].entry.dielectric_constant = Some(0.5);
     bad.layers[gap].entry.loss_tangent = Some(f64::NAN);
     let errors = bad.check_change(&old).unwrap_err();
-    assert_eq!(errors.len(), 3, "{errors:?}");
+    assert_eq!(
+        kinds(&errors),
+        [
+            StackIssueKind::NoThickness,
+            StackIssueKind::Permittivity,
+            StackIssueKind::LossTangent
+        ]
+    );
+    assert!(errors.iter().all(|i| i.layer == Some(gap)));
     assert_eq!(bad.check_change(&bad), Ok(()));
 
     let mut shorted = old.clone();
     shorted.layers.remove(gap);
     let errors = shorted.check_change(&old).unwrap_err();
-    assert!(errors[0].contains("Nothing insulates"), "{errors:?}");
+    assert_eq!(kinds(&errors), [StackIssueKind::NotInsulated]);
+    for l in &mut shorted.layers {
+        l.entry.name.clear();
+    }
+    let errors = shorted.check_change(&old).unwrap_err();
+    assert_eq!(errors[0].text, "Nothing insulates Layer 5 from Layer 6");
 
     let mut lopsided = old.clone();
     lopsided.layers[gap - 2].entry.thickness += mm(0.2);
     assert_eq!(lopsided.check_change(&old), Ok(()));
-    assert!(texts(&lopsided)[0].contains("not symmetric"));
+    let issues = lopsided.issues();
+    assert_eq!(kinds(&issues), [StackIssueKind::NotSymmetric]);
+    assert_eq!(issues[0].severity, Severity::Warning);
+}
+
+/// PV-BOARD-11.3
+#[test]
+fn an_old_fault_stays_one_when_its_layer_is_renamed_or_moves_down() {
+    let mut old = board(4).stack();
+    let gap = old.copper()[0] + 1;
+    old.layers[gap].entry.thickness = 0;
+    let mut renamed = old.clone();
+    renamed.layers[gap].entry.name = "PP outer".to_owned();
+    assert_eq!(renamed.check_change(&old), Ok(()));
+
+    for l in &mut old.layers {
+        l.entry.name.clear();
+    }
+    let mut moved = old.clone();
+    let added = StackLayer {
+        was: None,
+        entry: StackEntry {
+            thickness: mm(0.1),
+            ..StackEntry::default()
+        },
+    };
+    moved.layers.insert(gap, added);
+    assert_eq!(moved.check_change(&old), Ok(()));
+
+    let mut coated = board(4).stack();
+    coated.layers[gap].entry.material = StackMaterial::SolderMask;
+    let mut renamed = coated.clone();
+    renamed.layers[gap].entry.name = "Mask inside".to_owned();
+    renamed.layers[gap - 1].entry.name = "Top".to_owned();
+    assert_eq!(renamed.check_change(&coated), Ok(()));
+}
+
+/// PV-BOARD-11.3
+#[test]
+fn a_new_fault_is_found_beside_an_old_one_of_the_same_name() {
+    let mut old = board(4).stack();
+    let gaps: Vec<_> = (0..old.layers.len())
+        .filter(|&i| old.layers[i].entry.material == StackMaterial::Dielectric)
+        .collect();
+    for &i in &gaps {
+        old.layers[i].entry.name = "Prepreg".to_owned();
+    }
+    old.layers[gaps[0]].entry.thickness = 0;
+    let mut new = old.clone();
+    new.layers[gaps[2]].entry.thickness = 0;
+    let errors = new.check_change(&old).unwrap_err();
+    assert_eq!(kinds(&errors), [StackIssueKind::NoThickness]);
+    assert_eq!(errors[0].layer, Some(gaps[2]));
+}
+
+/// PV-BOARD-11.6
+#[cfg(feature = "serde")]
+#[test]
+fn a_board_with_figures_of_a_newer_version_reads() {
+    let mut stack = board(2);
+    stack.finish_layers[0] = Some(SurfaceFinish::default());
+    stack.stackup[2].properties.density_g_cm3 = Some(1.8);
+    stack.build.edge_plating = true;
+    let mut json = serde_json::to_value(&stack).unwrap();
+    for place in ["/stackup/2/properties", "/finish_layers/0", "/build"] {
+        json.pointer_mut(place).unwrap()["roughness_um"] = 1.5.into();
+    }
+    let read: Board = serde_json::from_value(json).unwrap();
+    assert_eq!(read, stack);
 }
 
 /// PV-BOARD-11.3
@@ -108,16 +193,24 @@ fn the_outer_copper_and_the_origins_stay() {
     let mut gone = old.clone();
     gone.layers.drain(copper[0]..copper[1]);
     let errors = gone.check_change(&old).unwrap_err();
-    assert!(errors.iter().any(|e| e.contains("outer")), "{errors:?}");
+    assert!(kinds(&errors).contains(&StackIssueKind::OuterMoved));
 
     let mut twice = old.clone();
     let copy = twice.layers[copper[1] - 1].clone();
     twice.layers.insert(copper[1], copy);
-    assert!(twice.check_change(&old).unwrap_err()[0].contains("twice"));
+    let errors = twice.check_change(&old).unwrap_err();
+    assert_eq!(kinds(&errors), [StackIssueKind::ListedTwice]);
+    assert_eq!(errors[0].layer, Some(copper[1]));
 
     let mut unknown = old.clone();
     unknown.layers[0].was = Some(99);
-    assert!(unknown.check_change(&old).unwrap_err()[0].contains("no layer 99"));
+    let errors = unknown.check_change(&old).unwrap_err();
+    assert_eq!(kinds(&errors), [StackIssueKind::UnknownLayer]);
+
+    let mut turned = old.clone();
+    turned.layers[copper[1]].entry.material = StackMaterial::Dielectric;
+    let errors = turned.check_change(&old).unwrap_err();
+    assert_eq!(kinds(&errors), [StackIssueKind::CopperChanged]);
 }
 
 /// PV-BOARD-11.4
@@ -256,4 +349,278 @@ fn own_materials_go_before_the_published_ones_and_leave_the_gaps_to_them() {
     assert_eq!(of(StackMaterial::Dielectric, "PP-0061"), None);
     assert_eq!(of(StackMaterial::Dielectric, ""), None);
     assert_eq!(of(StackMaterial::Copper, "PP-006").unwrap().name, "Copper");
+}
+
+/// PV-BOARD-11.2, PV-BOARD-11.3
+#[test]
+fn a_backplane_has_all_its_layers_and_a_format_can_refuse_them() {
+    let tall = Board {
+        thickness: mm(6.0),
+        copper_layer_count: 40,
+        ..Board::default()
+    };
+    let mut stack = tall.stack();
+    assert_eq!(stack.copper().len(), 40);
+    assert_eq!(stack.thickness(), mm(6.0));
+    assert_eq!(stack.issues(), []);
+    let format = StackupSupport {
+        most_copper: 32,
+        ..StackupSupport::NOTHING
+    };
+    let errors = format.issues(&stack);
+    assert_eq!(kinds(&errors), [StackIssueKind::TooManyCopper]);
+    assert_eq!(errors[0].text, "40 copper layers are more than 32");
+    assert_eq!(format.issues(&Stackup::standard(32, mm(3.0))), []);
+
+    let core = stack.copper()[1] + 1;
+    stack.layers[core].entry.thickness = mm(12.0);
+    let thick = stack.issues();
+    assert_eq!(thick[0].kind, StackIssueKind::TooThick);
+    assert_eq!(thick[0].severity, Severity::Warning);
+    assert_eq!(stack.check_change(&tall.stack()), Ok(()));
+
+    let most = Stackup::standard(1000, mm(30.0));
+    assert_eq!(most.copper().len(), 256);
+    let numbers: std::collections::BTreeSet<_> = most
+        .copper()
+        .iter()
+        .map(|&i| most.layers[i].entry.layer)
+        .collect();
+    assert_eq!(numbers.len(), 256);
+    let mut over = most;
+    over.insert(3, StackMaterial::Copper, None);
+    assert!(kinds(&over.issues()).contains(&StackIssueKind::TooManyCopper));
+}
+
+/// PV-BOARD-11.7
+#[test]
+fn a_copper_pair_goes_to_the_middle_and_keeps_the_board_as_thick() {
+    let mut stack = Stackup::standard(2, 1_600_000);
+    for layers in [4, 6, 8] {
+        assert!(stack.add_copper_pair());
+        assert_eq!(stack.copper().len(), layers);
+        assert_eq!(stack.thickness(), 1_600_000);
+        assert!(stack.symmetric());
+        let kinds: Vec<_> = stack.layers.iter().filter_map(|l| l.entry.kind).collect();
+        assert_eq!(kinds.first(), Some(&DielectricKind::Prepreg));
+        assert!(kinds.windows(2).all(|k| k[0] != k[1]), "{kinds:?}");
+        assert_eq!(stack.issues(), []);
+    }
+    let mut names: Vec<_> = stack.layers.iter().map(|l| l.entry.name.clone()).collect();
+    names.sort();
+    names.dedup();
+    assert_eq!(names.len(), stack.layers.len());
+
+    let mut single = Stackup::standard(1, 1_600_000);
+    assert!(!single.add_copper_pair());
+}
+
+/// PV-BOARD-11.7
+#[test]
+fn an_added_layer_is_like_those_of_its_kind() {
+    let mut stack = board(4).stack();
+    let copper = stack.copper();
+    stack.layers[copper[0] + 1].entry.substance = "PP-006".to_owned();
+    stack.layers[copper[0] + 1].entry.properties = MaterialProperties {
+        construction: Some("7628".to_owned()),
+        resin_percent: Some(50.0),
+        ..MaterialProperties::default()
+    };
+    let at = copper[0] + 2;
+    stack.insert(at, StackMaterial::Dielectric, Some(DielectricKind::Prepreg));
+    let added = &stack.layers[at];
+    assert_eq!(added.was, None);
+    assert_eq!(added.entry.substance, "PP-006");
+    assert_eq!(added.entry.thickness, mm(0.1));
+    assert_eq!(added.entry.properties.resin_percent, Some(50.0));
+    assert_eq!(added.entry.properties.construction, None);
+    assert_eq!(added.entry.name, "Dielectric 4");
+
+    stack.insert(at + 1, StackMaterial::Copper, None);
+    assert_eq!(stack.layers[at + 1].entry.layer, Some(Layer::Copper(1)));
+    assert_eq!(stack.layers[at + 1].entry.thickness, mm(0.035));
+
+    stack.insert(usize::MAX, StackMaterial::SolderMask, None);
+    let mask = &stack.layers.last().unwrap().entry;
+    assert_eq!(mask.layer, Some(Layer::SolderMask(Side::Bottom)));
+    assert_eq!(mask.thickness, mm(0.01));
+}
+
+/// What a simple file format stores.
+const FORMAT: StackupSupport = StackupSupport {
+    most_copper: 32,
+    movable: &[StackMaterial::Copper, StackMaterial::Dielectric],
+    copper: &[LayerField::Name, LayerField::Thickness],
+    dielectric: &[
+        LayerField::Thickness,
+        LayerField::Substance,
+        LayerField::DielectricConstant,
+        LayerField::FrequencyHz,
+    ],
+    finish: FinishSupport::Name,
+    ..StackupSupport::NOTHING
+};
+
+/// PV-BOARD-11.8
+#[test]
+fn only_layers_that_a_format_can_leave_out_can_be_removed() {
+    let mut stack = board(4).stack();
+    let copper = stack.copper();
+    assert_eq!(FORMAT.can_remove(&stack, copper[1]), Ok(()));
+    assert_eq!(FORMAT.can_remove(&stack, copper[1] + 1), Ok(()));
+    let outer = Err(KeptLayer::OuterCopper);
+    assert_eq!(FORMAT.can_remove(&stack, copper[0]), outer);
+    assert_eq!(FORMAT.can_remove(&stack, copper[3]), outer);
+    assert_eq!(FORMAT.can_remove(&stack, 0), Err(KeptLayer::Coating));
+    assert_eq!(FORMAT.can_remove(&stack, 99), Err(KeptLayer::Missing));
+    stack.insert(0, StackMaterial::SolderMask, None);
+    assert_eq!(FORMAT.can_remove(&stack, 0), Ok(()));
+}
+
+/// PV-BOARD-11.8
+#[test]
+fn what_a_format_leaves_out_is_known_before_and_after() {
+    let mut stack = board(2).stack();
+    let copper = stack.copper()[0];
+    let e = &mut stack.layers[copper + 1].entry;
+    e.properties.density_g_cm3 = Some(1.85);
+    e.properties.glass_transition_c = Some(170.0);
+    e.properties.frequency_hz = Some(1e9);
+    e.properties
+        .other
+        .insert("Grade".to_owned(), "A".to_owned());
+    stack.finish[1] = Some(SurfaceFinish {
+        name: "ENIG".to_owned(),
+        material: "Au".to_owned(),
+        ..SurfaceFinish::default()
+    });
+    stack.plating.hole_wall = Some(mm(0.02));
+    stack.build.edge_plating = true;
+
+    let written = FORMAT.trimmed(&stack);
+    let e = &written.layers[copper + 1].entry;
+    assert_eq!(e.name, "");
+    assert_eq!((e.kind, e.loss_tangent), (None, None));
+    assert_eq!(e.dielectric_constant, Some(4.5));
+    assert_eq!(e.properties.frequency_hz, Some(1e9));
+    assert_eq!(written.layers[copper].entry.name, "top_copper");
+    let finish = written.finish.each_ref().map(|f| f.as_ref().unwrap());
+    assert_eq!(finish[0], finish[1]);
+    assert_eq!(
+        (finish[0].name.as_str(), finish[0].material.as_str()),
+        ("ENIG", "")
+    );
+    assert!(written.plating.is_unknown());
+    assert_eq!(written.build, BuildOptions::default());
+
+    let lost = stack.lost_in(&written);
+    assert_eq!(lost.len(), 1);
+    assert_eq!(lost[0].layer, copper + 1);
+    let expected = MaterialProperties {
+        density_g_cm3: Some(1.85),
+        glass_transition_c: Some(170.0),
+        other: [("Grade".to_owned(), "A".to_owned())].into(),
+        ..MaterialProperties::default()
+    };
+    assert_eq!(lost[0].properties, expected);
+    assert_eq!(written.lost_in(&written), []);
+}
+
+/// PV-BOARD-11.6
+#[test]
+fn material_names_differ_by_letters_and_digits_only() {
+    assert!(same_material("RO 4350-B", "ro4350b"));
+    assert!(!same_material("FR408", "FR-4"));
+}
+
+/// PV-BOARD-11.9
+#[test]
+fn every_kind_of_layer_has_words_of_its_own() {
+    let words: std::collections::BTreeSet<_> = StackMaterial::KINDS
+        .into_iter()
+        .map(|(material, kind)| {
+            let entry = StackEntry {
+                material,
+                kind,
+                ..StackEntry::default()
+            };
+            entry.kind_label()
+        })
+        .collect();
+    assert_eq!(words.len(), 10);
+}
+
+/// PV-BOARD-11.9
+#[test]
+fn a_table_has_a_cell_for_every_layer_and_marks_typical_figures() {
+    let mut stack = board(4).stack();
+    for l in &mut stack.layers {
+        l.entry.dielectric_constant = None;
+    }
+    let options = TableOptions {
+        typical: true,
+        ..TableOptions::default()
+    };
+    let columns = table(&stack, &options);
+    assert!(columns.iter().all(|c| c.cells.len() == stack.layers.len()));
+    let titles: Vec<_> = columns.iter().map(|c| c.title).collect();
+    assert_eq!(
+        titles[..5],
+        ["Type", "Material", "Thickness", "Weight", "Dk"]
+    );
+    let core = stack.copper()[0] + 1;
+    let cell = |title: &str| {
+        let column = columns.iter().find(|c| c.title == title).unwrap();
+        (column.cells[core].text.as_str(), column.cells[core].typical)
+    };
+    assert_eq!(cell("Type"), ("Prepreg", false));
+    assert_eq!(cell("Dk"), ("4.5", true));
+    assert_eq!(cell("Df"), ("0.02", false));
+    let tg = columns
+        .iter()
+        .find(|c| c.title == "Glass transition")
+        .unwrap();
+    assert_eq!(tg.unit, "°C");
+    let own = table(&stack, &TableOptions::default());
+    assert!(own.iter().all(|c| c.title != "Dk"));
+}
+
+/// PV-BOARD-11.9
+#[test]
+fn the_board_and_its_vias_are_described_in_lines() {
+    let mut b = board(4);
+    b.vias = vec![via(Layer::TOP_COPPER, Layer::Copper(1), 0.3)];
+    let stack = b.stack();
+    assert_eq!(summary(&stack, false), ["1.6 mm thick, 4 copper layers"]);
+    assert_eq!(
+        via_notes(&stack, &b.via_types()[0], false)[..4],
+        ["Blind", "L1 to L2", "Hole 300 µm", "Pad 600 µm"]
+    );
+    assert_eq!(length_text(mm(0.3), true), "11.811 mil");
+    assert_eq!(length_text(mm(1.0), false), "1 mm");
+}
+
+/// PV-JSON-1.7
+#[cfg(feature = "serde")]
+#[test]
+fn the_kinds_of_issues_have_the_names_of_the_serde_form() {
+    for kind in [
+        StackIssueKind::NoThickness,
+        StackIssueKind::TooThick,
+        StackIssueKind::Permittivity,
+        StackIssueKind::LossTangent,
+        StackIssueKind::NotANumber,
+        StackIssueKind::CoatingInside,
+        StackIssueKind::NotInsulated,
+        StackIssueKind::NoCopper,
+        StackIssueKind::TooManyCopper,
+        StackIssueKind::OddCopper,
+        StackIssueKind::NotSymmetric,
+        StackIssueKind::UnknownLayer,
+        StackIssueKind::ListedTwice,
+        StackIssueKind::CopperChanged,
+        StackIssueKind::OuterMoved,
+    ] {
+        assert_eq!(serde_json::to_value(kind).unwrap(), kind.as_str());
+    }
 }
