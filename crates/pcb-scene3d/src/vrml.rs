@@ -4,6 +4,7 @@
 //! KiCad VRML models are drawn in tenths of an inch; [`parse`] scales them to millimetres.
 
 use std::collections::HashMap;
+use std::fmt::Write as _;
 
 use crate::Material;
 use crate::loaders::{LoadedModel, ModelError};
@@ -100,6 +101,8 @@ type NodeId = usize;
 #[derive(Debug, Default)]
 struct Node {
     kind: String,
+    /// The name that `DEF` gives it.
+    name: String,
     fields: HashMap<String, Value>,
 }
 
@@ -164,6 +167,7 @@ impl Parser {
                     return None;
                 };
                 let n = self.node()?;
+                self.nodes[n].name.clone_from(&name);
                 self.defs.insert(name, n);
                 Some(n)
             }
@@ -174,6 +178,7 @@ impl Parser {
                 self.pos += 1;
                 let mut node = Node {
                     kind: w,
+                    name: String::new(),
                     fields: HashMap::new(),
                 };
                 loop {
@@ -473,6 +478,11 @@ fn shape(nodes: &[Node], n: &Node, m: &Mat4, w: &mut Walk) {
         .and_then(|v| v.first().copied())
         .unwrap_or(0.2);
     let roughness = (1.0 - shininess as f32).clamp(0.2, 1.0);
+    // A name must be given once only, so that a second material of the finish has a number.
+    let finish = material.and_then(|m| {
+        let name = m.name.trim_end_matches(|c: char| c.is_ascii_digit());
+        crate::refine::finish(name.strip_suffix('_').unwrap_or(&m.name))
+    });
     // The mesh of one colour; colours of a `Color` node replace the diffuse colour.
     let mesh_for =
         |out: &mut LoadedModel, by_color: &mut HashMap<[u32; 5], usize>, color: [f64; 3]| {
@@ -480,12 +490,10 @@ fn shape(nodes: &[Node], n: &Node, m: &Mat4, w: &mut Walk) {
             let [r, g, b, a] = rgba;
             let key = [r, g, b, a, roughness].map(|v| (v.clamp(0.0, 1.0) * 1000.0).round() as u32);
             *by_color.entry(key).or_insert_with(|| {
-                out.materials.push(Material::from_srgb_f32(
-                    &format!("vrml{}", out.materials.len()),
-                    rgba,
-                    0.0,
-                    roughness,
-                ));
+                let name = format!("vrml{}", out.materials.len());
+                let material = Material::from_srgb_f32(&name, rgba, 0.0, roughness);
+                out.materials
+                    .push(material.finished(finish.map_or("", |f| f.id)));
                 out.meshes.push(Mesh::new(
                     format!("vrml{}", out.meshes.len()),
                     out.materials.len() - 1,
@@ -742,7 +750,7 @@ fn newell(face: &[[f64; 3]]) -> [f64; 3] {
 /// Triangulates one face with unit normal `n` into corner triples: a triangle directly, a
 /// larger face with earcut in its own plane (so a concave face is not fanned across its
 /// notch), keeping the face's winding. Without `cut` it is fanned.
-fn triangulate(face: &[[f64; 3]], n: [f64; 3], cut: bool) -> Vec<[usize; 3]> {
+pub(crate) fn triangulate(face: &[[f64; 3]], n: [f64; 3], cut: bool) -> Vec<[usize; 3]> {
     if face.len() < 3 {
         return Vec::new();
     }
@@ -779,6 +787,93 @@ fn triangulate(face: &[[f64; 3]], n: [f64; 3], cut: bool) -> Vec<[usize; 3]> {
             }
         })
         .collect()
+}
+
+/// Writes a model as VRML that [`parse`] reads the same: a shape for each mesh, whose material has the
+/// name of the finish when it has one.
+pub(crate) fn write(model: &LoadedModel) -> String {
+    let mut out = String::from("#VRML V2.0 utf8\n");
+    let mut names: HashMap<&str, usize> = HashMap::new();
+    for mesh in model.meshes.iter().filter(|m| !m.is_empty()) {
+        let Some(material) = model.materials.get(mesh.material) else {
+            continue;
+        };
+        let finish = crate::refine::finish(&material.name);
+        let def = finish.map_or_else(String::new, |f| {
+            let count = names.entry(f.id).or_default();
+            *count += 1;
+            match count {
+                1 => format!("DEF {} ", f.id),
+                n => format!("DEF {}_{n} ", f.id),
+            }
+        });
+        let [r, g, b, a] = material.color;
+        let rgb = [r, g, b].map(crate::linear_to_srgb);
+        // The metals of KiCad's own models reflect in their colour and are darker without a light.
+        let shine = if material.metallic > 0.5 { 0.9 } else { 0.12 };
+        let [r, g, b] = rgb.map(short::<4>);
+        let [sr, sg, sb] = rgb.map(|v| short::<4>(v * shine));
+        let _ = write!(
+            out,
+            "Shape {{\nappearance Appearance {{ material {def}Material {{\n\
+             diffuseColor {r} {g} {b}\nspecularColor {sr} {sg} {sb}\nambientIntensity 0.3\n\
+             shininess {}\ntransparency {}\n}} }}\n\
+             geometry IndexedFaceSet {{\nsolid FALSE\ncoord Coordinate {{ point [\n",
+            short::<4>(1.0 - material.roughness),
+            short::<4>(1.0 - a),
+        );
+        // Each point and each normal once: a mesh has them again for each triangle.
+        let points = Shared::of(&mesh.positions, |v| short::<6>(v / UNIT_MM as f32));
+        let normals = Shared::of(&mesh.normals, short::<3>);
+        out.push_str(&points.list);
+        out.push_str("] }\nnormal Normal { vector [\n");
+        out.push_str(&normals.list);
+        out.push_str("] }\ncoordIndex [\n");
+        points.write_index(&mesh.indices, &mut out);
+        out.push_str("]\nnormalIndex [\n");
+        normals.write_index(&mesh.indices, &mut out);
+        out.push_str("]\n} }\n");
+    }
+    out
+}
+
+/// Vectors as text, each one once.
+struct Shared {
+    list: String,
+    /// The place in the list for each vector given.
+    place: Vec<usize>,
+}
+
+impl Shared {
+    fn of(vectors: &[[f32; 3]], text: impl Fn(f32) -> String) -> Self {
+        let mut list = String::new();
+        let mut known: HashMap<String, usize> = HashMap::new();
+        let place = vectors.iter().map(|v| {
+            let line = v.map(&text).join(" ");
+            let next = known.len();
+            *known.entry(line).or_insert_with_key(|line| {
+                list.push_str(line);
+                list.push('\n');
+                next
+            })
+        });
+        let place = place.collect();
+        Self { list, place }
+    }
+
+    fn write_index(&self, indices: &[u32], out: &mut String) {
+        for t in indices.as_chunks::<3>().0 {
+            let [a, b, c] = t.map(|i| self.place.get(i as usize).copied().unwrap_or(0));
+            let _ = writeln!(out, "{a} {b} {c} -1");
+        }
+    }
+}
+
+/// A number with up to `N` decimals and no zeros at its end.
+fn short<const N: usize>(v: f32) -> String {
+    let text = format!("{v:.N$}");
+    let text = text.trim_end_matches('0').trim_end_matches('.');
+    if text == "-0" { "0" } else { text }.to_owned()
 }
 
 fn axis_angle(axis: [f64; 3], angle: f64) -> Mat4 {

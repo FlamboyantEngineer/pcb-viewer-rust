@@ -20,6 +20,8 @@ and Gerber live in sibling repositories and fill the same model.
 
 Left, two housings lack a side, and a plate is one solid with its seal. Right, one housing was closed and the seal is
 a body of its own, both through [the model editing API](specs/MODEL-EDIT.md).
+The colours of a supplied model become metals and standard plastics, and maker names and watermarks come
+off it, as [the caller chooses](specs/REFINE.md).
 
 ![Stack-up of an eight-layer board from the side, with micro, blind, buried and through vias and a table of materials](docs/images/stackup.png)
 

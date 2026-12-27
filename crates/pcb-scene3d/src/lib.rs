@@ -63,12 +63,14 @@ pub mod mesh;
 pub mod nearest;
 #[cfg(feature = "picture")]
 pub mod picture;
+pub mod refine;
 mod regions;
 mod snapshot;
 #[cfg(feature = "step")]
 pub mod step;
 mod surface;
 mod sweep;
+mod union;
 pub mod vrml;
 
 pub use layer::SceneLayer;

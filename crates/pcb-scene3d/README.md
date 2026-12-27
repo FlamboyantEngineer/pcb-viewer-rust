@@ -13,6 +13,7 @@ Features, all off by default: `step` (STEP models, pulls in the `truck` crates),
 
 - Specification: [SCENE](../../specs/SCENE.md), [ANALYSIS-GEOMETRY](../../specs/ANALYSIS-GEOMETRY.md),
   [MODELS](../../specs/MODELS.md), [MODEL-EDIT](../../specs/MODEL-EDIT.md),
+  [REFINE](../../specs/REFINE.md),
   [CONTACTS](../../specs/CONTACTS.md)
 - Part of [PCB Viewer Rust](../../README.md), which has pictures, examples and the build steps.
 

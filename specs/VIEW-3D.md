@@ -80,6 +80,8 @@ Sources: `scene3d.rs` and `scene3d/` in `crates/ecad-scene/src/` and in `crates/
   scene and the millimetres of the board of an instance, where that is now, and `instance_board` gives its origin
   and thickness. An instance that is not there has none, also instance 0 of a scene that began empty.
   A snapshot saves them; one from before this has 0 for both.
+- **2.20** A component whose material is metallic reflects light as the metal of the board does; all others look
+  like plastic. While a component is highlighted it has the plain light of a highlight.
 
 ## PV-V3D-3 Camera and input
 

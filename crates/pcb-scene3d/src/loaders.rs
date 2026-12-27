@@ -38,6 +38,9 @@ impl LoadedModel {
     }
 }
 
+/// The name of the material of surfaces to which a STEP file gives no colour.
+pub const UNCOLORED: &str = "uncolored";
+
 /// Why a model was not loaded.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
