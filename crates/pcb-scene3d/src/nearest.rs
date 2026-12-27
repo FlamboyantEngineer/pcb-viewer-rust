@@ -294,27 +294,45 @@ pub fn nearest_within(
         Stopped,
         Touching,
     }
-    let mut best: Option<Nearest> = None;
+    let mut best = Best::default();
     let mut limit = limit;
     let end = walk((a, at_a), (b, at_b), &mut limit, &mut |found, limit| {
         if stop() {
             return ControlFlow::Break(End::Stopped);
         }
-        if found.distance <= *limit && best.is_none_or(|b| found.distance < b.distance) {
-            *limit = (found.distance - SLACK).max(0.0);
-            best = Some(found);
-            // Nothing is nearer than touching.
-            if found.distance <= 0.0 {
-                return ControlFlow::Break(End::Touching);
-            }
+        if best.offer(found, limit) {
+            return ControlFlow::Break(End::Touching);
         }
         ControlFlow::Continue(())
     });
     match end {
         ControlFlow::Break(End::Stopped) => ControlFlow::Break(()),
         ControlFlow::Break(End::Touching) | ControlFlow::Continue(()) => {
-            ControlFlow::Continue(best)
+            ControlFlow::Continue(best.0)
         }
+    }
+}
+
+/// The nearest pair of those that a search has come to.
+#[derive(Debug, Clone, Copy, Default)]
+struct Best(Option<Nearest>);
+
+impl Best {
+    /// How near another pair has to be to be worth a look.
+    fn limit(&self) -> f64 {
+        (self.0).map_or(f64::INFINITY, |b| (b.distance - SLACK).max(0.0))
+    }
+
+    /// Takes a pair that is nearer, and lowers the limit then. Gives whether it touches: nothing is nearer
+    /// than that.
+    fn offer(&mut self, found: Nearest, limit: &mut f64) -> bool {
+        let is_nearer = self.0.is_none_or(|b| found.distance < b.distance);
+        if found.distance > *limit || !is_nearer {
+            return false;
+        }
+        self.0 = Some(found);
+        *limit = self.limit();
+        found.distance <= 0.0
     }
 }
 
@@ -344,7 +362,7 @@ pub fn pairs_within<B>(
 pub struct Search {
     /// `None` before the first step.
     open: Option<Vec<Pair>>,
-    best: Option<Nearest>,
+    best: Best,
 }
 
 impl Search {
@@ -357,9 +375,7 @@ impl Search {
         steps: &mut u64,
     ) -> Poll<Option<Nearest>> {
         let mut open = (self.open.take()).unwrap_or_else(|| Pair::first((a, at_a), (b, at_b)));
-        let past =
-            |best: &Option<Nearest>| best.map_or(f64::INFINITY, |b| (b.distance - SLACK).max(0.0));
-        let mut limit = past(&self.best);
+        let mut limit = self.best.limit();
         let mut of_leaf = Vec::with_capacity(LEAF);
         while let Some(pair) = open.pop() {
             let mut used = 1;
@@ -372,14 +388,8 @@ impl Search {
                 &mut limit,
                 &mut |found, limit| {
                     used += 1;
-                    if found.distance <= *limit && best.is_none_or(|b| found.distance < b.distance)
-                    {
-                        *best = Some(found);
-                        *limit = past(best);
-                        // Nothing is nearer than touching.
-                        if found.distance <= 0.0 {
-                            return ControlFlow::Break(());
-                        }
+                    if best.offer(found, limit) {
+                        return ControlFlow::Break(());
                     }
                     ControlFlow::Continue(())
                 },
@@ -394,7 +404,7 @@ impl Search {
             }
         }
         self.open = Some(open);
-        Poll::Ready(self.best)
+        Poll::Ready(self.best.0)
     }
 }
 
