@@ -45,11 +45,14 @@ fn a_contact_found_before_a_move_is_out_of_date_after_it_was_saved_too() {
     moved.transform[12] += 3.0;
     assert_eq!(map.check(&after).problems(), [Problem::PatchStale(7)]);
 
-    let text = serde_json::to_string(&map).unwrap();
-    let read: MaterialMap = serde_json::from_str(&text).unwrap();
-    assert_eq!(read, map);
-    assert_eq!(read.check(&after).problems(), [Problem::PatchStale(7)]);
-    assert_eq!(read.check(&before).problems(), []);
+    #[cfg(feature = "serde")]
+    {
+        let text = serde_json::to_string(&map).unwrap();
+        let read: MaterialMap = serde_json::from_str(&text).unwrap();
+        assert_eq!(read, map);
+        assert_eq!(read.check(&after).problems(), [Problem::PatchStale(7)]);
+        assert_eq!(read.check(&before).problems(), []);
+    }
 
     // A host with a format of its own keeps the same numbers.
     let patch = map.interfaces[0].patch.take().unwrap();
@@ -60,6 +63,7 @@ fn a_contact_found_before_a_move_is_out_of_date_after_it_was_saved_too() {
 }
 
 /// PV-MAT-5.9: the names in a saved map.
+#[cfg(feature = "serde")]
 #[test]
 fn a_saved_map_has_plain_names() {
     let scene = scene(1.0);
