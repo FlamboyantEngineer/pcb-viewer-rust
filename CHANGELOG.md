@@ -138,6 +138,28 @@ fn section_of(ui: &mut egui::Ui, view: &mut Scene3dView, section: &mut SectionPl
 `AxisSection` is a section by the numbers that a person types: across an axis, with two angles from there. It takes the
 same events with `follow` and keeps the numbers that it was given.
 
+### Views without a second copy in the host
+
+| Before | Now |
+| --- | --- |
+| `gap_list(ui, gaps)`, `profile_plot(ui, profile, like, size)` | `gap_list(ui, gaps, unit)`, `profile_plot(ui, profile, like, unit, size)`, with a `LengthUnit` |
+| A literal of `Overlay3d` | It has `ink`; `..Overlay3d::new(…)` fills it |
+| A literal of `pcb_scene3d::mesh::Mesh` or `CpuMesh` | They have `pin`: the pin of the part that the mesh belongs to |
+| `ViewWord: Eq` | `PartialEq`, for words with a number |
+| Models and STEP parts written by `write_to` and `write_all` | A new version. The older form is refused, so decode the file again |
+
+`Scene3dView::unavailable` is true with a renderer other than `glow` too, and the view says so. A test that
+runs egui without painting calls `run_unpainted(&ctx)` once, or the view takes it for such a renderer.
+
+New: `SectionTool` holds the section of a view with its switch, its handles and what a drag does, and
+`Scene3dView::set_section` shows it. `Scene3dView::show_nets` highlights nets, `set_instance_visible` hides one
+instance and keeps the rest of its look, and `Scene3dLook::selected` colours what is selected. `SectionView` has a
+navigation, a unit and a look. The words of the contact, material, field and section panels go through `translate`.
+`MeasureSession` has `hover`, `click` and `picture` for a view of the host, with `Quantity::COMMON` and
+`PickFilter::ALL` for its lists. `BoardRenderer::with_options` takes the options of a board drawing.
+`ecad_draw::emphasis` has the looks of a selection and of nets as plain meshes. `FrameSequence::advance` plays on a
+clock of the host. A `ReviewState` is saved with serde.
+
 ### Looks, the unit and the view cube
 
 | Before | Now |
