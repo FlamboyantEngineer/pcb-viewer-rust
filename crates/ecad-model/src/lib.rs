@@ -100,6 +100,13 @@ pub enum SourceFormat {
     Gerber,
     /// An ODB++ job (Siemens/Valor product model): a directory tree or a `.tgz`/`.zip` of one.
     OdbPlusPlus,
+    /// `OrCAD` Capture, and Allegro or `OrCAD` PCB Editor.
+    #[cfg_attr(feature = "serde", serde(rename = "orcad"))]
+    OrCad,
+    /// EAGLE.
+    Eagle,
+    /// PADS Layout and PADS Logic.
+    Pads,
     /// Anything else.
     #[default]
     #[cfg_attr(feature = "serde", serde(other))]
@@ -575,6 +582,9 @@ mod tests {
             SourceFormat::Altium,
             SourceFormat::Gerber,
             SourceFormat::OdbPlusPlus,
+            SourceFormat::OrCad,
+            SourceFormat::Eagle,
+            SourceFormat::Pads,
             SourceFormat::Other,
         ] {
             let json = serde_json::to_string(&format).unwrap();

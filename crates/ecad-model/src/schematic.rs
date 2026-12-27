@@ -331,7 +331,7 @@ impl Schematic {
     /// Gives a `model.schematic.invalid-instance` error when the list was invalid, and a
     /// `model.schematic.instance-limit` error when the hierarchy is too large ([`Schematic::try_build_instances`]).
     pub fn ensure_instances(&mut self, format: crate::SourceFormat) -> Vec<crate::Diagnostic> {
-        use crate::SourceFormat::{Altium, Gerber, KiCad, OdbPlusPlus, Other};
+        use crate::SourceFormat::{Altium, Eagle, Gerber, KiCad, OdbPlusPlus, OrCad, Other, Pads};
         let mut notes = Vec::new();
         if !self.has_valid_instances() {
             notes.push(crate::Diagnostic::error(
@@ -343,7 +343,7 @@ impl Schematic {
         }
         let built = match format {
             KiCad | Altium => self.try_build_instances_by_path(),
-            Gerber | OdbPlusPlus | Other => self.try_build_instances(),
+            Gerber | OdbPlusPlus | OrCad | Eagle | Pads | Other => self.try_build_instances(),
         };
         if let Err(error) = built {
             let code = "model.schematic.instance-limit";
