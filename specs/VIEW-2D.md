@@ -127,14 +127,15 @@ The same schemes in the 3D view (PV-V3D-3.2):
 - **4.3** Pictures on a sheet are shown with the feature `images`: PNG, JPEG and BMP. Without it, or for
   other formats, a frame names the type.
 - **4.4** `legend::layer_legend` (feature `legend`) is a list of layers with colours and switches, made
-  of `rusty-components` widgets. Each row has the eye, the colour and the name, from left to right. It
+  of `rusty-components` widgets. Each row has the eye, the colour and the name, from left to right. A row
+  without a colour (`ListedLayer::color` is `None`) leaves its place empty, so that the names stay in line. It
   returns whether something changed. The list is one tab stop with the
   arrow keys between its rows; a name makes its layer active, the eye shows or hides it, and Alt-click
   shows only that layer. A right-click on the name, the eye or the colour or Shift+F10 opens its menu: `Show only this
   layer`, `Show all`, `Hide all`, `Copper` (the copper, outline and drill layers) and `Defaults`. There are no
   buttons above the list. `LegendOptions::stack` lists the layers from the top face down whichever side is viewed. `LayerList` is the same list for the layers of any other view.
   `layer_legend_with_overlays` adds a row above the layers for each kind of marker that the host draws over the
-  view (`OverlayLayer`). The eye and the name show or hide it, `Show only this layer`, `Show all` and `Hide all` treat it as a
+  view (`OverlayLayer`). Such a row has no colour. The eye and the name show or hide it, `Show only this layer`, `Show all` and `Hide all` treat it as a
   layer, `Defaults` sets it to its own default and `Copper` leaves it as it is.
 - **4.5** Views on the same OpenGL context share one offscreen layer target per pixel size. Each context has its own
   buffers and targets, also when several take turns.

@@ -175,7 +175,8 @@ Sources: `scene3d.rs` and `scene3d/` in `crates/ecad-scene/src/` and in `crates/
   layer whose meshes come later. `shown_meshes` lists the meshes that are left.
 - **4.8** The copper of a highlighted net follows the switches of the layers it is on. The barrels
   of vias are on their own layer.
-- **4.9** `layer_rows` lists the layers the scene has, with their colour and whether they are shown.
+- **4.9** `layer_rows` lists the layers the scene has, with their colour and whether they are shown. The models of
+  parts, fitted or not, have no colour there, because they have many.
   `scene_legend` (feature `legend`) draws them as the list of the 2D view (PV-V2D-4.4), for pointer,
   keyboard and screen reader; a click on a name shows or hides its layer, and the menu has
   no `Copper` or `Defaults`. `scene_legend_within` scrolls

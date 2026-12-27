@@ -164,6 +164,16 @@ New: `DrawingView::{fit_area, fit_to, keep_fit, gestures, look, prepare}`, `View
 `legend::drawing_controls`, `legend::NavigationLegend`, and `layer_legend_with_overlays`, which lists the markers of the host
 (`legend::OverlayLayer`) above the layers. Two fingers pan as well as zoom, and draw no selection box.
 
+### The lists of layers
+
+Layers that have no one colour have no square in the list: the markers of the host, and the models in 3D.
+
+| Before | Now |
+| --- | --- |
+| `ListedLayer::color: Color32` | An `Option`; `None` draws no square |
+| `LayerRow::color: Color32` | An `Option`; `None` for `SceneLayer::Models` and `SceneLayer::NotFitted` |
+| `OverlayLayer::new(key, name, color, shown_by_default)` | `OverlayLayer::new(key, name, shown_by_default)`, and no field `color` |
+
 ### Captures and checks
 
 | Before | Now |

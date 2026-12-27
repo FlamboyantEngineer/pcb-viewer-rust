@@ -234,10 +234,9 @@ fn press_with_overlays(
 }
 
 fn notes() -> [OverlayLayer; 2] {
-    let color = egui::Color32::RED;
     [
-        OverlayLayer::new("notes", "Notes", color, true),
-        OverlayLayer::new("old-notes", "Old notes", color, false),
+        OverlayLayer::new("notes", "Notes", true),
+        OverlayLayer::new("old-notes", "Old notes", false),
     ]
 }
 
@@ -320,6 +319,72 @@ fn overlays_of_the_host_are_rows_of_the_3d_layer_list() {
     assert_eq!(visible(&v), 0);
     assert_eq!(press(&mut v, "Notes", Some("Show all")), [true, true]);
     assert_eq!(visible(&v), all);
+}
+
+/// PV-V2D-4.4, PV-V3D-4.9: the markers of the host and the models have no one colour, so no square; the names stay
+/// in line.
+#[test]
+fn rows_without_a_colour_have_no_square() {
+    let mut b = board(4, 3);
+    b.components[0].do_not_populate = true;
+    let options = pcb_scene3d::SceneOptions {
+        show_dnp: true,
+        ..pcb_scene3d::SceneOptions::default()
+    };
+    let mut no_models = pcb_scene3d::loaders::NoModels;
+    let data = ecad_egui::Scene3dData::build(&b, &options, &mut no_models);
+    let mut scene = Scene3dView::new(std::sync::Arc::new(data));
+    let mut drawing = view(Side::Top);
+    let rows = scene.layer_rows();
+    let in_scene = rows.iter().map(|row| {
+        let is_models = matches!(row.layer.id(), "models" | "not_fitted");
+        (row.layer.label(&b), !is_models)
+    });
+    let in_scene: Vec<_> = in_scene.collect();
+    assert_eq!(in_scene.iter().filter(|(_, colored)| !colored).count(), 2);
+    let layers = drawing.drawing().layers.iter();
+    let in_drawing: Vec<_> = layers.map(|l| (l.name.clone(), true)).collect();
+
+    check_squares(&in_drawing, |ui, overlays| {
+        layer_legend_with_overlays(ui, &mut drawing, LegendOptions::default(), overlays)
+    });
+    check_squares(&in_scene, |ui, overlays| {
+        scene_legend_with_overlays(ui, &mut scene, &b, f32::INFINITY, overlays)
+    });
+}
+
+/// Looks for a square in the rows of the host, which have none, and in those of `layers`, which say whether they
+/// have one.
+fn check_squares(
+    layers: &[(String, bool)],
+    mut list: impl FnMut(&mut egui::Ui, &mut [OverlayLayer]) -> bool,
+) {
+    let mut host = Host::new();
+    let mut overlays = notes();
+    for _ in 0..3 {
+        host.frame(|ui| {
+            list(ui, &mut overlays);
+        });
+    }
+    let out = host.h.output(|ui| {
+        list(ui, &mut overlays);
+    });
+    let squares = out.shapes.iter().filter_map(|s| match &s.shape {
+        egui::Shape::Rect(r) if r.rect.size() == egui::Vec2::splat(12.0) => Some(r.rect),
+        _ => None,
+    });
+    let squares: Vec<_> = squares.collect();
+    let left = |name: &str| {
+        let bounds = host.named(Role::Button, name).bounds();
+        bounds.expect("bounds of the name").x0
+    };
+    let markers = ["Notes", "Old notes"].map(|name| (name.to_owned(), false));
+    for (name, colored) in markers.iter().chain(layers) {
+        let y = host.centre(Role::Button, name).y;
+        let square = squares.iter().any(|square| square.y_range().contains(y));
+        assert_eq!(square, *colored, "{name}");
+        assert!((left(name) - left("Notes")).abs() < 0.5, "{name}");
+    }
 }
 
 /// PV-V2D-2.6: the legend reads out its gestures, and a click offers the other schemes.
