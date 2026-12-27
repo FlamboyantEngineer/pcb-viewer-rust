@@ -5,7 +5,7 @@ use ecad_draw::{Bounds, Drawing, Item, Owner, Prim};
 use ecad_model::board::{Board, Via, ViaMask, ViaProtection};
 use ecad_model::geometry::{Point, mm};
 use ecad_model::layer::{Layer, LayerSpan};
-use ecad_model::stackup::Stackup;
+use ecad_model::stackup::{Stackup, TableOptions, summary, table, via_notes};
 
 fn board() -> Board {
     let via = |from, to, filled| Via {
@@ -167,6 +167,26 @@ fn long_names_in_capitals_keep_clear_of_the_next_column() {
     assert_apart(&texts);
 }
 
+/// PV-DRAW-8.4
+#[test]
+fn the_picture_has_every_cell_of_the_table_and_every_note() {
+    let texts = texts(&draw(&StackOptions::default()));
+    let has = |wanted: &str| texts.iter().any(|(t, _)| t == wanted);
+    let (b, stack) = (board(), board().stack());
+    let options = TableOptions {
+        typical: true,
+        ..TableOptions::default()
+    };
+    let columns = table(&stack, &options);
+    let cells = columns.iter().flat_map(|c| &c.cells);
+    let cells = cells.map(|c| c.text.clone()).filter(|t| !t.is_empty());
+    let notes = b.via_types();
+    let notes = notes.iter().flat_map(|v| via_notes(&stack, v, false));
+    for wanted in cells.chain(notes).chain(summary(&stack, false)) {
+        assert!(has(&wanted), "{wanted} is missing");
+    }
+}
+
 /// PV-DRAW-8.5
 #[test]
 fn published_figures_are_italic_and_can_be_left_out() {
@@ -210,5 +230,5 @@ fn an_empty_stack_and_too_many_vias_draw() {
     });
     let texts = texts(&d);
     assert!(texts.iter().any(|(t, _)| t.starts_with("1 more make")));
-    assert!(texts.iter().any(|(t, _)| t == "Hole 11.81 mil"));
+    assert!(texts.iter().any(|(t, _)| t == "Hole 11.811 mil"));
 }

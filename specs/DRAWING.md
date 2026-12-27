@@ -199,7 +199,7 @@ Sources: `crates/ecad-draw/src/`. Tests: `crates/ecad-draw/tests/`, mainly `draw
   lands and mask openings. A micro via narrows and stops on the copper it reaches. Below it are its kind, copper layers,
   hole, land, protection and count.
 - **8.4** The table has a column for each thing that at least one layer has. Below it are the total thickness, the
-  finish, the plating and the build options. Columns are as wide as their letters are drawn, and a line break in a text of
+  finish, the plating and the build options. Its texts, and those below the vias, are the ones of PV-BOARD-11.9. Columns are as wide as their letters are drawn, and a line break in a text of
   the source becomes a space.
 - **8.5** With `typical`, gaps in the table are filled with the figures of `StackOptions::materials` and published ones, in italics and with a note that
   they are not from the design.

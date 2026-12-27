@@ -232,6 +232,19 @@ fn lines(events: &Scene3dEvents, unit: LengthUnit) -> Vec<String> {
 | `SceneState` without looks of instances | It has `instances`, and `Scene3dView::restore` puts them back |
 | `GpuMemory::scene` counts a mesh that two views share once | Each view counts it. `Uploads::geometry` counts it for the view that uploaded it |
 
+### Stack-up
+
+| Before | Now |
+| --- | --- |
+| `StackIssue::error: bool` | `StackIssue::severity: Severity`, and `kind: StackIssueKind` for programs |
+| `Stackup::check_change` fails with `Vec<String>` | with `Vec<StackIssue>`: show their `text` |
+| More than 32 copper layers and a layer over 10 mm are errors | The format says how many layers it has: `StackupSupport::issues`. A thick layer is a warning |
+| Unknown figures in the JSON of a material, a finish or the build options are refused | They are skipped, as in the rest of a design |
+
+`Stackup::insert`, `Stackup::add_copper_pair`, `StackupSupport`, `Stackup::lost_in`, `table`, `summary`, `via_notes`,
+`length_text` and `StackEntry::kind_label` in `ecad_model::stackup` are what an editor or a report needs beside the picture. Lengths
+in mil have three decimals in the picture too.
+
 ### New
 
 - **Without a window** (`ecad-scene`): `assembly::{AlignSession, AlignStage}` and
