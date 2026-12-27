@@ -18,6 +18,9 @@ use truck_geotrait::{
 };
 use truck_meshalgo::prelude::PolylineCurve;
 
+/// A line turned about Z, which it meets in the tip, put in its place.
+pub(super) type Cone = Processor<RevolutedCurve<Line<Point3>>, Matrix4>;
+
 /// Part of a unit conic, put in its place.
 pub(super) type Placed<C> = Processor<TrimmedCurve<C>, Matrix4>;
 
@@ -74,7 +77,7 @@ pub(super) enum ElementarySurface {
     Sphere(Processor<Sphere, Matrix4>),
     Cylinder(Processor<RevolutedCurve<Line<Point3>>, Matrix4>),
     Torus(Processor<Torus, Matrix4>),
-    Cone(Processor<RevolutedCurve<Line<Point3>>, Matrix4>),
+    Cone(Cone),
 }
 
 #[derive(

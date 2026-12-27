@@ -4,7 +4,7 @@ How `pcb-scene3d` finds and reads component models. Where a model sits is in PV-
 repaired in [MODEL-EDIT.md](MODEL-EDIT.md).
 
 Sources: `crates/pcb-scene3d/src/{loaders,kicad,step,vrml,gzip}.rs`. Tests:
-`crates/pcb-scene3d/tests/{step,step_parts,robustness,kicad_models}.rs` and the test modules in those files.
+`crates/pcb-scene3d/tests/{step,step_parts,step_cones,robustness,kicad_models}.rs` and the test modules in those files.
 
 | Format | Support | Units |
 | --- | --- | --- |
@@ -63,6 +63,9 @@ Sources: `crates/pcb-scene3d/src/{loaders,kicad,step,vrml,gzip}.rs`. Tests:
   only a `PCURVE` does not convert (3.5). The parts of a complex spline may stand in any order.
 - **3.9** Faces lie on planes, spheres, cylinders, cones, tori, B-spline surfaces, and curves of 3.8 that are
   extruded or turned about an axis.
+- **3.10** A conical face that is bounded by one circle, or by edges that meet in the tip, ends at the tip,
+  whichever way its axis points and wherever on the cone its surface is given. A `VERTEX_LOOP` at the tip
+  changes nothing.
 
 ## PV-MOD-4 VRML
 
