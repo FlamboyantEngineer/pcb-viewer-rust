@@ -45,6 +45,9 @@ pub struct Outlines {
     /// Number of separate open chains those drawings form. A reader reports one diagnostic
     /// when `open_segments > 0`, quoting both counts.
     pub open_chains: usize,
+    /// The two ends of each open chain, which is where the outline has its gaps. Both ends are the same point for
+    /// a loop dropped because it encloses no area.
+    pub open: Vec<[Point; 2]>,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -710,17 +713,17 @@ pub fn assemble_counted(shapes: &[Shape], tolerance: Coord) -> (Outlines, usize)
             }
         }
     }
-    let (open_segments, open_chains) =
-        chain_edges(&edges, &repeat, &second, used, tolerance, &mut closed);
+    let (open_segments, open) = chain_edges(&edges, &repeat, &second, used, tolerance, &mut closed);
     dedup_closed(&mut closed, tolerance);
     let mut out = classify(closed);
     out.open_segments = open_segments;
-    out.open_chains = open_chains;
+    out.open_chains = open.len();
+    out.open = open;
     (out, flat)
 }
 
-/// Chains the edges that are not `used` into `closed`; returns the numbers of edges and of chains
-/// left open. `repeat` marks the second copies of drawings and `second` finds them.
+/// Chains the edges that are not `used` into `closed`; returns the number of edges left open and the
+/// two ends of each chain that they form. `repeat` marks the second copies of drawings and `second` finds them.
 fn chain_edges(
     edges: &[Edge],
     repeat: &[bool],
@@ -728,7 +731,7 @@ fn chain_edges(
     mut used: Vec<bool>,
     tolerance: Coord,
     closed: &mut Vec<Contour>,
-) -> (usize, usize) {
+) -> (usize, Vec<[Point; 2]>) {
     // A repeat is held back until the loops drawn once are found.
     let mut hidden = used.clone();
     for (h, r) in hidden.iter_mut().zip(repeat) {
@@ -762,21 +765,22 @@ fn chain_edges(
     }
     // The rest is open. A chain is followed both ways from the edge that comes first.
     let mut index = EndIndex::new(edges, &used, tolerance);
-    let (mut segments, mut chains) = (0, 0);
+    let (mut segments, mut chains) = (0, Vec::new());
     for first in 0..edges.len() {
         if used[first] {
             continue;
         }
         used[first] = true;
         segments += 1;
-        chains += 1;
-        for mut at in [edges[first].end, edges[first].start] {
-            while let Some((i, e)) = index.nearest(edges, &used, at) {
+        let mut ends = [edges[first].start, edges[first].end];
+        for at in ends.iter_mut().rev() {
+            while let Some((i, e)) = index.nearest(edges, &used, *at) {
                 used[i] = true;
                 segments += 1;
-                at = e.end;
+                *at = e.end;
             }
         }
+        chains.push(ends);
     }
     (segments, chains)
 }
