@@ -18,8 +18,8 @@ use crate::measure::Subject;
 pub struct LayerRow {
     /// The layer. [`SceneLayer::label`] is its name.
     pub layer: SceneLayer,
-    /// Colour of its first mesh.
-    pub color: Color32,
+    /// Colour of its first mesh. `None` for the models of parts, which have many colours.
+    pub color: Option<Color32>,
     /// Whether it is shown.
     pub visible: bool,
 }
@@ -33,9 +33,10 @@ impl Scene3dView {
             let layer = filter.layer(m);
             rows.entry(layer).or_insert_with(|| {
                 let [r, g, b, _] = m.color.map(|v| (v * 255.0).round() as u8);
+                let is_models = matches!(layer, SceneLayer::Models | SceneLayer::NotFitted);
                 LayerRow {
                     layer,
-                    color: Color32::from_rgb(r, g, b),
+                    color: (!is_models).then(|| Color32::from_rgb(r, g, b)),
                     visible: filter.layers.is_visible(layer),
                 }
             });

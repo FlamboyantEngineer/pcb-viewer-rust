@@ -19,8 +19,9 @@ pub struct ListedLayer {
     pub key: String,
     /// Name shown and read out.
     pub name: String,
-    /// Colour of its artwork.
-    pub color: Color32,
+    /// Colour of its artwork. `None` for a layer that has no colour of its own, such as the models of parts: its
+    /// row has no square, and its name is still in line with the others.
+    pub color: Option<Color32>,
     /// Whether it is shown in the view.
     pub shown: bool,
     /// Whether it is the active layer.
@@ -43,7 +44,7 @@ pub enum LayerAction {
     HideAll,
 }
 
-/// A list of layers of any view, 2D or 3D: an eye button, a colour and a name for each,
+/// A list of layers of any view, 2D or 3D: an eye button, the colour if the layer has one, and a name for each,
 /// from left to right. The context menu of a row has `Show only this layer`, which Alt-click does
 /// too, `Show all` and `Hide all`. The list is one tab stop, the arrow keys move between its rows,
 /// and the eyes and menus are reached from the keyboard too. It changes nothing by itself.
@@ -142,8 +143,10 @@ impl<'a> LayerList<'a> {
             let eye = ui.add(eye);
             // Takes clicks for the context menu, without being a stop of the Tab key.
             let (rect, swatch) = ui.allocate_exact_size(Vec2::splat(12.0), Sense::CLICK);
-            let color = row.color.gamma_multiply(if row.shown { 1.0 } else { 0.35 });
-            ui.painter().rect_filled(rect, 2.0, color);
+            if let Some(color) = row.color {
+                let color = color.gamma_multiply(if row.shown { 1.0 } else { 0.35 });
+                ui.painter().rect_filled(rect, 2.0, color);
+            }
             (eye, swatch)
         };
         let ((eye, swatch), name, ()) = list.row_between(item, lead, |_| ());
@@ -186,7 +189,8 @@ impl<'a> LayerList<'a> {
 }
 
 /// A row for what the host draws over a view, such as one kind of marker. The view does not know
-/// it: the host reads [`shown`](Self::shown) after the list and passes only the overlays to show.
+/// it: the host reads [`shown`](Self::shown) after the list and passes only the overlays to show. The row
+/// has no colour.
 #[derive(Debug, Clone, PartialEq)]
 #[non_exhaustive]
 pub struct OverlayLayer {
@@ -194,8 +198,6 @@ pub struct OverlayLayer {
     pub key: String,
     /// Name shown and read out.
     pub name: String,
-    /// Colour beside the name.
-    pub color: Color32,
     /// Whether it is shown.
     pub shown: bool,
     /// Whether `Defaults` shows it.
@@ -204,16 +206,10 @@ pub struct OverlayLayer {
 
 impl OverlayLayer {
     /// A row that is as `Defaults` makes it.
-    pub fn new(
-        key: impl Into<String>,
-        name: impl Into<String>,
-        color: Color32,
-        shown_by_default: bool,
-    ) -> Self {
+    pub fn new(key: impl Into<String>, name: impl Into<String>, shown_by_default: bool) -> Self {
         Self {
             key: key.into(),
             name: name.into(),
-            color,
             shown: shown_by_default,
             shown_by_default,
         }
@@ -232,7 +228,7 @@ pub(crate) fn overlay_rows(overlays: &[OverlayLayer]) -> impl Iterator<Item = Li
     overlays.iter().map(|overlay| ListedLayer {
         key: overlay.key.clone(),
         name: overlay.name.clone(),
-        color: overlay.color,
+        color: None,
         shown: overlay.shown,
         active: false,
     })
@@ -315,7 +311,7 @@ pub fn layer_legend_with_overlays(
         ListedLayer {
             key: l.key.clone(),
             name: l.name.clone(),
-            color: Color32::from_rgb(r, g, b),
+            color: Some(Color32::from_rgb(r, g, b)),
             shown: view.is_visible(&l.key),
             active: view.active_layer.as_ref() == Some(&l.key),
         }
