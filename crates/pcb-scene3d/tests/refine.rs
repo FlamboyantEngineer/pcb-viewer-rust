@@ -543,9 +543,34 @@ fn pieces_have_short_names() {
             let faces = found.find(names).unwrap();
             assert_eq!(found.names(&faces), names, "{format:?}");
         }
-        for wrong in ["2", "1.3", "f17", "f0", "f5-f2", "f", "", "pin"] {
+        assert_eq!(count(&["1-1.1"]), 11);
+        assert_eq!(count(&["1.1 - 1.2"]), 10);
+        for wrong in [
+            "1.2-1", "1-3", "2", "1.3", "f17", "f0", "f5-f2", "f", "", "pin",
+        ] {
             let error = found.find(&["1", wrong]).unwrap_err();
             assert_eq!(error, RefineError::NoPiece(wrong.to_owned()));
+        }
+    }
+}
+
+/// PV-REFINE-5.2
+#[test]
+fn many_parts_in_a_row_have_one_name() {
+    let pin = |i: usize| Text {
+        letters: "I",
+        at: [2.0 + 3.0 * i as f64, 4.0],
+        up: 3.0,
+        ..Text::default()
+    };
+    let pins: Vec<Text> = (0..5).map(pin).collect();
+    for (bytes, format) in both(&pins) {
+        let found = pieces(&bytes, format).unwrap();
+        for names in [&["1.*"][..], &["1.1-1.3", "1.5"], &["f3", "1.2-1.4"]] {
+            let faces = found.find(names).unwrap();
+            let short = found.names(&faces);
+            assert_eq!(found.find(&short).unwrap(), faces, "{short:?}");
+            assert!(short.len() <= names.len(), "{short:?}");
         }
     }
 }
@@ -636,6 +661,28 @@ fn a_face_leads_to_the_piece_that_it_is_on() {
         // PV-REFINE-5.10: and one pin to all of them.
         let one = found.find(&["1.1"]).unwrap();
         assert_eq!(found.names(&found.alike(&one)), ["1.1", "1.2"]);
+        let tip = found.select(&Select {
+            within: vec!["1.1".to_owned()],
+            max_area: Some(0.5),
+            ..Select::default()
+        });
+        assert_eq!(found.alike(&tip.unwrap()).len(), 2, "both tips");
+    }
+}
+
+/// PV-REFINE-5.10: a face of the size of one of a pin's is not a pin.
+#[test]
+fn a_single_face_like_one_of_a_pin_is_left_out() {
+    let text = |x, up| Text {
+        letters: "I",
+        at: [x, 4.0],
+        up,
+        ..Text::default()
+    };
+    for (bytes, format) in both(&[text(3.0, 3.0), text(12.0, 1.5)]) {
+        let found = pieces(&bytes, format).unwrap();
+        let pin = found.find(&["1.1"]).unwrap();
+        assert_eq!(found.names(&found.alike(&pin)), ["1.1"], "{format:?}");
     }
 }
 

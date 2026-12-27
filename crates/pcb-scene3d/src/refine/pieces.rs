@@ -445,7 +445,7 @@ fn links_of(faces: &[&[[Vec3; 3]]]) -> Vec<Link> {
 }
 
 impl Pieces {
-    /// The faces that some texts name: a part (`1`, `1.2`), every part whose id starts so (`1.*`, or `*`
+    /// The faces that some texts name: a part (`1`, `1.2`), parts in a row (`1.2-1.9`), every part whose id starts so (`1.*`, or `*`
     /// for all), a face (`f12`) or faces in a row (`f12-f40`). Several can stand in one text with commas.
     ///
     /// # Errors
@@ -473,6 +473,11 @@ impl Pieces {
             let (from, to) = (number(from)?, number(to)?);
             return (from <= to).then(|| (from..=to).collect());
         }
+        if let Some((from, to)) = name.split_once('-') {
+            let at = |id: &str| self.parts.iter().position(|p| p.id == id.trim());
+            let parts = self.parts.get(at(from)?..=at(to)?)?;
+            return Some(parts.iter().flat_map(|p| p.faces.clone()).collect());
+        }
         let start = name.strip_suffix('*');
         let parts = self.parts.iter().filter(|p| match start {
             Some(start) => p.id.starts_with(start),
@@ -498,10 +503,20 @@ impl Pieces {
                 });
             }
         };
-        for part in &self.parts {
-            if part.faces.clone().all(|f| faces.contains(&f)) {
+        let is_whole = |p: &ModelPart| p.faces.clone().all(|f| faces.contains(&f));
+        let mut parts = self.parts.as_slice();
+        while let [part, rest @ ..] = parts {
+            parts = rest;
+            let more = rest.iter().take_while(|p| is_whole(p)).count();
+            if is_whole(part) {
                 close(row.take(), &mut out);
-                out.push(part.id.clone());
+                // Two are as short one by one.
+                if let (Some(last), 2..) = (more.checked_sub(1).and_then(|i| rest.get(i)), more) {
+                    out.push(format!("{}-{}", part.id, last.id));
+                    parts = rest.get(more..).unwrap_or_default();
+                } else {
+                    out.push(part.id.clone());
+                }
                 continue;
             }
             for f in part.faces.clone().filter(|f| faces.contains(f)) {
@@ -611,7 +626,28 @@ impl Pieces {
             })
         };
         let faces = self.faces.iter().enumerate().filter(|(_, f)| fits(f));
-        faces.map(|(i, _)| i).collect()
+        let faces: BTreeSet<usize> = faces.map(|(i, _)| i).chain(to.iter().copied()).collect();
+        // A single face that fits by chance is no pin.
+        let least = self.groups(to).iter().map(BTreeSet::len).min().unwrap_or(0);
+        let whole = self.groups(&faces).into_iter();
+        let whole = whole.filter(|g| 2 * g.len() > least || !g.is_disjoint(to));
+        whole.flatten().collect()
+    }
+
+    /// Splits some faces into those that hang together.
+    fn groups(&self, faces: &BTreeSet<usize>) -> Vec<BTreeSet<usize>> {
+        let mut group: Vec<usize> = (0..self.faces.len()).collect();
+        for link in &self.links {
+            let [a, b] = link.faces;
+            if faces.contains(&a) && faces.contains(&b) {
+                join(&mut group, a, b);
+            }
+        }
+        let mut out: BTreeMap<usize, BTreeSet<usize>> = BTreeMap::new();
+        for f in faces {
+            out.entry(root(&mut group, *f)).or_default().insert(*f);
+        }
+        out.into_values().collect()
     }
 
     /// The corners of the box around some faces, millimetres.

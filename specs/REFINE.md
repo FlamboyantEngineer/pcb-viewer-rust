@@ -69,7 +69,7 @@ For a model that has one colour, or the wrong ones: which body, volume or face i
   (`1.1`, `1.2`, …), and the faces of each (`f1`, `f2`, … through the whole model). In a STEP file the parts are those
   of `step::parts`. In a triangle model a body is what hangs together, and a face is what makes up one flat or
   smooth surface. What is cut into a face belongs to its body.
-- **5.2** `Pieces::find` reads `1`, `1.*`, `*`, `f12`, `f12-f40` and several of them with commas. `Pieces::names` writes
+- **5.2** `Pieces::find` reads `1`, `1.*`, `1.2-1.9`, `*`, `f12`, `f12-f40` and several of them with commas. `Pieces::names` writes
   a choice as short as that.
 - **5.3** `Pieces::select` finds faces by the piece they are in, a box, the way they face, their shape, area and colour.
 - **5.4** `Pieces::spread` goes on from some faces over smooth edges, or up to the inside corners, which gives a whole
@@ -82,7 +82,8 @@ For a model that has one colour, or the wrong ones: which body, volume or face i
 - **5.8** `Pieces::place` moves all of it into another frame, such as that of a footprint.
 - **5.9** `picture::draw_pieces` (feature `picture`) draws the faces in given colours with a line between them, and
   says which face is at each pixel.
-- **5.10** `Pieces::alike` adds the faces of the same form and size, also turned by quarters: all pins from one.
+- **5.10** `Pieces::alike` adds the faces of the same form and size, also turned by quarters: all pins from one. Of a piece
+  that has less than half of these faces none is added.
 
 The names belong to the bytes that they were read from. A file written with other materials can have others.
 
