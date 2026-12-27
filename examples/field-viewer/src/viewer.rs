@@ -684,7 +684,7 @@ impl Viewer {
             });
         }
         self.build();
-        if self.state.editor && !self.state.checks.figure {
+        if (self.state.editor || self.editor.is_some()) && !self.state.checks.figure {
             self.scale_controls(ui);
         }
         self.build_vectors(ui.ctx());
@@ -1010,6 +1010,13 @@ impl Viewer {
                     let on_plane = self.plane.as_ref().map(|p| p.stats());
                     let stats = on_plane.filter(|_| self.state.on == Covered::Nothing);
                     let stats = stats.unwrap_or_else(|| layer.stats());
+                    // Short keys have room beside the board without obscuring its left edge.
+                    if !self.state.gaps
+                        && self.state.range.is_none()
+                        && self.frames.sequence.is_none()
+                    {
+                        ui.set_max_width(76.0);
+                    }
                     color_legend(ui, title, layer.scale(), Some(&stats), height);
                 });
             });
@@ -1127,16 +1134,18 @@ impl Viewer {
             .editor
             .get_or_insert_with(|| ScaleSettings::from_scale(layer.scale()));
         let unit = layer.scale().unit();
-        egui::Panel::right("scale")
-            .default_size(290.0)
-            .show(ui, |ui| {
-                ui.heading("Display");
-                egui::ScrollArea::vertical().show(ui, |ui| {
-                    ui.push_id(field.key(), |ui| {
-                        editor.show(ui, field.key(), unit, &stats, "Current frame")
+        if self.state.editor {
+            egui::Panel::right("scale")
+                .default_size(290.0)
+                .show(ui, |ui| {
+                    ui.heading("Display");
+                    egui::ScrollArea::vertical().show(ui, |ui| {
+                        ui.push_id(field.key(), |ui| {
+                            editor.show(ui, field.key(), unit, &stats, "Current frame")
+                        });
                     });
                 });
-            });
+        }
         if let Ok(Some(scale)) = editor.scale(&stats, unit)
             && &scale != layer.scale()
         {
