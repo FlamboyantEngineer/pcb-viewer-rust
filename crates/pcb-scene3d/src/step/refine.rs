@@ -23,8 +23,10 @@ pub(crate) fn refined(
     source: &Source,
     marks: &[Removal],
     finishes: &BTreeMap<String, &'static Finish>,
+    areas: &[(u64, &'static Finish)],
 ) -> Result<String, RefineError> {
     let text = colored(source, finishes)?;
+    let text = covered(source, text, areas)?;
     if marks.is_empty() {
         return Ok(text);
     }
@@ -153,6 +155,29 @@ fn colored(
         return Err(RefineError::NoColor(NO_COLOR.to_owned()));
     }
     paint(&text, &[(&faces, rgb(finish), 1.0)]).ok_or(RefineError::Model(ModelError::Damaged))
+}
+
+/// Gives some faces a finish, as clear as they are.
+fn covered(
+    source: &Source,
+    text: String,
+    areas: &[(u64, &'static Finish)],
+) -> Result<String, RefineError> {
+    if areas.is_empty() {
+        return Ok(text);
+    }
+    let mut groups: BTreeMap<(&str, u32), (&Finish, Vec<u64>)> = BTreeMap::new();
+    for &(face, finish) in areas {
+        let color = source.faces().get(&face).and_then(|f| f.color);
+        let alpha = color.map_or(1.0, |c| c[3]);
+        let group = groups.entry((finish.id, alpha.to_bits()));
+        group.or_insert((finish, Vec::new())).1.push(face);
+    }
+    let colors = groups
+        .iter()
+        .map(|((_, alpha), (finish, faces))| (&faces[..], rgb(finish), f32::from_bits(*alpha)));
+    let colors: Vec<_> = colors.collect();
+    paint(&text, &colors).ok_or(RefineError::Model(ModelError::Damaged))
 }
 
 fn rgb(finish: &Finish) -> String {
