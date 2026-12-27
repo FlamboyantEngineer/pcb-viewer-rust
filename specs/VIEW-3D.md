@@ -158,7 +158,7 @@ Sources: `scene3d.rs` and `scene3d/` in `crates/ecad-scene/src/` and in `crates/
   `scene_legend` (feature `legend`) draws them as the list of the 2D view (PV-V2D-4.4), for pointer,
   keyboard and screen reader; a click on a name shows or hides its layer, and the menu has
   no `Copper` or `Defaults`. `scene_legend_within` scrolls
-  the rows past a height.
+  the rows past a height. `scene_legend_with_overlays` adds the rows of the host's markers, as in the 2D view.
 - **4.10** A mesh that is hidden, by a layer, a switch or the look of its instance, or wholly outside the view costs no draw call.
 - **4.11** The alpha of a mesh's colour makes a bare board see-through as it does a component model. The faces
   of a cut stay solid.

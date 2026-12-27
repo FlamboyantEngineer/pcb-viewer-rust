@@ -5,7 +5,9 @@ use egui::Ui;
 use rusty_components::{Button, Glyph, Size};
 
 use super::{Projection, Scene3dView};
-use crate::legend::{LayerAction, LayerList, ListedLayer};
+use crate::legend::{
+    LayerAction, LayerList, ListedLayer, OverlayLayer, overlay_rows, switch_overlays,
+};
 
 /// Lists the layers that the scene of `view` has, as [`LayerList`] does: the eye and the name
 /// show or hide a layer, an Alt-click shows only that one, and the context menu has that,
@@ -22,23 +24,36 @@ pub fn scene_legend_within(
     board: &Board,
     max_height: f32,
 ) -> bool {
+    scene_legend_with_overlays(ui, view, board, max_height, &mut [])
+}
+
+/// [`scene_legend_within`] with a row above the layers for each of `overlays`, which the menu treats
+/// as layers.
+pub fn scene_legend_with_overlays(
+    ui: &mut Ui,
+    view: &mut Scene3dView,
+    board: &Board,
+    max_height: f32,
+    overlays: &mut [OverlayLayer],
+) -> bool {
     let rows = view.layer_rows();
-    let listed: Vec<ListedLayer> = rows
-        .iter()
-        .map(|row| ListedLayer {
-            key: row.layer.id().into_owned(),
-            name: row.layer.label(board),
-            color: row.color,
-            shown: row.visible,
-            active: false,
-        })
-        .collect();
+    let layers = rows.iter().map(|row| ListedLayer {
+        key: row.layer.id().into_owned(),
+        name: row.layer.label(board),
+        color: row.color,
+        shown: row.visible,
+        active: false,
+    });
+    let listed: Vec<ListedLayer> = overlay_rows(overlays).chain(layers).collect();
     let mut list = LayerList::new(&listed);
     if max_height.is_finite() {
         list = list.max_height(max_height);
     }
     let Some(asked) = list.show(ui) else {
         return false;
+    };
+    let Some(asked) = switch_overlays(overlays, asked) else {
+        return true;
     };
     let layers = &mut view.layers;
     match asked {

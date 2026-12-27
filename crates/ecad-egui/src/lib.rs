@@ -109,7 +109,7 @@ pub use scene3d::{
     Overlay3d, PreparedModel, SceneContext, SceneLayer, SceneState, triangles_text,
 };
 #[cfg(feature = "legend")]
-pub use scene3d::{scene_controls, scene_legend, scene_legend_within};
+pub use scene3d::{scene_controls, scene_legend, scene_legend_with_overlays, scene_legend_within};
 pub use section::{
     AxisSection, Section, SectionEvents, SectionPlane, SectionView, section_controls,
 };

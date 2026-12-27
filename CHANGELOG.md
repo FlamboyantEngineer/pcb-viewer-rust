@@ -250,3 +250,5 @@ fn lines(events: &Scene3dEvents, unit: LengthUnit) -> Vec<String> {
 - **Shapes**: `Shape::{middle, axis, normal, radius}`.
 - **Contacts** (`pcb-scene3d`): `Assembly::{set_group, set_scope}` leave out pairs, and `Report::is_left_out` tells which.
 - **2D view**: `DrawingView::fit_area`.
+- **Layer lists**: `layer_legend_with_overlays` and `scene_legend_with_overlays` list the markers of the host
+  (`legend::OverlayLayer`) above the layers.

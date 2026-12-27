@@ -178,6 +178,97 @@ impl<'a> LayerList<'a> {
     }
 }
 
+/// A row for what the host draws over a view, such as one kind of marker. The view does not know
+/// it: the host reads [`shown`](Self::shown) after the list and passes only the overlays to show.
+#[derive(Debug, Clone, PartialEq)]
+#[non_exhaustive]
+pub struct OverlayLayer {
+    /// Identifies the row between frames. No layer of the view may have the same key.
+    pub key: String,
+    /// Name shown and read out.
+    pub name: String,
+    /// Colour beside the name.
+    pub color: Color32,
+    /// Whether it is shown.
+    pub shown: bool,
+    /// Whether `Defaults` shows it.
+    pub shown_by_default: bool,
+}
+
+impl OverlayLayer {
+    /// A row that is as `Defaults` makes it.
+    pub fn new(
+        key: impl Into<String>,
+        name: impl Into<String>,
+        color: Color32,
+        shown_by_default: bool,
+    ) -> Self {
+        Self {
+            key: key.into(),
+            name: name.into(),
+            color,
+            shown: shown_by_default,
+            shown_by_default,
+        }
+    }
+
+    /// Whether it is shown now.
+    #[must_use]
+    pub fn shown(mut self, shown: bool) -> Self {
+        self.shown = shown;
+        self
+    }
+}
+
+/// The rows of `overlays`, which are listed before those of the view: they are drawn over them.
+pub(crate) fn overlay_rows(overlays: &[OverlayLayer]) -> impl Iterator<Item = ListedLayer> {
+    overlays.iter().map(|overlay| ListedLayer {
+        key: overlay.key.clone(),
+        name: overlay.name.clone(),
+        color: overlay.color,
+        shown: overlay.shown,
+        active: false,
+    })
+}
+
+/// Does what was asked of a list that starts with `overlays`, as far as it is about them. Returns
+/// what is left to do for the layers of the view, with their own indices.
+pub(crate) fn switch_overlays(
+    overlays: &mut [OverlayLayer],
+    asked: LayerAction,
+) -> Option<LayerAction> {
+    let count = overlays.len();
+    let mut show = |shown: &dyn Fn(usize) -> bool| {
+        for (i, overlay) in overlays.iter_mut().enumerate() {
+            overlay.shown = shown(i);
+        }
+    };
+    match asked {
+        LayerAction::ShowAll => show(&|_| true),
+        LayerAction::HideAll => show(&|_| false),
+        LayerAction::Only(i) => {
+            show(&|k| k == i);
+            return Some(match i.checked_sub(count) {
+                Some(layer) => LayerAction::Only(layer),
+                None => LayerAction::HideAll,
+            });
+        }
+        LayerAction::Toggle(i) | LayerAction::Activate(i) => {
+            if let Some(overlay) = overlays.get_mut(i) {
+                overlay.shown = !overlay.shown;
+                return None;
+            }
+            let layer = i - count;
+            return Some(if matches!(asked, LayerAction::Toggle(_)) {
+                LayerAction::Toggle(layer)
+            } else {
+                LayerAction::Activate(layer)
+            });
+        }
+    }
+    Some(asked)
+}
+
 /// How [`layer_legend_with`] lists the layers of a view.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct LegendOptions<'a> {
@@ -199,25 +290,37 @@ pub fn layer_legend(ui: &mut Ui, view: &mut DrawingView) -> bool {
 
 /// [`layer_legend`] with options.
 pub fn layer_legend_with(ui: &mut Ui, view: &mut DrawingView, options: LegendOptions<'_>) -> bool {
-    let rows: Vec<ListedLayer> = view
-        .drawing()
-        .layers
-        .iter()
-        .map(|l| {
-            let [r, g, b, _] = l.color.0;
-            ListedLayer {
-                key: l.key.clone(),
-                name: l.name.clone(),
-                color: Color32::from_rgb(r, g, b),
-                shown: view.is_visible(&l.key),
-                active: view.active_layer.as_ref() == Some(&l.key),
-            }
-        })
-        .collect();
-    let order = options
-        .stack
-        .map(|board| view.drawing().physical_order(board));
-    let mut list = LayerList::new(&rows);
+    layer_legend_with_overlays(ui, view, options, &mut [])
+}
+
+/// [`layer_legend_with`] with a row above the layers for each of `overlays`. Their eye and their
+/// name show or hide them, and the menu treats them as layers, except that `Copper` leaves them as
+/// they are.
+pub fn layer_legend_with_overlays(
+    ui: &mut Ui,
+    view: &mut DrawingView,
+    options: LegendOptions<'_>,
+    overlays: &mut [OverlayLayer],
+) -> bool {
+    let count = overlays.len();
+    let layers = view.drawing().layers.iter().map(|l| {
+        let [r, g, b, _] = l.color.0;
+        ListedLayer {
+            key: l.key.clone(),
+            name: l.name.clone(),
+            color: Color32::from_rgb(r, g, b),
+            shown: view.is_visible(&l.key),
+            active: view.active_layer.as_ref() == Some(&l.key),
+        }
+    });
+    let listed: Vec<ListedLayer> = overlay_rows(overlays).chain(layers).collect();
+    let order: Option<Vec<usize>> = options.stack.map(|board| {
+        let layers = view.drawing().physical_order(board);
+        (0..count)
+            .chain(layers.into_iter().map(|i| i + count))
+            .collect()
+    });
+    let mut list = LayerList::new(&listed);
     if let Some(order) = &order {
         list = list.order(order);
     }
@@ -235,6 +338,9 @@ pub fn layer_legend_with(ui: &mut Ui, view: &mut DrawingView, options: LegendOpt
         }
         defaults |= menu.item("Defaults").clicked();
     });
+    let changed = copper || defaults || asked.is_some();
+    let asked = asked.and_then(|asked| switch_overlays(overlays, asked));
+    let rows = &listed[count..];
     let drawing = view.drawing().clone();
     let show = |view: &mut DrawingView, shown: &dyn Fn(usize) -> bool| {
         for (i, row) in rows.iter().enumerate() {
@@ -251,6 +357,9 @@ pub fn layer_legend_with(ui: &mut Ui, view: &mut DrawingView, options: LegendOpt
     }
     if defaults {
         view.show_default_layers();
+        for overlay in overlays {
+            overlay.shown = overlay.shown_by_default;
+        }
     }
     match asked {
         Some(LayerAction::ShowAll) => show(view, &|_| true),
@@ -269,7 +378,7 @@ pub fn layer_legend_with(ui: &mut Ui, view: &mut DrawingView, options: LegendOpt
         }
         None => {}
     }
-    copper || defaults || asked.is_some()
+    changed
 }
 
 /// Names the mouse gestures of a view, from the table the view acts on, and lets a person choose
