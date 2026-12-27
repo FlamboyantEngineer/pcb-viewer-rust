@@ -14,6 +14,11 @@ protocol, and what it reports can grow without breaking a program.
 `Component::net_ties` names the pads that copper of a part joins on purpose. A `Component` made without
 `..Component::default()` needs the field.
 
+### Finding designs
+
+New in `ecad_model::files`: `FoundDesign` and `FoundKind`, what the readers find in a folder or an upload; `PathList`, which
+finds a file in the spelling that a design uses; and `Folder::paths`, the files of a folder on disk.
+
 ### Generators
 
 New: the crate `ecad-generate`, the interface of generators of parts drawn in copper. A program shows and runs all of them
