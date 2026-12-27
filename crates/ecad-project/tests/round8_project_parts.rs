@@ -175,8 +175,8 @@ fn pads_of_one_number_on_two_nets_are_both_checked() {
         let project = analyze(vec![s.clone()], Some(b));
         assert_eq!(pins(&project, "R1"), [("1", "X", "X"), ("1", "X", "Z")]);
         assert_eq!(
-            messages(&project, "NET_MISMATCH"),
-            ["Schematic net X is split on the board between X, Z."],
+            messages(&project, "NET_SPLIT"),
+            ["Schematic net X is split on the board between X, Z. R1.1 is on Z."],
             "{nets:?}"
         );
         // The pin counts once on its net.
@@ -203,8 +203,8 @@ fn pins_of_one_number_on_two_nets_keep_both() {
     assert_eq!(project.nets_of("U1").len(), 2);
     let project = analyze(vec![s.clone()], Some(board(&[("U1", "1", "X")])));
     assert_eq!(
-        messages(&project, "NET_MISMATCH"),
-        ["Board net X joins schematic nets X, Y."]
+        messages(&project, "NET_JOINED"),
+        ["Board net X joins schematic nets X, Y. U1.1 is on X, U1.1 is on Y."]
     );
     let both = board(&[("U1", "1", "Y"), ("U1", "1", "X")]);
     let project = analyze(vec![s], Some(both));

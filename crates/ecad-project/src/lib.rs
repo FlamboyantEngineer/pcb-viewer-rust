@@ -39,9 +39,11 @@
     )
 )]
 
+pub mod codes;
 mod compare;
 pub mod connectivity;
 mod index;
+mod mismatch;
 
 use std::borrow::Cow;
 use std::collections::btree_map::Entry;
@@ -54,10 +56,9 @@ use ecad_model::{Design, Severity, VariantPart, fields};
 #[cfg(feature = "serde")]
 use serde::Serialize;
 
-pub use compare::{ChangedField, PartChange, compare};
+pub use compare::{ChangedField, DesignChanges, NetChange, PartChange, compare, compare_designs};
 pub use connectivity::{
-    LabelRef, PinRef, SchNet, child_instance, label_links, label_targets, label_targets_for_format,
-    natural_cmp, schematic_nets,
+    LabelRef, PinRef, SchNet, child_instance, label_links, natural_cmp, schematic_nets,
 };
 pub use index::{DesignIndex, Hit, Mention};
 
@@ -198,15 +199,27 @@ pub struct NetRow {
 /// A consistency finding.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[cfg_attr(feature = "serde", derive(Serialize))]
+#[non_exhaustive]
 pub struct Check {
     /// How serious it is.
     pub severity: Severity,
-    /// Stable code such as `UNMATCHED_REFERENCE`.
+    /// Stable code such as `UNMATCHED_REFERENCE`, one of [`codes`] or that of the reader's diagnostic.
     pub code: String,
     /// Human-readable message.
     pub message: String,
     /// The designator involved, when there is one.
     pub designator: Option<String>,
+    /// The parts it is about, as indices into [`Project::components`].
+    #[cfg_attr(feature = "serde", serde(skip_serializing_if = "Vec::is_empty"))]
+    pub components: Vec<usize>,
+    /// The pins it is about, as indices into [`Project::pins`]: for a net mismatch those that are not where most of
+    /// the net is.
+    #[cfg_attr(feature = "serde", serde(skip_serializing_if = "Vec::is_empty"))]
+    pub pins: Vec<usize>,
+    /// The nets it is about. The first is the one that the message begins with: the schematic net of
+    /// [`codes::NET_SPLIT`] and the board net of [`codes::NET_JOINED`]. The others are of the other side.
+    #[cfg_attr(feature = "serde", serde(skip_serializing_if = "Vec::is_empty"))]
+    pub nets: Vec<String>,
     /// The file that a diagnostic of the reader is about. This and the fields below are those of
     /// [`Diagnostic`](ecad_model::Diagnostic).
     #[cfg_attr(feature = "serde", serde(skip_serializing_if = "Option::is_none"))]
@@ -214,7 +227,8 @@ pub struct Check {
     /// The line in that file, counted from 1.
     #[cfg_attr(feature = "serde", serde(skip_serializing_if = "Option::is_none"))]
     pub line: Option<u32>,
-    /// What it is about besides `designator`.
+    /// What it is about besides `designator`. For [`codes::VALUE_MISMATCH`] the value of the schematic and that of the
+    /// board.
     #[cfg_attr(feature = "serde", serde(skip_serializing_if = "Vec::is_empty"))]
     pub items: Vec<String>,
     /// The layer.
@@ -232,6 +246,8 @@ pub struct Check {
 #[derive(Debug, Clone, PartialEq, Default)]
 #[cfg_attr(feature = "serde", derive(Serialize))]
 pub struct Project {
+    /// The variant that was applied, as the design spells it. `None` for the design as drawn.
+    pub variant: Option<String>,
     /// Components in natural designator order.
     pub components: Vec<ComponentRow>,
     /// Pins of every component.
@@ -246,35 +262,10 @@ pub struct Project {
     pub checks: Vec<Check>,
 }
 
-/// Altium can write upper-case board names for mixed-case signal labels.
-/// Preserve the board spelling only for unique, case-only matches. Neither
-/// different names nor distinct nets differing by case may be conflated.
-fn altium_net_spelling(nets: &mut [SchNet], board: &ecad_model::board::Board) {
-    let mut spellings = HashMap::new();
-    for n in &board.nets {
-        spellings
-            .entry(n.name.to_ascii_uppercase())
-            .and_modify(|v| *v = None)
-            .or_insert(Some(&n.name));
-    }
-    let mut seen = BTreeSet::new();
-    for n in nets.iter() {
-        let key = n.name.to_ascii_uppercase();
-        if !seen.insert(key.clone()) {
-            spellings.remove(&key);
-        }
-    }
-    for n in nets.iter_mut() {
-        if let Some(Some(name)) = spellings.get(&n.name.to_ascii_uppercase()) {
-            n.name.clone_from(name);
-        }
-    }
-    nets.sort_by(|a, b| natural_cmp(&a.name, &b.name));
-}
-
 impl Project {
     /// Analyses `design`, preferring an exact variant name before an ASCII case-insensitive
-    /// match. An unknown name or `None` analyses the design as drawn.
+    /// match. `None` analyses the design as drawn. So does an unknown name, with the error
+    /// [`codes::UNKNOWN_VARIANT`] in [`Project::checks`]; [`Project::variant`] tells what was applied.
     ///
     /// For each part the variant lists ([`ecad_model::Variant::parts`], by designator): an
     /// alternate part replaces the row's `lib_id`, `footprint` and fields; field overrides
@@ -288,7 +279,12 @@ impl Project {
     pub fn analyze(design: &Design, variant: Option<&str>) -> Self {
         let mut out = Self::default();
         let mut notes = connectivity::Notes::default();
-        let variant = variant.and_then(|v| design.variant(v));
+        let asked = variant;
+        let variant = asked.and_then(|v| design.variant(v));
+        out.variant = variant.map(|v| v.name.clone());
+        if let (Some(asked), None) = (asked, variant) {
+            out.checks.push(unknown_variant(design, asked));
+        }
         let mut rows: BTreeMap<String, ComponentRow> = BTreeMap::new();
         let mut identities: BTreeMap<String, BTreeSet<(String, String)>> = BTreeMap::new();
         // The first symbol that places each unit of an annotated designator, and the
@@ -388,11 +384,11 @@ impl Project {
                     row.exclude_from_board |= states.exclude_from_board;
                 }
             }
-            out.nets = connectivity::nets_for_format(sch, design.source.format, &mut notes);
+            out.nets = connectivity::nets_of(design, sch, &mut notes);
             if notes.bus_cut {
                 out.checks.push(check(
                     Severity::Warning,
-                    "BUS_MEMBER_LIMIT",
+                    codes::BUS_MEMBER_LIMIT,
                     "A bus name has too many members or an alias that contains itself. Some of its members are not connected.".into(),
                     None,
                 ));
@@ -400,21 +396,16 @@ impl Project {
             if notes.path_cut {
                 out.checks.push(check(
                     Severity::Warning,
-                    "SHEET_PATH_LIMIT",
+                    codes::SHEET_PATH_LIMIT,
                     "Sheet paths are too long for the net names. The number of the sheet stands in their place.".into(),
                     None,
                 ));
-            }
-            if design.source.format == ecad_model::SourceFormat::Altium
-                && let Some(board) = &design.board
-            {
-                altium_net_spelling(&mut out.nets, board);
             }
             for (des, ids) in &identities {
                 if ids.len() > 1 {
                     out.checks.push(check(
                         Severity::Warning,
-                        "AMBIGUOUS_REFERENCE",
+                        codes::AMBIGUOUS_REFERENCE,
                         format!("{des} is used by more than one different part in the schematic."),
                         Some(des.as_str()),
                     ));
@@ -423,7 +414,7 @@ impl Project {
             for des in &duplicated {
                 out.checks.push(check(
                     Severity::Warning,
-                    "DUPLICATE_REFERENCE",
+                    codes::DUPLICATE_REFERENCE,
                     format!("{des} is placed more than once in the schematic."),
                     Some(des.as_str()),
                 ));
@@ -468,15 +459,17 @@ impl Project {
                             && !c.value.is_empty()
                             && row.value != c.value
                         {
-                            out.checks.push(check(
+                            let mut found = check(
                                 Severity::Warning,
-                                "VALUE_MISMATCH",
+                                codes::VALUE_MISMATCH,
                                 format!(
-                                    "{} has different saved schematic and PCB values.",
-                                    c.designator
+                                    "{} has different saved schematic and PCB values: {} and {}.",
+                                    c.designator, row.value, c.value
                                 ),
                                 Some(c.designator.as_str()),
-                            ));
+                            );
+                            found.items = vec![row.value.clone(), c.value.clone()];
+                            out.checks.push(found);
                         }
                         row.dnp |= c.do_not_populate;
                         row.exclude_from_bom |= c.exclude_from_bom;
@@ -505,7 +498,7 @@ impl Project {
                 if *n > 1 {
                     out.checks.push(check(
                         Severity::Warning,
-                        "AMBIGUOUS_REFERENCE",
+                        codes::AMBIGUOUS_REFERENCE,
                         format!("{n} board components use reference {des}."),
                         Some(des.as_str()),
                     ));
@@ -523,32 +516,13 @@ impl Project {
             }
         }
 
-        if has_schematic && design.board.is_some() {
-            for row in rows.values() {
-                let unmatched = match row.reconciliation {
-                    Reconciliation::SchematicOnly => !row.exclude_from_board,
-                    Reconciliation::PcbOnly => true,
-                    Reconciliation::Matched => false,
-                };
-                if unmatched {
-                    let place = if row.reconciliation == Reconciliation::PcbOnly {
-                        "PCB"
-                    } else {
-                        "schematic"
-                    };
-                    out.checks.push(check(
-                        Severity::Info,
-                        "UNMATCHED_REFERENCE",
-                        format!("{} appears only in the {place}.", row.designator),
-                        Some(row.designator.as_str()),
-                    ));
-                }
-            }
-        }
-
         out.components = rows.into_values().collect();
         out.components
             .sort_by(|a, b| natural_cmp(&a.designator, &b.designator));
+        out.name_parts_of_checks();
+        if has_schematic && design.board.is_some() {
+            out.checks.extend(unmatched(&out.components));
+        }
         out.pins = pins(
             design,
             schematic.as_deref(),
@@ -632,10 +606,15 @@ impl Project {
             designators: BTreeSet::new(),
         };
         // A pin only on the board joins the schematic net shown under its board net's name, so
-        // that one name is one row.
+        // that one name is one row. When another schematic net has the name of this board net, the
+        // pin joins the one that the board net belongs to.
+        let on_schematic: HashSet<&str> = self.nets.iter().map(|n| n.name.as_str()).collect();
         let shown_as_board = |board: &str| -> Option<String> {
-            let sch = board_to_sch.get(board).filter(|s| s.len() == 1)?.first()?;
-            (shown(sch) == board).then(|| sch.clone())
+            let nets = board_to_sch.get(board)?;
+            let first = nets.first()?;
+            let own = nets.len() == 1 && shown(first) == board;
+            let taken = on_schematic.contains(board) && nets.iter().all(|n| n != board);
+            (own || taken).then(|| first.clone())
         };
         let mut last = None;
         for p in &self.pins {
@@ -728,51 +707,27 @@ impl Project {
         (sch_to_board, board_to_sch)
     }
 
-    /// Checks that schematic and board agree on connectivity, in both directions: a
-    /// schematic net whose pins sit on several board nets, and a board net whose pins belong
-    /// to several schematic nets.
-    pub fn net_mismatches(&self) -> Vec<Check> {
-        let mut out = Vec::new();
-        // The first designator on each net, found in one pass.
-        let mut on_schematic: HashMap<&str, &str> = HashMap::new();
-        let mut on_board: HashMap<&str, &str> = HashMap::new();
-        for p in &self.pins {
-            for (first, net) in [
-                (&mut on_schematic, &p.schematic_net),
-                (&mut on_board, &p.board_net),
-            ] {
-                if let Some(net) = net {
-                    let first = first.entry(net).or_insert(&p.designator);
-                    if natural_cmp(&p.designator, first).is_lt() {
-                        *first = &p.designator;
-                    }
-                }
-            }
+    /// Gives the checks of a designator the parts that have it.
+    fn name_parts_of_checks(&mut self) {
+        let mut parts: HashMap<&str, Vec<usize>> = HashMap::new();
+        for (i, row) in self.components.iter().enumerate() {
+            parts.entry(&row.designator).or_default().push(i);
         }
-        let (sch_to_board, board_to_sch) = self.net_maps();
-        for (sch, boards) in &sch_to_board {
-            if boards.len() > 1 {
-                let boards = boards.join(", ");
-                out.push(check(
-                    Severity::Warning,
-                    "NET_MISMATCH",
-                    format!("Schematic net {sch} is split on the board between {boards}."),
-                    on_schematic.get(sch).copied(),
-                ));
-            }
+        for found in &mut self.checks {
+            let named = found.designator.as_deref().and_then(|d| parts.get(d));
+            // Of several footprints with one designator only the first was compared with the symbol.
+            let compared = |i: &usize| {
+                let row = self.components.get(*i);
+                found.code != codes::VALUE_MISMATCH
+                    || row.is_some_and(|c| c.reconciliation == Reconciliation::Matched)
+            };
+            found.components = named
+                .into_iter()
+                .flatten()
+                .copied()
+                .filter(compared)
+                .collect();
         }
-        for (board, schs) in &board_to_sch {
-            if schs.len() > 1 {
-                let schs = schs.join(", ");
-                out.push(check(
-                    Severity::Warning,
-                    "NET_MISMATCH",
-                    format!("Board net {board} joins schematic nets {schs}."),
-                    on_board.get(board).copied(),
-                ));
-            }
-        }
-        out
     }
 
     /// The parts of `board` that are not fitted, as indices into [`Board::components`](ecad_model::Board), such as for
@@ -851,6 +806,41 @@ fn apply_variant(row: &mut ComponentRow, part: &VariantPart, format: ecad_model:
     }
 }
 
+/// The error for a variant that the design does not have.
+fn unknown_variant(design: &Design, asked: &str) -> Check {
+    let names: Vec<&str> = design.variants.iter().map(|v| v.name.as_str()).collect();
+    let known = if names.is_empty() {
+        "It has none".to_owned()
+    } else {
+        format!("It has {}", names.join(", "))
+    };
+    check(
+        Severity::Error,
+        codes::UNKNOWN_VARIANT,
+        format!("The design has no variant {asked}. {known}. The parts are as drawn."),
+        None,
+    )
+}
+
+/// The parts that only one side has.
+fn unmatched(components: &[ComponentRow]) -> impl Iterator<Item = Check> + '_ {
+    components.iter().enumerate().filter_map(|(i, row)| {
+        let place = match row.reconciliation {
+            Reconciliation::SchematicOnly if !row.exclude_from_board => "schematic",
+            Reconciliation::PcbOnly => "PCB",
+            Reconciliation::SchematicOnly | Reconciliation::Matched => return None,
+        };
+        let mut found = check(
+            Severity::Info,
+            codes::UNMATCHED_REFERENCE,
+            format!("{} appears only in the {place}.", row.designator),
+            Some(row.designator.as_str()),
+        );
+        found.components = vec![i];
+        Some(found)
+    })
+}
+
 /// A diagnostic of the reader as a finding.
 fn noted(d: &ecad_model::Diagnostic) -> Check {
     Check {
@@ -858,6 +848,9 @@ fn noted(d: &ecad_model::Diagnostic) -> Check {
         code: d.code.clone(),
         message: d.message.clone(),
         designator: None,
+        components: Vec::new(),
+        pins: Vec::new(),
+        nets: Vec::new(),
         file: d.file.clone(),
         line: d.line,
         items: d.items.clone(),
@@ -873,6 +866,9 @@ fn check(severity: Severity, code: &str, message: String, designator: Option<&st
         code: code.to_owned(),
         message,
         designator: designator.map(str::to_owned),
+        components: Vec::new(),
+        pins: Vec::new(),
+        nets: Vec::new(),
         file: None,
         line: None,
         items: Vec::new(),
@@ -1126,45 +1122,76 @@ impl Contact {
 
 /// The footprint name without its library (`Resistor_SMD:R_0603` → `R_0603`): the board
 /// names a placed footprint without the library a symbol names it with.
-fn footprint_name(footprint: &str) -> &str {
+pub fn footprint_name(footprint: &str) -> &str {
     footprint.rsplit(':').next().unwrap_or(footprint)
 }
 
 fn bom(components: &[ComponentRow]) -> Vec<BomRow> {
-    // A line shows the first spelling of its footprint in component order (M4-7: `lib:name` and
-    // `name` are one part).
-    let mut groups: BTreeMap<(&str, &str, Option<&str>), Vec<usize>> = BTreeMap::new();
-    for (i, c) in components.iter().enumerate() {
-        if !c.dnp && !c.exclude_from_bom {
-            let key = (
+    bom_by(components, |c| {
+        let listed = !c.dnp && !c.exclude_from_bom;
+        listed.then(|| {
+            (
                 c.value.as_str(),
                 footprint_name(&c.footprint),
                 c.part_number(),
-            );
-            groups.entry(key).or_default().push(i);
+            )
+        })
+    })
+}
+
+/// A bill of materials with lines of the caller's choice: parts with equal keys are one line, and a part without a key
+/// is left out. [`Project::bom`] leaves out what is not fitted or excluded, and its key is the value, the footprint
+/// name and the part number.
+///
+/// Lines and the parts in them are in the order of `components`. A line has the value and footprint of its first part,
+/// and a part number only when all its parts have the same.
+///
+/// ```
+/// use ecad_model::Design;
+/// use ecad_model::board::{Board, Component};
+/// use ecad_project::{Project, bom_by};
+///
+/// let capacitor = |designator: &str, voltage: &str| Component {
+///     designator: designator.into(),
+///     value: "100n".into(),
+///     properties: [("Voltage".to_owned(), voltage.to_owned())].into(),
+///     ..Component::default()
+/// };
+/// let board = Board {
+///     components: vec![capacitor("C1", "16V"), capacitor("C2", "50V")],
+///     ..Board::default()
+/// };
+/// let project = Project::analyze(&Design { board: Some(board), ..Design::default() }, None);
+/// assert_eq!(project.bom.len(), 1);
+/// let lines = bom_by(&project.components, |c| {
+///     (!c.dnp).then(|| (&c.value, c.properties.get("Voltage")))
+/// });
+/// assert_eq!(lines.len(), 2);
+/// ```
+pub fn bom_by<'a, K: Ord>(
+    components: &'a [ComponentRow],
+    key: impl Fn(&'a ComponentRow) -> Option<K>,
+) -> Vec<BomRow> {
+    let mut groups: BTreeMap<K, Vec<(usize, &ComponentRow)>> = BTreeMap::new();
+    for (i, c) in components.iter().enumerate() {
+        if let Some(key) = key(c) {
+            groups.entry(key).or_default().push((i, c));
         }
     }
-    let mut rows: Vec<(usize, BomRow)> = Vec::new();
-    for ((value, _, part_number), parts) in groups {
-        let Some((&first, row)) = parts.first().and_then(|i| Some((i, components.get(*i)?))) else {
-            continue;
-        };
-        rows.push((
-            first,
-            BomRow {
-                value: value.to_owned(),
-                footprint: row.footprint.clone(),
-                // The parts are in natural order already.
-                designators: parts
-                    .iter()
-                    .filter_map(|&i| Some(components.get(i)?.designator.clone()))
-                    .collect(),
-                quantity: parts.len(),
-                part_number: part_number.map(str::to_owned),
-                components: parts,
-            },
-        ));
-    }
-    rows.sort_by_key(|(first, _)| *first);
-    rows.into_iter().map(|(_, row)| row).collect()
+    let mut groups: Vec<_> = groups.into_values().collect();
+    groups.sort_by_key(|parts| parts.first().map(|(i, _)| *i));
+    let row = |parts: Vec<(usize, &ComponentRow)>| {
+        let (_, first) = parts.first()?;
+        let number = first.part_number();
+        let same = parts.iter().all(|(_, c)| c.part_number() == number);
+        Some(BomRow {
+            value: first.value.clone(),
+            footprint: first.footprint.clone(),
+            designators: parts.iter().map(|(_, c)| c.designator.clone()).collect(),
+            quantity: parts.len(),
+            part_number: number.filter(|_| same).map(str::to_owned),
+            components: parts.iter().map(|(i, _)| *i).collect(),
+        })
+    };
+    groups.into_iter().filter_map(row).collect()
 }
