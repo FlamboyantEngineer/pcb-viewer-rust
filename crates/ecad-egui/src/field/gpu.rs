@@ -15,9 +15,9 @@ use ecad_field::{ColorScale, Cycle, Grid2, Interpolation, Palette, Samples, Stam
 use egui_glow::glow::{self, HasContext as _};
 
 use super::Inspect;
+use super::SurfaceSamples;
 use super::edges::EdgeGpu;
 use super::kept::{Kept, ROOM, Source};
-use super::layer::SurfaceSamples;
 use super::pick::Bound;
 use crate::glsl::{ContextId, Once, Program, Uniforms, filled, uniforms};
 use crate::scene3d::{

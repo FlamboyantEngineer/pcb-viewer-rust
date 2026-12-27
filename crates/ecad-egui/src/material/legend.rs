@@ -3,7 +3,7 @@
 use std::collections::BTreeSet;
 use std::sync::Arc;
 
-use egui::{Button, Color32, Rect, RichText, ScrollArea, Sense, TextStyle, Ui, vec2};
+use egui::{Button, Color32, Label, Rect, RichText, ScrollArea, Sense, TextStyle, Ui, vec2};
 
 use super::{
     Channel, Checked, CheckedRegion, Coloring, Group, Interface, Mark, MaterialEvent, MaterialMap,
@@ -13,19 +13,19 @@ use crate::scene3d::Scene3dView;
 
 /// Rows of a group that are in view at once. It has a list that scrolls when it has more.
 const ROWS: f32 = 12.0;
+/// Interfaces that are in view at once, each on three lines.
+const INTERFACES: f32 = 5.0;
 /// Problems listed at most. The rest is counted.
 const PROBLEMS: usize = 100;
 
-impl RegionState {
-    /// Its word in the legend. `None` for a region with a confirmed material.
-    fn word(self) -> Option<&'static str> {
-        match self {
-            Self::Assigned => None,
-            Self::Estimated => Some("estimated"),
-            Self::Missing => Some("no material"),
-            Self::Conflicting => Some("conflicting"),
-            Self::Stale => Some("out of date"),
-        }
+/// The word for a state in the legend. `None` for a region with a confirmed material.
+fn word(state: RegionState) -> Option<&'static str> {
+    match state {
+        RegionState::Assigned => None,
+        RegionState::Estimated => Some("estimated"),
+        RegionState::Missing => Some("no material"),
+        RegionState::Conflicting => Some("conflicting"),
+        _ => Some("out of date"),
     }
 }
 
@@ -81,10 +81,6 @@ fn details(region: &CheckedRegion, checked: &Checked, map: &MaterialMap) -> Stri
 /// A problem behind the name of what has it, where its own text has only a number.
 fn explained(problem: &Problem, checked: &Checked, map: &MaterialMap) -> String {
     let name = match problem {
-        Problem::RegionNotFound(_)
-        | Problem::RegionStale(_)
-        | Problem::RegionNameTaken(_)
-        | Problem::RegionsOverlap(..) => None,
         Problem::AssignmentNotFound(i)
         | Problem::AssignmentStale(i)
         | Problem::MaterialChanged(i)
@@ -95,6 +91,8 @@ fn explained(problem: &Problem, checked: &Checked, map: &MaterialMap) -> String 
         Problem::SideNotFound(id, _) | Problem::SideStale(id, _) | Problem::PatchStale(id) => {
             interface_of(map, *id).map(|(_, i)| i.name.to_string())
         }
+        // The others name their regions.
+        _ => None,
     };
     name.map_or_else(|| problem.to_string(), |name| format!("{name}: {problem}"))
 }
@@ -240,10 +238,7 @@ impl Shown<'_> {
         } else {
             format!(" #{}", id.instance)
         };
-        let word = region
-            .state
-            .word()
-            .map_or(String::new(), |w| format!(", {w}"));
+        let word = word(region.state).map_or(String::new(), |w| format!(", {w}"));
         let text = format!("{}{copy}{word}", region.region.name);
         let row = ui.horizontal(|ui| {
             let place = swatch(ui);
@@ -311,16 +306,51 @@ fn interfaces(
             }
         }
     });
-    for (interface, state) in map.interfaces.iter().zip(checked.interfaces()) {
-        event = interface_row(ui, view, checked, interface, state.is_current()).or(event);
+    let line = |style| ui.text_style_height(&style);
+    let spacing = ui.spacing();
+    let (between, padding) = (spacing.item_spacing.y, spacing.button_padding.y);
+    let name = (line(TextStyle::Button) + 2.0 * padding).max(spacing.interact_size.y);
+    let row = name + 2.0 * (line(TextStyle::Body) + between);
+    let height = INTERFACES * (row + between);
+    // The last interface that the list was moved to, so that a person can scroll away from it.
+    let key = ui.scope_id().with("interface in view");
+    let area = ScrollArea::vertical().id_salt(key).max_height(height);
+    let area = area.min_scrolled_height(height);
+    area.show_rows(ui, row, map.interfaces.len(), |ui, rows| {
+        let looked_at = view.material_view.interface;
+        if ui.data(|d| d.get_temp(key)) != Some(looked_at) {
+            ui.data_mut(|d| d.insert_temp(key, looked_at));
+            let found = looked_at.and_then(|id| interface_of(map, id));
+            if let Some((at, _)) = found {
+                let left = ui.max_rect().left_top();
+                let down = (at as f32 - rows.start as f32) * (row + between);
+                let place = Rect::from_min_size(left + vec2(0.0, down), vec2(1.0, row));
+                ui.scroll_to_rect(place, None);
+            }
+        }
+        let shown = map.interfaces.iter().zip(checked.interfaces());
+        for (interface, state) in shown.skip(rows.start).take(rows.len()) {
+            ui.push_id(interface.id, |ui| {
+                ui.set_height(row);
+                event = interface_row(ui, view, interface, state.is_current()).or(event.take());
+            });
+        }
+        // One clicked is in view.
+        if matches!(event, Some(MaterialEvent::Interface(_))) {
+            ui.data_mut(|d| d.insert_temp(key, view.material_view.interface));
+        }
+    });
+    let looked_at = view.material_view.interface;
+    if let Some((_, interface)) = looked_at.and_then(|id| interface_of(map, id)) {
+        sides(ui, checked, interface);
     }
     event
 }
 
+/// A row of the list, which is as high as every other one.
 fn interface_row(
     ui: &mut Ui,
     view: &mut Scene3dView,
-    checked: &Checked,
     interface: &Interface,
     is_current: bool,
 ) -> Option<MaterialEvent> {
@@ -340,27 +370,37 @@ fn interface_row(
         ];
         ui.painter().extend(Mark::from(link).fill(&corners));
         let old = if is_current { "" } else { ", out of date" };
-        ui.selectable_label(looked_at, format!("{}{old}", interface.name))
+        let name = format!("{}{old}", interface.name);
+        ui.add(Button::selectable(looked_at, name).truncate())
     });
     let mut row = row.inner;
     if let Some(from) = &interface.provenance {
         row = row.on_hover_text(from.as_ref());
     }
-    ui.indent(interface.id, |ui| {
-        ui.label(format!("Electrical: {}", interface.electrical));
-        ui.label(format!("Thermal: {}", interface.thermal));
-        if looked_at {
-            for (side, sign) in interface.sides.iter().zip([Sign::First, Sign::Second]) {
-                ui.horizontal(|ui| {
-                    let place = swatch(ui);
-                    paint_sign(ui.painter(), place, sign, None);
-                    let name = checked.shape(side.region).map(|r| r.name.to_string());
-                    ui.label(name.unwrap_or_else(|| side.region.to_string()));
-                });
-            }
+    ui.indent("links", |ui| {
+        for text in [
+            format!("Electrical: {}", interface.electrical),
+            format!("Thermal: {}", interface.thermal),
+        ] {
+            ui.add(Label::new(text).truncate());
         }
     });
     let next = (!looked_at).then_some(interface.id);
     let clicked = row.clicked();
     clicked.then(|| now.look_at(next))?
+}
+
+/// The two regions of the interface looked at, each with the sign that marks its surface.
+fn sides(ui: &mut Ui, checked: &Checked, interface: &Interface) {
+    ui.strong(interface.name.as_ref());
+    ui.indent("sides", |ui| {
+        for (side, sign) in interface.sides.iter().zip([Sign::First, Sign::Second]) {
+            ui.horizontal(|ui| {
+                let place = swatch(ui);
+                paint_sign(ui.painter(), place, sign, None);
+                let name = checked.shape(side.region).map(|r| r.name.to_string());
+                ui.label(name.unwrap_or_else(|| side.region.to_string()));
+            });
+        }
+    });
 }

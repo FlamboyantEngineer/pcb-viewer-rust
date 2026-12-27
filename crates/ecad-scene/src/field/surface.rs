@@ -8,7 +8,8 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use ecad_field::geometry::{length, sub};
 use ecad_field::{FieldError, Transform, V3};
 
-use crate::scene3d::{CpuMesh, MeshId, Scene3dData, place_key};
+use crate::scene3d::data::place_key;
+use crate::scene3d::{CpuMesh, MeshId, Scene3dData};
 
 /// Most triangles of one surface.
 const MOST: usize = 1 << 22;
@@ -76,8 +77,8 @@ impl ResultSurface<'_> {
 /// shape, and is hidden and cut as before.
 ///
 /// ```
-/// use ecad_egui::field::{FieldLayer, SurfaceMesh, SurfaceSamples};
-/// use ecad_egui::scene3d::Scene3dData;
+/// use ecad_scene::field::{FieldLayer, SurfaceMesh, SurfaceSamples};
+/// use ecad_scene::Scene3dData;
 /// use ecad_field::{ColorScale, FieldInfo, Samples};
 ///
 /// # fn show(scene: &Scene3dData, temperature: impl Fn([f64; 3]) -> f32) -> Result<(), ecad_field::FieldError> {

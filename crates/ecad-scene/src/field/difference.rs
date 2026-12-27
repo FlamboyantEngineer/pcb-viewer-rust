@@ -8,8 +8,9 @@ use ecad_field::{
     Interpolation, Mapping, Reading, Registered, Samples, Stated, Validity,
 };
 
-use crate::field::pick::locate;
-use crate::field::{FieldLayer, Part, Probe, SurfaceSamples};
+use super::layer::Part;
+use super::pick::locate;
+use super::{FieldLayer, Probe, SurfaceSamples};
 use crate::scene3d::{CpuMesh, MeshId, Scene3dData};
 
 /// Why two layers have no difference. Its text can be shown.
@@ -78,7 +79,7 @@ pub struct Compared {
 /// The colours are symmetric about 0. A place where either field has no value has none.
 ///
 /// For values on planes, give [`Compatible::grids`] the samples of both and
-/// [`FieldPlane::grid`](crate::FieldPlane::grid) the difference.
+/// [`FieldPlane::grid`](super::FieldPlane::grid) the difference.
 #[derive(Debug, Clone)]
 pub struct Difference {
     fields: [Arc<FieldLayer>; 2],
@@ -267,10 +268,10 @@ impl Difference {
                 apart += 1;
                 continue;
             };
-            let (x, y) = (&a.parts[i], &b.parts[j]);
+            let (x, y) = (&a.parts()[i], &b.parts()[j]);
             // A surface that belongs to a mesh is shown while the instances are where they were.
             let stays = x.place.own().is_some() && x.place.on().is_some();
-            if stays && a.arrangement != b.arrangement {
+            if stays && a.arrangement() != b.arrangement() {
                 return Err(DifferenceError::Revision);
             }
             if !same_surface(x.place.own(), y.place.own()) {
@@ -317,12 +318,12 @@ impl Difference {
             _ => DifferenceError::Association(info.name.clone()),
         };
         let scale = |limit| ColorScale::symmetric(limit).map(|s| s.with_unit(info.unit.as_str()));
-        let mut layer = FieldLayer::new(scene, info.clone(), scale(1.0).map_err(usable)?);
         // Where the instances were when the fields were made, which may not be where they are.
-        layer.arrangement = a.arrangement;
+        let layer = FieldLayer::new(scene, info.clone(), scale(1.0).map_err(usable)?);
+        let mut layer = layer.arranged(a.arrangement());
         for (i, samples) in made {
-            let place = a.parts[i].place.clone();
-            layer.parts.push(Part { place, samples });
+            let place = a.parts()[i].place.clone();
+            layer.add(Part { place, samples });
         }
         let range = layer.stats().range(Mapping::Symmetric);
         if let Some((_, limit)) = range {
@@ -369,8 +370,7 @@ impl Difference {
         })
     }
 
-    /// The difference, for [`Scene3dView::set_fields`](crate::Scene3dView::set_fields) and the
-    /// [2D view](crate::DrawingView::set_fields).
+    /// The difference as a layer, to be read or shown as any other.
     pub fn layer(&self) -> &Arc<FieldLayer> {
         &self.layer
     }
@@ -403,7 +403,7 @@ impl Difference {
                 p.place.own().is_some_and(|m| m.name == probe.name) && p.place.on() == probe.mesh
             };
             let on = |p: &&Part| p.place.own().is_none() && p.place.on() == probe.mesh;
-            let parts = || layer.parts.iter();
+            let parts = || layer.parts().iter();
             let part = parts().find(own).or_else(|| parts().find(on))?;
             let mesh = match part.place.own() {
                 Some(mesh) => mesh,
@@ -441,7 +441,7 @@ fn places(
     layer: &FieldLayer,
 ) -> Result<BTreeMap<PlaceKey, usize>, DifferenceError> {
     let mut out = BTreeMap::new();
-    for (i, part) in layer.parts.iter().enumerate() {
+    for (i, part) in layer.parts().iter().enumerate() {
         let own = part.place.own().map(|m| Arc::clone(&m.name));
         let key = (part.place.on(), own);
         if out.contains_key(&key) {

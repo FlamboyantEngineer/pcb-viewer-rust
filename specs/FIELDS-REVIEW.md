@@ -4,7 +4,8 @@ Playing the frames of a field, two fields beside each other or less each other, 
 view.
 
 Crates: `ecad-field` counts time, bounds what is loaded and checks what can be compared, without a
-renderer. `ecad-egui` has the controls and works on the views (`ecad_egui::review`). Tests: the test
+renderer. `ecad-scene` makes the difference of two layers (`ecad_scene::field::Difference`). `ecad-egui`
+has the controls and works on the views (`ecad_egui::review`). Tests: the test
 modules of `playback.rs`, `frame.rs` and `compare.rs`, `crates/ecad-egui/tests/review.rs`, the test
 modules under `scene3d/`, and `field-viewer --verify` for the pixels.
 

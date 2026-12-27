@@ -31,35 +31,87 @@
 
 use std::sync::Arc;
 
-pub(crate) mod diagnostics;
+use ecad_field::{FieldInfo, Reading, V3};
+
+use crate::scene3d::MeshId;
+
 mod edges;
-mod footprint;
+mod gap_list;
 pub(crate) mod gpu;
 mod kept;
-mod layer;
 mod legend;
-pub(crate) mod pick;
+/// What is under a ray and what the fields say there.
+pub(crate) mod pick {
+    pub(crate) use ecad_scene::internal::field::*;
+    pub(crate) use ecad_scene::internal::{Picker, slack};
+}
 pub(crate) mod pins;
-mod places;
-pub(crate) mod plane;
-pub(crate) mod profile;
-mod sampler;
-mod surface;
-pub mod vectors;
+mod profile_plot;
+pub mod vectors {
+    //! Arrows and lines beside the fields on surfaces: [`ecad_scene::field::vectors`] and what draws them.
+    //!
+    //! [`ecad_field::arrows`] turns vectors at points into arrows and [`ecad_field::trace`] follows a
+    //! field; both may run on another thread ([`TraceWork`]). A [`VectorLayer`] says what the result
+    //! is and how it looks. The host gives it to a view with the [`SnapshotKey`] of what it shows now,
+    //! and a layer made for another field, frame or phase is not drawn.
+    //!
+    //! ```
+    //! use ecad_egui::field::vectors::{LineStyle, VectorLayer, VectorPaint};
+    //! use ecad_egui::{Scene3dView, scene3d::Scene3dData};
+    //! use ecad_field::{FieldInfo, Reading, SnapshotKey, Tracing, trace};
+    //! # use std::sync::Arc;
+    //! # let scene = Arc::new(Scene3dData::default());
+    //!
+    //! let turning = trace::from_fn(([-9.0; 3], [9.0; 3]), 0.5, |p| {
+    //!     Reading::Value([-p[1] as f32, p[0] as f32, 0.0])
+    //! });
+    //! let now = SnapshotKey { field: 1, ..SnapshotKey::default() };
+    //! let seeds = trace::line_seeds([1.0, 0.0, 2.0], [6.0, 0.0, 2.0], 6)?;
+    //! let lines = trace::trace(&turning, &seeds, &Tracing::default(), now, &|| true)?;
+    //! let info = FieldInfo { name: "H".into(), unit: "A/m".into(), ..FieldInfo::default() };
+    //! let paint = VectorPaint::Flat([90, 200, 255]);
+    //! let layer = VectorLayer::lines(&scene, info, lines, LineStyle::default(), paint)?;
+    //! let mut view = Scene3dView::new(Arc::clone(&scene));
+    //! view.set_vectors(vec![(Arc::new(layer), now)]);
+    //! # Ok::<(), ecad_field::FieldError>(())
+    //! ```
 
-pub use diagnostics::{
-    Inspect, LayerGap, LayerGaps, LayerPlaces, MarkChoice, MarkProbe, SampleMarks, gap_list,
+    use std::sync::Arc;
+
+    use ecad_field::SnapshotKey;
+
+    pub(crate) mod gpu;
+    mod legend;
+    pub(crate) mod pick;
+    mod work;
+
+    pub(crate) use ecad_scene::internal::vectors::*;
+
+    pub use ecad_scene::field::vectors::*;
+    pub use legend::vector_legend;
+    pub use pick::{VectorItem, VectorProbe};
+    pub use work::TraceWork;
+
+    /// The layers of a view, each with the snapshot that its field shows now.
+    pub(crate) type Shown = (Arc<VectorLayer>, SnapshotKey);
+
+    /// Whether two lists would give the same picture and the same probes.
+    pub(crate) fn same(a: &[Shown], b: &[Shown]) -> bool {
+        let pairs = a.iter().zip(b);
+        a.len() == b.len()
+            && pairs.fold(true, |s, (a, b)| s && Arc::ptr_eq(&a.0, &b.0) && a.1 == b.1)
+    }
+}
+
+pub use ecad_scene::field::{
+    FieldLayer, FieldPlane, Footprint, Inspect, LayerGap, LayerGaps, LayerPlaces, MarkChoice,
+    Probe, Profile, ProfilePlaces, ResultSurface, SampleId, SampleMarks, Sampler, SurfaceMesh,
+    SurfaceSamples,
 };
-pub use footprint::Footprint;
-pub(crate) use layer::Part;
-pub use layer::{FieldLayer, SurfaceSamples};
+pub use gap_list::gap_list;
 pub use legend::color_legend;
-pub use pick::{Probe, SampleId};
 pub use pins::Pin;
-pub use plane::FieldPlane;
-pub use profile::{Profile, ProfileMark, ProfilePlaces, ProfilePlotEvents, profile_plot};
-pub use sampler::Sampler;
-pub use surface::{ResultSurface, SurfaceMesh};
+pub use profile_plot::{ProfileMark, ProfilePlotEvents, profile_plot};
 
 /// Whether two lists hold the same layers in the same order.
 pub(crate) fn same_layers<T>(a: &[Arc<T>], b: &[Arc<T>]) -> bool {
@@ -79,4 +131,20 @@ pub enum Surroundings {
     /// As they are, with the fields drawn over them wherever they lie: the view looks through
     /// the board. Probes read the field nearest to the eye.
     Through,
+}
+
+/// The mark under a point of a view.
+#[derive(Debug, Clone, PartialEq)]
+#[non_exhaustive]
+pub struct MarkProbe {
+    /// The mesh of the scene it lies on.
+    pub mesh: Option<MeshId>,
+    /// The field.
+    pub field: FieldInfo,
+    /// Which sample.
+    pub sample: SampleId,
+    /// Where it lies in the scene, millimetres.
+    pub world: V3,
+    /// Its value as the host gave it, or why there is none.
+    pub reading: Reading,
 }

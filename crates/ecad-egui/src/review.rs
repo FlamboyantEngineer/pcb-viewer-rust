@@ -20,13 +20,12 @@
 //! # Ok::<(), ecad_field::FieldError>(())
 //! ```
 
-mod difference;
 mod frames;
 mod pair;
 mod state;
 mod text;
 
-pub use difference::{Compared, Difference, DifferenceError};
+pub use ecad_scene::field::{Compared, Difference, DifferenceError};
 pub use frames::{FrameRequest, FrameSequence, FrameState, Prefetch, frame_controls};
 pub use pair::{CameraLink, same_place};
 pub use state::{

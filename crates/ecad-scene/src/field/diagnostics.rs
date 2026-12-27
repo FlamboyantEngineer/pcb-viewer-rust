@@ -7,16 +7,15 @@ use std::sync::Arc;
 
 use ecad_field::geometry::{length, sub};
 use ecad_field::{
-    ColorScale, Extreme, FieldError, FieldInfo, GapRegion, Reading, Samples, V3, Validity,
-    gap_regions, hotspots,
+    ColorScale, Extreme, FieldError, FieldInfo, GapRegion, Reading, Samples, V3, gap_regions,
+    hotspots,
 };
-use egui::{Sense, Ui, vec2};
 
 use super::layer::SurfaceSamples;
-use super::legend::Sign;
 use super::pick::{Bound, bind, bind_planes, read};
 use super::places::{Places, frame};
-use super::vectors::{Dot, Ground, VectorLayer, usable};
+use super::vectors::VectorLayer;
+use super::vectors::glyphs::{Dot, Ground, usable};
 use super::{FieldLayer, FieldPlane, Probe, SampleId};
 use crate::scene3d::{MeshId, Scene3dData};
 
@@ -68,8 +67,8 @@ struct Group {
 /// to have none: vertices, the middles of triangles and cells, and the points of a grid that count
 /// on the surface. A sample that two meshes share has a mark on each.
 ///
-/// Making them needs no view and can be done on another thread. A view shows them with
-/// [`Scene3dView::set_sample_marks`](crate::Scene3dView::set_sample_marks).
+/// Making them needs no view and can be done on another thread. The 3D view of `ecad-egui` shows them
+/// with `Scene3dView::set_sample_marks`.
 #[derive(Debug, Clone)]
 pub struct SampleMarks {
     /// All of them, one group after the other.
@@ -82,22 +81,6 @@ pub struct SampleMarks {
     left_out: usize,
     /// Whether they are drawn and picked.
     pub visible: bool,
-}
-
-/// The mark under a point of a view.
-#[derive(Debug, Clone, PartialEq)]
-#[non_exhaustive]
-pub struct MarkProbe {
-    /// The mesh of the scene it lies on.
-    pub mesh: Option<MeshId>,
-    /// The field.
-    pub field: FieldInfo,
-    /// Which sample.
-    pub sample: SampleId,
-    /// Where it lies in the scene, millimetres.
-    pub world: V3,
-    /// Its value as the host gave it, or why there is none.
-    pub reading: Reading,
 }
 
 fn triangle_id(i: usize) -> SampleId {
@@ -128,8 +111,8 @@ pub(crate) fn naming(samples: &SurfaceSamples) -> fn(usize) -> SampleId {
 /// [`FieldLayer::turned`] and of new values on the same surfaces have.
 ///
 /// ```
-/// use ecad_egui::field::{FieldLayer, LayerPlaces, MarkChoice, SampleMarks};
-/// use ecad_egui::scene3d::Scene3dData;
+/// use ecad_scene::field::{FieldLayer, LayerPlaces, MarkChoice, SampleMarks};
+/// use ecad_scene::Scene3dData;
 /// use ecad_field::{ColorScale, FieldInfo};
 ///
 /// let scene = Scene3dData::default();
@@ -232,8 +215,8 @@ fn apart(places: &[Dot]) -> Option<f64> {
 const ALONE: f64 = 1e6;
 
 impl SampleMarks {
-    /// The marks of a layer on the meshes that `scene` has. Give the scene shown
-    /// ([`Scene3dView::data`](crate::Scene3dView::data)) for those of the layers shown.
+    /// The marks of a layer on the meshes that `scene` has. Give the scene that a
+    /// view shows for those of the layers shown.
     pub fn of_layer(scene: &Scene3dData, layer: &FieldLayer, choice: &MarkChoice) -> Self {
         let bound = bind(scene, &[layer.switched_on()]);
         let places = LayerPlaces::on(scene, &bound);
@@ -352,7 +335,8 @@ impl SampleMarks {
     }
 
     /// Whether they were made for this scene with its instances where they are.
-    pub(crate) fn is_of(&self, scene: &Scene3dData) -> bool {
+    #[doc(hidden)]
+    pub fn is_of(&self, scene: &Scene3dData) -> bool {
         self.made_for == (scene.revision(), scene.arrangement())
     }
 
@@ -377,17 +361,20 @@ impl SampleMarks {
     }
 
     /// The marks as they are drawn.
-    pub(crate) fn dots(&self) -> &VectorLayer {
+    #[doc(hidden)]
+    pub fn dots(&self) -> &VectorLayer {
         &self.dots
     }
 
     /// Each surface with marks and which of them are on it, in order.
-    pub(crate) fn surfaces(&self) -> impl Iterator<Item = (Option<MeshId>, Range<usize>)> {
+    #[doc(hidden)]
+    pub fn surfaces(&self) -> impl Iterator<Item = (Option<MeshId>, Range<usize>)> {
         self.groups.iter().map(|g| (g.mesh, g.marks.clone()))
     }
 
     /// The mesh and the sample of a mark.
-    pub(crate) fn named(&self, mark: usize) -> Option<(Option<MeshId>, SampleId)> {
+    #[doc(hidden)]
+    pub fn named(&self, mark: usize) -> Option<(Option<MeshId>, SampleId)> {
         let after = self.groups.partition_point(|g| g.marks.end <= mark);
         let (group, sample) = (self.groups.get(after)?, *self.samples.get(mark)?);
         Some((group.mesh, (group.name)(sample as usize)))
@@ -526,7 +513,7 @@ impl FieldLayer {
     /// The samples that stand out among those on the meshes of `scene`, as [`hotspots`] picks them:
     /// their exact values, places and names. A sample of a grid counts only where the surface is.
     /// Give the scene shown to leave out what lies on hidden layers, and the result as
-    /// [`Pin`](super::Pin)s to [`Scene3dView::hotspots`](crate::Scene3dView::hotspots).
+    /// pins to `Scene3dView::hotspots` of `ecad-egui`.
     ///
     /// # Errors
     /// [`FieldError::Range`] when the separation is not a number of at least 0.
@@ -565,40 +552,4 @@ impl FieldPlane {
         let places = LayerPlaces::on(scene, &bound);
         extremes(scene, &bound, &places, extreme, count, separation)
     }
-}
-
-/// Lists regions without a value: the sign of the reason, how many samples and where. Gives the one
-/// clicked, by its place in the list, so that a host can look there.
-pub fn gap_list(ui: &mut Ui, gaps: &LayerGaps) -> Option<usize> {
-    let mut clicked = None;
-    if gaps.regions.is_empty() {
-        ui.label("Every sample has a value.");
-    }
-    for (i, gap) in gaps.regions.iter().enumerate() {
-        ui.push_id(i, |ui| {
-            ui.horizontal_wrapped(|ui| {
-                let (rect, _) = ui.allocate_exact_size(vec2(16.0, 12.0), Sense::hover());
-                let sign = match gap.region.why {
-                    Validity::Masked => Sign::Masked,
-                    Validity::NotFinite => Sign::NotFinite,
-                    Validity::Missing | Validity::Valid => Sign::Missing,
-                };
-                sign.paint(&ui.painter().with_clip_rect(rect), rect);
-                let [x, y, z] = gap.region.at;
-                let text = format!(
-                    "{}, {} samples on {} at {x:.2}, {y:.2}, {z:.2} mm",
-                    super::pins::reason(gap.region.why),
-                    gap.region.samples,
-                    gap.on,
-                );
-                if ui.link(text).clicked() {
-                    clicked = Some(i);
-                }
-            });
-        });
-    }
-    if gaps.left_out > 0 {
-        ui.label(format!("and {} smaller ones", gaps.left_out));
-    }
-    clicked
 }

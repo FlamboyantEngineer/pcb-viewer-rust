@@ -2,6 +2,8 @@
 //! holds, and what clicks and the legend do.
 
 mod fixture;
+#[path = "../../ecad-scene/tests/tray/mod.rs"]
+mod tray;
 
 use std::collections::BTreeSet;
 use std::sync::Arc;
@@ -9,201 +11,19 @@ use std::sync::Arc;
 use ecad_egui::assembly::Pose;
 use ecad_egui::field::{FieldLayer, Probe};
 use ecad_egui::material::{
-    Assignment, Basis, Channel, Checked, Coloring, ContactPatch, Feature, GeometryRevision, Group,
-    Interface, InterfaceSide, Link, Material, MaterialEvent, MaterialMap, Others, Part, Problem,
-    Region, RegionId, RegionState, material_legend,
+    Assignment, Channel, Coloring, ContactPatch, Feature, GeometryRevision, Group, Interface,
+    InterfaceSide, MaterialEvent, MaterialMap, Others, Part, Problem, Region, RegionId,
+    RegionState, material_legend,
 };
-use ecad_egui::scene3d::{Scene3dData, Scene3dEvents, Scene3dView, SceneLayer, ViewPreset};
+use ecad_egui::scene3d::{Scene3dData, Scene3dEvents, Scene3dView, ViewPreset};
 use ecad_egui::{Clip, MeshId};
 use ecad_field::{ColorScale, FieldInfo, Plane, Samples, Transform};
-use ecad_model::Board;
-use ecad_model::board::{Component, Model3d};
-use ecad_model::geometry::{Color, Contour, mm};
 use egui::accesskit::Role;
 use egui::{Color32, Modifiers, PointerButton, Pos2, pos2};
 use fixture::host::Host;
-use fixture::p;
-use pcb_scene3d::loaders::{LoadedModel, ModelLoader};
-use pcb_scene3d::mesh::Mesh;
-use pcb_scene3d::{SceneOptions, build_scene};
-
-/// The triangles of a block.
-const BLOCK: u32 = 12;
-
-fn block(mesh: &mut Mesh, [x, y, z]: [f64; 3], [a, b, c]: [f64; 3]) {
-    mesh.prism(&[vec![[x, y], [a, y], [a, b], [x, b]]], z, c);
-}
-
-/// A package with a die in its mould, and one lead on each side.
-struct Chip;
-
-impl ModelLoader for Chip {
-    fn load(&mut self, _: &Model3d) -> Option<LoadedModel> {
-        let mut mould = Mesh::new("mould", 0);
-        block(&mut mould, [-3.0, -3.0, 0.2], [3.0, 3.0, 2.0]);
-        let mut die = Mesh::new("die", 0);
-        block(&mut die, [-1.0, -1.0, 0.6], [1.0, 1.0, 1.0]);
-        let mut leads = Mesh::new("leads", 0);
-        block(&mut leads, [-6.0, -1.0, 0.0], [-3.0, 1.0, 0.3]);
-        block(&mut leads, [3.0, -1.0, 0.0], [6.0, 1.0, 0.3]);
-        Some(LoadedModel {
-            materials: vec![pcb_scene3d::Material::srgb(
-                "grey",
-                Color::rgb(90, 90, 90),
-                0.0,
-                0.5,
-            )],
-            meshes: vec![mould, die, leads],
-        })
-    }
-}
-
-/// How far the second copy of the board is from the first.
-const COPY: f64 = 40.0;
-
-/// Two copies of a board of 24 x 20 mm with a chip in its middle. Beside the first lies a tray of two
-/// blocks in one mesh, and on it a plate this thick.
-fn scene(plate: f64) -> Scene3dData {
-    let board = Board {
-        thickness: mm(1.6),
-        copper_layer_count: 2,
-        outlines: vec![Contour::rect(p(-12.0, -10.0), p(12.0, 10.0))],
-        components: vec![Component {
-            designator: "U1".into(),
-            models: vec![Model3d::from_path("chip")],
-            ..Component::default()
-        }],
-        ..Board::default()
-    };
-    let mut scene = build_scene(&board, &SceneOptions::default());
-    let one = Scene3dData::from_scene(&scene, &board, &mut Chip);
-    let grey = scene.materials.len();
-    scene.materials.push(pcb_scene3d::Material::srgb(
-        "steel",
-        Color::rgb(150, 150, 150),
-        0.5,
-        0.5,
-    ));
-    let mut tray = Mesh::new("tray", grey);
-    block(&mut tray, [-10.0, 12.0, 0.0], [0.0, 18.0, 2.0]);
-    block(&mut tray, [0.0, 12.0, 0.0], [10.0, 18.0, 2.0]);
-    let mut cover = Mesh::new("plate", grey);
-    block(&mut cover, [-4.0, 13.0, 2.0], [-1.0, 17.0, 2.0 + plate]);
-    scene.meshes.extend([tray, cover]);
-    let mut data = Scene3dData::from_scene(&scene, &board, &mut Chip);
-    let mut aside = *Transform::IDENTITY.matrix();
-    aside[12] = COPY;
-    let aside = Transform::new(aside).unwrap();
-    data.append(&one, &aside, 1, 1).unwrap();
-    data
-}
-
-fn mesh_id(scene: &Scene3dData, instance: u32, name: &str) -> MeshId {
-    let mut meshes = scene.meshes.iter();
-    let found = meshes.find(|m| m.id.instance == instance && &*m.name == name);
-    found.unwrap_or_else(|| panic!("no mesh {name}")).id
-}
-
-/// The region that the scene gives a mesh of a chip, or a body.
-fn own(scene: &Scene3dData, instance: u32, name: &str) -> Region {
-    let id = mesh_id(scene, instance, name);
-    let regions = scene.regions();
-    let mut found = regions.into_iter();
-    let part = Part::from(id);
-    found
-        .find(|r| r.parts == [part.clone()])
-        .unwrap_or_else(|| panic!("no region {name}"))
-}
-
-fn some(mesh: MeshId, triangles: std::ops::Range<u32>) -> Part {
-    Part {
-        mesh,
-        triangles: Some(triangles.collect()),
-    }
-}
-
-fn named(mesh: MeshId, feature: Feature) -> RegionId {
-    RegionId {
-        instance: mesh.instance,
-        component: mesh.component,
-        feature,
-    }
-}
-
-/// The two blocks of the tray.
-fn halves(scene: &Scene3dData) -> [Region; 2] {
-    let mesh = mesh_id(scene, 0, "tray");
-    [(1, "left", 0..BLOCK), (2, "right", BLOCK..2 * BLOCK)].map(|(n, name, triangles)| {
-        let id = named(mesh, Feature::Solid(n));
-        Region::new(scene, id, name, vec![some(mesh, triangles)]).unwrap()
-    })
-}
-
-fn materials() -> Vec<Material> {
-    ["copper", "alloy", "steel", "rubber", "epoxy", "silicon"]
-        .map(|id| Material::new(id, id))
-        .into()
-}
-
-fn give(region: &Region, material: &str) -> Assignment {
-    Assignment::new(region, &Material::new(material, material))
-}
-
-/// Copper leads on one copy, alloy leads on the other, and a tray of steel and rubber.
-fn map(scene: &Scene3dData) -> MaterialMap {
-    let [left, right] = halves(scene);
-    let mut assignments = vec![
-        give(&own(scene, 0, "leads"), "copper"),
-        give(&own(scene, 1, "leads"), "alloy"),
-        give(&left, "steel"),
-        give(&right, "rubber"),
-        give(&own(scene, 0, "plate"), "steel"),
-    ];
-    for instance in [0, 1] {
-        assignments.push(give(&own(scene, instance, "die"), "silicon"));
-        assignments.push(Assignment {
-            basis: Basis::Estimated,
-            ..give(&own(scene, instance, "mould"), "epoxy")
-        });
-    }
-    let sides = [
-        InterfaceSide::faces(scene, own(scene, 0, "plate").id, {
-            vec![mesh_id(scene, 0, "plate").into()]
-        })
-        .unwrap(),
-        InterfaceSide::whole(&left),
-    ];
-    let square = [[-4.0, 13.0], [-1.0, 13.0], [-1.0, 17.0], [-4.0, 17.0]];
-    let polygon = square.map(|[x, y]| [x, y, 2.0]).to_vec();
-    let interfaces = vec![Interface {
-        id: 7,
-        name: "plate on tray".into(),
-        patch: Some(ContactPatch::new(scene, &sides, vec![polygon])),
-        sides,
-        electrical: Link::Isolated,
-        thermal: Link::Resistance {
-            value: 0.4,
-            unit: "K/W".into(),
-        },
-        provenance: None,
-    }];
-    MaterialMap {
-        materials: materials(),
-        regions: [left, right].into(),
-        assignments,
-        interfaces,
-    }
-}
-
-fn state(checked: &Checked, id: RegionId) -> RegionState {
-    checked.region(id).expect("region").state
-}
-
-/// The name of the material of a region.
-fn material<'a>(map: &'a MaterialMap, checked: &Checked, id: RegionId) -> Option<&'a str> {
-    let place = checked.region(id).expect("region").material?;
-    Some(&map.materials[place].id)
-}
+use tray::{
+    BLOCK, COPY, give, halves, map, material, materials, mesh_id, named, own, scene, some, state,
+};
 
 /// A view from above, shown once.
 struct Shown {
@@ -315,29 +135,6 @@ fn solids_and_faces_divide_a_mesh() {
     );
 }
 
-/// PV-MAT-1.3: a layer has several meshes, and a solid of the map may have one of them whole.
-#[test]
-fn a_solid_that_takes_a_whole_mesh_leaves_the_layer_its_material() {
-    let scene = scene(1.0);
-    let board = |r: &Region| r.id.feature == Feature::Layer(SceneLayer::Board);
-    let laminate = scene.regions().into_iter().find(board).unwrap();
-    assert!(laminate.parts.len() > 1);
-    let faces = mesh_id(&scene, 0, "board_faces");
-    let core = named(faces, Feature::Solid(5));
-    let core = Region::new(&scene, core, "core", vec![faces.into()]).unwrap();
-    let map = MaterialMap {
-        materials: materials(),
-        regions: vec![core.clone()],
-        assignments: vec![give(&laminate, "epoxy"), give(&core, "copper")],
-        ..MaterialMap::default()
-    };
-    let checked = map.check(&scene);
-    assert_eq!(checked.problems(), []);
-    assert_eq!(material(&map, &checked, laminate.id), Some("epoxy"));
-    assert_eq!(material(&map, &checked, core.id), Some("copper"));
-    assert_eq!(checked.region(laminate.id).unwrap().region, laminate);
-}
-
 /// PV-MAT-1.3, PV-MAT-5.2: an interface can name a face that has no material of its own.
 #[test]
 fn a_face_without_a_material_can_be_the_side_of_an_interface() {
@@ -376,57 +173,6 @@ fn a_face_without_a_material_can_be_the_side_of_an_interface() {
     assert!(checked.problems().contains(&Problem::RegionStale(id)));
     let tray = own(&scene, 0, "tray").id;
     assert_eq!(state(&checked, tray), RegionState::Missing);
-}
-
-/// PV-MAT-2.2 to 2.4: the states are told apart, and none of them is guessed from a colour.
-#[test]
-fn missing_estimated_conflicting_and_outdated_materials_are_told_apart() {
-    let scene = scene(1.0);
-    let mut map = map(&scene);
-    let laminate = scene.regions().into_iter();
-    let board = Feature::Layer(SceneLayer::Board);
-    let laminate = laminate.map(|r| r.id).find(|id| id.feature == board);
-    let checked = map.check(&scene);
-    assert_eq!(state(&checked, laminate.unwrap()), RegionState::Missing);
-    let mould = own(&scene, 0, "mould").id;
-    assert_eq!(state(&checked, mould), RegionState::Estimated);
-    assert_eq!(material(&map, &checked, mould), Some("epoxy"));
-
-    // Two assignments that disagree, one that the host doubts, an unknown material, a new revision.
-    let [die, other_die, plate, leads] = [(0, "die"), (1, "die"), (0, "plate"), (0, "leads")]
-        .map(|(instance, name)| own(&scene, instance, name));
-    map.assignments.push(give(&die, "copper"));
-    let doubted = |a: &&mut Assignment| a.region == other_die.id;
-    map.assignments.iter_mut().find(doubted).unwrap().basis = Basis::Conflicting;
-    map.assignments.retain(|a| a.region != plate.id);
-    map.assignments.push(give(&plate, "unobtainium"));
-    let unknown = map.assignments.len() - 1;
-    let copper = map.materials.iter_mut().find(|m| &*m.id == "copper");
-    copper.unwrap().revision = 2;
-    let checked = map.check(&scene);
-    // Of the two on the die only one still holds, so the other is what does not fit.
-    assert_eq!(state(&checked, die.id), RegionState::Assigned);
-    assert_eq!(state(&checked, other_die.id), RegionState::Conflicting);
-    assert_eq!(state(&checked, plate.id), RegionState::Missing);
-    assert_eq!(state(&checked, leads.id), RegionState::Stale);
-    assert!(
-        checked
-            .problems()
-            .contains(&Problem::MaterialUnknown(unknown))
-    );
-
-    map.materials
-        .iter_mut()
-        .for_each(|m| m.revision = Material::new("", "").revision);
-    let checked = map.check(&scene);
-    assert_eq!(state(&checked, die.id), RegionState::Conflicting);
-    assert_eq!(material(&map, &checked, die.id), None);
-    let groups = checked.groups();
-    let count = |group: Group| groups.iter().find(|(g, _)| *g == group).unwrap().1.len();
-    assert_eq!(count(Group::Conflicting), 2);
-    assert_eq!(count(Group::Material("epoxy".into())), 2, "estimated ones");
-    let all: usize = groups.iter().map(|(_, r)| r.len()).sum();
-    assert_eq!(all, checked.regions().len());
 }
 
 /// PV-MAT-2.5, PV-MAT-5.2: another solid in the same place does not take over what was known.
@@ -468,23 +214,6 @@ fn a_replaced_solid_is_outdated_until_it_is_assigned_again() {
     assert_eq!(shown.view.interface_at(on_patch), Some(7));
 }
 
-/// PV-MAT-1.4, PV-MAT-5.3: a move changes no material, and a contact found before it is not drawn.
-#[test]
-fn a_moved_solid_keeps_its_material_and_loses_its_contact() {
-    let before = scene(1.0);
-    let map = map(&before);
-    let mut after = before.clone();
-    let plate = mesh_id(&before, 0, "plate");
-    let moved = after.meshes.iter_mut().find(|m| m.id == plate).unwrap();
-    moved.transform[12] += 3.0;
-    let checked = map.check(&after);
-    let id = own(&before, 0, "plate").id;
-    assert_eq!(state(&checked, id), RegionState::Assigned);
-    assert_eq!(checked.problems(), [Problem::PatchStale(7)]);
-    let interface = checked.interfaces()[0];
-    assert!(interface.is_current() && !interface.patch);
-}
-
 /// PV-MAT-1.4: a board that is moved in the view takes its materials along.
 #[test]
 fn an_instance_moved_in_the_view_keeps_its_materials() {
@@ -504,42 +233,6 @@ fn an_instance_moved_in_the_view_keeps_its_materials() {
     let checked = shown.view.checked_materials().unwrap();
     assert_eq!(state(&checked, leads), RegionState::Assigned);
     assert_eq!(checked.problems(), []);
-}
-
-/// PV-MAT-1.5: what a map gets wrong about regions is listed and not applied.
-#[test]
-fn regions_that_do_not_fit_are_listed() {
-    let scene = scene(1.0);
-    let mut map = map(&scene);
-    let [left, right] = halves(&scene);
-    let tray = own(&scene, 0, "tray");
-    let mesh = mesh_id(&scene, 0, "tray");
-    let id = named(mesh, Feature::Solid(3));
-    let part = some(mesh, 0..2);
-    map.regions.extend([
-        tray.clone(),
-        left.clone(),
-        Region::new(&scene, id, "overlap", vec![part]).unwrap(),
-        Region {
-            id: named(mesh, Feature::Solid(4)),
-            geometry: GeometryRevision(1),
-            ..right
-        },
-    ]);
-    let checked = map.check(&scene);
-    assert_eq!(
-        checked.problems(),
-        [
-            Problem::RegionNameTaken(tray.id),
-            Problem::RegionNameTaken(left.id),
-            Problem::RegionsOverlap(left.id, id),
-            Problem::RegionStale(named(mesh, Feature::Solid(4))),
-        ]
-    );
-    assert_eq!(state(&checked, left.id), RegionState::Conflicting);
-    assert_eq!(state(&checked, id), RegionState::Conflicting);
-    let gone = some(MeshId { index: 99, ..mesh }, 0..1);
-    assert_eq!(Region::new(&scene, id, "gone", vec![gone]), None);
 }
 
 /// PV-MAT-3.4, PV-MAT-3.5: what is isolated is found through what is not.
@@ -748,7 +441,7 @@ fn a_cut_face_belongs_to_the_solid_it_cuts() {
 fn materials_have_colours_that_differ_or_their_own() {
     let scene = scene(1.0);
     let mut map = map(&scene);
-    map.materials[0].color = Some(Color32::from_rgb(1, 2, 3));
+    map.materials[0].color = Some([1, 2, 3]);
     let count = map.materials.len();
     let mut shown = Shown::new(scene, map);
     let distinct: Vec<Color32> = (0..count)
@@ -828,6 +521,8 @@ fn the_legend_isolates_selects_and_looks_at_by_name() {
     let event = press(&mut host, &mut view, Role::Button, "plate on tray");
     assert_eq!(event, Some(MaterialEvent::Interface(Some(7))));
     assert_eq!(**view.materials().unwrap(), old);
+    expect_text(&host, "plate");
+    expect_text(&host, "left");
 
     view.set_data(Arc::new(scene(1.5)));
     settle(&mut host, &mut view);
@@ -877,6 +572,56 @@ fn a_long_group_lays_out_the_rows_in_view() {
     let rows = rows.count();
     assert!((10..20).contains(&rows), "{rows} rows");
     expect_text(&host, "Does not fit the scene (300)");
+}
+
+/// PV-MAT-6.6: a map with an interface for each of thousands of joints.
+#[test]
+fn a_long_list_of_interfaces_lays_out_the_rows_in_view() {
+    const COUNT: u64 = 5000;
+    let part = scene(1.0);
+    let mut large = map(&part);
+    let first = large.interfaces.remove(0);
+    large.interfaces = (0..COUNT)
+        .map(|id| Interface {
+            id,
+            name: format!("joint {id}").into(),
+            ..first.clone()
+        })
+        .collect();
+    let mut view = Scene3dView::new(Arc::new(part));
+    view.set_materials(Some(Arc::new(large)));
+    view.material_view.interfaces = true;
+    let mut host = Host::new();
+    settle(&mut host, &mut view);
+    let rows = |host: &Host| {
+        let names = host.nodes.iter().filter_map(|(_, n)| {
+            let is_row = n.role() == Role::Button;
+            n.label().filter(|_| is_row)?.strip_prefix("joint ")
+        });
+        let numbers: BTreeSet<u64> = names.filter_map(|n| n.parse().ok()).collect();
+        numbers
+    };
+    let seen = rows(&host);
+    assert!((5..=7).contains(&seen.len()), "{seen:?}");
+    assert_eq!(seen.first(), Some(&0));
+    let event = press(&mut host, &mut view, Role::Button, "joint 2");
+    assert_eq!(event, Some(MaterialEvent::Interface(Some(2))));
+    assert_eq!(rows(&host), seen, "one that was clicked stays in its place");
+
+    view.material_view.interface = Some(COUNT - 1);
+    // The list glides there.
+    for _ in 0..4 {
+        settle(&mut host, &mut view);
+    }
+    assert_eq!(rows(&host).last(), Some(&(COUNT - 1)));
+    let before = COUNT - 3;
+    let event = press(
+        &mut host,
+        &mut view,
+        Role::Button,
+        &format!("joint {before}"),
+    );
+    assert_eq!(event, Some(MaterialEvent::Interface(Some(before))));
 }
 
 /// PV-V3D-3.10

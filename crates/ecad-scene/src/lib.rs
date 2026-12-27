@@ -8,7 +8,9 @@
 //! - [`assembly`] finds faces and edges and places parts by them.
 //! - [`measure`] measures distances, clearances, angles, radii and areas.
 //! - [`contact`] gives the bodies of a scene and the clearances between its instances.
-//! - [`material`] names the solids of a scene.
+//! - [`material`] names the solids of a scene and checks the materials that a host gives them.
+//! - [`field`] puts sampled fields on surfaces and planes and finds hot spots, gaps, profiles and
+//!   differences.
 //! - [`SceneSnapshot`] is a scene as plain data, to be saved and restored without its files.
 //!
 //! The [README](https://github.com/FlamboyantEngineer/pcb-viewer-rust/blob/main/crates/ecad-scene/README.md)
@@ -31,6 +33,7 @@
 pub mod assembly;
 mod background;
 pub mod contact;
+pub mod field;
 #[doc(hidden)]
 pub mod internal;
 pub mod material;

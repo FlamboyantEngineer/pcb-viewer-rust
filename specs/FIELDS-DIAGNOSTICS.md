@@ -1,14 +1,15 @@
 # Looking at the data of a field
 
 The triangles and samples behind a picture, the places without a value, the samples that stand out,
-the values along a line and pictures that can be taken again. The calculations are in `ecad-field` or
-need no view, so they can run on another thread. `ecad-egui` draws the results in
+the values along a line and pictures that can be taken again. The calculations are in `ecad-field` and
+`ecad-scene` and need no view, so they can run on another thread. `ecad-egui` draws the results in
 [the 3D view](VIEW-3D.md).
 
-Sources: `crates/ecad-field/src/` (`gaps.rs`, `hotspot.rs`, `profile.rs`) and
-`crates/ecad-egui/src/` (`field/diagnostics.rs`, `field/edges.rs`, `field/places.rs`,
-`field/profile.rs`, `scene3d/samples.rs`, `scene3d/profile.rs`). Tests: the test modules in those files
-and `crates/ecad-egui/tests/diagnostics.rs`.
+Sources: `crates/ecad-field/src/` (`gaps.rs`, `hotspot.rs`, `profile.rs`),
+`crates/ecad-scene/src/field/` (`diagnostics.rs`, `places.rs`, `profile.rs`) and
+`crates/ecad-egui/src/` (`field/gap_list.rs`, `field/edges.rs`, `field/profile_plot.rs`,
+`scene3d/samples.rs`, `scene3d/profile.rs`). Tests: the test modules in those files,
+`crates/ecad-scene/tests/fields.rs` and `crates/ecad-egui/tests/diagnostics.rs`.
 
 A sample is a number the host gave: at a vertex, for a triangle, for a cell or at a point of a grid.
 Places are in the scene, in millimetres with Z up.

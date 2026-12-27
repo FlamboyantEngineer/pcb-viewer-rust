@@ -9,8 +9,8 @@ use ecad_field::{FieldInfo, Reading, Transform, V3, Validity};
 use super::layer::{FieldLayer, Place};
 use super::places::mixed;
 use super::plane::{FieldPlane, NOTHING};
+use crate::scene3d::picking::{self, Picker};
 use crate::scene3d::{Clip, CpuMesh, MeshId, Scene3dData};
-pub(crate) use ecad_scene::internal::{Picker, Spot, slack};
 
 /// Which of the samples given a value comes from, or the nearest one when it is mixed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -60,8 +60,10 @@ pub struct Probe {
 
 /// A part of a layer with the mesh of the current scene it is on.
 #[derive(Debug, Clone)]
-pub(crate) struct Bound {
+pub struct Bound {
+    /// The layer.
     pub layer: Arc<FieldLayer>,
+    /// Its place among the parts of the layer.
     pub part: usize,
     /// Index in the scene. `None` for a surface that depends on no mesh.
     pub mesh: Option<usize>,
@@ -70,8 +72,9 @@ pub(crate) struct Bound {
 }
 
 impl Bound {
+    /// The place and its samples.
     pub fn part(&self) -> &super::layer::Part {
-        &self.layer.parts[self.part]
+        &self.layer.parts()[self.part]
     }
 
     /// The triangles that carry the samples.
@@ -94,6 +97,7 @@ impl Bound {
         cut.then_some(clip)
     }
 
+    /// Whether the layer brought the surface.
     pub fn is_own(&self) -> bool {
         matches!(self.part().place, Place::Own { .. })
     }
@@ -101,16 +105,16 @@ impl Bound {
 
 /// Finds the meshes of the layers in a scene. Parts whose mesh is filtered out are left out, and
 /// so are layers made for another scene.
-pub(crate) fn bind(scene: &Scene3dData, layers: &[Arc<FieldLayer>]) -> Vec<Bound> {
+pub fn bind(scene: &Scene3dData, layers: &[Arc<FieldLayer>]) -> Vec<Bound> {
     let shown = layers
         .iter()
         .filter(|l| l.visible && l.revision() == scene.revision());
     let mut bound = Vec::new();
     for layer in shown {
-        for (part, p) in layer.parts.iter().enumerate() {
+        for (part, p) in layer.parts().iter().enumerate() {
             // A surface of its own does not go along when the instance of its mesh moves.
             if matches!(p.place, Place::Own { on: Some(_), .. })
-                && layer.arrangement != scene.arrangement()
+                && layer.arrangement() != scene.arrangement()
             {
                 continue;
             }
@@ -133,9 +137,9 @@ pub(crate) fn bind(scene: &Scene3dData, layers: &[Arc<FieldLayer>]) -> Vec<Bound
 }
 
 /// As [`bind`], for planes. One that was made while the instances were elsewhere is left out.
-pub(crate) fn bind_planes(scene: &Scene3dData, planes: &[Arc<FieldPlane>]) -> Vec<Bound> {
+pub fn bind_planes(scene: &Scene3dData, planes: &[Arc<FieldPlane>]) -> Vec<Bound> {
     (planes.iter())
-        .filter(|plane| plane.layer().arrangement == scene.arrangement())
+        .filter(|plane| plane.layer().arrangement() == scene.arrangement())
         .flat_map(|plane| {
             let bound = bind(scene, std::slice::from_ref(plane.layer()));
             bound.into_iter().map(|b| Bound {
@@ -147,10 +151,10 @@ pub(crate) fn bind_planes(scene: &Scene3dData, planes: &[Arc<FieldPlane>]) -> Ve
 }
 
 /// A surface that a ray may meet, with the fields drawn on it.
-pub(crate) type Candidate<'a> = ecad_scene::internal::Candidate<'a, Bound>;
+pub type Candidate<'a> = picking::Candidate<'a, Bound>;
 
 /// What the nearest of the surfaces on the ray says there, with the distance ([`Picker::place`]).
-pub(crate) fn probe<'a, C: Borrow<Candidate<'a>>>(
+pub fn probe<'a, C: Borrow<Candidate<'a>>>(
     picker: &mut Picker,
     candidates: impl IntoIterator<Item = C>,
     origin: V3,
@@ -187,7 +191,7 @@ fn weights_at(p: V3, [a, b, c]: [V3; 3]) -> Option<[f64; 3]> {
 /// The triangle of `mesh` at a point of the scene and how much each of its corners counts there.
 /// `known` is where it was before, which holds as long as the triangles are the same. `None` when
 /// the surface is not there.
-pub(crate) fn locate(mesh: &CpuMesh, at: V3, known: (u32, [f64; 3])) -> Option<(u32, [f64; 3])> {
+pub fn locate(mesh: &CpuMesh, at: V3, known: (u32, [f64; 3])) -> Option<(u32, [f64; 3])> {
     let place = Transform::new(mesh.transform.map(f64::from)).ok()?;
     let off = |c: [V3; 3], weights| length(sub(place.point(mixed(c, weights)), at));
     let (primitive, weights) = known;
@@ -227,7 +231,8 @@ pub(crate) fn locate(mesh: &CpuMesh, at: V3, known: (u32, [f64; 3])) -> Option<(
 impl Probe {
     /// Where its place is in `scene` now: with its mesh, when that was moved. `None` when the mesh is
     /// not there.
-    pub(crate) fn place(&self, scene: &Scene3dData) -> Option<V3> {
+    #[doc(hidden)]
+    pub fn place(&self, scene: &Scene3dData) -> Option<V3> {
         let Some(id) = self.mesh else {
             return Some(self.world);
         };
@@ -237,7 +242,9 @@ impl Probe {
 
     /// The same with [`Self::local`] in the frame of the mesh it names, also when it was found on a cut
     /// face or a surface of a layer, which have frames of their own.
-    pub(crate) fn within(mut self, scene: &Scene3dData) -> Self {
+    #[doc(hidden)]
+    #[must_use]
+    pub fn within(mut self, scene: &Scene3dData) -> Self {
         let mesh = self.mesh.and_then(|id| scene.mesh(id));
         if let Some(place) = mesh.and_then(|m| Transform::new(m.transform.map(f64::from)).ok()) {
             self.local = place.inverse().point(self.world);
@@ -248,12 +255,7 @@ impl Probe {
 
 /// What the topmost part with something to say says at a place of `mesh`. `None` for a triangle that
 /// it does not have.
-pub(crate) fn read(
-    mesh: &CpuMesh,
-    parts: &[&Bound],
-    primitive: u32,
-    weights: [f64; 3],
-) -> Option<Probe> {
+pub fn read(mesh: &CpuMesh, parts: &[&Bound], primitive: u32, weights: [f64; 3]) -> Option<Probe> {
     let local = mixed(mesh.triangle(primitive as usize)?, weights);
     let world = Transform::new(mesh.transform.map(f64::from)).map_or(local, |t| t.point(local));
     let mut probe = Probe {
