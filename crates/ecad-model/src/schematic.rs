@@ -13,6 +13,7 @@ use crate::geometry::{BBox, Color, Coord, Fill, Point, Polygon, Shape, Size, Str
 /// A whole schematic: one or more sheets.
 #[derive(Debug, Clone, PartialEq, Default)]
 #[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
+#[cfg_attr(feature = "serde", serde(default))]
 pub struct Schematic {
     /// Sheets, one per source file; the root sheet first.
     pub sheets: Vec<Sheet>,
@@ -120,6 +121,7 @@ fn finite(degrees: f64) -> f64 {
 /// One use of a sheet in the hierarchy.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 #[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
+#[cfg_attr(feature = "serde", serde(default))]
 pub struct SheetInstance {
     /// Hierarchical path, `/` for the root, then one segment per sheet symbol. The segment is
     /// the sheet symbol's uid when it has one, otherwise its name (`?` when both are empty).
@@ -141,6 +143,20 @@ pub struct SheetInstance {
 
 /// Longest sheet title that is still taken for one, in bytes.
 const MAX_TITLE: usize = 4096;
+
+/// The error of [`Schematic::try_build_instances`]: the sheets place each other too often to list every use.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct HierarchyTooLarge;
+
+impl std::fmt::Display for HierarchyTooLarge {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(
+            "Sheet expansion limit exceeded. Each source sheet is shown once. Hierarchical connections and per-instance data are incomplete.",
+        )
+    }
+}
+
+impl std::error::Error for HierarchyTooLarge {}
 
 impl Schematic {
     /// Builds [`Schematic::instances`] by walking sheet symbols from the root, matching each
@@ -168,8 +184,8 @@ impl Schematic {
     ///
     /// Beyond 65,536 instances, 64 MiB of instance names and paths or 8 million ancestor
     /// checks, replaces the partial hierarchy with one root per source sheet and returns
-    /// a diagnostic message. Symbol indices and paths never refer to a discarded parent.
-    pub fn try_build_instances(&mut self) -> Result<(), &'static str> {
+    /// the error. Symbol indices and paths never refer to a discarded parent.
+    pub fn try_build_instances(&mut self) -> Result<(), HierarchyTooLarge> {
         self.build_checked(true)
     }
 
@@ -181,7 +197,7 @@ impl Schematic {
     /// # Errors
     ///
     /// Uses the same limits and fallback as [`Self::try_build_instances`].
-    pub fn try_build_instances_by_path(&mut self) -> Result<(), &'static str> {
+    pub fn try_build_instances_by_path(&mut self) -> Result<(), HierarchyTooLarge> {
         self.build_checked(false)
     }
 
@@ -196,14 +212,14 @@ impl Schematic {
     /// Builds [`Schematic::instances`] when it is empty or invalid, by the rule for the source: complete paths for
     /// KiCad and Altium, whose readers resolve them, and file names too for others. A valid list stays as it is.
     ///
-    /// Gives an `INVALID_SHEET_INSTANCE` error when the list was invalid, and a `SHEET_INSTANCE_LIMIT` error when the
-    /// hierarchy is too large ([`Schematic::try_build_instances`]).
+    /// Gives a `model.schematic.invalid-instance` error when the list was invalid, and a
+    /// `model.schematic.instance-limit` error when the hierarchy is too large ([`Schematic::try_build_instances`]).
     pub fn ensure_instances(&mut self, format: crate::SourceFormat) -> Vec<crate::Diagnostic> {
         use crate::SourceFormat::{Altium, Gerber, KiCad, OdbPlusPlus, Other};
         let mut notes = Vec::new();
         if !self.has_valid_instances() {
             notes.push(crate::Diagnostic::error(
-                "INVALID_SHEET_INSTANCE",
+                "model.schematic.invalid-instance",
                 "The saved sheet hierarchy has invalid indices. It was rebuilt from the source sheets.",
             ));
         } else if !self.instances.is_empty() {
@@ -213,8 +229,9 @@ impl Schematic {
             KiCad | Altium => self.try_build_instances_by_path(),
             Gerber | OdbPlusPlus | Other => self.try_build_instances(),
         };
-        if let Err(message) = built {
-            notes.push(crate::Diagnostic::error("SHEET_INSTANCE_LIMIT", message));
+        if let Err(error) = built {
+            let code = "model.schematic.instance-limit";
+            notes.push(crate::Diagnostic::error(code, error.to_string()));
         }
         notes
     }
@@ -264,7 +281,7 @@ impl Schematic {
         None
     }
 
-    fn build_checked(&mut self, allow_basename: bool) -> Result<(), &'static str> {
+    fn build_checked(&mut self, allow_basename: bool) -> Result<(), HierarchyTooLarge> {
         if self.expand_instances(65_536, 64 * 1024 * 1024, 8_000_000, allow_basename) {
             return Ok(());
         }
@@ -284,9 +301,7 @@ impl Schematic {
                 ..SheetInstance::default()
             })
             .collect();
-        Err(
-            "Sheet expansion limit exceeded. Each source sheet is shown once. Hierarchical connections and per-instance data are incomplete.",
-        )
+        Err(HierarchyTooLarge)
     }
 
     fn expand_instances(
@@ -440,6 +455,7 @@ impl Schematic {
 /// One schematic page.
 #[derive(Debug, Clone, PartialEq, Default)]
 #[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
+#[cfg_attr(feature = "serde", serde(default))]
 pub struct Sheet {
     /// Sheet name.
     pub name: String,
@@ -455,6 +471,13 @@ pub struct Sheet {
     /// source has those facts; a reader may also keep the tool's own parameter names beside
     /// them (Altium keeps every parameter under its own name for special strings).
     pub title_block: BTreeMap<String, String>,
+    /// The page that each use of the sheet is, by the path of its [`SheetInstance`], where the source says so. See
+    /// [`Sheet::page_number_in`] and [`Sheet::display_path_in`].
+    #[cfg_attr(
+        feature = "serde",
+        serde(default, skip_serializing_if = "BTreeMap::is_empty")
+    )]
+    pub instance_pages: BTreeMap<String, InstancePage>,
     /// Placed symbols.
     pub symbols: Vec<SchSymbol>,
     /// Wires.
@@ -535,6 +558,17 @@ pub struct Sheet {
         serde(default, skip_serializing_if = "Vec::is_empty")
     )]
     pub areas: Vec<SchArea>,
+}
+
+/// One use of a sheet as a page of the printed schematic, for [`Sheet::instance_pages`].
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
+#[cfg_attr(feature = "serde", serde(default))]
+pub struct InstancePage {
+    /// The place in the hierarchy as people read it; empty when the source has none.
+    pub display: String,
+    /// The page number, which need not be a number.
+    pub number: Option<String>,
 }
 
 /// A framed text box on a sheet or in a symbol.
@@ -692,33 +726,36 @@ pub struct PageFrame {
 }
 
 impl Sheet {
-    /// Record the display path and optional page of one placement. Keep these with the
-    /// title block, keyed by the model path, so a shared sheet has no preferred placement.
+    /// Records the display path and the page of one use of the sheet in [`Sheet::instance_pages`].
     pub fn set_instance_page(&mut self, path: &str, display: String, page: Option<String>) {
-        self.title_block
-            .insert(format!("sheet_path:{path}"), display);
-        let key = format!("sheet_number:{path}");
-        if let Some(page) = page {
-            self.title_block.insert(key, page);
-        } else {
-            self.title_block.remove(&key);
-        }
+        let page = InstancePage {
+            display,
+            number: page,
+        };
+        self.instance_pages.insert(path.to_owned(), page);
+    }
+
+    /// What earlier versions kept in the title block for one use of the sheet, under `key:path`.
+    fn title_block_in(&self, key: &str, path: &str) -> Option<&str> {
+        let value = self.title_block.get(&format!("{key}:{path}"))?;
+        Some(value.as_str())
     }
 
     /// The saved page identifier (which need not be numeric) in this instance.
     pub fn page_number_in(&self, path: &str) -> Option<&str> {
-        self.title_block
-            .get(&format!("sheet_number:{path}"))
-            .or_else(|| self.title_block.get("sheet_number"))
-            .map(String::as_str)
+        let page = self.instance_pages.get(path);
+        page.and_then(|page| page.number.as_deref())
+            .or_else(|| self.title_block_in("sheet_number", path))
+            .or_else(|| self.title_block.get("sheet_number").map(String::as_str))
     }
 
     /// Human-readable hierarchy for the drawing sheet, falling back to the sheet name.
     pub fn display_path_in(&self, path: &str) -> &str {
-        self.title_block
-            .get(&format!("sheet_path:{path}"))
+        let page = self.instance_pages.get(path);
+        page.map(|page| page.display.as_str())
+            .or_else(|| self.title_block_in("sheet_path", path))
             .filter(|text| !text.is_empty())
-            .map_or(&self.name, String::as_str)
+            .unwrap_or(&self.name)
     }
 
     /// Whether `p` lies inside one of the sheet's enabled compile masks
@@ -876,6 +913,7 @@ pub struct SimNode {
 /// A placed symbol (one unit of a part).
 #[derive(Debug, Clone, PartialEq, Default)]
 #[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
+#[cfg_attr(feature = "serde", serde(default))]
 pub struct SchSymbol {
     /// Reference designator.
     pub designator: String,
@@ -888,6 +926,12 @@ pub struct SchSymbol {
     /// [`crate::board::Component::footprint`], which never does. Compare the two by the part
     /// after the last `:`.
     pub footprint: Option<String>,
+    /// Other footprints that the part can have, such as those for another density, in the order of the source.
+    #[cfg_attr(
+        feature = "serde",
+        serde(default, skip_serializing_if = "Vec::is_empty")
+    )]
+    pub alternate_footprints: Vec<String>,
     /// Placement origin.
     pub position: Point,
     /// Rotation, degrees counter-clockwise.
@@ -895,6 +939,7 @@ pub struct SchSymbol {
     /// The library symbol is first turned by `rotation`, then mirrored in sheet axes by
     /// `mirror_x` / `mirror_y`. [`SchSymbol::graphics`], [`SchSymbol::pins`] and
     /// [`SchSymbol::fields`] are already transformed; these three fields are informational.
+    /// [`SchSymbol::local_to_sheet`] applies them to a point of the library symbol.
     #[cfg_attr(feature = "serde", serde(with = "crate::serde_util::angle"))]
     pub rotation: f64,
     /// Mirrored about the sheet's X axis after rotation (Y changes sign).
@@ -1002,6 +1047,7 @@ pub struct PartStates {
 /// The graphics and pins of one unit of a multi-unit part, for [`SchSymbol::other_units`].
 #[derive(Debug, Clone, PartialEq, Default)]
 #[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
+#[cfg_attr(feature = "serde", serde(default))]
 pub struct UnitBody {
     /// Unit number, starting at 1.
     pub unit: u32,
@@ -1012,6 +1058,53 @@ pub struct UnitBody {
 }
 
 impl SchSymbol {
+    /// Maps a point of the library symbol (as drawn there, Y-up) to the sheet: turned by `rotation`, mirrored by
+    /// `mirror_x` and `mirror_y`, then moved to `position`.
+    ///
+    /// ```
+    /// use ecad_model::{Point, schematic::SchSymbol};
+    /// let symbol = SchSymbol {
+    ///     position: Point::from_mm(10.0, 0.0),
+    ///     rotation: 90.0,
+    ///     mirror_x: true,
+    ///     ..SchSymbol::default()
+    /// };
+    /// assert_eq!(symbol.local_to_sheet(Point::from_mm(1.0, 2.0)), Point::from_mm(8.0, -1.0));
+    /// ```
+    pub fn local_to_sheet(&self, local: Point) -> Point {
+        self.position + self.mirrored(local.rotated(Point::ZERO, finite(self.rotation)))
+    }
+
+    /// The inverse of [`SchSymbol::local_to_sheet`].
+    pub fn sheet_to_local(&self, sheet: Point) -> Point {
+        self.mirrored(sheet - self.position)
+            .rotated(Point::ZERO, -finite(self.rotation))
+    }
+
+    fn mirrored(&self, Point { x, y }: Point) -> Point {
+        Point::new(
+            if self.mirror_y { x.saturating_neg() } else { x },
+            if self.mirror_x { y.saturating_neg() } else { y },
+        )
+    }
+
+    /// Maps a direction in the library symbol, such as [`Pin::direction`], to the sheet. Degrees in `[0, 360)`.
+    pub fn direction_to_sheet(&self, local: f64) -> f64 {
+        self.mirrored_direction(finite(local) + finite(self.rotation))
+    }
+
+    /// The inverse of [`SchSymbol::direction_to_sheet`].
+    pub fn direction_to_local(&self, sheet: f64) -> f64 {
+        let turned = self.mirrored_direction(finite(sheet));
+        crate::geometry::normalize_degrees(turned - finite(self.rotation))
+    }
+
+    fn mirrored_direction(&self, angle: f64) -> f64 {
+        let angle = if self.mirror_x { -angle } else { angle };
+        let angle = if self.mirror_y { 180.0 - angle } else { angle };
+        crate::geometry::normalize_degrees(angle)
+    }
+
     /// The designator in sheet instance `path`.
     pub fn designator_in(&self, path: &str) -> &str {
         self.instance_designators
@@ -1216,6 +1309,7 @@ pub enum PinDecoration {
 /// A symbol pin.
 #[derive(Debug, Clone, PartialEq, Default)]
 #[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
+#[cfg_attr(feature = "serde", serde(default))]
 pub struct Pin {
     /// Logical pin number shown on the schematic.
     pub number: String,
@@ -1228,6 +1322,12 @@ pub struct Pin {
     pub pad_numbers: Vec<String>,
     /// Pin name; `~` or empty for none.
     pub name: String,
+    /// What the pin does, in the words of the library, such as `Active-low reset`. Empty when it says nothing.
+    #[cfg_attr(
+        feature = "serde",
+        serde(default, skip_serializing_if = "String::is_empty")
+    )]
+    pub description: String,
     /// The electrical connection point (the outer end of the pin).
     pub position: Point,
     /// Direction from the connection point toward the symbol body, degrees.
@@ -1359,6 +1459,7 @@ pub struct HarnessEntry {
 /// A wire, bus or bus entry: a polyline.
 #[derive(Debug, Clone, PartialEq, Default)]
 #[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
+#[cfg_attr(feature = "serde", serde(default))]
 pub struct Wire {
     /// Vertices.
     pub points: Vec<Point>,
@@ -1461,6 +1562,7 @@ pub struct NetLabel {
     pub kind: LabelKind,
     /// Shape of the outline. On a [`LabelKind::Local`] label a power shape
     /// ([`LabelShape::is_power`]) marks a power name confined to its sheet.
+    #[cfg_attr(feature = "serde", serde(default))]
     pub shape: LabelShape,
     /// Net name and placement. `text.position` is the connection point. For labels drawn with an
     /// outline (ports, global, hierarchical and sheet pins), `text.rotation` is the direction the
@@ -1468,6 +1570,7 @@ pub struct NetLabel {
     pub text: Text,
     /// Extra graphics already in sheet coordinates, including authored port and sheet entry
     /// outlines. A supplied outline replaces the default label box.
+    #[cfg_attr(feature = "serde", serde(default))]
     pub graphics: Vec<SchGraphic>,
     /// Length from the connection point to the opposite edge of a port or sheet entry, or
     /// the text offset for a power symbol or directive. `None` sizes the outline to the text.
@@ -1485,6 +1588,18 @@ pub struct NetLabel {
 }
 
 impl NetLabel {
+    /// A label without an outline.
+    pub fn new(kind: LabelKind, text: Text) -> Self {
+        Self {
+            kind,
+            shape: LabelShape::None,
+            text,
+            graphics: Vec::new(),
+            length: None,
+            parameters: BTreeMap::new(),
+        }
+    }
+
     /// Type of the bundle carried by this port or sheet pin, if any.
     pub fn harness_type(&self) -> Option<&str> {
         if matches!(
@@ -1553,6 +1668,7 @@ impl NetLabel {
 /// A hierarchical sheet symbol.
 #[derive(Debug, Clone, PartialEq, Default)]
 #[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
+#[cfg_attr(feature = "serde", serde(default))]
 pub struct SheetSymbol {
     /// Top-left corner.
     pub position: Point,
@@ -1833,6 +1949,95 @@ mod tests {
         s.build_instances();
         let paths: Vec<&str> = s.instances.iter().map(|i| i.path.as_str()).collect();
         assert_eq!(paths, ["/", "/child"]);
+    }
+
+    #[test]
+    fn the_hierarchy_diagnostics_have_the_form_of_all_codes() {
+        // PV-SCH-2.6, PV-CONV-9.4
+        // Each sheet places the next one twice, from a root that the list does not name.
+        let mut s = Schematic {
+            sheets: (0..18)
+                .map(|i| {
+                    let next = format!("{}.kicad_sch", i + 1);
+                    sheet(&format!("{i}.kicad_sch"), &[&next, &next])
+                })
+                .collect(),
+            instances: vec![SheetInstance {
+                sheet: 99,
+                ..SheetInstance::default()
+            }],
+            ..Schematic::default()
+        };
+        let notes = s.ensure_instances(crate::SourceFormat::KiCad);
+        let codes: Vec<_> = notes.iter().map(|n| n.code.as_str()).collect();
+        assert_eq!(
+            codes,
+            [
+                "model.schematic.invalid-instance",
+                "model.schematic.instance-limit"
+            ]
+        );
+        assert_eq!(s.try_build_instances(), Err(HierarchyTooLarge));
+        assert_eq!(notes[1].message, HierarchyTooLarge.to_string());
+    }
+
+    #[test]
+    fn pages_of_a_repeated_sheet_stay_out_of_the_title_block() {
+        // PV-SCH-1.4
+        let mut sheet = Sheet {
+            name: "Channel".into(),
+            ..Sheet::default()
+        };
+        sheet.title_block.insert("sheet_number".into(), "9".into());
+        let shown = sheet.title_block.clone();
+        sheet.set_instance_page("/a", "/Channel A".into(), Some("2".into()));
+        sheet.set_instance_page("/b", "/Channel B".into(), None);
+        assert_eq!(sheet.title_block, shown);
+        assert_eq!(sheet.page_number_in("/a"), Some("2"));
+        assert_eq!(sheet.page_number_in("/b"), Some("9"));
+        assert_eq!(sheet.display_path_in("/b"), "/Channel B");
+        assert_eq!(sheet.display_path_in("/c"), "Channel");
+        // Designs saved earlier have them there.
+        let mut old = Sheet::default();
+        let fields = [("sheet_number:/a", "2"), ("sheet_path:/a", "/Channel A")];
+        old.title_block
+            .extend(fields.map(|(k, v)| (k.into(), v.into())));
+        assert_eq!(old.page_number_in("/a"), Some("2"));
+        assert_eq!(old.display_path_in("/a"), "/Channel A");
+    }
+
+    #[test]
+    fn a_library_point_maps_to_the_sheet_and_back() {
+        // PV-SCH-3.10
+        let pin = Pin {
+            position: Point::new(300, 100),
+            direction: 30.0,
+            length: 1000,
+            ..Pin::default()
+        };
+        for rotation in [0.0, 90.0, 180.0, 270.0] {
+            for (mirror_x, mirror_y) in [(false, false), (true, false), (false, true), (true, true)]
+            {
+                let symbol = SchSymbol {
+                    position: Point::new(5000, -700),
+                    rotation,
+                    mirror_x,
+                    mirror_y,
+                    ..SchSymbol::default()
+                };
+                let placed = Pin {
+                    position: symbol.local_to_sheet(pin.position),
+                    direction: symbol.direction_to_sheet(pin.direction),
+                    ..pin.clone()
+                };
+                assert_eq!(symbol.sheet_to_local(placed.position), pin.position);
+                let back = symbol.direction_to_local(placed.direction);
+                assert!((back - pin.direction).abs() < 1e-9);
+                // The direction leads to where the inner end goes.
+                let end = symbol.local_to_sheet(pin.body_end()) - placed.body_end();
+                assert!(end.x.abs() <= 1 && end.y.abs() <= 1, "{end:?}");
+            }
+        }
     }
 
     #[test]

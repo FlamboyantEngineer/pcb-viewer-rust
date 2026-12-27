@@ -90,10 +90,7 @@ fn board() -> Board {
         net: Some(net),
         component: None,
     };
-    let net = |name: &str| Net {
-        name: name.into(),
-        class: None,
-    };
+    let net = |name: &str| Net::new(name);
     Board {
         thickness: mm(1.6),
         copper_layer_count: 2,

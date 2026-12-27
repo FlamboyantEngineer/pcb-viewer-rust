@@ -63,12 +63,7 @@ fn board() -> Board {
     Board {
         copper_layer_count: 4,
         outlines: vec![Contour::rect(Point::ZERO, Point::from_mm(30.0, 10.0))],
-        nets: ["GND", "SIG"]
-            .map(|n| Net {
-                name: n.into(),
-                class: None,
-            })
-            .into(),
+        nets: ["GND", "SIG"].map(Net::new).into(),
         components: [Side::Top, Side::Bottom]
             .map(|side| Component {
                 side,

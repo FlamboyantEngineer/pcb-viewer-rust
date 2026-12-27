@@ -24,10 +24,7 @@ fn line(a: Point, b: Point) -> Shape {
 /// R1 at (5, 10) and R2 at (15, 10), both with net A on pad 1 and net B on pad 2, 2 mm apart, on a
 /// board of 20 by 20 mm.
 fn board() -> Snapshot {
-    let net = |name: &str| Net {
-        name: name.into(),
-        class: None,
-    };
+    let net = |name: &str| Net::new(name);
     let part = |name: &str, x: f64| Component {
         designator: name.into(),
         position: at(x, 10.0),
@@ -1268,10 +1265,7 @@ fn what_the_user_does_during_the_check_is_named() {
 fn a_net_that_goes_with_its_last_track_is_no_change_of_someone_else() {
     // PV-EDIT-5.8
     let mut base = board();
-    let net = |name: &str| Net {
-        name: name.into(),
-        class: None,
-    };
+    let net = |name: &str| Net::new(name);
     base.board.nets.extend([net("SPARE"), net("LATER")]);
     let (spare, later) = (Some(2), Some(3));
     track(&mut base, "t1", spare, at(5.0, 2.0), at(8.0, 2.0));
@@ -1457,10 +1451,7 @@ fn a_large_burst_takes_seconds() {
         });
         base.ids.components.push(Some(format!("r{i}")));
         for k in 0..4 {
-            base.board.nets.push(Net {
-                name: format!("N{i}_{k}"),
-                class: None,
-            });
+            base.board.nets.push(Net::new(format!("N{i}_{k}")));
             base.board.pads.push(Pad {
                 component: Some(i),
                 position: place + at(f64::from(k) * 0.8, 0.0),

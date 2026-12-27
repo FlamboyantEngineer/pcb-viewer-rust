@@ -23,10 +23,7 @@ fn board() -> Board {
         net: Some(net),
         ..Pad::default()
     };
-    let net = |name: &str| Net {
-        name: name.into(),
-        class: None,
-    };
+    let net = |name: &str| Net::new(name);
     Board {
         copper_layer_count: 2,
         nets: vec![net("A"), net("B")],

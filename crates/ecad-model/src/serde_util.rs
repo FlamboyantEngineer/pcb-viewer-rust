@@ -105,6 +105,11 @@ pub(crate) fn one() -> f64 {
     1.0
 }
 
+/// Serde default of a flag that is set when absent.
+pub(crate) fn yes() -> bool {
+    true
+}
+
 /// Skips a ratio that holds its default of 1, so older readers' output is unchanged.
 #[expect(
     clippy::trivially_copy_pass_by_ref,

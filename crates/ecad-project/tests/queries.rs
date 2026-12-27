@@ -30,13 +30,7 @@ fn part(designator: &str, value: &str, footprint: &str, number: &str) -> Compone
 }
 
 fn nets(names: &[&str]) -> Vec<Net> {
-    names
-        .iter()
-        .map(|name| Net {
-            name: (*name).into(),
-            class: None,
-        })
-        .collect()
+    names.iter().copied().map(Net::new).collect()
 }
 
 fn pad(component: usize, number: &str, net: Option<usize>) -> Pad {

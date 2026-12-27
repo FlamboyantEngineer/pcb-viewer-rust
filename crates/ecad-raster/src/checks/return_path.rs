@@ -8,10 +8,11 @@ use std::collections::{BTreeSet, HashMap};
 use ecad_draw::{
     Bounds, Drawing, Owner, Prim, Pt, dist_to_polyline, flatten_shape, len, point_in_ring, pt,
 };
+use ecad_model::nets::is_ground;
 use ecad_model::{Board, Layer};
 
 use super::axes::Points;
-use super::{Canvas, NetRef, distinct, is_ground_name, is_unconnected_name, palette};
+use super::{Canvas, NetRef, distinct, is_unconnected_name, palette};
 use crate::capture::{check_choice, check_length, check_net_choice, check_nets};
 use crate::color::heat_color;
 use crate::dist::{Regions, regions};
@@ -303,7 +304,7 @@ pub(super) fn return_path_in(
     check_length("searchMm", request.search_mm, false)?;
     check_length("heatScaleMm", request.heat_scale_mm, false)?;
     let ground: BTreeSet<usize> = (0..board.nets.len())
-        .filter(|&i| is_ground_name(&board.nets[i].name))
+        .filter(|&i| is_ground(&board.nets[i].name))
         .collect();
     let frame = Frame::for_board(board, &request.frame)?;
     let widest = board

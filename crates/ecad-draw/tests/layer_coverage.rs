@@ -629,10 +629,7 @@ fn negative_plane_zones_keep_their_holes() {
         negative_planes: vec![Layer::Copper(1)],
         ..Board::default()
     };
-    board.nets.push(ecad_model::board::Net {
-        name: "GND".into(),
-        class: None,
-    });
+    board.nets.push(ecad_model::board::Net::new("GND"));
     board.zones.push(Zone {
         layer: Layer::Copper(1),
         net: Some(0),

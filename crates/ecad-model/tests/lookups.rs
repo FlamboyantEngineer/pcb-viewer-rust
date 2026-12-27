@@ -125,8 +125,8 @@ fn all_pads_of_one_number_are_found() {
 fn each_signal_has_its_own_length() {
     // PV-LEN-4.4
     let net = |name: &str| Net {
-        name: name.into(),
         class: Some("Fast".into()),
+        ..Net::new(name)
     };
     let signal = |name: &str, pins: &[(&str, &str)]| XSignal {
         name: name.into(),

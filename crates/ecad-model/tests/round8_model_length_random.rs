@@ -31,10 +31,7 @@ fn random_net(r: &mut Random) -> Board {
     let mut b = Board {
         thickness: mm(1.6),
         copper_layer_count: count,
-        nets: vec![Net {
-            name: "S".into(),
-            class: None,
-        }],
+        nets: vec![Net::new("S")],
         ..Default::default()
     };
     let layers = b.copper_layers();

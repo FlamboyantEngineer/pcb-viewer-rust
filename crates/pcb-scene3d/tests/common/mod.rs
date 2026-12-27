@@ -138,12 +138,7 @@ pub fn board() -> Board {
         stackup: stackup(),
         outlines: vec![rect(-10.0, -5.0, 10.0, 5.0)],
         cutouts: vec![rect(-4.0, 1.0, -2.0, 3.0)],
-        nets: ["GND", "SIG", "VCC"]
-            .map(|name| Net {
-                name: name.into(),
-                class: None,
-            })
-            .into(),
+        nets: ["GND", "SIG", "VCC"].map(Net::new).into(),
         pads: vec![drilled_pad(SIG, at(10.0, 2.0))],
         vias: vec![filled],
         tracks: vec![

@@ -726,16 +726,7 @@ pub(crate) mod tests {
             copper_layer_count: 2,
             ..Board::default()
         };
-        b.nets = vec![
-            Net {
-                name: "GND".into(),
-                class: None,
-            },
-            Net {
-                name: "SIG".into(),
-                class: None,
-            },
-        ];
+        b.nets = vec![Net::new("GND"), Net::new("SIG")];
         b.outlines = vec![Contour::rect(
             Point::from_mm(0.0, 0.0),
             Point::from_mm(40.0, 20.0),

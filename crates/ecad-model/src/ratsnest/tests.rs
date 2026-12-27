@@ -85,10 +85,7 @@ fn pour(layer: Layer, fill: Vec<Polygon>) -> Zone {
 }
 
 fn board(pads: Vec<Pad>) -> Board {
-    let net = |name: &str| Net {
-        name: name.into(),
-        class: None,
-    };
+    let net = |name: &str| Net::new(name);
     Board {
         copper_layer_count: 4,
         nets: vec![net("A"), net("B")],

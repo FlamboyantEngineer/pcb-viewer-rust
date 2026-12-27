@@ -361,9 +361,59 @@ impl Color {
         format!("#{:02x}{:02x}{:02x}", self.r, self.g, self.b)
     }
 
+    /// The color as `#rrggbb`, or as `#rrggbbaa` when it is not opaque. It reads back with [`str::parse`].
+    pub fn hex_alpha(&self) -> String {
+        let hex = self.hex();
+        if self.a == 255 {
+            hex
+        } else {
+            format!("{hex}{:02x}", self.a)
+        }
+    }
+
     /// Alpha as a fraction in `[0, 1]`.
     pub fn opacity(&self) -> f64 {
         f64::from(self.a) / 255.0
+    }
+}
+
+/// The text that [`Color`] cannot be read from.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ParseColorError(String);
+
+impl std::fmt::Display for ParseColorError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{:?} is no color such as #ff8000", self.0)
+    }
+}
+
+impl std::error::Error for ParseColorError {}
+
+impl std::str::FromStr for Color {
+    type Err = ParseColorError;
+
+    /// Reads `#rgb`, `#rrggbb` and `#rrggbbaa`, in any case.
+    ///
+    /// ```
+    /// use ecad_model::geometry::Color;
+    /// assert_eq!("#FF800080".parse(), Ok(Color::rgba(255, 128, 0, 128)));
+    /// assert!("ff8000".parse::<Color>().is_err());
+    /// ```
+    fn from_str(text: &str) -> Result<Self, Self::Err> {
+        let error = || ParseColorError(text.to_owned());
+        let digits = text.strip_prefix('#').ok_or_else(error)?;
+        let digits: Option<Vec<u8>> = digits
+            .chars()
+            .map(|c| u8::try_from(c.to_digit(16)?).ok())
+            .collect();
+        match digits.as_deref() {
+            Some(&[r, g, b]) => Ok(Self::rgb(r * 17, g * 17, b * 17)),
+            Some(&[r, s, g, h, b, c]) => Ok(Self::rgb(r * 16 + s, g * 16 + h, b * 16 + c)),
+            Some(&[r, s, g, h, b, c, a, d]) => {
+                Ok(Self::rgba(r * 16 + s, g * 16 + h, b * 16 + c, a * 16 + d))
+            }
+            _ => Err(error()),
+        }
     }
 }
 
@@ -1492,6 +1542,7 @@ pub struct Stroke {
     /// Explicit color, or `None` for the layer or theme default.
     pub color: Option<Color>,
     /// Dash style.
+    #[cfg_attr(feature = "serde", serde(default))]
     pub dash: Dash,
     /// Line ending drawn at the start of an open shape (KiCad 11 `start_shape`), `None` for a
     /// plain end. See [`LineEnding`]. Ignored on closed shapes (circles, ellipses,
@@ -1673,6 +1724,7 @@ pub enum VAlign {
 /// Font and placement of a piece of text.
 #[derive(Debug, Clone, PartialEq)]
 #[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
+#[cfg_attr(feature = "serde", serde(default))]
 pub struct TextStyle {
     /// Text size. Its meaning is selected by [`TextStyle::metrics`]: for
     /// [`TextMetrics::KiCad`] it is the tool's text size (the nominal glyph height of KiCad's
@@ -1853,12 +1905,27 @@ pub struct Text {
     /// Rotation about the anchor, degrees counter-clockwise: the angle the text is drawn at.
     /// Readers resolve tool rules such as KiCad's keep-upright for footprint text; consumers
     /// draw this angle as is.
-    #[cfg_attr(feature = "serde", serde(with = "crate::serde_util::angle"))]
+    #[cfg_attr(feature = "serde", serde(default, with = "crate::serde_util::angle"))]
     pub rotation: f64,
     /// Font and alignment.
+    #[cfg_attr(feature = "serde", serde(default))]
     pub style: TextStyle,
     /// Whether the text is shown.
+    #[cfg_attr(feature = "serde", serde(default = "crate::serde_util::yes"))]
     pub visible: bool,
+}
+
+impl Text {
+    /// Visible text in the default style, not turned.
+    pub fn new(text: impl Into<String>, position: Point) -> Self {
+        Self {
+            text: text.into(),
+            position,
+            rotation: 0.0,
+            style: TextStyle::default(),
+            visible: true,
+        }
+    }
 }
 
 #[cfg(test)]
@@ -1884,6 +1951,24 @@ mod tests {
             max: Point::new(4, 9),
         };
         assert_eq!(b.center(), Point::new(0, 5));
+    }
+
+    #[test]
+    fn a_color_reads_back_from_its_text() {
+        // PV-CONV-1.10
+        let read = |text: &str| text.parse::<Color>();
+        assert_eq!(read("#f80"), Ok(Color::rgb(255, 136, 0)));
+        assert_eq!(read("#Ff8001"), Ok(Color::rgb(255, 128, 1)));
+        assert_eq!(read("#ff800140"), Ok(Color::rgba(255, 128, 1, 64)));
+        for color in [Color::rgb(1, 2, 3), Color::rgba(1, 2, 3, 0)] {
+            assert_eq!(read(&color.hex_alpha()), Ok(color));
+        }
+        assert_eq!(Color::rgb(1, 2, 3).hex_alpha(), "#010203");
+        for wrong in [
+            "", "#", "#12", "#+12345", "12345g", "#12345g", "#ff80é", "ff8000",
+        ] {
+            assert_eq!(read(wrong), Err(ParseColorError(wrong.into())));
+        }
     }
 
     /// D5-9: KiCad's ending sizes and body shortening.
