@@ -56,7 +56,7 @@
 mod parameter;
 mod values;
 
-pub use parameter::{Choice, Kind, Parameter, When};
+pub use parameter::{Choice, Kind, Parameter, When, labels};
 pub use values::{Value, Values};
 
 use ecad_model::Diagnostic;

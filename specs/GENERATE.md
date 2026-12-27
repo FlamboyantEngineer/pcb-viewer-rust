@@ -23,6 +23,7 @@ makes stands in its own repository.
   (`generate.list-length`).
 - **2.3** `items` of each such diagnostic is the path of the parameter, such as `layers[2].turns`. The message says what
   fits.
+- **2.4** `labels` has the labels of the parameters at such paths, for a program that shows a form.
 
 ## PV-GEN-3 Results
 
@@ -31,3 +32,15 @@ makes stands in its own repository.
 - **3.2** The terminals are the ends to connect, with the number of the pad and the winding.
 - **3.3** Figures are numbers with an id, a label and a unit. A note says what one leaves out.
 - **3.4** Values that make no part give errors that name the parameters to change. Warnings come with the part.
+
+## PV-GEN-4 The form
+
+`ecad_egui::form` (feature `generate`) shows any generator. Test: `crates/ecad-egui/tests/form.rs`.
+
+- **4.1** `parameter_form` has a section for each group and a field for each parameter that matters with the values. Those
+  that few need are in a closed card. It returns whether a value changed.
+- **4.2** Only what differs from the defaults is in the values. A text counts with Enter or when
+  the user leaves its field.
+- **4.3** A list has a card for each row, with buttons to move it up and to remove it, and one to add a copy of the last
+  row. It stays within the least and the largest number of rows.
+- **4.4** `figure_list` writes a figure with four digits and its unit. The note is in the tooltip.

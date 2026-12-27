@@ -569,6 +569,7 @@ dependencies = [
  "bytemuck",
  "ecad-draw",
  "ecad-field",
+ "ecad-generate",
  "ecad-model",
  "ecad-scene",
  "egui",

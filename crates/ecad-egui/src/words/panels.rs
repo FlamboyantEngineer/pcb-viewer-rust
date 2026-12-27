@@ -247,6 +247,37 @@ impl fmt::Display for FieldWord<'_> {
     }
 }
 
+/// What the form of a generator says beside the labels of its parameters.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum FormWord<'a> {
+    /// The section of the parameters without a group.
+    Values,
+    /// The card of the parameters that few need.
+    More,
+    /// The button for one more row, such as a layer.
+    Add(&'a str),
+    /// The button that moves this row before the one above it.
+    MoveUp(&'a str),
+    /// The button that takes this row away.
+    Remove(&'a str),
+    /// In the summary of a row: its text with this label is empty.
+    Without(&'a str),
+}
+
+impl fmt::Display for FormWord<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match *self {
+            Self::Values => f.write_str("Values"),
+            Self::More => f.write_str("More"),
+            Self::Add(row) => write!(f, "Add {row}"),
+            Self::MoveUp(row) => write!(f, "Move {row} up"),
+            Self::Remove(row) => write!(f, "Remove {row}"),
+            Self::Without(label) => write!(f, "no {}", label.to_lowercase()),
+        }
+    }
+}
+
 /// What the controls of a sequence of frames write, and a view while a frame is on its way.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
@@ -343,6 +374,7 @@ view_words!(
     ContactWord => Contact,
     MaterialWord => Material,
     FieldWord => Field,
+    FormWord => Form,
     PlayWord => Play,
     SectionWord => Section
 );
