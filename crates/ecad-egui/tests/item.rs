@@ -161,7 +161,7 @@ fn the_panes_are_named_for_a_screen_reader() {
 
     let absent = footprint_without_file();
     let shown = Shown::new(ItemView::new(SourceFormat::Altium).with_model(scene(&absent)));
-    assert!(shown.has_title("3D outline (model file not loaded)"));
+    assert!(shown.has_title("3D model (file not loaded)"));
     let mut nodes = shown.host.nodes.iter();
     assert!(!nodes.any(|(_, n)| n.value().is_some_and(|v| v.contains("triangle"))));
     assert!(!shown.has_title("Symbol"));

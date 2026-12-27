@@ -326,17 +326,18 @@ fn show_model(
     data: &Scene3dData,
     show: &mut dyn FnMut(&mut Ui) -> Option<Rect>,
 ) {
-    let outline = !data.missing_models.is_empty();
-    let title = if outline {
-        "3D outline (model file not loaded)"
+    let missing = !data.missing_models.is_empty();
+    // A scene can be built with or without boxes in the place of such models, so none is promised.
+    let title = if missing {
+        "3D model (file not loaded)"
     } else {
         "3D model"
     };
     let count = data.model_triangle_count();
     pane(ui, area, "model", title, |ui| {
         let free = show(ui);
-        // An outline stands in for a model, so its triangles say nothing about it.
-        if let Some(free) = free.filter(|_| count > 0 && !outline) {
+        // Without all of the models the count says nothing about the part.
+        if let Some(free) = free.filter(|_| count > 0 && !missing) {
             note(ui, free, true, &triangles_text(count));
         }
     });
