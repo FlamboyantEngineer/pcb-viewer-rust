@@ -534,7 +534,9 @@ fn bodies_that_touch_are_told_apart() {
     let found = pieces(&bytes, Wrl).unwrap();
     assert_eq!(ids(&found), [("1", 6), ("2", 6)]);
     // In one shape they are one body, and the edge still ends what leads on from a face.
-    faces.iter_mut().for_each(|f| f.solid = 0);
+    for face in &mut faces {
+        face.solid = 0;
+    }
     let found = pieces(&wrl(&faces, &[gray]).into_bytes(), Wrl).unwrap();
     assert_eq!(ids(&found), [("1", 12)]);
     let one = found.spread(&[0].into(), Spread::ToInsideCorners);
