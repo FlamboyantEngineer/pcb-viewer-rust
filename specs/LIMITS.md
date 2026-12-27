@@ -5,7 +5,7 @@ panics. Constants named here are in the code of the crate given.
 
 | Area | Limit | At the limit |
 | --- | --- | --- |
-| Sheet hierarchy (`ecad-model`) | 65 536 instances, 64 MiB of paths, 8 million checks | each sheet once, `SHEET_INSTANCE_LIMIT` |
+| Sheet hierarchy (`ecad-model`) | 65 536 instances, 64 MiB of paths, 8 million checks | each sheet once, `model.schematic.instance-limit` |
 | Bus names (`ecad-project`) | 4096 members, 4096 aliases and groups opened, 1 MiB of members, depth 8; 2 097 152 members of all buses | the rest is not expanded, `BUS_MEMBER_LIMIT` |
 | Bus ranges (`ecad-project`) | 1024 steps, bounds of 32 digits, 1 MiB of members | a plain net name |
 | Sheet paths in net names (`ecad-project`) | 4096 bytes each, 64 MiB together | number of the sheet, `SHEET_PATH_LIMIT` |

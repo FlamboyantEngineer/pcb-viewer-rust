@@ -26,6 +26,9 @@ files.
   and only one that the board has. An exact source name wins. `Board::layer_name` gives the source's name, or the key,
   and always leads back to the layer. `Board::source_layer_name` gives only the source's name, from the layer list
   or else the stack-up; the 2D and 3D views use it before words of their own.
+- **1.8** `Board::new(copper_layers)` is an empty board with these layers and 1.6 mm. `Board::default()` has no thickness and
+  no bottom copper. `Net`, `Track`, `Via`, `Zone`, `Graphic`, `BoardText`, `Text` and `NetLabel` have a `new` with what the
+  thing cannot be without.
 
 ## PV-BOARD-2 Outline
 
@@ -52,6 +55,7 @@ files.
   outline and its fill.
 - **2.6** `Board::bbox_of` is the box around the copper of some parts and nets, and the positions of
   the parts, for looking at them. It is empty when the board has none of them.
+- **2.7** `Outlines::open` has the two ends of each open chain, where a view can mark the gap.
 
 ## PV-BOARD-3 Nets
 
@@ -60,7 +64,8 @@ files.
   constant time for readers. The first of two nets with one name wins, and an empty name gives `None`.
   `intern_net` has no `None` to give: for an empty name it stores nothing and returns `NetId::MAX`,
   which is no index into `nets`.
-- **3.3** `Net::class` is the net class name, when the source has one.
+- **3.3** `Net::class` is the net class name, when the source has one. A net in several classes has them all in `classes`, the
+  most important first, and that one in `class`. `all_classes` and `in_class` look at both fields.
 - **3.4** `Board::diff_pairs` are pairs the source defines (`ValueSource::File`) or pairs found from
   net names (`ValueSource::Inferred`, see [LENGTHS.md](LENGTHS.md)).
 - **3.5** `Board::test_points` are the pins that a fabrication data set names without a pad, with their part, net and place.
@@ -75,7 +80,7 @@ files.
 - **4.3** `do_not_populate`, `exclude_from_bom` and `board_only` are independent flags. A
   `board_only` part has no schematic symbol on purpose.
 - **4.4** `uid` links the part to `SchSymbol::uid`, when the source has such a link; otherwise it is
-  the part's own identifier.
+  the part's own identifier. Placements of a sheet that is used several times can share one.
 - **4.5** `height` is the body height, when the source states one.
 - **4.6** `models` may hold several 3D models. A source is a path with its variables left in, the
   bytes of an embedded file (shared between placements), or an extruded outline.
@@ -85,6 +90,8 @@ files.
 - **4.8** `models` are the simplified models that show the part. `analysis_models` are detailed ones of
   the same part for analysis, such as one with its lead frame and die, in the same frame. `models_of`
   gives the set a `ModelSet` names, and the models for rendering where a component has no others.
+- **4.9** `Component::id` and `Pad::id` are the source's own ids of the item, different for each and the same after a move or a
+  new designator. A reader that has none leaves them empty.
 
 ## PV-BOARD-5 Pads
 
@@ -164,7 +171,9 @@ files.
 - **10.1** `length_rules` keeps length, matched length, skew and delay rules with the source's scope
   expression, and the nets the reader could resolve from it.
 - **10.2** `xsignals` are signals from pin to pin that may cross series parts.
-- **10.3** Clearance, width and other design rules are not part of the model.
+- **10.3** `rules::Rules` holds the clearance, the track width and the via sizes that new copper keeps, for all nets and by net
+  class, and the distances to the edge and between holes. `Rules::of` gives those for a net: of its classes, the first
+  that has a rule. A `Board` does not carry them; a reader gives them beside it.
 - **10.4** `Board::jumpers` lists pads that a part joins without copper on the board, and whether the source tool shows
   the wire. `Board::net_display` holds what a person chose in the source tool about the lines of the ratsnest: colours
   of nets, hidden nets, or all of it hidden. What is drawn from them is in [RATSNEST.md](RATSNEST.md).

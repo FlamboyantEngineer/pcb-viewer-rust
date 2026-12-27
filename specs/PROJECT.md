@@ -28,6 +28,8 @@ Sources: `crates/ecad-project/src/`. Tests: `crates/ecad-project/tests/`.
 - **2.2** A variant entry applies in this order: the alternate part (library id, footprint and fields),
   then changed fields, then the fitted, BOM and board states.
 - **2.3** Without a variant the parts are as drawn.
+- **2.4** `Project::not_fitted` gives the parts of the board that are not fitted: a part with a row as the row says, any other as
+  the board marks it.
 
 ## PV-PRJ-3 Bill of materials
 
@@ -63,8 +65,8 @@ Sources: `crates/ecad-project/src/`. Tests: `crates/ecad-project/tests/`.
 
 | Code | Severity | Meaning |
 | --- | --- | --- |
-| `INVALID_SHEET_INSTANCE` | error | The saved sheet hierarchy has invalid indices. It is rebuilt from the sheets. |
-| `SHEET_INSTANCE_LIMIT` | error | The hierarchy was cut at a limit ([LIMITS.md](LIMITS.md)). |
+| `model.schematic.invalid-instance` | error | The saved sheet hierarchy has invalid indices. It is rebuilt from the sheets. |
+| `model.schematic.instance-limit` | error | The hierarchy was cut at a limit ([LIMITS.md](LIMITS.md)). |
 | `AMBIGUOUS_REFERENCE` | warning | Symbols with one designator differ in library id or value, or several footprints use it. |
 | `DUPLICATE_REFERENCE` | warning | One unit of a part is placed by two symbols, on any sheets, or by one symbol of a reused sheet that names it in both uses. |
 | `BUS_MEMBER_LIMIT` | warning | A bus has too many members or an alias that contains itself; some members are not connected. |
@@ -80,6 +82,7 @@ Sources: `crates/ecad-project/src/`. Tests: `crates/ecad-project/tests/`.
   values.
 - **5.3** Net names alone may differ between schematic and board; only the grouping of pins counts.
 - **5.4** Pins from test points count in the net check like pads.
+- **5.5** A diagnostic of the reader keeps its file, line, items, layer, place and count.
 
 ## PV-PRJ-6 Features
 

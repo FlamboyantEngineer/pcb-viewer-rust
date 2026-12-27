@@ -114,6 +114,15 @@ Sources: `crates/ecad-project/src/connectivity.rs` and its neighbours. Tests:
   it.
 - **5.4** `natural_cmp` sorts names with numbers by value: `R2` before `R10`.
 
+## PV-NET-6 Names of grounds
+
+- **6.1** `nets::is_ground` is the one rule for which net is a ground. It looks at the name below its sheet path, in any case:
+  `GND` or `VSS` with up to three letters or a word such as `CHASSIS` before it and a letter or a word such as `IO` after it,
+  `GROUND`, `EARTH` and `0V`, also with digits or with other words beside them (`GND_ISO`).
+- **6.2** A name that says it is a signal about the ground (`GND_SENSE`, `GND_DET`), a longer word that contains one
+  (`MONITORGND`), and the net of an unconnected pin (`unconnected-(…)`) are no grounds. A net that the tool named after a
+  connected ground pin (`Net-(U1-AGND)`) is one.
+
 ## Known gaps
 
 - There is no electrical rule check: two outputs on one net are not reported.

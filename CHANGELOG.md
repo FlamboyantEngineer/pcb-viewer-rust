@@ -38,6 +38,25 @@ camera.yaw = 30.0;
 camera.projection = Projection::Parallel;
 ```
 
+### The model
+
+| Before | Now |
+| --- | --- |
+| `Diagnostic { severity, code, message }` | `Diagnostic::{error, warning, info}(code, message)`, with `in_file`, `on_line`, `about`, `on_layer`, `at` and `times` for what a program needs. It and `SourceFormat` are `#[non_exhaustive]` |
+| `Net { name, class: None }` | `Net::new(name)`; `Net::classes` has all classes of a net |
+| `INVALID_SHEET_INSTANCE`, `SHEET_INSTANCE_LIMIT` | `model.schematic.invalid-instance`, `model.schematic.instance-limit` |
+| `try_build_instances() -> Result<(), &str>` | `Result<(), HierarchyTooLarge>`; `to_string()` gives the sentence |
+| `sheet_number:<path>` and `sheet_path:<path>` in `Sheet::title_block` | `Sheet::instance_pages`. The methods read both |
+| `ecad_edit::{NetRule, Rules}` | The same types from `ecad_model::rules`; the old path stays |
+
+New: `Board::new`, `Track::new`, `Via::new`, `Zone::new`, `Graphic::new`, `BoardText::new`, `Text::new` and `NetLabel::new`;
+`Component::id` and `Pad::id`; `SourceInfo::y_down`; `SchSymbol::local_to_sheet` and its inverse;
+`SchSymbol::alternate_footprints`; `Pin::description`; `Color` from text and `hex_alpha`; `Outlines::open`; `fields::find`;
+`nets::is_ground`; `files::Folder`, and a `Tracked` that borrows its source. `ecad_project::Project::not_fitted` gives
+the parts that a variant leaves out. A design in JSON can leave out empty lists and most settings.
+
+The return path check no longer takes a signal such as `GND_SENSE` for a ground, and takes `EARTH` for one.
+
 ### Clicks and hovering
 
 | Before | Now |
