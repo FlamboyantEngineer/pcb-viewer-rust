@@ -47,6 +47,10 @@ pub(crate) mod pick {
 }
 pub(crate) mod pins;
 mod profile_plot;
+#[cfg(feature = "legend")]
+mod settings;
+#[cfg(feature = "legend")]
+pub use settings::ScaleSettings;
 pub mod vectors {
     //! Arrows and lines beside the fields on surfaces: [`ecad_scene::field::vectors`] and what draws them.
     //!
