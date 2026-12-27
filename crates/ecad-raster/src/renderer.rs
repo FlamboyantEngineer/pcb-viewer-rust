@@ -18,12 +18,15 @@ use crate::{
 
 /// The shapes of one board, kept between calls: flattening a board with large pours costs more
 /// than painting a small window of it. It holds nothing at first and what the calls needed
-/// afterwards; clones share it. Keep one for each saved state of a board.
+/// afterwards; clones share it. Keep one for each saved state of a board. It serves the
+/// [options](BoardRenderer::with_options) it was first used with.
 #[derive(Debug, Clone, Default)]
 pub struct FlatBoard(Arc<Sides>);
 
 #[derive(Debug, Default)]
 struct Sides {
+    /// What the shapes were made with. Their side means nothing.
+    options: OnceLock<BoardOptions>,
     top: OnceLock<BoardDrawing>,
     bottom: OnceLock<BoardDrawing>,
 }
@@ -35,7 +38,10 @@ pub struct BoardRenderer<'a> {
     pub(crate) board: &'a Board,
     pub(crate) limits: Limits,
     pub(crate) colors: CheckColors,
+    options: BoardOptions,
     flat: FlatBoard,
+    /// In the place of `flat` when that has shapes made with other options.
+    own: FlatBoard,
 }
 
 impl<'a> BoardRenderer<'a> {
@@ -51,7 +57,9 @@ impl<'a> BoardRenderer<'a> {
             board,
             limits: Limits::default(),
             colors: CheckColors::default(),
+            options: BoardOptions::default(),
             flat,
+            own: FlatBoard::default(),
         }
     }
 
@@ -67,6 +75,37 @@ impl<'a> BoardRenderer<'a> {
         Self { colors, ..self }
     }
 
+    /// With other colours of the board, and labels on its pads or missing connections, in the captures and
+    /// in [`Self::view`]. The side comes from each request, and only [`Self::view`] has the margin. Masks
+    /// and the measures of the checks do not depend on any of it.
+    ///
+    /// A [`FlatBoard`] that has shapes made with other options is neither used nor changed.
+    #[must_use]
+    pub fn with_options(self, options: BoardOptions) -> Self {
+        let side = BoardOptions::default().side;
+        Self {
+            options: BoardOptions { side, ..options },
+            own: FlatBoard::default(),
+            ..self
+        }
+    }
+
+    fn sides(&self) -> &Sides {
+        let shared = &self.flat.0;
+        if *shared.options.get_or_init(|| self.options.clone()) == self.options {
+            shared
+        } else {
+            &self.own.0
+        }
+    }
+
+    fn options_from(&self, side: Side) -> BoardOptions {
+        BoardOptions {
+            side,
+            ..self.options.clone()
+        }
+    }
+
     /// The frame of a request, within the limits.
     pub(crate) fn frame(&self, spec: &FrameSpec) -> Result<Frame> {
         Frame::for_board_within(self.board, spec, &self.limits).map_err(|e| e.within("frame."))
@@ -74,29 +113,23 @@ impl<'a> BoardRenderer<'a> {
 
     /// The board seen from `side`.
     pub(crate) fn drawing(&self, side: Side) -> &BoardDrawing {
-        let sides = &self.flat.0;
+        let sides = self.sides();
         let (this, other) = match side {
             Side::Top => (&sides.top, &sides.bottom),
             Side::Bottom => (&sides.bottom, &sides.top),
         };
         this.get_or_init(|| match other.get() {
             Some(d) => BoardDrawing {
-                drawing: d.drawing.clone().seen_from(
-                    self.board,
-                    &BoardOptions {
-                        side,
-                        ..BoardOptions::default()
-                    },
-                ),
+                drawing: (d.drawing.clone()).seen_from(self.board, &self.options_from(side)),
                 spans: d.spans.clone(),
             },
-            None => drawing(self.board, side),
+            None => drawing(self.board, &self.options_from(side)),
         })
     }
 
     /// The board for work on single layers, which look the same from both sides.
     pub(crate) fn layers(&self) -> &BoardDrawing {
-        let sides = &self.flat.0;
+        let sides = self.sides();
         sides
             .top
             .get()
@@ -178,11 +211,7 @@ impl<'a> BoardRenderer<'a> {
         let shown = |l: &DrawLayer| l.is_chosen(layers, true);
         if spec.mono_font.is_some() {
             // The shapes at hand have their text in the font of the process.
-            let options = BoardOptions {
-                side,
-                ..BoardOptions::default()
-            };
-            let d = board_drawing(self.board, &options);
+            let d = board_drawing(self.board, &self.options_from(side));
             return render_fitted(&d, &shown, spec, &self.limits);
         }
         render_fitted(&self.drawing(side).drawing, &shown, spec, &self.limits)

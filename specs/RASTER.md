@@ -173,6 +173,9 @@ Pictures of a board's 3D models come from `pcb-scene3d` (PV-SCN-6).
 - **8.1** `BoardRenderer` makes captures, masks, views and checks of one board and flattens it once, when the
   first of them needs it. `FlatBoard` holds the shapes between renderers of the same state of a
   board. The results are those of the free functions.
+- **8.2** `BoardRenderer::with_options` draws captures and views with the colours, the labels on pads and the missing
+  connections of a host. The side comes from each request. Masks and what the checks measure stay the same. Shapes in a
+  `FlatBoard` that were made with other options are not used.
 
 ## Known gaps
 
