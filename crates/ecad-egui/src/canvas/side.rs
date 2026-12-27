@@ -123,6 +123,7 @@ mod tests {
                 net: None,
                 clear: false,
                 keepout: None,
+                id: None,
             });
         }
         b

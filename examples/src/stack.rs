@@ -50,6 +50,8 @@ fn via(from: Layer, to: Layer, drill: f64, pad: f64, tented: bool, closed: [bool
         position: Point::ZERO,
         net: None,
         layer_diameters: Vec::new(),
+        component: None,
+        id: None,
     }
 }
 

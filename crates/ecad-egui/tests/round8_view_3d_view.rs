@@ -207,6 +207,7 @@ fn shown_copper_hides_the_parts_behind_it() {
         },
         net: None,
         component: None,
+        id: None,
     });
     let mut v = Scene3dView::new(build(&b));
     v.camera.preset(ViewPreset::Top);

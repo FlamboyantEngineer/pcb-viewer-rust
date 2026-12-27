@@ -143,6 +143,7 @@ fn small_board(mut b: Board) -> Board {
                 net: None,
                 clear: false,
                 keepout: None,
+                id: None,
             });
         }
         if let Shape::Arc { .. } = shape {
@@ -152,6 +153,7 @@ fn small_board(mut b: Board) -> Board {
                 shape,
                 net: Some(0),
                 component: None,
+                id: None,
             });
         }
     }
@@ -176,6 +178,7 @@ fn small_board(mut b: Board) -> Board {
             horizontal: HAlign::Left,
             vertical: VAlign::Bottom,
         }),
+        id: None,
     });
     for pad in &mut b.pads {
         pad.component = pad.component.filter(|&c| c < b.components.len());

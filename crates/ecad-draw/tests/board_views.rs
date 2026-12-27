@@ -59,6 +59,7 @@ fn board() -> Board {
         net: None,
         clear: false,
         keepout: None,
+        id: None,
     };
     Board {
         copper_layer_count: 4,
@@ -80,6 +81,7 @@ fn board() -> Board {
             },
             net: Some(1),
             component: None,
+            id: None,
         }],
         vias: vec![Via {
             position: Point::from_mm(20.0, 5.0),
@@ -93,6 +95,8 @@ fn board() -> Board {
                 filled: true,
                 ..ViaProtection::default()
             },
+            component: None,
+            id: None,
         }],
         zones: vec![Zone {
             layer: Layer::BOTTOM_COPPER,
@@ -104,6 +108,7 @@ fn board() -> Board {
             keepout: None,
             component: Some(1),
             name: None,
+            id: None,
         }],
         graphics: vec![
             line(Layer::Fabrication(Side::Top), Some(0)),
@@ -240,11 +245,7 @@ fn the_physical_order_does_not_depend_on_the_side() {
         ..StackEntry::default()
     })
     .into();
-    b.layers = vec![LayerInfo {
-        layer: Layer::Mechanical(3),
-        name: "Notes".into(),
-        color: None,
-    }];
+    b.layers = vec![LayerInfo::new(Layer::Mechanical(3), "Notes")];
     let order = names(&b, Side::Bottom);
     assert_eq!(
         order[..5],

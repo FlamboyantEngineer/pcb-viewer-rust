@@ -63,6 +63,7 @@ fn board() -> Board {
                 start: Point::from_mm(-8.0, 6.0),
                 end: Point::from_mm(8.0, 6.0),
             },
+            id: None,
         });
     }
     b.pads.push(Pad {

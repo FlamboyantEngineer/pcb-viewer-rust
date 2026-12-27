@@ -50,6 +50,7 @@ fn board() -> Board {
             },
             net: None,
             component: None,
+            id: None,
         });
     }
     for (x, kind) in [(110.0, PadKind::NonPlated), (120.0, PadKind::ThroughHole)] {

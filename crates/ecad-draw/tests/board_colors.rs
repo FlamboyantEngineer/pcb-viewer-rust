@@ -42,6 +42,7 @@ fn board() -> Board {
             a: 255,
         }),
         name: "Back".into(),
+        function: None,
     });
     board.pads.push(Pad {
         number: "1".into(),
@@ -68,6 +69,8 @@ fn board() -> Board {
             filled: true,
             ..ViaProtection::default()
         },
+        component: None,
+        id: None,
     });
     board.holes.push(Hole {
         position: Point::from_mm(15.0, 5.0),

@@ -71,6 +71,7 @@ fn filled(shape: Shape) -> Graphic {
         net: None,
         clear: false,
         keepout: None,
+        id: None,
     }
 }
 
@@ -85,6 +86,7 @@ fn zone(layer: Layer, net: usize, outline: Contour, priority: i32) -> Zone {
         keepout: None,
         component: None,
         name: None,
+        id: None,
     }
 }
 
@@ -362,6 +364,8 @@ fn plane_zones_that_cross_themselves_are_drawn_by_the_same_rule() {
                     mask: [ViaMask::Covered; 2],
                     layer_diameters: vec![],
                     protection: ViaProtection::default(),
+                    component: None,
+                    id: None,
                 }];
                 let plane = ecad_draw::board::negative_plane(&b, PLANE).expect("a plane");
                 assert_eq!(plane.antipads.is_empty(), copper, "{name}: via {at:?}");

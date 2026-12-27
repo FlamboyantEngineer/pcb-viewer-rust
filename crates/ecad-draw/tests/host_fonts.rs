@@ -135,6 +135,7 @@ fn board_text_with_a_missing_character_stays_text() {
             component: None,
             knockout,
             frame: None,
+            id: None,
         });
         let drawing = board_drawing(&board, &BoardOptions::default());
         drawing.layer_of(layer).unwrap().items[0].prim.clone()

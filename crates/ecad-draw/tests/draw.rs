@@ -47,6 +47,7 @@ fn board() -> Board {
         },
         net: Some(gnd),
         component: None,
+        id: None,
     });
     b.vias.push(Via {
         position: p(15.0, 5.0),
@@ -57,6 +58,8 @@ fn board() -> Board {
         mask: [ecad_model::board::ViaMask::Covered; 2],
         layer_diameters: Vec::new(),
         protection: ViaProtection::default(),
+        component: None,
+        id: None,
     });
     b
 }

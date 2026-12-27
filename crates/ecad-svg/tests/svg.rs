@@ -62,6 +62,7 @@ fn board() -> Board {
         },
         net: Some(gnd),
         component: None,
+        id: None,
     });
     b.vias.push(Via {
         position: p(15.0, 5.0),
@@ -72,6 +73,8 @@ fn board() -> Board {
         mask: [ecad_model::board::ViaMask::Covered; 2],
         layer_diameters: Vec::new(),
         protection: ViaProtection::default(),
+        component: None,
+        id: None,
     });
     b.texts.push(BoardText {
         layer: Layer::Silkscreen(Side::Top),
@@ -80,6 +83,7 @@ fn board() -> Board {
         component: Some(0),
         knockout: false,
         frame: None,
+        id: None,
     });
     b
 }
@@ -277,6 +281,7 @@ fn square(x: f64, y: f64, s: f64, clear: bool) -> ecad_model::board::Graphic {
         net: None,
         clear,
         keepout: None,
+        id: None,
     }
 }
 
@@ -619,6 +624,7 @@ fn reflected_outline_text_is_turned_over_about_its_anchor() {
             component: None,
             knockout: false,
             frame: None,
+            id: None,
         }];
         let svg = render_board(
             &b,

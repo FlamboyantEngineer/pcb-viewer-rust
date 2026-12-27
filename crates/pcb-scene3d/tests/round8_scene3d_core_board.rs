@@ -38,6 +38,8 @@ fn via(x: f64, diameter: f64, drill: f64) -> Via {
         mask: [ViaMask::Covered; 2],
         layer_diameters: Vec::new(),
         protection: ViaProtection::default(),
+        component: None,
+        id: None,
     }
 }
 
@@ -81,6 +83,7 @@ fn graphic(shape: Shape, filled: bool, width: i64) -> Graphic {
         net: None,
         clear: false,
         keepout: None,
+        id: None,
     }
 }
 
@@ -106,6 +109,7 @@ fn track(shape: Shape, width: i64) -> Track {
         shape,
         net: None,
         component: None,
+        id: None,
     }
 }
 
@@ -120,6 +124,7 @@ fn zone(outline: Contour, holes: Vec<Contour>, fill: Vec<Polygon>) -> Zone {
         keepout: None,
         component: None,
         name: None,
+        id: None,
     }
 }
 
@@ -524,6 +529,7 @@ fn knockout_text_erases_the_net_overlay() {
         component: None,
         knockout,
         frame: None,
+        id: None,
     };
     // One label on the pour, one beside it, and plain text that a net overlay ignores.
     b.texts

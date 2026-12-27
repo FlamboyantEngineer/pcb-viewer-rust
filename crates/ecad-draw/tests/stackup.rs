@@ -21,6 +21,8 @@ fn board() -> Board {
             capped: filled,
             ..ViaProtection::default()
         },
+        component: None,
+        id: None,
     };
     let stack = Stackup::standard(4, mm(1.6));
     Board {

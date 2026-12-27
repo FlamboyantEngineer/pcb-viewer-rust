@@ -2,6 +2,7 @@
 
 use std::collections::BTreeSet;
 
+use ecad_model::Diagnostic;
 #[cfg(feature = "serde")]
 use serde::{Deserialize, Serialize};
 
@@ -34,8 +35,9 @@ pub struct Access {
 pub struct Applied {
     /// The ids of the new tracks and vias, in the order of the changes that add them.
     pub added: Vec<ItemId>,
-    /// What the user should know, such as a detail that could not be written.
-    pub notes: Vec<String>,
+    /// What the user should know, such as a detail that could not be written, with codes of the target.
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub diagnostics: Vec<Diagnostic>,
 }
 
 /// Why [`Target::apply`] did not.
@@ -199,8 +201,10 @@ pub struct Report {
     pub new_errors: Vec<String>,
     /// Whether the changes were taken back because of `new_errors`.
     pub taken_back: bool,
-    /// What the user should know.
-    pub notes: Vec<String>,
+    /// What the user should know: what the target reports of the burst ([`Applied::diagnostics`]), and
+    /// `edit.not-taken-back` or `edit.taken-back-differs` when the burst could not be undone or not wholly.
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub diagnostics: Vec<Diagnostic>,
 }
 
 /// Why [`run`] stopped. Unless it says otherwise, nothing was changed.
@@ -420,7 +424,7 @@ pub fn run_with<T: Target + ?Sized>(
                 let mut report = plan.report;
                 report.applied = fitting;
                 report.added = applied.added;
-                report.notes = applied.notes;
+                report.diagnostics = applied.diagnostics;
                 return finish(target, &now, options, errors_before, report)
                     .map_err(RunError::AfterApplying);
             }
@@ -491,6 +495,10 @@ fn finish<T: Target + ?Sized>(
     Ok(report)
 }
 
+fn not_taken_back(why: &str) -> Diagnostic {
+    Diagnostic::warning("edit.not-taken-back", format!("not taken back: {why}"))
+}
+
 /// Takes a burst back that the tool's own check does not like.
 fn take_back<T: Target + ?Sized>(
     target: &mut T,
@@ -502,7 +510,7 @@ fn take_back<T: Target + ?Sized>(
     let back = match before.inverse(&report.applied, &report.added) {
         Ok(back) => back,
         Err(e) => {
-            report.notes.push(format!("not taken back: {e}"));
+            report.diagnostics.push(not_taken_back(&e.to_string()));
             report.board = Some(after);
             return Ok(report);
         }
@@ -519,16 +527,16 @@ fn take_back<T: Target + ?Sized>(
             let left = now.content().differences(&before.content());
             if !left.is_empty() {
                 let left: Vec<&str> = left.iter().map(|d| d.area.as_str()).collect();
-                report.notes.push(format!(
-                    "taken back, but not all is as before: {}",
-                    left.join(", ")
-                ));
+                let text = format!("taken back, but not all is as before: {}", left.join(", "));
+                let note = Diagnostic::warning("edit.taken-back-differs", text);
+                let note = left.into_iter().fold(note, Diagnostic::about);
+                report.diagnostics.push(note);
             }
             report.board = Some(now);
         }
         Err(ApplyError::Changed) => {
-            let note = "not taken back: the board was changed again in the meantime";
-            report.notes.push(note.to_owned());
+            let note = not_taken_back("the board was changed again in the meantime");
+            report.diagnostics.push(note);
         }
         Err(ApplyError::Failed(e)) => return Err(e),
     }

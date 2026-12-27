@@ -194,6 +194,7 @@ fn zone(fill: Polygon) -> Zone {
         keepout: None,
         component: None,
         name: None,
+        id: None,
     }
 }
 
@@ -210,6 +211,7 @@ fn graphic(p: Polygon) -> Graphic {
         net: None,
         clear: false,
         keepout: None,
+        id: None,
     }
 }
 

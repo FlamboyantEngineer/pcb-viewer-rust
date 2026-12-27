@@ -25,6 +25,7 @@ fn copper(shape: Shape, clear: bool) -> Graphic {
         net: None,
         clear,
         keepout: None,
+        id: None,
     }
 }
 

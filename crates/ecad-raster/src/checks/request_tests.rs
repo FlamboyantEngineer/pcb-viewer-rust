@@ -26,6 +26,7 @@ fn busy_board() -> Board {
         shape,
         net: Some(net),
         component: None,
+        id: None,
     };
     b.tracks.push(track(line(12.0, 8.0, 12.0, 12.0), 2));
     b.tracks.push(track(line(35.0, 10.0, 35.0, 13.0), 1));
@@ -38,6 +39,8 @@ fn busy_board() -> Board {
         mask: Default::default(),
         layer_diameters: Vec::new(),
         protection: ViaProtection::default(),
+        component: None,
+        id: None,
     };
     b.vias.extend([via(35.0, 10.0, 1), via(37.0, 11.0, 0)]);
     b.components.push(Component {
@@ -56,6 +59,7 @@ fn busy_board() -> Board {
         net: None,
         clear: false,
         keepout: None,
+        id: None,
     };
     let corners = [[24.0, 8.0], [28.0, 8.0], [28.0, 11.0], [24.0, 11.0]];
     for i in 0..4 {
@@ -71,6 +75,7 @@ fn busy_board() -> Board {
         keepout: Some(KeepOut::ALL),
         component: None,
         name: None,
+        id: None,
     });
     b
 }
@@ -563,11 +568,8 @@ mod json {
     #[test]
     fn requests_are_read_with_names() {
         let mut board = busy_board();
-        board.layers.push(ecad_model::layer::LayerInfo {
-            layer: Layer::BOTTOM_COPPER,
-            name: "Plane 1".into(),
-            color: None,
-        });
+        let info = ecad_model::layer::LayerInfo::new(Layer::BOTTOM_COPPER, "Plane 1");
+        board.layers.push(info);
         let same = |named: Value, indexed: Value| {
             let got = Request::from_json(&board, named).unwrap();
             assert_eq!(got, from_value::<Request>(indexed.clone()).unwrap());

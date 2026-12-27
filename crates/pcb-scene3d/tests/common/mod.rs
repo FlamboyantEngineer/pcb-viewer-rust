@@ -42,6 +42,7 @@ pub fn zone(layer: Layer, net: usize, outline: Contour, holes: Vec<Contour>) -> 
         keepout: None,
         component: None,
         name: None,
+        id: None,
     }
 }
 
@@ -55,6 +56,7 @@ pub fn track(layer: Layer, net: usize, from: Point, to: Point) -> Track {
         },
         net: Some(net),
         component: None,
+        id: None,
     }
 }
 
@@ -68,6 +70,8 @@ pub fn via(net: usize, position: Point) -> Via {
         mask: [ViaMask::Covered; 2],
         layer_diameters: Vec::new(),
         protection: ViaProtection::default(),
+        component: None,
+        id: None,
     }
 }
 

@@ -517,6 +517,7 @@ mod tests {
                 horizontal: HAlign::Center,
                 vertical: VAlign::Middle,
             }),
+            id: None,
         }
     }
     #[test]

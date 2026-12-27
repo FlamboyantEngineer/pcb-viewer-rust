@@ -3,8 +3,8 @@
 `ecad_model::board::Board`: everything on one printed circuit board. Units, frames, polarity and
 layer numbers are in [CONVENTIONS.md](CONVENTIONS.md). Track lengths are in [LENGTHS.md](LENGTHS.md).
 
-Sources: `crates/ecad-model/src/{board,layer,outline,geometry}.rs`. Tests: the test modules in those
-files.
+Sources: `crates/ecad-model/src/{board,footprint,layer,outline,geometry}.rs`. Tests: the test modules in those
+files and `crates/ecad-model/tests`.
 
 ## PV-BOARD-1 Board and stack-up
 
@@ -29,6 +29,10 @@ files.
 - **1.8** `Board::new(copper_layers)` is an empty board with these layers and 1.6 mm. `Board::default()` has no thickness and
   no bottom copper. `Net`, `Track`, `Via`, `Zone`, `Graphic`, `BoardText`, `Text` and `NetLabel` have a `new` with what the
   thing cannot be without.
+
+- **1.9** `Board::layer_pairs` lists layers that are the two sides of one thing only in this design, such as paired mechanical
+  layers. `LayerInfo::function` says what a layer is for in the words of the source, such as `Vcut,Top` or `ROUT`,
+  where the `Layer` does not say it.
 
 ## PV-BOARD-2 Outline
 
@@ -91,7 +95,9 @@ files.
   the same part for analysis, such as one with its lead frame and die, in the same frame. `models_of`
   gives the set a `ModelSet` names, and the models for rendering where a component has no others.
 - **4.9** `Component::id` and `Pad::id` are the source's own ids of the item, different for each and the same after a move or a
-  new designator. A reader that has none leaves them empty.
+  new designator. A reader that has none leaves them empty. `Track`, `Via`, `Zone`, `Graphic`, `BoardText` and `Hole`
+  have one too.
+- **4.10** `exclude_from_position` marks a part that a file for a placement machine leaves out.
 
 ## PV-BOARD-5 Pads
 
@@ -110,6 +116,8 @@ files.
 - **5.8** `Pad::default()` is a round pad of size 0 on all copper layers.
 - **5.9** `die` adds a length and delay inside the package, with its origin (`ValueSource`).
 - **5.10** `Board::pads_named` gives all pads of a part with one number, in the order of `Board::pads`.
+
+- **5.11** `function` is the name of the pin that the pad is for, when the board says it.
 
 ## PV-BOARD-6 Mask and paste
 
@@ -146,6 +154,8 @@ files.
   copper: a circle or, for a slot, an oval of the hole's size and direction, open to the mask on both
   sides. That is how a footprint library holds one. A hole that is plated, ends inside the board or
   has no diameter has none.
+
+- **7.9** `Via::component` and `Hole::component` name the part that a via or a hole of a footprint belongs to.
 
 ## PV-BOARD-8 Zones
 
@@ -237,3 +247,15 @@ files.
 - Teardrops, dimensions and tables have no type of their own. Readers
   turn them into graphics, text and polygons.
 - There is no copper pour engine and no design rule check.
+
+## PV-BOARD-12 Footprints
+
+- **12.1** `Board::footprint_of` gives one part as a footprint: a board with that component at the origin, on the top side and
+  not turned, and all that belongs to it. What only the placed part has stays behind: designator, value, properties, nets, pin
+  names and ids. The text of an inscription stays as it is on the board.
+- **12.2** `Board::place_footprint` puts such a board on another one, at a place, an angle and a side. Taken off again, it is the
+  same footprint; at an angle that is no quarter turn points can be off by the rounding to a nanometre, and a rectangle
+  that is drawn becomes a polygon.
+- **12.3** On the bottom side mask, paste, corners, tapers, custom copper, holes, spans and texts are mirrored. An inner copper
+  layer counts from the other side of the board, and `Board::layer_pairs` change places. `Board::flipped_layer` gives
+  the other side of a layer; a layer without one stays.

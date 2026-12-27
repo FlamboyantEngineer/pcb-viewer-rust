@@ -333,6 +333,10 @@ pub(crate) struct HoleRepr {
     span: Option<LayerSpan>,
     #[serde(default)]
     protection: ViaProtection,
+    #[serde(default)]
+    component: Option<usize>,
+    #[serde(default)]
+    id: Option<String>,
 }
 
 impl From<HoleRepr> for Hole {
@@ -344,6 +348,8 @@ impl From<HoleRepr> for Hole {
             drill,
             span: r.span,
             protection: r.protection,
+            component: r.component,
+            id: r.id,
         }
     }
 }
@@ -366,6 +372,10 @@ pub(crate) struct ViaRepr {
     layer_diameters: Vec<(Layer, Coord)>,
     #[serde(default)]
     protection: ViaProtection,
+    #[serde(default)]
+    component: Option<usize>,
+    #[serde(default)]
+    id: Option<String>,
 }
 
 impl From<ViaRepr> for Via {
@@ -390,6 +400,8 @@ impl From<ViaRepr> for Via {
             mask,
             layer_diameters: r.layer_diameters,
             protection: r.protection,
+            component: r.component,
+            id: r.id,
         }
     }
 }

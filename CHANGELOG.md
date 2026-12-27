@@ -54,11 +54,17 @@ camera.projection = Projection::Parallel;
 | `try_build_instances() -> Result<(), &str>` | `Result<(), HierarchyTooLarge>`; `to_string()` gives the sentence |
 | `sheet_number:<path>` and `sheet_path:<path>` in `Sheet::title_block` | `Sheet::instance_pages`. The methods read both |
 | `ecad_edit::{NetRule, Rules}` | The same types from `ecad_model::rules`; the old path stays |
+| `LayerInfo { layer, name, color: None }` | `LayerInfo::new(layer, name)`; `LayerInfo::function` says what the layer is for |
+| `BoardIds::via_parts` | `Via::component`; `Hole::component` is new too, and both move with their part |
+| `ecad_edit::Applied::notes`, `Report::notes`, sentences | `diagnostics`, a list of `Diagnostic` |
 
 New: `Board::new`, `Track::new`, `Via::new`, `Zone::new`, `Graphic::new`, `BoardText::new`, `Text::new` and `NetLabel::new`;
 `Component::id` and `Pad::id`; `SourceInfo::y_down`; `SchSymbol::local_to_sheet` and its inverse;
 `SchSymbol::alternate_footprints`; `Pin::description`; `Color` from text and `hex_alpha`; `Outlines::open`; `fields::find`;
-`nets::is_ground`; `files::Folder`, and a `Tracked` that borrows its source. `ecad_project::Project::not_fitted` gives
+`Track`, `Via`, `Zone`, `Graphic`, `BoardText` and `Hole` have an `id` of the source; `Component::exclude_from_position`
+and `Pad::function`; `Board::footprint_of` takes a part off a board as a footprint, `Board::place_footprint` puts one on, and
+`Board::flipped_layer` with `Board::layer_pairs` gives the other side of a layer; `ecad_edit::file::replace` replaces a file of
+any kind safely; `nets::is_ground`; `files::Folder`, and a `Tracked` that borrows its source. `ecad_project::Project::not_fitted` gives
 the parts that a variant leaves out. A design in JSON can leave out empty lists and most settings.
 
 The return path check no longer takes a signal such as `GND_SENSE` for a ground, and takes `EARTH` for one.

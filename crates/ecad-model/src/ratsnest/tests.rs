@@ -47,6 +47,7 @@ fn track(layer: Layer, start: Point, end: Point) -> Track {
         shape: Shape::Line { start, end },
         net: Some(0),
         component: None,
+        id: None,
     }
 }
 
@@ -60,6 +61,8 @@ fn via(x: f64, y: f64, span: LayerSpan) -> Via {
         mask: [ViaMask::Covered; 2],
         layer_diameters: Vec::new(),
         protection: ViaProtection::default(),
+        component: None,
+        id: None,
     }
 }
 
@@ -81,6 +84,7 @@ fn pour(layer: Layer, fill: Vec<Polygon>) -> Zone {
         keepout: None,
         component: None,
         name: None,
+        id: None,
     }
 }
 
@@ -254,6 +258,7 @@ fn graphics_on_copper_join_too() {
         net: Some(0),
         clear: false,
         keepout: None,
+        id: None,
     };
     let circle = Shape::Circle {
         center: at(4.5, 0.0),
@@ -389,6 +394,7 @@ fn empty_and_damaged_boards_have_no_lines() {
         net: Some(0),
         clear: false,
         keepout: None,
+        id: None,
     });
     let lines = open(&b);
     assert!(lines.iter().all(|(a, b)| a == b), "{lines:?}");

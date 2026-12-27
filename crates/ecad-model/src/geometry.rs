@@ -2374,6 +2374,7 @@ mod tests {
             net: None,
             clear: false,
             keepout: None,
+            id: None,
         });
         assert_eq!(board.bbox().min, center);
         let mut sheet = crate::schematic::Sheet::default();

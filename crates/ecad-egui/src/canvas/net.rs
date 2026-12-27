@@ -245,6 +245,7 @@ mod tests {
             shape: Path::Line { start: a, end: b },
             net: Some(net),
             component: None,
+            id: None,
         }
     }
 
@@ -295,6 +296,7 @@ mod tests {
             keepout: None,
             component: None,
             name: None,
+            id: None,
         });
         (b, nets)
     }

@@ -80,6 +80,7 @@ fn board() -> Board {
             },
             net: None,
             component: None,
+            id: None,
         }],
         holes: vec![Hole {
             position: p(10.0, 0.0),
@@ -89,6 +90,8 @@ fn board() -> Board {
             },
             span: None,
             protection: ViaProtection::default(),
+            component: None,
+            id: None,
         }],
         ..Board::default()
     }

@@ -51,6 +51,7 @@ fn board() -> Board {
             },
             net: Some(0),
             component: None,
+            id: None,
         }],
         components: vec![Component {
             side: Side::Bottom,

@@ -51,6 +51,7 @@ fn board_graphics_with_no_stroke_draw_only_their_fill() {
             net: None,
             clear: false,
             keepout: None,
+            id: None,
         });
     }
     let d = board_drawing(&board, &BoardOptions::default());
@@ -137,6 +138,7 @@ fn zero_width_strokes_are_hairlines() {
         net: None,
         component: None,
         shape: line.clone(),
+        id: None,
     });
     for (shape, filled) in [(line.clone(), true), (circle.clone(), false)] {
         board.graphics.push(Graphic {
@@ -151,6 +153,7 @@ fn zero_width_strokes_are_hairlines() {
             net: None,
             clear: false,
             keepout: None,
+            id: None,
         });
     }
     let d = board_drawing(&board, &BoardOptions::default());

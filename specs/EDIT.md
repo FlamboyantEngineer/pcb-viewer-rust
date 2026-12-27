@@ -12,7 +12,7 @@ Sources: `crates/ecad-edit/src`. Tests: `crates/ecad-edit/tests/edit.rs`. Target
 - **1.2** `Snapshot::with` gives the board after a list of changes. All ids are those of the board before the first
   change, so that the order of removals does not matter. Of several moves of one part the last one counts.
 - **1.3** An item without an id cannot be changed, nor one whose id is there twice. Sources give none to what is locked or part of something else.
-- **1.4** A moved part takes its pads, tracks, vias, drawings, texts, zones and bodies along. It stays on its side.
+- **1.4** A moved part takes its pads, tracks, vias, holes, drawings, texts, zones and bodies along. It stays on its side.
 - **1.5** A change for an unknown item or net, or without a sensible size or layer, is an error. So are new copper on a negative
   plane, places and sizes over 10 m, an arc without a sweep or with a full turn, and a via on one layer. `copper` makes two
   halves of a ring.
@@ -91,7 +91,7 @@ New copper and moved parts are checked against the board as it is now.
   conflict that `plan_again` has no changes for stays one, and is asked for again in the next round.
 - **5.3** When the target can run the tool's own check, it runs right before the burst and after it. New errors take the
   burst back with `ToolCheck::TakeBack`, and are only reported with `ToolCheck::Report`. `ToolCheck::Skip` never runs the
-  check. When the board is not as before then, `Report::notes` says what differs.
+  check. When the board is not as before then, `Report::diagnostics` says what differs.
 - **5.4** A target refuses a burst when the board changed after it was read. `run` then merges again, five times at most, and gives
   up with `RunError::Busy`.
 - **5.5** A target makes all changes or none.
@@ -117,6 +117,8 @@ New copper and moved parts are checked against the board as it is now.
   the user what is left to do.
 - **6.3** A target that knows the board it wrote gives it with `Target::written`, so that `run` does not read it again. After a
   check of the tool, `run` reads the board anyway.
+- **6.4** What a target could not write as planned is in `Applied::diagnostics`, with codes of the target. `Report::diagnostics` has them
+  too, and `edit.not-taken-back` or `edit.taken-back-differs` after a burst that had to be taken back.
 
 ## PV-EDIT-7 Fields of parts
 
@@ -125,4 +127,17 @@ New copper and moved parts are checked against the board as it is now.
 - **7.1** A `FieldChange` names the part, the field and the new text, and the old text it was planned on. One without the
   old text changes the field in any case.
 - **7.2** A `FieldsChanged` lists the changes that were made, those that added a field, those with nothing to do, and the
-  conflicts with a reason. Its JSON leaves out the bytes of the file.
+  conflicts with a reason, with what to know about them in `diagnostics`. Its JSON leaves out the bytes of the file.
+
+## PV-EDIT-8 Files
+
+`ecad_edit::file::replace` puts a changed file in the place of the one it was made from, whatever the file holds. It is not
+there on the web.
+
+- **8.1** The new file is written in full beside the old one and takes its name in one step. A link stays a link, and the
+  permissions stay.
+- **8.2** Nothing is written when the file is no longer what the change was made from (`Changed`), is read-only, has the lock
+  file of its design tool beside it (`Open`), or another edit is at work (`Busy`). The caller says what a lock file is called.
+- **8.3** With `Keep::Beside` the file stays as the user left it, with `.bak` after its name. Edits of this program in a row
+  have one backup, from before the first. No earlier backup of the user is replaced: the next is `.2.bak`. `backup_of`
+  tells the name before and after. With `Keep::Nothing` there is none.

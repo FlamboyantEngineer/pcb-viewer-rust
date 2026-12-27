@@ -54,6 +54,7 @@ fn line(b: &mut Board, start: Point, end: Point) {
         shape: Shape::Line { start, end },
         net: Some(0),
         component: None,
+        id: None,
     });
 }
 

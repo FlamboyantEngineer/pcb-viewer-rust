@@ -44,6 +44,7 @@ fn row(pieces: Coord, step: Coord, width: Coord) -> Board {
             },
             net: Some(0),
             component: None,
+            id: None,
         });
     }
     b
@@ -71,6 +72,8 @@ fn a_stitched_net_is_measured_in_linear_time() {
             mask: [ViaMask::Covered; 2],
             layer_diameters: Vec::new(),
             protection: ViaProtection::default(),
+            component: None,
+            id: None,
         });
     }
     let lengths = timed(&b);

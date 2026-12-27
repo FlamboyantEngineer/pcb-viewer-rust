@@ -89,6 +89,7 @@ fn board() -> Board {
         },
         net: Some(net),
         component: None,
+        id: None,
     };
     let net = |name: &str| Net::new(name);
     Board {
@@ -109,6 +110,8 @@ fn board() -> Board {
             },
             span: None,
             protection: ViaProtection::default(),
+            component: None,
+            id: None,
         }],
         vias: vec![Via {
             position: at(2.0, 0.0),
@@ -119,6 +122,8 @@ fn board() -> Board {
             mask: [ViaMask::Covered; 2],
             layer_diameters: Vec::new(),
             protection: ViaProtection::default(),
+            component: None,
+            id: None,
         }],
         tracks: vec![
             track(Layer::TOP_COPPER, 0, [2.0, 0.0], [8.0, 3.0]),

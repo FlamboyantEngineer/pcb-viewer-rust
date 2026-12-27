@@ -11,11 +11,7 @@ use ecad_model::schematic::{Pin, SchSymbol, Schematic, Sheet, UnitBody};
 use ecad_model::{Layer, Point, Side};
 
 fn layer(layer: Layer, name: &str) -> LayerInfo {
-    LayerInfo {
-        layer,
-        name: name.into(),
-        color: None,
-    }
+    LayerInfo::new(layer, name)
 }
 
 #[test]
@@ -336,6 +332,7 @@ fn parts_and_nets_have_a_box_around_their_copper() {
             start: Point::from_mm(0.0, y),
             end: Point::from_mm(10.0, y),
         },
+        id: None,
     };
     b.tracks = vec![track(lone, 5.0), track(other, 50.0)];
     b.components = vec![Component {

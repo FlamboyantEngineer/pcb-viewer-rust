@@ -40,6 +40,8 @@ fn via(x: f64, from: Layer, to: Layer) -> Via {
         mask: [ecad_model::board::ViaMask::Open { diameter: mm(1.2) }; 2],
         layer_diameters: Vec::new(),
         protection: ViaProtection::default(),
+        component: None,
+        id: None,
     }
 }
 
@@ -196,6 +198,7 @@ fn pours_and_pad_walls_respect_real_inner_depths_and_mounting_holes() {
         keepout: None,
         component: None,
         name: None,
+        id: None,
     });
     b.graphics.push(Graphic {
         layer: IN2,
@@ -206,6 +209,7 @@ fn pours_and_pad_walls_respect_real_inner_depths_and_mounting_holes() {
         net: None,
         clear: false,
         keepout: None,
+        id: None,
     });
     b.vias.push(via(4.0, TOP, IN1));
     b.pads.push(Pad {
@@ -259,6 +263,7 @@ fn tracks_and_via_in_pad_keep_the_drill_open_on_both_faces() {
             },
             net: None,
             component: None,
+            id: None,
         });
     }
     let scene = build_scene(&b, &SceneOptions::default());
@@ -314,6 +319,7 @@ fn slotted_drill_cuts_only_its_rotated_footprint_and_leaves_no_pad_disc() {
         net: None,
         clear: false,
         keepout: None,
+        id: None,
     });
     let scene = build_scene(&b, &SceneOptions::default());
     let foil = mesh(&scene, "inner_copper_1");
@@ -363,6 +369,7 @@ fn dense_drills_leave_the_expected_copper_area_and_winding() {
             net: None,
             clear: false,
             keepout: None,
+            id: None,
         });
     }
     let scene = build_scene(&b, &SceneOptions::default());
@@ -467,6 +474,7 @@ fn a_negative_plane_is_its_zone_minus_drawn_items_and_foreign_net_antipads() {
         keepout: None,
         component: None,
         name: None,
+        id: None,
     });
     b.tracks.push(Track {
         layer: IN1,
@@ -477,6 +485,7 @@ fn a_negative_plane_is_its_zone_minus_drawn_items_and_foreign_net_antipads() {
         },
         net: None,
         component: None,
+        id: None,
     });
     b.vias = vec![
         Via {
@@ -543,6 +552,7 @@ fn negative_planes_cover_the_same_points_in_2d_and_3d() {
         keepout: None,
         component: None,
         name: None,
+        id: None,
     };
     // PWR overlaps GND on 0..2 and wins there by priority. The GND zone has a hole (KP18):
     // no plane copper there in either view, through the shared `zone_area` rule.
@@ -561,6 +571,7 @@ fn negative_planes_cover_the_same_points_in_2d_and_3d() {
         },
         net: None,
         component: None,
+        id: None,
     });
     let at = |x, y, net| Via {
         position: Point::from_mm(x, y),
@@ -615,6 +626,7 @@ fn negative_planes_cover_the_same_points_in_2d_and_3d() {
                 net: None,
                 clear,
                 keepout: None,
+                id: None,
             });
         }
     }
@@ -834,6 +846,7 @@ fn the_body_is_dielectric_and_inner_copper_and_parts_sit_on_the_outer_layers() {
         },
         net: None,
         component: None,
+        id: None,
     });
     b.components.push(Component {
         designator: "U1".into(),
@@ -887,6 +900,7 @@ fn keepout_line(layer: Layer, from: [f64; 2], to: [f64; 2], width: f64) -> Graph
         net: None,
         clear: false,
         keepout: Some(ecad_model::board::KeepOut::ALL),
+        id: None,
     }
 }
 
@@ -908,6 +922,7 @@ fn keepout_graphics_are_never_copper_and_never_cut_a_negative_plane() {
         keepout: None,
         component: None,
         name: None,
+        id: None,
     });
     b.graphics
         .push(keepout_line(IN1, [0.0, -5.0], [0.0, 5.0], 1.0));
@@ -937,6 +952,7 @@ fn a_blind_hole_from_a_drill_file_stops_at_the_end_of_its_span() {
         keepout: None,
         component: None,
         name: None,
+        id: None,
     });
     b.holes.push(Hole {
         position: Point::from_mm(0.0, 0.0),
@@ -958,6 +974,7 @@ fn a_blind_hole_from_a_drill_file_stops_at_the_end_of_its_span() {
         },
         net: None,
         component: None,
+        id: None,
     });
     let scene = build_scene(&b, &SceneOptions::default());
     assert!(
@@ -1053,6 +1070,7 @@ fn a_clear_graphic_erases_zone_fills_and_tracks_drawn_before_it() {
         keepout: None,
         component: None,
         name: None,
+        id: None,
     });
     b.tracks.push(Track {
         layer: TOP,
@@ -1063,6 +1081,7 @@ fn a_clear_graphic_erases_zone_fills_and_tracks_drawn_before_it() {
         },
         net: Some(0),
         component: None,
+        id: None,
     });
     b.pads.push(Pad {
         position: Point::from_mm(7.0, 8.0),
@@ -1084,6 +1103,7 @@ fn a_clear_graphic_erases_zone_fills_and_tracks_drawn_before_it() {
             net: None,
             clear: true,
             keepout: None,
+            id: None,
         });
     }
     let probes: [([f32; 2], bool); 6] = [

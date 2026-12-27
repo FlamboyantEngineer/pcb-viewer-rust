@@ -8,7 +8,8 @@ Many changes of a board at once, without talking to the design tool for each of 
    applies everything in one step.
 
 `run_with` can be stopped before anything is written, and `Snapshot::violations` checks changes without a merge. `fields`
-has the types for new texts in a schematic file.
+has the types for new texts in a schematic file. `file::replace` puts a changed file of any kind in the place of the old
+one, unless someone changed or opened it meanwhile, and keeps the version of the user.
 
 An autosave or a file in another order is no change. A new way into a design tool implements `Target`
 and nothing else.

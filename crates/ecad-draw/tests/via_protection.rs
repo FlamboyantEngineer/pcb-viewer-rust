@@ -17,6 +17,8 @@ fn colors(protection: ViaProtection) -> Vec<Option<Rgba>> {
         mask: [ViaMask::Covered; 2],
         layer_diameters: Vec::new(),
         protection,
+        component: None,
+        id: None,
     });
     board.holes.push(Hole {
         position: Point::from_mm(2.0, 0.0),
@@ -27,6 +29,8 @@ fn colors(protection: ViaProtection) -> Vec<Option<Rgba>> {
         },
         span: None,
         protection,
+        component: None,
+        id: None,
     });
     let drawing = board_drawing(&board, &BoardOptions::default());
     let holes = drawing.layer("holes").unwrap();
@@ -85,6 +89,8 @@ fn open_holes_without_plating_stand_out_from_the_board() {
         drill: drill(plated),
         span: None,
         protection,
+        component: None,
+        id: None,
     };
     let filled = ViaProtection::from_ipc4761(Ipc4761::V, Side::Top);
     let mut board = Board::default();

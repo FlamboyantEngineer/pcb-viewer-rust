@@ -41,7 +41,7 @@ pub enum Change {
         net: Option<String>,
         /// What sets it apart from a plain via, or `None`: covered by the solder mask, with an open hole and one land
         /// for all layers. A target that cannot write it says so in
-        /// [`Target::unsupported`](crate::Target::unsupported) or [`Applied::notes`](crate::Applied::notes).
+        /// [`Target::unsupported`](crate::Target::unsupported) or [`Applied::diagnostics`](crate::Applied::diagnostics).
         #[cfg_attr(
             feature = "serde",
             serde(default, skip_serializing_if = "Option::is_none")
@@ -425,6 +425,7 @@ impl Snapshot {
                         shape: shape.clone(),
                         net: lookup.net(net.as_deref()).map_err(here)?,
                         component: None,
+                        id: None,
                     });
                     Made::Track(tracks.len() - 1)
                 }
@@ -446,6 +447,8 @@ impl Snapshot {
                         mask: finish.mask,
                         layer_diameters: finish.layer_diameters,
                         protection: finish.protection,
+                        component: None,
+                        id: None,
                     });
                     Made::Via(vias.len() - 1)
                 }
@@ -471,7 +474,6 @@ impl Snapshot {
         }
         move_components(&mut out, &moves);
         remove(&mut out.board.tracks, &mut out.ids.tracks, &gone.0);
-        keep(&mut out.ids.via_parts, &gone.1);
         remove(&mut out.board.vias, &mut out.ids.vias, &gone.1);
         let left = |count: usize, gone: &BTreeSet<usize>| {
             (0..count).filter(|i| !gone.contains(i)).collect()
@@ -605,9 +607,17 @@ fn move_components(on: &mut Snapshot, moves: &HashMap<usize, (Point, f64)>) {
             pad.rotation = normalize_degrees(pad.rotation + turn);
         }
     }
-    for (via, part) in std::iter::zip(&mut board.vias, &on.ids.via_parts) {
-        if let Some((place, _)) = motion(*part) {
+    for via in &mut board.vias {
+        if let Some((place, _)) = motion(via.component) {
             via.position = place(via.position);
+        }
+    }
+    for hole in &mut board.holes {
+        if let Some((place, turn)) = motion(hole.component) {
+            // The drill of a hole has its angle and offset on the axes of the board.
+            hole.position = place(hole.position);
+            hole.drill.offset = hole.drill.offset.rotated(Point::ZERO, *turn);
+            hole.drill.slot_rotation = normalize_degrees(hole.drill.slot_rotation + turn);
         }
     }
     for track in &mut board.tracks {

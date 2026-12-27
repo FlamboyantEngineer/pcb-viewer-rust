@@ -254,6 +254,7 @@ mod tests {
             },
             net: Some(0),
             component: None,
+            id: None,
         };
         Board {
             thickness: mm(1.6),
@@ -272,6 +273,8 @@ mod tests {
                 mask: [ViaMask::Covered; 2],
                 layer_diameters: Vec::new(),
                 protection: ViaProtection::default(),
+                component: None,
+                id: None,
             }],
             ..Board::default()
         }

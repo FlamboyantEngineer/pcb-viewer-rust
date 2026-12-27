@@ -57,6 +57,7 @@ fn track(b: &mut Board, layer: Layer, width: f64, shape: Shape) {
         shape,
         net: Some(0),
         component: None,
+        id: None,
     });
 }
 
@@ -74,6 +75,8 @@ fn via(b: &mut Board, at: Point, diameter: f64, from: Layer, to: Layer) {
         mask: [ViaMask::Covered; 2],
         layer_diameters: Vec::new(),
         protection: ViaProtection::default(),
+        component: None,
+        id: None,
     });
 }
 

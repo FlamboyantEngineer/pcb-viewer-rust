@@ -93,6 +93,7 @@ fn board() -> Board {
         },
         net: None,
         component: None,
+        id: None,
     });
     b
 }
@@ -234,6 +235,7 @@ fn draws_silkscreen_text() {
         component: Some(0),
         knockout: false,
         frame: None,
+        id: None,
     });
     let scene = build_scene(&b, &SceneOptions::default());
     let silk = scene
@@ -297,6 +299,7 @@ fn rotated_bottom_pad_and_stencil_align_in_both_views() {
         net: None,
         clear: false,
         keepout: None,
+        id: None,
     });
     let scene = build_scene(&b, &SceneOptions::default());
     let mesh = |name: &str| scene.meshes.iter().find(|m| m.name == name).unwrap();
@@ -574,6 +577,7 @@ fn a_board_with_one_copper_layer_has_a_bare_side() {
         },
         net: None,
         component: None,
+        id: None,
     });
     let scene = build_scene(&b, &SceneOptions::default());
     assert!(on(&scene, SceneLayer::BottomCopper));

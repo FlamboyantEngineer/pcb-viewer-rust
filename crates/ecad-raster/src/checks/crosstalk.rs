@@ -482,6 +482,7 @@ mod tests {
             },
             net: Some(2),
             component: None,
+            id: None,
         });
         let req = CrosstalkRequest {
             frame: FrameSpec {
