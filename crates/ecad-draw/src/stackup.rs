@@ -9,8 +9,8 @@ use ecad_model::board::HoleFill;
 use ecad_model::geometry::{Coord, HAlign, TextMetrics, VAlign};
 use ecad_model::layer::{Layer, StackEntry, StackMaterial};
 use ecad_model::stackup::{
-    DielectricKind, DielectricModel, EdgeConnector, KnownMaterial, Stackup, SurfaceFinish, ViaKind,
-    ViaType,
+    DielectricKind, DielectricModel, EdgeConnector, FinishKind, KnownMaterial, Stackup,
+    SurfaceFinish, ViaKind, ViaType,
 };
 
 use crate::board::hole_color;
@@ -790,16 +790,11 @@ fn finish_color(finish: &SurfaceFinish) -> Rgba {
     if let Some(c) = finish.color {
         return Rgba([c.r, c.g, c.b, 255]);
     }
-    let name = finish.name.to_ascii_lowercase();
-    Rgba::hex(
-        if name.contains("gold") || name.contains("enig") || name.contains("enepig") {
-            0xe8_c33a
-        } else if name.contains("osp") {
-            0xd9_9a6c
-        } else {
-            0xc4_c9cf
-        },
-    )
+    Rgba::hex(match finish.kind() {
+        FinishKind::Gold => 0xe8_c33a,
+        FinishKind::Copper => 0xd9_9a6c,
+        FinishKind::Tin | FinishKind::Unknown => 0xc4_c9cf,
+    })
 }
 
 /// What holds for the whole board, a line for each.

@@ -390,6 +390,51 @@ pub struct SurfaceFinish {
     pub color: Option<Color>,
 }
 
+/// What a surface finish looks like, by its name.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum FinishKind {
+    /// Gold over nickel, such as ENIG.
+    Gold,
+    /// Solder, tin or silver: a bright grey.
+    Tin,
+    /// Bare copper, or copper under a clear coat as OSP.
+    Copper,
+    /// Nothing in the name says it.
+    Unknown,
+}
+
+impl FinishKind {
+    /// The kind that a name such as `ENIG`, `Lead-free HASL` or `Immersion tin` stands for, whatever the case.
+    /// Short names count as whole words only: `phosphorus` is not OSP.
+    pub fn of(name: &str) -> Self {
+        let name = name.to_ascii_lowercase();
+        let words: Vec<&str> = name
+            .split(|c: char| !c.is_alphanumeric())
+            .filter(|w| !w.is_empty())
+            .collect();
+        let has = |known: &[&str]| words.iter().any(|w| known.contains(w));
+        let is_bare = matches!(words[..], ["copper" | "cu"])
+            || (words.array_windows::<2>()).any(|w| matches!(w, ["bare", "copper" | "cu"]));
+        let is_part = |known: &[&str]| known.iter().any(|k| name.contains(k));
+        if is_part(&["hasl", "hot air", "silver"]) || has(&["tin", "sn", "hal", "snpb"]) {
+            Self::Tin
+        } else if is_bare || has(&["osp"]) {
+            Self::Copper
+        } else if is_part(&["gold", "enig", "enepig"]) {
+            Self::Gold
+        } else {
+            Self::Unknown
+        }
+    }
+}
+
+impl SurfaceFinish {
+    /// What it looks like, by its name. [`Self::color`] says more where the source has it.
+    pub fn kind(&self) -> FinishKind {
+        FinishKind::of(&self.name)
+    }
+}
+
 #[cfg(feature = "serde")]
 pub(crate) fn no_finish(finish: &[Option<SurfaceFinish>; 2]) -> bool {
     finish.iter().all(Option::is_none)
@@ -976,5 +1021,37 @@ impl Board {
             }
         }
         out
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// PV-BOARD-11.13
+    #[test]
+    fn a_finish_is_known_by_its_name() {
+        for (name, kind) in [
+            ("ENIG", FinishKind::Gold),
+            ("Hard gold", FinishKind::Gold),
+            ("ENEPIG", FinishKind::Gold),
+            ("Lead-free HASL", FinishKind::Tin),
+            ("Hot air levelled", FinishKind::Tin),
+            ("Immersion Tin", FinishKind::Tin),
+            ("Immersion silver", FinishKind::Tin),
+            ("OSP", FinishKind::Copper),
+            ("bare Cu", FinishKind::Copper),
+            ("Copper", FinishKind::Copper),
+            ("Nickel phosphorus", FinishKind::Unknown),
+            ("Settings", FinishKind::Unknown),
+            ("None", FinishKind::Unknown),
+            ("", FinishKind::Unknown),
+        ] {
+            let finish = SurfaceFinish {
+                name: name.to_owned(),
+                ..SurfaceFinish::default()
+            };
+            assert_eq!(finish.kind(), kind, "{name}");
+        }
     }
 }

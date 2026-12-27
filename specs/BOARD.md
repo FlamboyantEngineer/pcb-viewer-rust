@@ -193,6 +193,8 @@ files.
   by its own name. `StackEntry::known_material` finds published figures by the name of the material. They are never
   part of the design. `StackEntry::material_among` takes a list of a program's own materials first, by the whole name
   without regard to case, spaces and signs, and the published figures where those leave a gap.
+- **11.13** `SurfaceFinish::kind` sorts the finish by its name as gold, tin, bare copper or unknown, for programs that
+  colour it or choose a material. What it cannot tell is `FinishKind::Unknown` and not a guess.
 
 ## PV-BOARD-12 Plating
 
