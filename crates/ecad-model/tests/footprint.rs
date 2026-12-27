@@ -340,3 +340,47 @@ fn what_only_a_source_knows_of_an_item_is_kept_as_json() {
     let track = serde_json::to_value(Track::new(Layer::TOP_COPPER, width, line)).unwrap();
     assert!(track.get("id").is_none());
 }
+
+#[test]
+fn a_shape_is_drawn_along_its_lines() {
+    // PV-BOARD-9.5
+    let ends = |shape: &Shape| {
+        let lines = shape.lines(1000.0);
+        let [line] = &lines[..] else {
+            panic!("{shape:?}")
+        };
+        (line[0], line[line.len() - 1], line.len())
+    };
+    let (min, max) = (at(0.0, 0.0), at(2.0, 1.0));
+    let rect = Shape::Rect {
+        min,
+        max,
+        corner_radius: 0,
+    };
+    assert_eq!(ends(&rect), (min, min, 5));
+    let line = Shape::Line {
+        start: min,
+        end: max,
+    };
+    assert_eq!(ends(&line), (min, max, 2));
+    let ellipse = Shape::Ellipse {
+        center: at(1.0, 1.0),
+        radius_x: mm(2.0),
+        radius_y: mm(1.0),
+        rotation: 90.0,
+    };
+    let (start, end, count) = ends(&ellipse);
+    assert!(near(start, at(1.0, 3.0)) && start == end && count > 8);
+    let curve = Shape::Bezier {
+        points: [min, at(0.0, 1.0), at(2.0, 0.0), max],
+    };
+    let (start, end, count) = ends(&curve);
+    assert!((start, end) == (min, max) && count > 4);
+    let ring = Shape::Polygon(Polygon {
+        outline: Contour::circle(min, mm(2.0)),
+        holes: vec![Contour::circle(min, mm(1.0))],
+    });
+    let radii = ring.lines(1000.0);
+    let radii: Vec<_> = radii.iter().map(|l| l[0].distance(min) as Coord).collect();
+    assert_eq!(radii, [mm(2.0), mm(1.0)]);
+}

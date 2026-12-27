@@ -176,6 +176,8 @@ files and `crates/ecad-model/tests`.
 - **9.4** `text_bbox` estimates a box from the text height, the glyph width and the line spacing. It
   is for framing a view, not for measuring. `Board::bbox()` adds the plate of a framed knockout.
 
+- **9.5** `Shape::lines` gives the lines along which a shape is drawn, with curves as chords. A closed one ends where it begins.
+
 ## PV-BOARD-10 Rules and signals
 
 - **10.1** `length_rules` keeps length, matched length, skew and delay rules with the source's scope

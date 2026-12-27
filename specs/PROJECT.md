@@ -114,6 +114,11 @@ in `ecad_project::codes`.
   objects, and `board_owners` and `sheet_owners` the objects to highlight for parts and nets. `board_pick`
   says what a click on the board selects: a part, or else the net of the copper there, never both.
 
+- **7.6** `describe_board` and `describe_sheet` give a name for the object that someone points at, in its parts and, with
+  `Display`, as a text: `R1 · Pad 3`, `U1 · Pin 3 · Pad 8` for a pin with another pad number, `U1 · Pins 1, 2` for pins that
+  are drawn as one, `R1 · Value: 10k`, the net of copper and wires, the text of a label. A sheet that is used
+  several times gives the designator of the use that is looked at.
+
 ## PV-PRJ-8 Comparing designs
 
 - **8.1** `compare` puts the parts of two designs side by side by designator and lists which of value,
@@ -123,3 +128,12 @@ in `ecad_project::codes`.
   are one net, then those of one name, so a new name is one change without pins. Another generated name is no change.
   Only pins of parts that both designs have count, and none of parts without a final designator.
 - **8.4** It marks a part as moved when its place differs by 10 nm or more, or its angle or side differs.
+
+## PV-PRJ-9 Comparing footprints
+
+- **9.1** `compare_footprints` lists what differs between two footprints, such as that of a library and that of a part taken off
+  a board (PV-BOARD-12.1): pads by their number, on both sides, and other items as gone and as new. Equal items go
+  together first, so that of two pads with one number the one that changed is named.
+- **9.2** What counts is where copper, openings, holes and lines are, on every copper layer, within a tolerance. Order, where an
+  outline begins, its direction and half turns of a slot do not. Expansions of mask and paste count when both sides
+  give them. Texts, 3D models and the fills of zones are not compared.

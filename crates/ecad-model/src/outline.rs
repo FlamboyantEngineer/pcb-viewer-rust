@@ -590,8 +590,14 @@ fn root(parent: &mut [usize], mut i: usize) -> usize {
 /// How far the chords of a curve on a board edge may be from it: 1 µm, as in the area tests.
 const CURVE_TOLERANCE: f64 = 1000.0;
 
-fn ellipse_contour(center: Point, rx: Coord, ry: Coord, rotation: f64) -> Contour {
-    let steps = crate::geometry::arc_steps(rx.max(ry) as f64, 360.0, 1000.0).max(8);
+pub(crate) fn ellipse_contour(
+    center: Point,
+    rx: Coord,
+    ry: Coord,
+    rotation: f64,
+    tolerance: f64,
+) -> Contour {
+    let steps = crate::geometry::arc_steps(rx.max(ry) as f64, 360.0, tolerance).max(8);
     let (rs, rc) = finite_angle(rotation).to_radians().sin_cos();
     let points: Vec<Point> = (0..steps)
         .map(|i| {
@@ -687,7 +693,11 @@ pub fn assemble_counted(shapes: &[Shape], tolerance: Coord) -> (Outlines, usize)
                 radius_x,
                 radius_y,
                 rotation,
-            } => closed.push(ellipse_contour(*center, *radius_x, *radius_y, *rotation)),
+            } => {
+                let (rx, ry) = (*radius_x, *radius_y);
+                let around = ellipse_contour(*center, rx, ry, *rotation, CURVE_TOLERANCE);
+                closed.push(around);
+            }
         }
     }
     let shapes_given = closed.len();

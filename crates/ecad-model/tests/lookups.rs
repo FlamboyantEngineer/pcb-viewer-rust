@@ -361,3 +361,43 @@ fn parts_and_nets_have_a_box_around_their_copper() {
     assert_eq!(of(&b, &[0], &[]), boxed([20.0, 19.0, 23.0, 21.0]));
     assert!(of(&b, &[7], &[7]).is_empty());
 }
+
+#[test]
+fn every_use_of_a_sheet_has_a_title_of_its_own() {
+    // PV-SCH-2.8
+    use ecad_model::schematic::{Schematic, Sheet, SheetInstance};
+    let instance = |name: &str, parent| SheetInstance {
+        name: name.into(),
+        parent,
+        ..SheetInstance::default()
+    };
+    let sheet = Sheet {
+        file_name: "io.kicad_sch".into(),
+        ..Sheet::default()
+    };
+    let schematic = Schematic {
+        sheets: vec![sheet],
+        instances: vec![
+            instance("Main", None),
+            instance("Left", Some(0)),
+            instance("Right", Some(0)),
+            instance("Port", Some(1)),
+            instance("Port", Some(2)),
+            instance("Port", Some(2)),
+            instance("", Some(0)),
+        ],
+        ..Schematic::default()
+    };
+    assert_eq!(
+        schematic.instance_titles(),
+        [
+            "Main",
+            "Left",
+            "Right",
+            "Main / Left / Port",
+            "Main / Right / Port (1)",
+            "Main / Right / Port (2)",
+            "io.kicad_sch",
+        ]
+    );
+}

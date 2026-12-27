@@ -12,6 +12,8 @@ use std::collections::BinaryHeap;
 #[cfg(feature = "serde")]
 use serde::{Deserialize, Serialize};
 
+use crate::outline::{arc_points, bezier_steps, ellipse_contour, flatten_bezier};
+
 /// A length in nanometres.
 pub type Coord = i64;
 
@@ -1158,6 +1160,61 @@ impl Shape {
             Shape::Bezier { points } => Shape::Bezier {
                 points: points.map(f),
             },
+        }
+    }
+
+    /// The lines along which the shape is drawn, with curves within `tolerance` nanometres of the true ones as in
+    /// [`Contour::flatten`]. A closed line ends where it begins; a polygon has one for each hole too.
+    pub fn lines(&self, tolerance: f64) -> Vec<Vec<Point>> {
+        let closed = |contour: &Contour| {
+            let mut ring = contour.flatten(tolerance);
+            ring.dedup();
+            ring.extend(ring.first().copied());
+            ring
+        };
+        match self {
+            Shape::Line { start, end } => vec![vec![*start, *end]],
+            Shape::Arc {
+                center,
+                radius,
+                start_angle,
+                sweep,
+            } => {
+                vec![arc_points(
+                    *center,
+                    *radius,
+                    *start_angle,
+                    *sweep,
+                    tolerance,
+                )]
+            }
+            Shape::Circle { center, radius } => vec![closed(&Contour::circle(*center, *radius))],
+            Shape::Ellipse {
+                center,
+                radius_x,
+                radius_y,
+                rotation,
+            } => {
+                let around = ellipse_contour(*center, *radius_x, *radius_y, *rotation, tolerance);
+                vec![closed(&around)]
+            }
+            Shape::Rect {
+                min,
+                max,
+                corner_radius,
+            } => {
+                let low = Point::new(min.x.min(max.x), min.y.min(max.y));
+                let high = Point::new(min.x.max(max.x), min.y.max(max.y));
+                vec![closed(&Contour::rounded_rect(low, high, *corner_radius))]
+            }
+            Shape::Polyline { points } => vec![points.clone()],
+            Shape::Polygon(polygon) => std::iter::once(&polygon.outline)
+                .chain(&polygon.holes)
+                .map(closed)
+                .collect(),
+            Shape::Bezier { points } => {
+                vec![flatten_bezier(points, bezier_steps(points, tolerance))]
+            }
         }
     }
 
@@ -2358,10 +2415,7 @@ mod tests {
             c.flatten(1.0),
             [Point::new(0, 0), Point::new(10, 0), Point::new(10, 10)]
         );
-        assert_eq!(
-            crate::outline::arc_points(center, 10, f64::NAN, 90.0, 1000.0),
-            [center]
-        );
+        assert_eq!(arc_points(center, 10, f64::NAN, 90.0, 1000.0), [center]);
 
         // The board and sheet boxes over such arcs finish.
         let mut board = crate::board::Board::default();

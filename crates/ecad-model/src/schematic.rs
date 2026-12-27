@@ -3,7 +3,7 @@
 //! Like the board, everything is in sheet coordinates (Y-up, nanometres). Symbol graphics are
 //! already transformed by the symbol's placement, rotation and mirroring.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 #[cfg(feature = "serde")]
 use serde::{Deserialize, Serialize};
@@ -395,6 +395,65 @@ impl Schematic {
             title = next;
         }
         None
+    }
+
+    /// A name for every sheet instance, for a list of them: its own ([`SheetInstance::name`], or the file of the sheet
+    /// when it has none), behind those of the sheets above it when several have the same (`Main / Channel`), and
+    /// with a number when that is not enough (`Main / Channel (2)`). No two are equal.
+    pub fn instance_titles(&self) -> Vec<String> {
+        let name = |instance: &SheetInstance| {
+            let file = || self.sheets.get(instance.sheet).map(|s| s.file_name.clone());
+            let own = Some(instance.name.clone()).filter(|n| !n.trim().is_empty());
+            own.or_else(file).unwrap_or_default()
+        };
+        let names: Vec<String> = self.instances.iter().map(name).collect();
+        let count = |titles: &[String]| {
+            let mut counts = HashMap::<String, usize>::new();
+            for title in titles {
+                *counts.entry(title.clone()).or_default() += 1;
+            }
+            counts
+        };
+        let uses = count(&names);
+        let with_parents = |(i, name): (usize, &String)| {
+            let mut title = name.clone();
+            if uses.get(name).is_some_and(|&n| n > 1) {
+                let mut at = i;
+                // A saved list can have a loop in it.
+                for _ in 0..self.instances.len() {
+                    let Some(parent) = self.instances.get(at).and_then(|x| x.parent) else {
+                        break;
+                    };
+                    let Some(above) = names.get(parent) else {
+                        break;
+                    };
+                    title = format!("{above} / {title}");
+                    at = parent;
+                    if title.len() > MAX_TITLE {
+                        break;
+                    }
+                }
+            }
+            title
+        };
+        let titles: Vec<String> = names.iter().enumerate().map(with_parents).collect();
+        let uses = count(&titles);
+        let mut taken: HashSet<String> = titles.iter().cloned().collect();
+        let mut numbers = HashMap::<String, usize>::new();
+        let numbered = titles.into_iter().map(|title| {
+            if uses.get(&title).is_none_or(|&n| n < 2) {
+                return title;
+            }
+            let number = numbers.entry(title.clone()).or_default();
+            loop {
+                *number += 1;
+                let new = format!("{title} ({number})");
+                if taken.insert(new.clone()) {
+                    return new;
+                }
+            }
+        });
+        numbered.collect()
     }
 
     fn build_checked(&mut self, allow_basename: bool) -> Result<(), HierarchyTooLarge> {
@@ -1282,16 +1341,23 @@ impl SchSymbol {
     /// The pads of the pin at index `pin` of [`pins_in`](Self::pins_in), as a list to read
     /// (`1, 2, 5-6`), when it stands for more than one. Every pin of a stack gives the whole stack.
     pub fn pads_label(&self, path: &str, pin: usize) -> Option<String> {
-        let pins = self.pins_in(path);
-        let own = pins.get(pin)?;
+        let own = self.pins_in(path).get(pin)?;
         if own.pad_numbers.len() > 1 {
             return Some(own.pad_numbers.join(", "));
         }
+        self.stack_of(path, pin).map(|stack| stack.items.join(", "))
+    }
+
+    /// The stack that the pin at index `pin` of [`pins_in`](Self::pins_in) belongs to, when that is more than one pin. A
+    /// reader makes a pin of every number of a stack, and only the first of them holds it.
+    pub fn stack_of(&self, path: &str, pin: usize) -> Option<&PinStack> {
+        let pins = self.pins_in(path);
+        let own = pins.get(pin)?;
         let first = pins.get(..=pin)?.iter().rposition(|p| p.stack.is_some())?;
         let start = &pins[first];
         let stack = start.stack.as_deref()?;
         let same = start.position == own.position && start.name == own.name;
-        (stack.count > 1 && pin - first < stack.count && same).then(|| stack.items.join(", "))
+        (stack.count > 1 && pin - first < stack.count && same).then_some(stack)
     }
 
     /// The graphics of the unit shown in sheet instance `path`.
