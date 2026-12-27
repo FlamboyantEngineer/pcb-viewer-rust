@@ -113,6 +113,7 @@ in `ecad_project::codes`.
 - **7.5** `board_hit` and `sheet_hit` give the part and the net of an `Owner`, as the drawings name their
   objects, and `board_owners` and `sheet_owners` the objects to highlight for parts and nets. `board_pick`
   says what a click on the board selects: a part, or else the net of the copper there, never both.
+  A footprint hole selects its part. Tracks, vias and zones select their net even in a footprint.
 
 - **7.6** `describe_board` and `describe_sheet` give a name for the object that someone points at, in its parts and, with
   `Display`, as a text: `R1 · Pad 3`, `U1 · Pin 3 · Pad 8` for a pin with another pad number, `U1 · Pins 1, 2` for pins that

@@ -100,11 +100,11 @@ impl Folder {
     }
 }
 
-/// `None` when there is no such file.
-fn read_file(path: &Path) -> io::Result<Option<Vec<u8>>> {
+/// A file where a directory was expected also makes the requested path absent.
+fn if_present<T>(result: io::Result<T>) -> io::Result<Option<T>> {
     use io::ErrorKind::{NotADirectory, NotFound};
-    match std::fs::read(path) {
-        Ok(bytes) => Ok(Some(bytes)),
+    match result {
+        Ok(value) => Ok(Some(value)),
         Err(e) if matches!(e.kind(), NotFound | NotADirectory) => Ok(None),
         Err(e) => Err(e),
     }
@@ -112,35 +112,50 @@ fn read_file(path: &Path) -> io::Result<Option<Vec<u8>>> {
 
 impl SourceFiles for Folder {
     fn read(&mut self, path: &str) -> io::Result<Option<Cow<'_, [u8]>>> {
-        let mut found = read_file(&self.root.join(path))?;
+        let mut found = if_present(std::fs::read(self.root.join(path)))?;
         if found.is_none()
             && self.any_case
             && !Path::new(path).is_absolute()
-            && let Some(file) = find_ignoring_case(&self.root, path)
+            && let Some(file) = find_ignoring_case(&self.root, path)?
         {
-            found = read_file(&file)?;
+            found = if_present(std::fs::read(file))?;
         }
         Ok(found.map(Cow::Owned))
     }
 }
 
-/// The file at `path` below `folder`, whatever the case of the names. A folder without the file gives way to the next
-/// of the same name.
-fn find_ignoring_case(folder: &Path, path: &str) -> Option<PathBuf> {
-    let (part, rest) = path.split_once('/').unwrap_or((path, ""));
-    if part.is_empty() && rest.is_empty() {
-        return folder.is_file().then(|| folder.to_path_buf());
+/// Search depth first so a folder without the file gives way to the next spelling.
+/// A long run of separators in a project link must not exhaust the call stack.
+fn find_ignoring_case(folder: &Path, path: &str) -> io::Result<Option<PathBuf>> {
+    let mut pending = vec![(folder.to_path_buf(), path)];
+    while let Some((mut candidate, tail)) = pending.pop() {
+        let (part, rest) = tail.split_once('/').unwrap_or((tail, ""));
+        if part.is_empty() && rest.is_empty() {
+            if if_present(candidate.metadata())?.is_some_and(|m| m.is_file()) {
+                return Ok(Some(candidate));
+            }
+            continue;
+        }
+        if matches!(part, "" | "." | "..") {
+            candidate.push(part);
+            pending.push((candidate, rest));
+            continue;
+        }
+        let Some(entries) = if_present(std::fs::read_dir(&candidate))? else {
+            continue;
+        };
+        let name = part.to_lowercase();
+        let mut names = Vec::new();
+        for entry in entries {
+            let spelling = entry?.file_name();
+            if spelling.to_str().is_some_and(|n| n.to_lowercase() == name) {
+                names.push(spelling);
+            }
+        }
+        names.sort_unstable_by(|a, b| (a != part, a).cmp(&(b != part, b)));
+        pending.extend(names.into_iter().rev().map(|n| (candidate.join(n), rest)));
     }
-    if matches!(part, "" | "." | "..") {
-        return find_ignoring_case(&folder.join(part), rest);
-    }
-    let name = part.to_lowercase();
-    let same = |entry: &std::ffi::OsStr| entry.to_str().is_some_and(|n| n.to_lowercase() == name);
-    let entries = std::fs::read_dir(folder).ok()?.flatten();
-    let mut names: Vec<_> = entries.map(|e| e.file_name()).filter(|n| same(n)).collect();
-    names.sort_by_key(|n| (n != part, n.clone()));
-    let mut found = names.iter();
-    found.find_map(|n| find_ignoring_case(&folder.join(n), rest))
+    Ok(None)
 }
 
 /// A design with the files it was read from.
@@ -240,6 +255,7 @@ mod tests {
     fn a_folder_is_a_source() {
         // PV-JSON-5.3
         let root = std::env::temp_dir().join(format!("ecad-model-folder-{}", std::process::id()));
+        std::fs::create_dir(&root).unwrap();
         for (file, text) in [
             ("Sheets/Power.SchDoc", "power"),
             ("sheets/io.SchDoc", "io"),
@@ -267,7 +283,41 @@ mod tests {
         assert_eq!(read(&mut any, "SHEETS/IO.schdoc"), is("io"));
         assert_eq!(read(&mut any, "./sheets/../TOP.SchDoc"), is("top"));
         assert_eq!(read(&mut any, "Sheets/none.SchDoc"), None);
+        assert_eq!(read(&mut any, "TOP.SchDoc/x"), None);
+        if !root.join("SHEETS").try_exists().unwrap() {
+            // Only a case-sensitive volume can hold both spellings.
+            std::fs::write(root.join("Sheets/io.SchDoc"), "other").unwrap();
+            assert_eq!(read(&mut any, "sheets/IO.schdoc"), is("io"));
+            assert_eq!(read(&mut any, "SHEETS/IO.schdoc"), is("other"));
+        }
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink("Loop", root.join("Loop")).unwrap();
+            assert!(any.read("LOOP").is_err());
+            assert!(any.read("LOOP/part").is_err());
+        }
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn case_search_reports_directory_and_metadata_errors() {
+        // PV-JSON-5.3
+        let invalid = Path::new("invalid\0folder");
+        for path in ["sheet.schdoc", ""] {
+            let error = find_ignoring_case(invalid, path).unwrap_err();
+            assert_eq!(error.kind(), io::ErrorKind::InvalidInput);
+        }
+    }
+
+    #[test]
+    fn repeated_separators_do_not_limit_case_search_depth() {
+        // PV-JSON-5.3
+        let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+        let path = format!("src{}LIB.RS", "/".repeat(100_000));
+        assert_eq!(
+            find_ignoring_case(root, &path).unwrap(),
+            Some(root.join("src/lib.rs"))
+        );
     }
 
     #[test]

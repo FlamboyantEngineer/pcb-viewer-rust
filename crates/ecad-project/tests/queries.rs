@@ -2,7 +2,7 @@
 
 use std::collections::BTreeMap;
 
-use ecad_model::board::{Board, Component, Net, Pad, TestPoint, Track};
+use ecad_model::board::{Board, Component, Hole, Net, Pad, TestPoint, Track, Via};
 use ecad_model::geometry::{Point, Text, TextStyle};
 use ecad_model::schematic::{
     LabelKind, LabelShape, NetLabel, NetRules, Pin, SchSymbol, Schematic, Sheet, SheetInstance,
@@ -439,6 +439,34 @@ fn the_index_links_what_is_drawn_to_parts_and_nets() {
     assert_eq!(index.component_of_symbol(0, 1), index.component("R1"));
     assert_eq!(index.component_of_symbol(0, 0), None);
     assert_eq!(index.sheets_of(&project, "R2"), [0, 1]);
+}
+
+#[test]
+fn footprint_drills_have_an_owner_but_a_via_still_selects_its_net() {
+    // PV-DRAW-1.10, PV-PRJ-7.5
+    let mut design = linked();
+    let board = design.board.as_mut().unwrap();
+    for component in [Some(1), None, Some(99)] {
+        board.vias.push(Via {
+            component,
+            net: Some(3),
+            ..Via::new(Point::ZERO, 600_000, 300_000)
+        });
+        board.holes.push(Hole {
+            component,
+            ..Hole::default()
+        });
+    }
+    for (i, expected) in [Some(1), None, None, None].into_iter().enumerate() {
+        assert_eq!(Owner::Via(i).component(board), expected);
+        assert_eq!(Owner::Hole(i).component(board), expected);
+    }
+    let index = DesignIndex::new(&design, &Project::analyze(&design, None));
+    let board = design.board.as_ref().unwrap();
+    let pick = |owner| index.board_pick(board, &[owner]);
+    assert_eq!(pick(Owner::Hole(0)).part, Some("R2"));
+    assert_eq!(pick(Owner::Via(0)).net, Some("SHIELD"));
+    assert_eq!(pick(Owner::Hole(1)), Hit::default());
 }
 
 #[test]

@@ -503,5 +503,6 @@ fn a_confined_loader_reads_its_root_alone() {
     {
         std::os::unix::fs::symlink(&secret, root.join("link.stl")).unwrap();
         assert_eq!(load("link.stl"), (true, Some(ModelError::NotFound)));
+        fs::remove_file(root.join("link.stl")).unwrap();
     }
 }
