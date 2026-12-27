@@ -232,6 +232,20 @@ fn lines(events: &Scene3dEvents, unit: LengthUnit) -> Vec<String> {
 | `SceneState` without looks of instances | It has `instances`, and `Scene3dView::restore` puts them back |
 | `GpuMemory::scene` counts a mesh that two views share once | Each view counts it. `Uploads::geometry` counts it for the view that uploaded it |
 
+### Loading, sections and assemblies
+
+| Before | Now |
+| --- | --- |
+| `ModelStream::update(&mut view)` | `view.load_from(&mut stream)`. `ModelStream` is in `ecad-scene`; without a view, `poll()` gives the scene with what was loaded |
+| The decoder of `Scene3dData::load_components_parallel` returns `Option<LoadedModel>` | `Result<M, ModelError>` with a `LoadedModel` or a `PreparedModel`: `.ok_or(ModelError::Unsupported)` for a decoder that knows no reason. `Scene3dData::missing_models` has the reason |
+| `Scene3dData::append` and `assembled` give a `FieldError` | They give an `AssemblyError`: `Range`, or `InstanceTaken` for a number that is 0 or has an instance already |
+| `Scene3dEvents::pointer` of a scene without a board of its own is a place on no board | It is `None`; `Scene3dView::board_point_of(instance, pos)` gives the place on each board |
+| `Overlay3d { .. }` as a literal | It has `instance`, the board that the marker is on; `Overlay3d::new` sets 0 |
+| `LayerHeight::label` | `LayerHeight::{of, instance}`; `to_string()` is the text |
+| `SectionPlane::follow(event, &[LayerHeight])` | `follow(event, &[f64])` |
+| `layer_heights` gives a middle for a body that is no board | It lists boards only |
+| `Hit` | It has `triangle`, for `Features::face_at` |
+
 ### New
 
 - **Without a window** (`ecad-scene`): `assembly::{AlignSession, AlignStage}` and
@@ -239,6 +253,15 @@ fn lines(events: &Scene3dEvents, unit: LengthUnit) -> Vec<String> {
   `contact::bodies_of` check a scene, `contact::ClearanceChecker` checks one again after each move, and `Clearances::body` names the bodies of a pair; `OrbitCamera::{eye, direction, basis, fit_aspect, fit_points}`, `ray_box` and
   `Scene3dData::{instance_bounds, instance_own_bounds, instance_transform, instance_pivot, settled_pose}` give its
   geometry.
+- **Without a window**: `Raycaster::pick` finds what a ray meets and `Features::face_at` the face there,
+  `section::cut_scene` cuts everything in a scene for a drawing, `ModelStream` loads models beside any window, and
+  `Scene3dData::from_model` makes a scene of one model file. `to_board_of`, `from_board_of` and `instance_board` give the
+  coordinates of each board of an assembly.
+- **Model files** (`pcb-scene3d`): `loaders::missing_models` lists what a board lacks before anything is loaded,
+  `loaders::MemoryModels` loads from bytes and `kicad::read_models` reads the files that a board names.
+- **JSON**: `serde` covers `Shape`, `Feature`, `SuppliedFeature`, `AssemblyError`, the settings, states and events of
+  assembly editing, `Clip`, `RegionId`, `GeometryRevision` and `pcb_scene3d::contact`. `Clearances` and `contact::Report`
+  are written only.
 - **Names that can be saved**: `MeshId` and `FeatureId` are written as text and read back, and `serde` covers
   `Query`, `Annotation`, `SectionPlane` and `AxisSection`. `Query::rebound` and `FeatureId::rebound` find the same in a scene that was
   built again, as long as `Features::VERSION` is the same.
