@@ -590,6 +590,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "ecad-generate"
+version = "0.1.0"
+dependencies = [
+ "ecad-model",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "ecad-model"
 version = "0.1.0"
 dependencies = [

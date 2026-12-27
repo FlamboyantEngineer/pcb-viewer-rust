@@ -40,6 +40,7 @@ All pictures come from the demo designs in `examples/`; see [how to make them](d
 | [`ecad-egui`](crates/ecad-egui/README.md) | Interactive 2D and 3D views for egui, on the desktop and the web |
 | [`ecad-scene`](crates/ecad-scene/README.md) | 3D scenes without a window: placed instances, camera, alignment, measuring, sections, clearances |
 | [`ecad-field`](crates/ecad-field/README.md) | Sampled fields on a board, without a renderer: validity, grids, colour scales |
+| [`ecad-generate`](crates/ecad-generate/README.md) | The interface of generators of parts drawn in copper: parameters, values, results |
 | [`pcb-scene3d`](crates/pcb-scene3d/README.md) | 3D scene, closed solids for analysis, contacts and clashes of bodies, component model loaders, GLB export |
 
 ## What is supported
@@ -96,7 +97,7 @@ Rust 1.95 or newer is needed.
 
 | Feature | Crates | Default | Cost |
 | --- | --- | --- | --- |
-| `serde` | `ecad-model`, `ecad-project`, `ecad-edit` | on | `serde` |
+| `serde` | `ecad-model`, `ecad-project`, `ecad-edit`, `ecad-generate` | on | `serde` |
 | `serde` | `ecad-draw`, `ecad-raster`, `ecad-field`, `ecad-egui`, `pcb-scene3d` | off | `serde`, and `serde_json` in `ecad-raster` |
 | `liberation-fonts` | `ecad-draw`, `ecad-svg`, `ecad-egui`, `pcb-scene3d` | off, on in `ecad-raster` | 0.8 MB of fonts |
 | `step` | `ecad-egui`, `pcb-scene3d` | off | the `truck` geometry crates, a longer build |
