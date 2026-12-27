@@ -2,7 +2,7 @@
 
 use std::f64::consts::TAU;
 
-use ecad_egui::assembly::{FeatureKind, Pose, Shape, SuppliedFeature};
+use ecad_egui::assembly::{AssemblyError, FeatureKind, Pose, Shape, SuppliedFeature};
 use ecad_egui::scene3d::Scene3dData;
 use ecad_field::FieldError;
 use ecad_model::Design;
@@ -36,6 +36,8 @@ pub enum SceneError {
     NoBoard,
     /// An instance cannot be placed.
     Place(FieldError),
+    /// The parts do not go into one scene.
+    Assembly(AssemblyError),
 }
 
 impl std::fmt::Display for SceneError {
@@ -44,6 +46,7 @@ impl std::fmt::Display for SceneError {
             Self::Json(error) => write!(f, "the board snapshot cannot be read: {error}"),
             Self::NoBoard => write!(f, "the snapshot has no board"),
             Self::Place(error) => write!(f, "an instance cannot be placed: {error}"),
+            Self::Assembly(error) => write!(f, "the parts cannot be put together: {error}"),
         }
     }
 }
@@ -131,6 +134,6 @@ pub fn scene() -> Result<(Scene3dData, Vec<Part>), SceneError> {
             locked: false,
         });
     }
-    let scene = Scene3dData::assembled(placed).map_err(SceneError::Place)?;
+    let scene = Scene3dData::assembled(placed).map_err(SceneError::Assembly)?;
     Ok((scene, parts))
 }

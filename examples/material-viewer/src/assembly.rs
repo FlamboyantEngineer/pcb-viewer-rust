@@ -230,7 +230,9 @@ impl Assembly {
             0.0, 1.0, 0.0, 0.0, -1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, COPY_AT[0], COPY_AT[1],
             0.0, 1.0,
         ])?;
-        data.append(&one, &to, COPY, board.components.len())?;
+        // The scene has no other instance, so the number is free.
+        data.append(&one, &to, COPY, board.components.len())
+            .map_err(|_| FieldError::Range)?;
         Ok(Self {
             data,
             metal,
