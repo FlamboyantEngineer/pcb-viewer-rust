@@ -518,6 +518,29 @@ fn what_goes_into_a_face_stays_with_its_body() {
     assert_eq!(pieces(&bytes, Wrl).unwrap().parts.len(), 1);
 }
 
+/// PV-REFINE-5.1, PV-REFINE-5.4: two blocks that share one edge.
+#[test]
+fn bodies_that_touch_are_told_apart() {
+    let mut faces = block(&[]);
+    for mut face in block(&[]) {
+        for p in face.rings.iter_mut().flatten() {
+            *p = [p[0] + SIZE[0], p[1], p[2] + TOP];
+        }
+        face.solid = 1;
+        faces.push(face);
+    }
+    let gray = "0.75 0.75 0.75";
+    let bytes = wrl(&faces, &[gray, "0.75 0.75 0.751"]).into_bytes();
+    let found = pieces(&bytes, Wrl).unwrap();
+    assert_eq!(ids(&found), [("1", 6), ("2", 6)]);
+    // In one shape they are one body, and the edge still ends what leads on from a face.
+    faces.iter_mut().for_each(|f| f.solid = 0);
+    let found = pieces(&wrl(&faces, &[gray]).into_bytes(), Wrl).unwrap();
+    assert_eq!(ids(&found), [("1", 12)]);
+    let one = found.spread(&[0].into(), Spread::ToInsideCorners);
+    assert_eq!(one.len(), 6);
+}
+
 /// PV-REFINE-5.2
 #[test]
 fn pieces_have_short_names() {

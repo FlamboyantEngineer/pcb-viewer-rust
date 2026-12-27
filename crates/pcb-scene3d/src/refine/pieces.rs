@@ -216,8 +216,13 @@ impl Found {
         // What hangs together is a body.
         let mut bodies: Vec<usize> = (0..count).collect();
         for side in &skin.sides {
-            for pair in side.windows(2) {
-                join(&mut bodies, pair[0], pair[1]);
+            // More than two faces meet where two bodies touch: the shapes of the file tell them apart.
+            let is_shared = side.len() > 2;
+            for (i, a) in side.iter().enumerate() {
+                let others = side.iter().skip(i + 1);
+                for b in others.filter(|b| !is_shared || mesh_at(skin, *a) == mesh_at(skin, **b)) {
+                    join(&mut bodies, *a, *b);
+                }
             }
         }
         let body_of: Vec<usize> = (0..count).map(|f| root(&mut bodies, f)).collect();
@@ -421,13 +426,16 @@ fn links_of(faces: &[&[[Vec3; 3]]]) -> Vec<Link> {
     // The length of the common edge, the angle and how much is an inside corner, both by the length.
     let mut met: BTreeMap<[usize; 2], [f64; 3]> = BTreeMap::new();
     for side in sides.values() {
+        // Two bodies touch where more than two faces meet.
+        let meet: BTreeSet<usize> = side.iter().map(|s| s.face).collect();
+        let is_shared = meet.len() > 2;
         for (i, a) in side.iter().enumerate() {
             for b in side[i + 1..].iter().filter(|b| b.face != a.face) {
                 let angle = dot(a.normal, b.normal).clamp(-1.0, 1.0).acos().to_degrees();
                 // Seen from the plane of one, the other one rises in an inside corner.
                 let rises = dot(a.normal, sub(b.far, a.far)) + dot(b.normal, sub(a.far, b.far));
                 // A bend is no corner: its flat pieces turn by less.
-                let is_inside = rises > 0.0 && angle > CORNER_DEG;
+                let is_inside = is_shared || rises > 0.0 && angle > CORNER_DEG;
                 let sum = met.entry([a.face.min(b.face), a.face.max(b.face)]);
                 let sum = sum.or_default();
                 sum[0] += a.long;
@@ -445,8 +453,9 @@ fn links_of(faces: &[&[[Vec3; 3]]]) -> Vec<Link> {
 }
 
 impl Pieces {
-    /// The faces that some texts name: a part (`1`, `1.2`), parts in a row (`1.2-1.9`), every part whose id starts so (`1.*`, or `*`
-    /// for all), a face (`f12`) or faces in a row (`f12-f40`). Several can stand in one text with commas.
+    /// The faces that some texts name: a part (`1`, `1.2`), parts in a row (`1.2-1.9`), every part
+    /// whose id starts so (`1.*`, or `*` for all), a face (`f12`) or faces in a row (`f12-f40`). Several can
+    /// stand in one text with commas.
     ///
     /// # Errors
     ///

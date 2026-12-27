@@ -67,7 +67,8 @@ For a model that has one colour, or the wrong ones: which body, volume or face i
 
 - **5.1** `pieces` lists the bodies (`1`, `2`, …), the volumes that stand out of a flat face of one, such as pins
   (`1.1`, `1.2`, …), and the faces of each (`f1`, `f2`, … through the whole model). In a STEP file the parts are those
-  of `step::parts`. In a triangle model a body is what hangs together, and a face is what makes up one flat or
+  of `step::parts`. In a triangle model a body is what hangs together; where more than
+  two faces meet in one edge two bodies touch, and the shapes of the file tell them apart. A face is what makes up one flat or
   smooth surface. What is cut into a face belongs to its body.
 - **5.2** `Pieces::find` reads `1`, `1.*`, `1.2-1.9`, `*`, `f12`, `f12-f40` and several of them with commas. `Pieces::names` writes
   a choice as short as that.
