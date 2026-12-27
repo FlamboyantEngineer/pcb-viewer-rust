@@ -41,6 +41,7 @@ Sources: `crates/ecad-model/src/serde_util.rs` and the types themselves. Tests: 
 | --- | --- | --- |
 | `ecad-model` | on by default | the model |
 | `ecad-project` | on by default | project analysis results |
+| `ecad-draw` | off by default | drawings, to write only |
 | `ecad-raster` | off by default | capture requests and reports, in camelCase, without pixels |
 
 - **4.1** The readers and renderers use `ecad-model` with `default-features = false`.
@@ -50,3 +51,14 @@ Sources: `crates/ecad-model/src/serde_util.rs` and the types themselves. Tests: 
 - **5.1** `files::SourceFiles` is how a program gives a reader files by path: bytes it lends, none, or an error for a file
   that cannot be read. Closures and maps of bytes are such sources.
 - **5.2** `files::Tracked` remembers which files were read and which were missing, for `files::Loaded`.
+
+## PV-JSON-6 Drawings
+
+- **6.1** With the feature `serde` of `ecad-draw` a `Drawing` can be written, for a program that paints it without Rust.
+  It cannot be read back. Structs have their Rust field names, and a primitive its name in `kind`: `fill`, `stroke`,
+  `circle`, `text` or `image`. Lengths are millimetres.
+- **6.2** A colour is `#rrggbbaa` and an owner is its text (`pad-12`, PV-DRAW-1.12), also as the key of a map. The bytes of
+  a picture are base64 text.
+- **6.3** One drawing always gives the same text.
+- **6.4** The form follows the version of the crate and has no version number of its own: it is for passing a drawing on, not
+  for keeping it.
