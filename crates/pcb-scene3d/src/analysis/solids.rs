@@ -48,10 +48,10 @@ struct Prism {
 }
 
 /// Rings with their boxes, for asking whether points are inside without walking every ring.
-struct Rings<'a>(Vec<(Flat, &'a Vec<Xy>)>);
+pub(crate) struct Rings<'a>(Vec<(Flat, &'a Vec<Xy>)>);
 
 impl<'a> Rings<'a> {
-    fn of(rings: impl IntoIterator<Item = &'a Vec<Xy>>) -> Self {
+    pub fn of(rings: impl IntoIterator<Item = &'a Vec<Xy>>) -> Self {
         let boxed = |ring| Some((bounds(std::slice::from_ref(ring))?, ring));
         Self(rings.into_iter().filter_map(boxed).collect())
     }
@@ -62,7 +62,7 @@ impl<'a> Rings<'a> {
         Self(near.copied().collect())
     }
 
-    fn contain(&self, p: Xy) -> bool {
+    pub fn contain(&self, p: Xy) -> bool {
         let here = self
             .0
             .iter()
@@ -80,20 +80,20 @@ fn positive(value: f64, fallback: f64) -> f64 {
 }
 
 /// One layer of a section, from the top down.
-struct Slab {
-    bottom: f64,
-    top: f64,
+pub(crate) struct Slab {
+    pub bottom: f64,
+    pub top: f64,
     /// The copper layer, by index in the section's stack. `None` for a dielectric.
-    foil: Option<usize>,
+    pub foil: Option<usize>,
     /// The copper layer above a dielectric, and which one it is of those under it.
     place: (Option<Layer>, u16),
     /// Its row in the stack-up or in the layers of the region.
     row: Option<usize>,
-    source: ValueSource,
+    pub source: ValueSource,
 }
 
 /// The slabs of a section and what had to be assumed for them.
-fn slabs(board: &Board, section: &Section<'_>, foil: f64) -> (Vec<Slab>, Vec<Finding>) {
+pub(crate) fn slabs(board: &Board, section: &Section<'_>, foil: f64) -> (Vec<Slab>, Vec<Finding>) {
     let rows: &[StackEntry] = section.region.map_or(&board.stackup, |r| &r.layers);
     let row_of = |layer| {
         let is_foil =
@@ -227,14 +227,14 @@ struct Shaft<'a> {
     near: Vec<usize>,
 }
 
-fn within((first, last): (usize, usize), slab: usize) -> bool {
+pub(crate) fn within((first, last): (usize, usize), slab: usize) -> bool {
     (first..=last).contains(&slab)
 }
 
 /// The slabs between the outermost copper layers a span crosses, or all of the section. A span
 /// that goes through everything has all of it too where that has a single copper layer, as in the
 /// scene. Any other span has only the slab of the one layer it crosses.
-fn slab_range(
+pub(crate) fn slab_range(
     span: LayerSpan,
     stack: &[Foil],
     slabs: &[Slab],
@@ -321,7 +321,7 @@ struct Layout {
     overlaps: Vec<([NetId; 2], f64)>,
 }
 
-fn ring_region(ring: &[Xy]) -> Region {
+pub(crate) fn ring_region(ring: &[Xy]) -> Region {
     vec![vec![ring.to_vec()]]
 }
 
@@ -374,7 +374,7 @@ fn wall(shafts: &[Shaft<'_>], at: usize, slab: usize, area: &Region) -> Region {
 }
 
 /// Whether something closes a hole or a part of it.
-fn is_closed(p: ViaProtection) -> bool {
+pub(crate) fn is_closed(p: ViaProtection) -> bool {
     p.filled || p.capped || p.plugged != [false; 2]
 }
 
@@ -410,7 +410,7 @@ fn closures(
 }
 
 /// The objects with copper on a layer, by their net. Copper without a net comes last.
-fn by_net(board: &Board, foil: &Foil) -> BTreeMap<(bool, Option<NetId>), Vec<Origin>> {
+pub(crate) fn by_net(board: &Board, foil: &Foil) -> BTreeMap<(bool, Option<NetId>), Vec<Origin>> {
     let layer = foil.layer;
     let mut nets: BTreeMap<_, Vec<Origin>> = BTreeMap::new();
     let mut add = |net: Option<NetId>, origin| {
@@ -457,7 +457,7 @@ fn by_net(board: &Board, foil: &Foil) -> BTreeMap<(bool, Option<NetId>), Vec<Ori
 }
 
 /// The area that an object of [`by_net`] covers, wound so that outlines add up.
-fn area_of(b: &Builder<'_>, foil: &Foil, origin: Origin) -> Region {
+pub(crate) fn area_of(b: &Builder<'_>, foil: &Foil, origin: Origin) -> Region {
     let board = b.board;
     let mut area = match origin {
         Origin::Zone(i) if foil.negative_plane => {
@@ -644,44 +644,56 @@ fn part_nets(foils: &mut [(Option<NetId>, Region)]) -> Vec<([NetId; 2], f64)> {
 /// The copper of one layer by net, before holes are taken out, with the objects it is made of.
 /// `None` when it was stopped.
 fn artwork(b: &Builder<'_>, foil: &Foil, area: &Region, watch: &Watch<'_>) -> Option<Vec<Artwork>> {
-    let board = b.board;
-    let layer = foil.layer;
-    let mut texts = board
-        .texts
-        .iter()
-        .filter(|t| t.layer == layer && t.text.visible);
-    let has_text = texts.clone().next().is_some();
-    // Clear artwork takes from what was drawn before it, so the order counts.
-    let is_erased = texts.any(|t| t.knockout)
-        || (board.graphics.iter()).any(|g| g.layer == layer && g.clear && g.keepout.is_none());
-    let metal = |net: Option<NetId>, objects: &[(Origin, Region)]| {
-        let is_composed = is_erased || foil.negative_plane || (has_text && net.is_none());
-        if !is_composed {
-            return objects.iter().flat_map(|(_, area)| area.clone()).collect();
-        }
-        let mut own = b.fork();
-        own.overlay = Some(Overlay::Conductor(net));
-        if foil.negative_plane {
-            return own.negative_plane(layer, area);
-        }
-        let mut metal = own.artwork(layer);
-        let lands = objects
-            .iter()
-            .filter(|(o, _)| matches!(o, Origin::Pad(_) | Origin::Via(_)));
-        metal.extend(lands.flat_map(|(_, land)| land.clone()));
-        metal
-    };
-    (by_net(board, foil).into_iter())
+    let is_erased = is_erased(b.board, foil.layer);
+    (by_net(b.board, foil).into_iter())
         .map(|((_, net), origins)| {
             let objects = origins.into_iter().map(|o| (o, area_of(b, foil, o)));
             let objects: Vec<_> = watch.go().then(|| objects.collect())?;
             Some(Artwork {
                 net,
-                metal: metal(net, &objects),
+                metal: metal(b, foil, area, net, &objects, is_erased),
                 objects,
             })
         })
         .collect()
+}
+
+/// Whether clear artwork takes from what was drawn before it, so that the order counts.
+pub(crate) fn is_erased(board: &Board, layer: Layer) -> bool {
+    let mut texts = board.texts.iter();
+    let mut graphics = board.graphics.iter();
+    texts.any(|t| t.layer == layer && t.text.visible && t.knockout)
+        || graphics.any(|g| g.layer == layer && g.clear && g.keepout.is_none())
+}
+
+/// The copper of a net on a layer, before holes are taken out, from its objects with their areas.
+pub(crate) fn metal(
+    b: &Builder<'_>,
+    foil: &Foil,
+    area: &Region,
+    net: Option<NetId>,
+    objects: &[(Origin, Region)],
+    is_erased: bool,
+) -> Region {
+    let layer = foil.layer;
+    let has_text = || {
+        let mut texts = b.board.texts.iter();
+        texts.any(|t| t.layer == layer && t.text.visible)
+    };
+    if !is_erased && !foil.negative_plane && (net.is_some() || !has_text()) {
+        return objects.iter().flat_map(|(_, area)| area.clone()).collect();
+    }
+    let mut own = b.fork();
+    own.overlay = Some(Overlay::Conductor(net));
+    if foil.negative_plane {
+        return own.negative_plane(layer, area);
+    }
+    let mut metal = own.artwork(layer);
+    let lands = objects
+        .iter()
+        .filter(|(o, _)| matches!(o, Origin::Pad(_) | Origin::Via(_)));
+    metal.extend(lands.flat_map(|(_, land)| land.clone()));
+    metal
 }
 
 struct Artwork {
@@ -1310,6 +1322,25 @@ pub(super) struct Bodies {
     thickness: f64,
 }
 
+/// A builder that keeps true dimensions.
+pub(crate) fn builder<'a>(
+    board: &'a Board,
+    scene: &'a SceneOptions,
+    options: &AnalysisOptions,
+) -> Builder<'a> {
+    let mut b = Builder::new(board, scene, None);
+    b.for_analysis = true;
+    b.board_levels = Levels::board(board, options.foil);
+    b.levels = b.board_levels;
+    let wall = (board.plating.hole_wall.filter(|t| *t > 0))
+        .unwrap_or_else(|| (options.hole_wall * 1e6).round() as i64);
+    b.plating = Plate {
+        hole_wall: Some(wall),
+        edge: options.edge,
+    };
+    b
+}
+
 /// Cuts a board into its bodies, with all of its holes or only those of `drilled`. `None` when it was stopped.
 pub(super) fn bodies(
     board: &Board,
@@ -1329,17 +1360,8 @@ pub(super) fn bodies(
         tolerance: options.tolerance,
         ..SceneOptions::default()
     };
-    let mut b = Builder::new(board, &scene, None);
+    let mut b = builder(board, &scene, &options);
     b.drilled = drilled;
-    b.for_analysis = true;
-    b.board_levels = Levels::board(board, options.foil);
-    b.levels = b.board_levels;
-    let wall = (board.plating.hole_wall.filter(|t| *t > 0))
-        .unwrap_or_else(|| (options.hole_wall * 1e6).round() as i64);
-    b.plating = Plate {
-        hole_wall: Some(wall),
-        edge: options.edge,
-    };
     let whole = b.board_area();
     let mut collector = Collector {
         board,

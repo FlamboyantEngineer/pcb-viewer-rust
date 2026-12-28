@@ -1,0 +1,152 @@
+//! Ways between two places of a board, such as its shortest creepage path, on the picture of both views
+//! (`specs/SPACING.md`, PV-SPACE-4).
+
+use ecad_model::layer::Side;
+use egui::{Align2, Color32, Painter, Pos2, Shape, Stroke, vec2};
+use pcb_scene3d::spacing::SpacingPath;
+
+use crate::plate::Plate;
+
+/// Width of the line, in points, and that of its dark rim on each side.
+const LINE: (f32, f32) = (2.4, 1.2);
+/// Length of a dash, and of the gap after it.
+const DASH: (f32, f32) = (6.0, 5.0);
+/// Radius of the dot at each end, and of the ring where the way leaves a face.
+const DOT: f32 = 3.5;
+const RING: f32 = 5.0;
+const TEXT: f32 = 13.0;
+/// Heights that are this near to each other are the same, millimetres.
+const LEVEL: f64 = 1e-6;
+
+/// A way on or around a board, drawn over the picture ([`DrawingView::routes`](crate::DrawingView::routes),
+/// [`Scene3dView::routes`](crate::Scene3dView::routes)). What runs on the side of the board that is not seen
+/// is dashed.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Route {
+    /// The instance whose board it is on, 0 for the scene's own. Only a 3D view looks at it.
+    pub instance: u32,
+    /// Its corners: x and y in millimetres of the board, and the height above the middle of the board.
+    pub points: Vec<[f64; 3]>,
+    /// Colour of the line.
+    pub color: Color32,
+    /// Text beside its middle, such as its length.
+    pub label: Option<String>,
+}
+
+impl Route {
+    /// A way that [`SpacingFinder`](pcb_scene3d::spacing::SpacingFinder) found, without a label.
+    pub fn new(path: &SpacingPath, color: Color32) -> Self {
+        Self {
+            instance: 0,
+            points: path.points.clone(),
+            color,
+            label: None,
+        }
+    }
+
+    /// The same with a text beside its middle.
+    #[must_use]
+    pub fn labelled(self, label: impl Into<String>) -> Self {
+        Self {
+            label: Some(label.into()),
+            ..self
+        }
+    }
+
+    /// Halfway along it.
+    fn middle(&self) -> Option<[f64; 3]> {
+        let long = |[p, q]: &[[f64; 3]; 2]| {
+            let way = [0, 1, 2].map(|i| q[i] - p[i]);
+            way[0].hypot(way[1]).hypot(way[2])
+        };
+        let mut left = self.points.array_windows().map(long).sum::<f64>() / 2.0;
+        for leg in self.points.array_windows::<2>() {
+            let whole = long(leg);
+            if left <= whole && whole > 0.0 {
+                let [p, q] = leg;
+                return Some([0, 1, 2].map(|i| p[i] + (q[i] - p[i]) * left / whole));
+            }
+            left -= whole;
+        }
+        self.points.last().copied()
+    }
+
+    /// Draws it for a view of the side `seen`. `at` gives the place of a point on the screen and `cut` the part
+    /// of a leg in the picture. `taken` are the labels that are there already.
+    pub(crate) fn paint(
+        &self,
+        painter: &Painter,
+        seen: Side,
+        at: impl Fn([f64; 3]) -> Option<Pos2>,
+        cut: impl Fn([[f64; 3]; 2]) -> Option<[Pos2; 2]>,
+        plate: [Color32; 2],
+        taken: &mut Vec<egui::Rect>,
+    ) {
+        if !self.points.iter().flatten().all(|v| v.is_finite()) {
+            return;
+        }
+        let climbs = |[p, q]: &[[f64; 3]; 2]| (p[2] - q[2]).abs() > LEVEL;
+        let is_behind = |leg: &[[f64; 3]; 2]| {
+            let is_below = leg[0][2] < 0.0;
+            !climbs(leg) && leg[0][2] != 0.0 && is_below == (seen == Side::Top)
+        };
+        // Where it leaves a height or comes to one, and not each corner of a round wall between.
+        let turns = || {
+            let legs: Vec<bool> = self.points.array_windows().map(climbs).collect();
+            let last = legs.len();
+            let climbs = move |i: usize| legs.get(i).copied().unwrap_or(false);
+            let is_turn = move |i: &usize| {
+                let before = *i > 0 && climbs(*i - 1);
+                before != climbs(*i) || *i == last && before
+            };
+            (0..=last).filter(is_turn)
+        };
+        let ends = || self.points.first().into_iter().chain(self.points.last());
+        for (more, color) in [(LINE.1, plate[1]), (0.0, self.color)] {
+            let line = Stroke::new(LINE.0 + 2.0 * more, color);
+            for leg in self.points.array_windows::<2>() {
+                if let Some(ends) = cut(*leg) {
+                    if is_behind(leg) {
+                        painter.extend(Shape::dashed_line(&ends, line, DASH.0, DASH.1));
+                    } else {
+                        painter.line_segment(ends, line);
+                    }
+                }
+            }
+            let ring = Stroke::new(1.5 + 2.0 * more, color);
+            for place in turns().filter_map(|i| at(*self.points.get(i)?)) {
+                painter.circle_stroke(place, RING, ring);
+            }
+            for end in ends().filter_map(|p| at(*p)) {
+                painter.circle_filled(end, DOT + more, color);
+            }
+        }
+        let middle = self.middle().and_then(at);
+        if let Some((label, middle)) = self.label.clone().zip(middle) {
+            let beside = middle + vec2(10.0, -8.0);
+            let mut text = Plate::new(painter, (label, TEXT), plate, Align2::LEFT_BOTTOM, beside);
+            text.clear_of(taken, painter.clip_rect());
+            taken.push(text.rect);
+            text.edged(self.color).paint(painter);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_middle_is_halfway_along_the_legs() {
+        let route = |points: &[[f64; 3]]| Route {
+            instance: 0,
+            points: points.to_vec(),
+            color: Color32::RED,
+            label: None,
+        };
+        let bent = route(&[[0.0, 0.0, 1.0], [2.0, 0.0, 1.0], [2.0, 6.0, 1.0]]);
+        assert_eq!(bent.middle(), Some([2.0, 2.0, 1.0]));
+        assert_eq!(route(&[[1.0, 2.0, 3.0]]).middle(), Some([1.0, 2.0, 3.0]));
+        assert_eq!(route(&[]).middle(), None);
+    }
+}

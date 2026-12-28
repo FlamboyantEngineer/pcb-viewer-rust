@@ -40,7 +40,7 @@
 mod contacts;
 mod finding;
 mod snapshot;
-mod solids;
+pub(crate) mod solids;
 mod view;
 
 use std::fmt;

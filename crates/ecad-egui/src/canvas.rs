@@ -21,6 +21,7 @@ use crate::assembly::LengthUnit;
 use crate::camera::Camera2d;
 use crate::navigation::{self, Motion, ViewKind};
 pub use crate::navigation::{Gestures, NavigationScheme};
+use crate::route::Route;
 
 mod field;
 mod framing;
@@ -478,6 +479,8 @@ pub struct DrawingView {
     pub gestures: Gestures,
     /// What is measured while measuring is on ([`Self::set_measuring`]).
     pub ruler: Ruler,
+    /// Ways drawn over the board, such as the shortest creepage path between two nets. Later ones lie on top.
+    pub routes: Vec<Route>,
     /// The unit that dimensions are written in.
     pub unit: LengthUnit,
     measuring: ruler::Measuring,
@@ -610,6 +613,7 @@ impl DrawingView {
             keep_fit: false,
             gestures: Gestures::default(),
             ruler: Ruler::default(),
+            routes: Vec::new(),
             unit: LengthUnit::default(),
             measuring: ruler::Measuring::default(),
             pending: Pending::Fit,
@@ -1017,6 +1021,7 @@ impl DrawingView {
         for o in overlays {
             self.paint_overlay(&painter, rect, o);
         }
+        self.paint_routes(&painter, rect);
         self.paint_ruler(&painter, rect);
         if let Some((r, _)) = box_rect {
             painter.rect(

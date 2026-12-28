@@ -23,6 +23,8 @@ a body of its own, both through [the model editing API](specs/MODEL-EDIT.md).
 The colours of a supplied model become metals and standard plastics, and maker names and watermarks come
 off it, as [the caller chooses](specs/REFINE.md).
 
+![A slot between two nets, in 2D and in 3D: the clearance goes over it and the creepage path around its end](docs/images/spacing.png)
+
 ![Stack-up of an eight-layer board from the side, with micro, blind, buried and through vias and a table of materials](docs/images/stackup.png)
 
 All pictures come from the demo designs in `examples/`; see [how to make them](docs/images/README.md).

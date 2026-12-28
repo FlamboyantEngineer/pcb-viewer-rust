@@ -300,6 +300,9 @@ pub struct Scene3dView {
     /// with a diamond. As with pins, one that something hides is an empty outline, and one on a
     /// hidden layer or in front of the clip is not shown.
     pub hotspots: Vec<Pin>,
+    /// Ways on or around boards, such as the shortest creepage path between two nets. They are drawn over
+    /// everything, later ones on top.
+    pub routes: Vec<crate::Route>,
     /// A line along which values were read, with the place looked at.
     pub profile: Option<ProfileMark>,
     /// Shows a bar of a round length in the lower right corner. Only a parallel view has one length
@@ -355,6 +358,7 @@ impl Scene3dView {
             placement: None,
             pins: Vec::new(),
             hotspots: Vec::new(),
+            routes: Vec::new(),
             profile: None,
             scale_bar: false,
             material_view: crate::material::MaterialView::default(),
@@ -773,6 +777,7 @@ impl Scene3dView {
         self.paint_interfaces(&painter, filter);
         self.paint_scale_bar(&painter, rect);
         self.paint_editing(&painter, rect);
+        self.paint_routes(&painter);
         self.paint_measurements(&painter, rect);
         for (i, overlay) in overlays.iter().enumerate() {
             if let Some((overlay, placed)) = overlay {

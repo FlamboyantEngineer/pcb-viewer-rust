@@ -2,7 +2,7 @@
 //!
 //! `pictures [DIR]` writes `board.png` and `net.png` (`ecad-raster`), `return-path.png` (its
 //! return path check), `stackup.png` and `stackup-dark.png` (a stack-up from the side), and
-//! `schematic.png`, `board-3d.png` and `model-edit.png` (the `ecad-egui` views). The views are drawn
+//! `schematic.png`, `board-3d.png`, `model-edit.png` and `spacing.png` (the `ecad-egui` views). The views are drawn
 //! without a window: they need a system EGL with OpenGL ES 3, such as Mesa's software renderer on Linux.
 //! Where that is missing the others are written and the program says what is left out.
 #![expect(unsafe_code, reason = "Loading EGL and reading the frame back")]
@@ -26,6 +26,8 @@ use pcb_scene3d::loaders::NoModels;
 
 #[path = "pictures/model_edit.rs"]
 mod model_edit;
+#[path = "pictures/spacing.rs"]
+mod spacing;
 
 type Error = Box<dyn std::error::Error>;
 
@@ -149,7 +151,20 @@ fn main() -> Result<(), Error> {
         view.camera.distance *= 0.84;
     }
     let image = offscreen.draw(size, |ui| show(&mut views, ui))?;
-    save("model-edit.png", &image)
+    save("model-edit.png", &image)?;
+
+    let (mut flat, mut solid) = spacing::views().ok_or("the board has both nets")?;
+    let mut show = |zoom: f32| {
+        solid.camera.distance *= zoom;
+        offscreen.draw([1100.0, 420.0], |ui| {
+            ui.columns(2, |columns| {
+                flat.show(&mut columns[0], &Highlight::default(), &[]);
+                solid.show(&mut columns[1], &BTreeSet::new());
+            });
+        })
+    };
+    show(1.0)?;
+    save("spacing.png", &show(0.8)?)
 }
 
 /// An OpenGL ES 3 context without a window, and egui on it.

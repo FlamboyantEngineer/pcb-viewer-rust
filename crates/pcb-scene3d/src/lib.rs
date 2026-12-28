@@ -70,6 +70,7 @@ pub mod picture;
 pub mod refine;
 mod regions;
 mod snapshot;
+pub mod spacing;
 #[cfg(feature = "step")]
 pub mod step;
 mod surface;

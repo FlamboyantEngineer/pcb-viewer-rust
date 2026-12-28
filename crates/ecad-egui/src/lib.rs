@@ -79,6 +79,7 @@ pub mod measure {
 pub mod navigation;
 mod plate;
 pub mod review;
+mod route;
 pub mod scene3d;
 pub mod section;
 mod words;
@@ -102,6 +103,7 @@ pub use item::{FootprintControls, ItemEvents, ItemModel, ItemPanes, ItemView};
 pub use legend::{NavigationLegend, drawing_controls, layer_legend, navigation_legend};
 pub use material::{MaterialMap, MaterialView, material_legend, material_sign};
 pub use navigation::{Gesture, GestureInput, Gestures, NavigationScheme, ViewKind};
+pub use route::Route;
 pub use scene3d::{
     Clip, ComponentBatches, GpuMemory, HighlightedMesh, MemoryModels, MeshHighlight, MeshId,
     NET_FADE, NetHighlighter, NetOverlay, OrbitCamera, PlaneEvent, PlaneGrip, PlaneHandle,
