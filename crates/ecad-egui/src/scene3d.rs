@@ -4,7 +4,7 @@
 //! (`NativeOptions::depth_buffer = 24`, `WebOptions::depth_buffer = 24`).
 
 mod align;
-mod clicks;
+pub(crate) mod clicks;
 mod cube;
 mod draw;
 mod edit;

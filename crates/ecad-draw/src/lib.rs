@@ -45,6 +45,7 @@ pub mod emphasis;
 mod endings;
 pub mod font;
 pub mod lettering;
+pub mod measure;
 #[cfg(feature = "serde")]
 mod saved;
 pub mod sheet;
@@ -803,6 +804,51 @@ pub struct OutlineLayout {
     pub net_bars: bool,
 }
 
+impl Prim {
+    /// Bounding box, with the width of a stroke.
+    pub fn bounds(&self) -> Bounds {
+        let mut b = Bounds::EMPTY;
+        match self {
+            Prim::Fill { rings } => rings.iter().flatten().for_each(|p| b.include(*p)),
+            Prim::Stroke { points, width, .. } => {
+                for p in points {
+                    b.include(*p);
+                }
+                b = b.expand(width / 2.0);
+            }
+            Prim::Circle {
+                center,
+                radius,
+                width,
+            } => {
+                let r = radius + width / 2.0;
+                b.include([center[0] - r, center[1] - r]);
+                b.include([center[0] + r, center[1] + r]);
+            }
+            Prim::Text { .. } => {
+                if let Some(t) = self.stroke_bounds() {
+                    return t;
+                }
+                return self.outline_text_box().map_or(Bounds::EMPTY, |c| {
+                    let mut b = Bounds::EMPTY;
+                    for p in c {
+                        b.include(p);
+                    }
+                    b
+                });
+            }
+            Prim::Image {
+                min, max, rotation, ..
+            } => {
+                for c in image_corners(*min, *max, *rotation) {
+                    b.include(c);
+                }
+            }
+        }
+        b
+    }
+}
+
 /// A primitive with its colour and owner.
 #[derive(Debug, Clone, PartialEq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize))]
@@ -867,45 +913,7 @@ impl Item {
 
     /// Bounding box of the primitive.
     pub fn bounds(&self) -> Bounds {
-        let mut b = Bounds::EMPTY;
-        match &self.prim {
-            Prim::Fill { rings } => rings.iter().flatten().for_each(|p| b.include(*p)),
-            Prim::Stroke { points, width, .. } => {
-                for p in points {
-                    b.include(*p);
-                }
-                b = b.expand(width / 2.0);
-            }
-            Prim::Circle {
-                center,
-                radius,
-                width,
-            } => {
-                let r = radius + width / 2.0;
-                b.include([center[0] - r, center[1] - r]);
-                b.include([center[0] + r, center[1] + r]);
-            }
-            Prim::Text { .. } => {
-                if let Some(t) = self.prim.stroke_bounds() {
-                    return t;
-                }
-                return self.prim.outline_text_box().map_or(Bounds::EMPTY, |c| {
-                    let mut b = Bounds::EMPTY;
-                    for p in c {
-                        b.include(p);
-                    }
-                    b
-                });
-            }
-            Prim::Image {
-                min, max, rotation, ..
-            } => {
-                for c in image_corners(*min, *max, *rotation) {
-                    b.include(c);
-                }
-            }
-        }
-        b
+        self.prim.bounds()
     }
 }
 

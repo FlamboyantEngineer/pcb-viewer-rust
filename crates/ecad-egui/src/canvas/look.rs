@@ -27,6 +27,12 @@ pub struct DrawingLook {
     pub marquee: Color32,
     /// The cross at [`DrawingView::origin`](super::DrawingView::origin).
     pub origin: Color32,
+    /// The dimensions that were measured.
+    pub dimension: Color32,
+    /// What a click would pick while measuring, and the dimension it would make.
+    pub measuring: Color32,
+    /// What was picked first while measuring.
+    pub picked: Color32,
 }
 
 impl Default for DrawingLook {
@@ -41,6 +47,10 @@ impl Default for DrawingLook {
             marquee: Color32::from_rgb(86, 166, 223),
             // That of KiCad's anchors.
             origin: Color32::from_rgb(255, 38, 226),
+            // As in the 3D view.
+            dimension: Color32::from_rgb(0xff, 0xd1, 0x66),
+            measuring: Color32::from_rgb(0xff, 0xf0, 0x8a),
+            picked: Color32::from_rgb(0x36, 0xd6, 0xe7),
         }
     }
 }
