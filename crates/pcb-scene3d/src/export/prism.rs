@@ -17,6 +17,8 @@ pub(super) struct Prism {
     pub name: String,
     /// The outline counter-clockwise, then its holes clockwise.
     pub rings: Vec<Vec<Xy>>,
+    /// How far a wall may pass its corners to be one with the next, millimetres.
+    pub slack: f64,
     pub bottom: f64,
     pub top: f64,
     pub top_color: Rgb,
@@ -78,7 +80,7 @@ impl Shapes {
 
     /// Adds a prism. One without height or area adds nothing.
     pub(super) fn prism(&mut self, prism: Prism) {
-        let outlines = fit_all(&prism.rings);
+        let outlines = fit_all(&prism.rings, prism.slack);
         if outlines.is_empty() || prism.top <= prism.bottom {
             return;
         }

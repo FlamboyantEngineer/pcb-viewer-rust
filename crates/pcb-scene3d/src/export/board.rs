@@ -24,6 +24,10 @@ const NARROWEST: f64 = 1e-3;
 /// A corner sharper than this is cut off, radians.
 const SHARPEST_MITER: f64 = 0.03;
 
+/// How far the walls of copper may be from its outline, millimetres. It is the tolerance of a picture, see
+/// [`SceneOptions::tolerance`].
+const SLACK: f64 = 0.01;
+
 /// Heights that differ by less are one, millimetres.
 const SAME_HEIGHT: f64 = 1e-6;
 
@@ -87,12 +91,20 @@ impl Bodies<'_> {
     }
 
     /// Adds a body for each shape of an area.
-    fn add(&mut self, name: &str, region: &Region, [bottom, top]: [f64; 2], colors: [Rgb; 3]) {
+    fn add(
+        &mut self,
+        name: &str,
+        region: &Region,
+        slack: f64,
+        [bottom, top]: [f64; 2],
+        colors: [Rgb; 3],
+    ) {
         let [top_color, bottom_color, side_color] = colors;
         for rings in opened(region).into_iter().filter(|shape| is_wide(shape)) {
             self.shapes.prism(Prism {
                 name: name.to_owned(),
                 rings,
+                slack,
                 bottom,
                 top,
                 top_color,
@@ -124,8 +136,8 @@ impl Bodies<'_> {
             Side::Bottom => (mat::BOTTOM_FINISH, mat::BOTTOM_COVERED_COPPER),
         };
         let [finish, relief, copper] = [finish, relief, mat::COPPER].map(|m| self.color(m));
-        self.add(name, &shown, heights, [finish, finish, copper]);
-        self.add(name, &covered, heights, [relief, relief, relief]);
+        self.add(name, &shown, SLACK, heights, [finish, finish, copper]);
+        self.add(name, &covered, SLACK, heights, [relief, relief, relief]);
     }
 
     /// The board as one body for each of its stacks, and its outer copper on them.
@@ -156,7 +168,7 @@ impl Bodies<'_> {
                 self.face_color(Side::Bottom),
                 self.color(self.substrate()),
             ];
-            self.add("Board", &body, heights, colors);
+            self.add("Board", &body, 0.0, heights, colors);
             for foil in section.stack.iter().filter(|_| has_copper) {
                 let Some(side) = foil.face else { continue };
                 let areas = self.b.foil_areas(foil, &bores, &bands, &section.area);
@@ -255,7 +267,12 @@ impl Bodies<'_> {
                 colors[1] = self.face_color(Side::Bottom);
             }
         }
-        self.add(name.trim_end(), &vec![solid.rings], heights, colors);
+        // Laminate lies against the copper within it, so it follows the same lines. Walls of holes are round.
+        let slack = match solid.role {
+            Role::Dielectric | Role::Foil | Role::EdgePlating => SLACK,
+            Role::HoleWall { .. } | Role::Cap | Role::Fill { .. } => 0.0,
+        };
+        self.add(name.trim_end(), &vec![solid.rings], slack, heights, colors);
     }
 }
 
