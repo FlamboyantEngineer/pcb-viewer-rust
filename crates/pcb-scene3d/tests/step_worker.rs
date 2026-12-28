@@ -72,6 +72,33 @@ mod tests {
         assert_eq!(ModelError::from(refused), ModelError::Empty);
     }
 
+    /// PV-IGES-6.4
+    fn a_surface_pole_survives_both_worker_answers() {
+        // The two rows of this quadratic patch end at the same pole (0, 0, 2).
+        // Its tangent across the rows vanishes there.
+        let mut file = iges::Iges::new();
+        file.add(
+            128,
+            0,
+            concat!(
+                "2,1,2,1,0,0,1,0,0,",
+                "0,0,0,1,1,1,0,0,1,1,",
+                "1,1,1,1,1,1,",
+                "-1,0,0,0,0,1,0,0,2,",
+                "1,0,0,0,3,0,0,0,2,",
+                "0,1,0,1",
+            ),
+        );
+        let bytes = file.file().into_bytes();
+        let go = AtomicBool::new(false);
+        let worker = worker("--serve");
+        let model = worker.model(&bytes, TOLERANCE_MM, &go).unwrap();
+        let parts = worker.parts(&bytes, &go).unwrap();
+        let pole = [0.0, 0.0, 2.0];
+        assert!(model.meshes.iter().any(|m| m.positions.contains(&pole)));
+        assert!(parts.iter().any(|p| p.mesh.positions.contains(&pole)));
+    }
+
     /// Counts when it is let go.
     struct Held(Arc<AtomicUsize>);
 
@@ -174,7 +201,8 @@ mod tests {
     }
 
     pub fn all() {
-        let tests: [(&str, fn()); 5] = [
+        let tests: [(&str, fn()); 6] = [
+            ("pole", a_surface_pole_survives_both_worker_answers),
             ("answer", the_answer_is_the_one_of_this_process),
             ("end", a_stop_and_the_deadline_end_the_process),
             (

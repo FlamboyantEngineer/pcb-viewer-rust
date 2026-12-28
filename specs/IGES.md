@@ -75,6 +75,8 @@ Graphics Exchange Specification 5.3. Entities are named here by their numbers in
   in it belong to that file.
 - **6.3** With a reader of `step::set_reader`, the faces are cut into triangles by it, also to find which side of a shell is
   out. `step::worker` takes IGES files as well.
+- **6.4** Where a surface ends at a pole with no defined normal, the model and its parts use the triangle's normal at that
+  vertex. The other vertices retain their smooth normals.
 
 ## Not read
 
