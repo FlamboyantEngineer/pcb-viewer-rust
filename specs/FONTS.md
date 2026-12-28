@@ -28,6 +28,8 @@ Sources: `crates/ecad-draw/src/font.rs`, `crates/ecad-draw/src/font/`,
 - **1.8** `ecad_model::lettering` gives readers the advance of each character of U+0020 to U+007E and
   U+00A0 to U+00FF, equal to that of its glyph, and one glyph width for any other. Its `TextBox`
   leaves out the part of a line that lies behind a text, such as the bar of a dimension.
+- **1.9** `lettering::text_graphics` gives a text as graphics: strokes of the pen, or areas for outline fonts. A knockout is a
+  filled plate and its letters in clear polarity. Hidden text has none. `with_drawn_text` does it for a whole board.
 
 ## PV-FONT-2 Outline fonts
 

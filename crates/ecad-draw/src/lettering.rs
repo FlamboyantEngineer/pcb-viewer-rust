@@ -6,11 +6,13 @@ pub static SANS: &[u8] = include_bytes!("../fonts/LiberationSans-Regular.ttf");
 #[cfg(feature = "liberation-fonts")]
 pub static SERIF: &[u8] = include_bytes!("../fonts/LiberationSerif-Regular.ttf");
 
+use crate::board::{board_text_prim, knockout_plate, text_frame_ring};
 use crate::truetype::{Face, Outline};
 use crate::{Prim, Pt, TextFont, font, len, pt};
 use ecad_model::{
-    board::BoardText,
-    geometry::{HAlign, TextMetrics, VAlign},
+    Board,
+    board::{BoardText, Graphic},
+    geometry::{Contour, HAlign, Point, Polygon, Shape, Stroke, TextMetrics, VAlign},
 };
 use i_overlay::{
     core::{fill_rule::FillRule, overlay_rule::OverlayRule},
@@ -335,6 +337,84 @@ pub fn ink(t: &BoardText) -> Option<Vec<Vec<Vec<Pt>>>> {
         *p = [ox + cos * x - sin * y, oy + sin * x + cos * y];
     }
     Some(ink)
+}
+
+/// The letters of a board text as graphics on its layer, in the order they are drawn: areas for outline fonts, lines
+/// for the stroke font. Knockout text is a filled plate, then its letters in clear polarity. It is for a program that
+/// has no font, such as one that measures areas or writes fabrication files. Text that is not visible has none.
+///
+/// Monospaced text without a font of [`set_mono`], and all outline text without the feature `liberation-fonts`, has the
+/// letters of the stroke font.
+pub fn text_graphics(t: &BoardText) -> Vec<Graphic> {
+    if !t.text.visible {
+        return Vec::new();
+    }
+    let graphic = |shape, width| Graphic {
+        component: t.component,
+        ..Graphic::new(
+            t.layer,
+            shape,
+            Stroke {
+                width,
+                ..Stroke::default()
+            },
+        )
+    };
+    let point = |p: &Pt| Point::from_mm(f64::from(p[0]), f64::from(p[1]));
+    let contour = |ring: &Vec<Pt>| {
+        let points: Vec<Point> = ring.iter().map(point).collect();
+        Contour::from_points(&points)
+    };
+    let area = |rings: &[Vec<Pt>]| {
+        let mut rings = rings.iter().map(contour);
+        let polygon = Polygon {
+            outline: rings.next().unwrap_or_default(),
+            holes: rings.collect(),
+        };
+        Graphic {
+            filled: true,
+            ..graphic(Shape::Polygon(polygon), -1)
+        }
+    };
+    let mut prim = board_text_prim(t);
+    let outlines = ink(t).or_else(|| (!t.knockout).then(|| text_ink(&prim)).flatten());
+    if let Some(ink) = outlines {
+        return ink.iter().map(|rings| area(rings)).collect();
+    }
+    if let Prim::Text { font, .. } = &mut prim {
+        *font = TextFont::Stroke;
+    }
+    let Some(laid) = prim.stroke_text() else {
+        return Vec::new();
+    };
+    let plate = t.knockout.then(|| match text_frame_ring(t) {
+        Some(ring) => Some(Prim::Fill { rings: vec![ring] }),
+        None => knockout_plate(&prim),
+    });
+    let plate = match plate.flatten() {
+        Some(Prim::Fill { rings }) => Some(area(&rings)),
+        _ => None,
+    };
+    let clear = plate.is_some();
+    let pen = Point::from_mm(f64::from(laid.pen), 0.0).x;
+    let letters = laid.strokes.iter().map(|stroke| {
+        let points = stroke.iter().map(point).collect();
+        Graphic {
+            clear,
+            ..graphic(Shape::Polyline { points }, pen)
+        }
+    });
+    plate.into_iter().chain(letters).collect()
+}
+
+/// The board with its texts turned into graphics by [`text_graphics`], such as for the areas of
+/// `ecad_model::statistics`. They come after the graphics of the board, as they are drawn.
+#[must_use]
+pub fn with_drawn_text(board: &Board) -> Board {
+    let mut board = board.clone();
+    let texts = std::mem::take(&mut board.texts);
+    board.graphics.extend(texts.iter().flat_map(text_graphics));
+    board
 }
 
 /// Polygonal ink of an outline-font [`Prim::Text`], placed by [`Prim::outline_layout`] and
