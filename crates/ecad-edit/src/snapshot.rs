@@ -272,7 +272,8 @@ impl Snapshot {
             let left_out = (c.exclude_from_bom, c.exclude_from_position);
             let flags = (left_out, c.do_not_populate, c.board_only);
             let shown = c.models.len();
-            hashed(&(name, place, &c.properties, shown, models, flags))
+            let own = (&c.properties, &c.net_ties);
+            hashed(&(name, place, own, shown, models, flags))
         });
         add(Area::Components, sorted(components));
         let pads = b.pads.iter().enumerate();

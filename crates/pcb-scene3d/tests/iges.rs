@@ -309,6 +309,48 @@ fn what_is_not_shown_or_not_known_is_left_out() {
     assert_eq!(to_step(file.file().as_bytes()), Err(ModelError::Empty));
 }
 
+/// PV-IGES-2.2: the numbers of a direction and the flag of an outline are no pointers.
+#[test]
+fn a_number_that_is_no_pointer_hides_nothing() {
+    let mut file = Iges::new();
+    // The first entity, named by the ones below as a coordinate only.
+    assert_eq!(file.add(122, 0, "3,0,0,5"), 1);
+    file.line([0.0; 3], [5.0, 0.0, 0.0]);
+    let line = file.line([1.0, 9.0, 0.0], [4.0, 9.0, 0.0]);
+    file.add(122, 0, &format!("{line},1,9,5"));
+    file.loose(&block([20.0; 3], [21.0; 3]));
+    let made = convert(&file);
+    assert_eq!((made.solids, made.sheets), (1, 2));
+}
+
+/// PV-IGES-5.2: a face of one short circle, whose only vertex says nothing about how long it is.
+#[test]
+fn a_lone_round_face_is_quick() {
+    let mut file = Iges::new();
+    let surface = file.plane(Z, [0.0; 3]);
+    let circle = file.circle([0.0; 3], 500.0);
+    file.trimmed(surface, &[circle]);
+    let made = convert(&file);
+    assert_eq!((made.solids, made.sheets), (0, 1));
+}
+
+/// PV-IGES-5.2: a surface that says it has more patches than its file has numbers.
+#[test]
+fn patches_that_are_not_there_take_no_room() {
+    let mut file = Iges::new();
+    file.loose(&cube(1.0));
+    let count = 60_000;
+    file.add(
+        114,
+        0,
+        &format!("3,1,{count},{count}{}", ",1".repeat(2 * count + 9)),
+    );
+    let made = convert(&file);
+    assert_eq!((made.solids, made.sheets), (1, 0));
+    let left: Vec<_> = made.left_out.iter().map(|l| (l.kind, l.count)).collect();
+    assert_eq!(left, [(114, 1)]);
+}
+
 /// PV-IGES-5.2, PV-IGES-5.3
 #[test]
 fn a_small_file_cannot_ask_for_endless_work() {

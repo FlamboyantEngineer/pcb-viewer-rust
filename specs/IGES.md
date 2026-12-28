@@ -25,7 +25,8 @@ Graphics Exchange Specification 5.3. Entities are named here by their numbers in
 
 - **2.1** Faces are those of solids (186) and shells (514), faces of their own (510), trimmed surfaces (144), bounded surfaces
   (143), bounded planes (108 form 1), and surfaces that have a border and that no other entity uses.
-- **2.2** A surface or a curve that another entity uses is not shown for itself.
+- **2.2** A surface or a curve that another entity uses is not shown for itself. Only the parameters that are pointers by
+  the standard count as uses, not a coordinate or a flag that happens to be the number of an entity.
 - **2.3** Transformations (124) apply, one after the other, and may mirror. Subfigures (308) are placed by their instances (408)
   with a scale, solids by instances (430) and by assemblies (184), nested ones too. Each instance is a body of its own.
 - **2.4** A face has its own colour, else that of what holds it, else that of its surface. Colours are the eight of the
@@ -47,8 +48,8 @@ Graphics Exchange Specification 5.3. Entities are named here by their numbers in
 
 - **4.1** Ends of curves within 0.0001 mm are one point. Where edges stay open, 0.001, 0.005 and 0.02 mm are tried as well, and
   the narrowest that leaves the fewest of them open is taken. Two curves between the same points that run alike are one edge.
-- **4.2** A curve is cut where the end of another lies on it. A face that is narrower than the distance at which points
-  are joined is left out, and its neighbours meet.
+- **4.2** A curve is cut where the end of another lies on it, once in each place. A face that is narrower than the distance
+  at which points are joined is left out, and its neighbours meet.
 - **4.3** The direction of a loop does not have to be right in the file: a loop that goes around a face is told by the area
   that it encloses. Neighbours are then turned until they agree which side is out.
 - **4.4** A closed shell whose volume is less than nothing is turned over.
@@ -61,7 +62,8 @@ Graphics Exchange Specification 5.3. Entities are named here by their numbers in
 [LIMITS.md](LIMITS.md) has the numbers.
 
 - **5.1** The lines of a file are read a limited number of times, also when many entities claim the same ones.
-- **5.2** Entities that name each other in a circle or multiply each other end with an error, not with endless work.
+- **5.2** Entities that name each other in a circle or multiply each other end with an error, not with endless work. The work
+  for a surface and for joining faces grows with what the file has, not with the sizes that it states.
 - **5.3** A face with a point far from the origin is left out.
 - **5.4** A damaged file gives an error or what can be read of it. Nothing panics.
 

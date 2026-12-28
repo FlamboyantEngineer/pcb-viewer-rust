@@ -34,7 +34,7 @@ Sources: `crates/ecad-edit/src`. Tests: `crates/ecad-edit/tests/edit.rs`. Target
 - **2.1** `Snapshot::content` leaves out the order of items, layer names, zone fills and routed lengths. Boards that differ
   only there are the same, as after an autosave.
 - **2.2** `Content::differences` gives the areas that differ, such as `tracks` or `rules`, and how many items of each are
-  gone and new. A changed item counts as both.
+  gone and new. A changed item counts as both. The net ties of a component are part of it.
 - **2.3** A snapshot that was kept as JSON is the same board, when `serde_json` has its feature `float_roundtrip`.
 
 ## PV-EDIT-3 Merge

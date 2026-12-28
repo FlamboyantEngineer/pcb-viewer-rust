@@ -82,11 +82,12 @@ impl std::fmt::Display for ModelError {
 impl std::error::Error for ModelError {}
 
 /// What [`ModelError::TooLarge`] names in this crate.
-const LIMITED: [&str; 8] = [
+const LIMITED: [&str; 9] = [
     "assembly placements",
     "bytes",
     "decoded size",
     "faces",
+    "ids",
     "nesting",
     "repeated shapes",
     "triangles",
