@@ -58,6 +58,8 @@ modules in those files, and `field-viewer --verify` for the pixels.
 
 - **2.9** With the `legend` feature, `ScaleSettings` edits a host-owned scale in Properties.
   Automatic bounds use the named statistics scope. Manual bounds stay fixed across frames.
+  Hosts can save the accepted range policy alongside the resolved scale. Restoring automatic bounds
+  applies the same mapping, palette, opacity and contour spacing to new statistics.
   Both the preview and the legend use the same sampled palette, tick positions and isolines.
 - **2.10** Invalid edits leave the last accepted scale intact. A logarithmic range requires
   positive bounds, a symmetric range a positive limit, a cyclic range a positive period.

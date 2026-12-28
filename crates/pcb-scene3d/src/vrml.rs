@@ -337,6 +337,7 @@ pub fn read(bytes: &[u8], unit_mm: f64) -> Result<LoadedModel, ModelError> {
     let mut w = Walk {
         out: LoadedModel::default(),
         by_color: HashMap::new(),
+        owners: Vec::new(),
         work,
         finish: work,
         counting: true,
@@ -347,6 +348,16 @@ pub fn read(bytes: &[u8], unit_mm: f64) -> Result<LoadedModel, ModelError> {
     w.counting = false;
     w.work = work;
     walk(&p.nodes, &roots, root, &mut w)?;
+    // One Shape can supply many colours. Bound how often a long DEF
+    // identifier can multiply the size of the original file.
+    for (mesh, owner) in w.out.meshes.iter_mut().zip(w.owners) {
+        if let Some(id) = owner {
+            let name = &p.nodes[id].name;
+            if !name.is_empty() && name.len() <= 256 {
+                mesh.name.clone_from(name);
+            }
+        }
+    }
     usable(w.out)
 }
 
@@ -355,6 +366,8 @@ struct Walk {
     out: LoadedModel,
     /// The mesh of each colour, transparency and roughness, in thousandths.
     by_color: HashMap<[u32; 5], usize>,
+    /// A colour may combine different shapes. Only their common source can name the region.
+    owners: Vec<Option<NodeId>>,
     work: usize,
     /// Work left for smoothing and for cutting large faces.
     finish: usize,
@@ -401,7 +414,7 @@ fn walk(nodes: &[Node], roots: &[NodeId], root: Mat4, w: &mut Walk) -> Result<()
                 .map_or(0, |p| p.len() / 3);
             w.spend(indices.saturating_add(points))?;
             if !w.counting {
-                shape(nodes, n, parent, w);
+                shape(nodes, id, parent, w);
             }
         } else {
             let children = n.nodes("children");
@@ -451,7 +464,8 @@ fn transform(n: &Node, m: &Mat4) -> Mat4 {
     mul(m, &local)
 }
 
-fn shape(nodes: &[Node], n: &Node, m: &Mat4, w: &mut Walk) {
+fn shape(nodes: &[Node], id: NodeId, m: &Mat4, w: &mut Walk) {
+    let n = &nodes[id];
     let Some(geom) = n
         .child(nodes, "geometry")
         .filter(|g| g.kind == "IndexedFaceSet")
@@ -573,6 +587,11 @@ fn shape(nodes: &[Node], n: &Node, m: &Mat4, w: &mut Walk) {
             let [a, b, c] = t.map(|k| f.corners[k]);
             let color = colors.triangle([a, b, c], f.ordinal).unwrap_or(diffuse);
             let mi = mesh_for(&mut w.out, &mut w.by_color, color);
+            if mi == w.owners.len() {
+                w.owners.push(Some(id));
+            } else if w.owners[mi] != Some(id) {
+                w.owners[mi] = None;
+            }
             let mesh = &mut w.out.meshes[mi];
             let p = [a, b, c].map(|k| world[k.0]);
             if given.any() || smoothed.is_some() {
@@ -922,6 +941,24 @@ mod tests {
               coordIndex [{index}] }} }} ] }}"
         ))
         .unwrap()
+    }
+
+    // PV-MOD-4.1
+    #[test]
+    fn only_an_unambiguous_shape_names_a_colour_mesh() {
+        let shape = "Shape { geometry IndexedFaceSet {
+            coord Coordinate { point [0 0 0, 1 0 0, 0 1 0] }
+            coordIndex [0 1 2 -1] } }";
+        let file = format!("#VRML V2.0 utf8\nDEF Silicon_die {shape}");
+        let known = parse(&format!("{file} USE Silicon_die")).unwrap();
+        assert_eq!(known.meshes[0].name, "Silicon_die");
+        for other in [format!("DEF Lead {shape}"), shape.to_owned()] {
+            let mixed = parse(&format!("{file} {other}")).unwrap();
+            assert_eq!(mixed.meshes.len(), 1);
+            assert_eq!(mixed.meshes[0].name, "vrml0");
+            assert_eq!(mixed.meshes[0].positions, known.meshes[0].positions);
+            assert_eq!(mixed.meshes[0].indices, known.meshes[0].indices);
+        }
     }
 
     #[test]
