@@ -1,7 +1,8 @@
 //! Finds the arcs in a closed line of points.
 //!
 //! Areas are cut as polygons, whose corners lie on the arcs that they stand for. Runs of corners on one circle
-//! become that arc again, so that a hole is a cylinder in CAD and not a prism.
+//! become that arc again, so that a hole is a cylinder in CAD and not a prism. What stays a run of lines can be
+//! made of fewer ones.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -9,7 +10,8 @@ use crate::mesh::Xy;
 
 /// How far a corner may be off the circle through its run, millimetres.
 const OFF_CIRCLE: f64 = 5e-4;
-/// How far a chord may be from its arc, millimetres. A polygon with longer sides is meant as one.
+/// How far a chord may be from its arc where nothing else is asked for, millimetres. A polygon with longer sides is
+/// meant as one.
 const OFF_CHORD: f64 = 6e-3;
 /// The widest angle of a chord. An octagon keeps its corners.
 const WIDEST_CHORD: f64 = 25.0 / 180.0 * std::f64::consts::PI;
@@ -73,7 +75,7 @@ fn circle(a: Xy, b: Xy, c: Xy) -> Option<(Xy, f64)> {
 }
 
 /// The arc along `count` chords of a closed line from the corner `from`.
-fn arc(corners: &[Xy], from: usize, count: usize) -> Option<Side> {
+fn arc(corners: &[Xy], from: usize, count: usize, slack: f64) -> Option<Side> {
     let at = |i: usize| corners[(from + i) % corners.len()];
     let is_whole = count == corners.len();
     let (center, radius) = if is_whole {
@@ -102,7 +104,7 @@ fn arc(corners: &[Xy], from: usize, count: usize) -> Option<Side> {
         }
         let is_back = turn * turned < 0.0 || turn == 0.0;
         let gap = radius * (1.0 - (turn / 2.0).cos());
-        if is_back || turn.abs() > WIDEST_CHORD || gap > OFF_CHORD {
+        if is_back || turn.abs() > WIDEST_CHORD || gap > OFF_CHORD.max(slack) {
             return None;
         }
         turned += turn;
@@ -115,16 +117,16 @@ fn arc(corners: &[Xy], from: usize, count: usize) -> Option<Side> {
 }
 
 /// The longest arc from a corner within `most` chords, and how many it has.
-fn longest(corners: &[Xy], from: usize, most: usize) -> Option<(usize, Side)> {
+fn longest(corners: &[Xy], from: usize, most: usize, slack: f64) -> Option<(usize, Side)> {
     if most < LEAST_CHORDS {
         return None;
     }
     let mut count = LEAST_CHORDS;
-    let mut best = arc(corners, from, count)?;
+    let mut best = arc(corners, from, count, slack)?;
     let mut step = 1;
     while step > 0 {
         let next = (count + step).min(most);
-        match arc(corners, from, next).filter(|_| next > count) {
+        match arc(corners, from, next, slack).filter(|_| next > count) {
             Some(longer) => {
                 (count, best) = (next, longer);
                 step *= 2;
@@ -194,15 +196,36 @@ fn corners_of(ring: &[Xy]) -> Vec<Xy> {
     corners
 }
 
-/// The arcs and lines of a closed line of points. `None` when it encloses nothing.
-fn fit(ring: &[Xy]) -> Option<Outline> {
+/// How far the middle of an arc is from the line between its ends.
+fn rise(corners: &[Xy], from: usize, count: usize) -> f64 {
+    let at = |i: usize| corners[(from + i) % corners.len()];
+    let middle = at(count / 2);
+    off_line(middle, at(0), at(count))
+}
+
+/// How far a point is from the line between two others.
+fn off_line(p: Xy, a: Xy, b: Xy) -> f64 {
+    let along = [b[0] - a[0], b[1] - a[1]];
+    let length = along[0].hypot(along[1]);
+    if length == 0.0 {
+        return distance(p, a);
+    }
+    let from = [p[0] - a[0], p[1] - a[1]];
+    let part = (from[0] * along[0] + from[1] * along[1]) / (length * length);
+    let part = part.clamp(0.0, 1.0);
+    distance(p, [a[0] + along[0] * part, a[1] + along[1] * part])
+}
+
+/// The arcs and lines of a closed line of points, with sides within `slack` of the points. `None` when it encloses
+/// nothing.
+fn fit(ring: &[Xy], slack: f64) -> Option<Outline> {
     let mut corners = corners_of(ring);
     let n = corners.len();
     if n < 3 {
         return None;
     }
     if n >= LEAST_SIDES
-        && let Some(side) = arc(&corners, 0, n)
+        && let Some(side) = arc(&corners, 0, n, slack)
     {
         return Some(Outline {
             corners: vec![corners[0]],
@@ -215,7 +238,7 @@ fn fit(ring: &[Xy]) -> Option<Outline> {
         n > LEAST_CHORDS
             && [1, 2].into_iter().any(|before| {
                 let from = (i + n - before) % n;
-                arc(&corners, from, LEAST_CHORDS).is_some()
+                arc(&corners, from, LEAST_CHORDS, slack).is_some()
             })
     };
     let start = (0..n).find(|i| !goes_on(*i)).unwrap_or(0);
@@ -228,7 +251,9 @@ fn fit(ring: &[Xy]) -> Option<Outline> {
     let mut i = 0;
     while i < n {
         out.corners.push(corners[i]);
-        if let Some((count, side)) = longest(&corners, i, n - i) {
+        let arc = longest(&corners, i, n - i, slack);
+        // A flat arc is worth no face of its own: its chords go into the lines beside it.
+        if let Some((count, side)) = arc.filter(|(count, _)| rise(&corners, i, *count) > slack) {
             out.sides.push(side);
             out.replaced.push(corners[i + 1..i + count].to_vec());
             i += count;
@@ -239,6 +264,9 @@ fn fit(ring: &[Xy]) -> Option<Outline> {
         }
     }
     straighten(&mut out);
+    if slack > 0.0 {
+        join_lines(&mut out, slack);
+    }
     (out.sides.len() > 2 || out.sides.iter().any(|s| *s != Side::Line)).then_some(out)
 }
 
@@ -262,31 +290,85 @@ fn straighten(outline: &mut Outline) {
         .collect();
 }
 
-/// The arcs and lines of the outlines of one area. An arc is as far from its chords as they were cut, so that
-/// it can meet a side that passes close by: there the chords stay.
-pub(super) fn fit_all(rings: &[Vec<Xy>]) -> Vec<Outline> {
+/// Makes runs of lines from fewer ones that pass every corner within `slack`. The same corners give the same lines
+/// whichever way they run, so that two areas that share a border still do.
+fn join_lines(outline: &mut Outline, slack: f64) {
+    let n = outline.corners.len();
+    let is_line = |i: usize| outline.sides[i % n] == Side::Line;
+    let mut kept: BTreeSet<usize> = BTreeSet::new();
+    for i in (0..n).filter(|i| !is_line(*i)) {
+        kept.extend([i, (i + 1) % n]);
+    }
+    if kept.is_empty() {
+        let first = |a: &usize, b: &usize| {
+            let (p, q) = (outline.corners[*a], outline.corners[*b]);
+            p[0].total_cmp(&q[0]).then(p[1].total_cmp(&q[1]))
+        };
+        kept.extend((0..n).min_by(first));
+        kept.extend((0..n).max_by(first));
+    }
+    let ends: Vec<usize> = kept.iter().copied().collect();
+    let next = ends.iter().skip(1).copied();
+    let next = next.chain(ends.first().map(|first| first + n));
+    let mut runs: Vec<(usize, usize)> = ends.iter().copied().zip(next).collect();
+    while let Some((from, to)) = runs.pop() {
+        if to - from < 2 {
+            continue;
+        }
+        let at = |i: usize| outline.corners[i % n];
+        let off = |i: usize| off_line(at(i), at(from), at(to));
+        let farthest = (from + 1..to).max_by(|a, b| {
+            let (p, q) = (at(*a), at(*b));
+            let place = p[0].total_cmp(&q[0]).then(p[1].total_cmp(&q[1]));
+            off(*a).total_cmp(&off(*b)).then(place)
+        });
+        if let Some(i) = farthest.filter(|i| off(*i) > slack) {
+            kept.insert(i % n);
+            runs.extend([(from, i), (i, to)]);
+        }
+    }
+    let kept: Vec<usize> = kept.into_iter().collect();
+    let after = kept.iter().skip(1).copied();
+    let after = after.chain(kept.first().map(|first| first + n));
+    let replaced = kept.iter().zip(after).map(|(i, next)| {
+        if is_line(*i) {
+            (i + 1..next).map(|k| outline.corners[k % n]).collect()
+        } else {
+            outline.replaced[*i].clone()
+        }
+    });
+    let replaced: Vec<Vec<Xy>> = replaced.collect();
+    outline.sides = kept.iter().map(|i| outline.sides[*i]).collect();
+    outline.corners = kept.iter().map(|i| outline.corners[*i]).collect();
+    outline.replaced = replaced;
+}
+
+/// The arcs and lines of the outlines of one area, with lines within `slack` of the corners. An arc is as far from
+/// its chords as they were cut, and a line as far as the slack, so that they can meet a side that passes close by:
+/// there the corners stay.
+pub(super) fn fit_all(rings: &[Vec<Xy>], slack: f64) -> Vec<Outline> {
     let Some((outer, holes)) = rings.split_first() else {
         return Vec::new();
     };
-    let Some(outer) = fit(outer) else {
+    let Some(outer) = fit(outer, slack) else {
         return Vec::new();
     };
     let mut outlines = vec![outer];
-    outlines.extend(holes.iter().filter_map(|ring| fit(ring)));
+    outlines.extend(holes.iter().filter_map(|ring| fit(ring, slack)));
     loop {
-        let crossed = crossed(&outlines);
+        let crossed = crossed(&outlines, slack);
         if crossed.is_empty() {
             return outlines;
         }
-        for (outline, arcs) in crossed {
-            outlines[outline].straighten_arcs(&arcs);
+        for (outline, sides) in crossed {
+            outlines[outline].restore(&sides);
         }
     }
 }
 
 impl Outline {
-    /// Gives some sides their chords back.
-    fn straighten_arcs(&mut self, which: &BTreeSet<usize>) {
+    /// Gives some sides the corners back that they stand for.
+    fn restore(&mut self, which: &BTreeSet<usize>) {
         let old = std::mem::replace(
             self,
             Self {
@@ -317,12 +399,14 @@ struct Placed {
     of: (usize, usize),
     ends: [Xy; 2],
     side: Side,
+    /// Whether it stands for other corners than its ends.
+    is_fitted: bool,
     low: Xy,
     high: Xy,
 }
 
-/// The arcs that another side crosses, by their outline.
-fn crossed(outlines: &[Outline]) -> BTreeMap<usize, BTreeSet<usize>> {
+/// The sides that stand for others and that another side crosses, by their outline.
+fn crossed(outlines: &[Outline], slack: f64) -> BTreeMap<usize, BTreeSet<usize>> {
     let mut sides = Vec::new();
     for (i, outline) in outlines.iter().enumerate() {
         let n = outline.corners.len();
@@ -330,13 +414,18 @@ fn crossed(outlines: &[Outline]) -> BTreeMap<usize, BTreeSet<usize>> {
             let ends = [outline.corners[k], outline.corners[(k + 1) % n]];
             let points = || ends.iter().chain(&outline.replaced[k]);
             // The chords are inside of the arc by no more than this.
-            let margin = if *side == Side::Line { 0.0 } else { OFF_CHORD };
+            let margin = if *side == Side::Line {
+                0.0
+            } else {
+                OFF_CHORD.max(slack)
+            };
             let low = [0, 1].map(|a| points().map(|p| p[a]).fold(f64::MAX, f64::min) - margin);
             let high = [0, 1].map(|a| points().map(|p| p[a]).fold(f64::MIN, f64::max) + margin);
             sides.push(Placed {
                 of: (i, k),
                 ends,
                 side: *side,
+                is_fitted: !outline.replaced[k].is_empty(),
                 low,
                 high,
             });
@@ -347,10 +436,10 @@ fn crossed(outlines: &[Outline]) -> BTreeMap<usize, BTreeSet<usize>> {
     for (i, a) in sides.iter().enumerate() {
         for b in sides[i + 1..].iter().take_while(|b| b.low[0] <= a.high[0]) {
             let is_near = b.low[1] <= a.high[1] && a.low[1] <= b.high[1];
-            if !is_near || !crosses(a, b) {
+            if !is_near || !(a.is_fitted || b.is_fitted) || !crosses(a, b) {
                 continue;
             }
-            for one in [a, b].into_iter().filter(|one| one.side != Side::Line) {
+            for one in [a, b].into_iter().filter(|one| one.is_fitted) {
                 found.entry(one.of.0).or_default().insert(one.of.1);
             }
         }
@@ -358,10 +447,31 @@ fn crossed(outlines: &[Outline]) -> BTreeMap<usize, BTreeSet<usize>> {
     found
 }
 
-/// Whether two sides meet elsewhere than at an end that they share. Two lines do not: they are as they were cut.
+/// Whether two corners are one.
+fn is_same(a: Xy, b: Xy) -> bool {
+    distance(a, b) < SAME_CORNER
+}
+
+/// Whether two lines meet elsewhere than at an end that they share.
+fn lines_cross([a, b]: [Xy; 2], [c, d]: [Xy; 2]) -> bool {
+    let shared = [(a, b, c, d), (a, b, d, c), (b, a, c, d), (b, a, d, c)];
+    if let Some((_, from, _, to)) = shared.into_iter().find(|(p, _, q, _)| is_same(*p, *q)) {
+        let corner = if is_same(from, b) { a } else { b };
+        return is_same(from, to) || is_tip(from, corner, to);
+    }
+    let side = |p: Xy, q: Xy, r: Xy| (q[0] - p[0]) * (r[1] - p[1]) - (q[1] - p[1]) * (r[0] - p[0]);
+    let is_through = side(a, b, c) * side(a, b, d) < 0.0 && side(c, d, a) * side(c, d, b) < 0.0;
+    let ends = [(a, c, d), (b, c, d), (c, a, b), (d, a, b)];
+    is_through
+        || ends
+            .iter()
+            .any(|(p, q, r)| off_line(*p, *q, *r) < SAME_CORNER)
+}
+
+/// Whether two sides meet elsewhere than at an end that they share.
 fn crosses(a: &Placed, b: &Placed) -> bool {
     let (points, radius) = match (a.side, b.side) {
-        (Side::Line, Side::Line) => return false,
+        (Side::Line, Side::Line) => return lines_cross(a.ends, b.ends),
         (Side::Arc { center, radius, .. }, Side::Line) => (on_line(center, radius, b.ends), radius),
         (Side::Line, Side::Arc { center, radius, .. }) => (on_line(center, radius, a.ends), radius),
         (
@@ -460,12 +570,12 @@ mod tests {
     #[test]
     fn a_circle_is_one_arc_whichever_way_it_runs() {
         let mut ring = mesh::circle([3.0, -4.0], 1.6, 60);
-        let fitted = fit(&ring).expect("a circle");
+        let fitted = fit(&ring, 0.0).expect("a circle");
         assert_eq!(fitted.corners.len(), 1);
         assert_eq!(arcs(&fitted), [([3.0, -4.0], 1.6, true)]);
         ring.reverse();
         assert_eq!(
-            arcs(&fit(&ring).expect("a circle")),
+            arcs(&fit(&ring, 0.0).expect("a circle")),
             [([3.0, -4.0], 1.6, false)]
         );
     }
@@ -477,7 +587,7 @@ mod tests {
         for start in 0..ring.len() {
             let mut ring = ring.clone();
             ring.rotate_left(start);
-            let fitted = fit(&ring).expect("a slot");
+            let fitted = fit(&ring, 0.0).expect("a slot");
             assert_eq!(fitted.sides.len(), 4, "from {start}: {fitted:?}");
             let mut found = arcs(&fitted);
             found.sort_by(|a, b| a.0[0].total_cmp(&b.0[0]));
@@ -489,13 +599,13 @@ mod tests {
     #[test]
     fn a_polygon_keeps_its_corners() {
         for sides in [6, 8, 12] {
-            let fitted = fit(&mesh::circle([0.0; 2], 1.0, sides)).expect("a polygon");
+            let fitted = fit(&mesh::circle([0.0; 2], 1.0, sides), 0.0).expect("a polygon");
             assert_eq!(fitted.sides, vec![Side::Line; sides]);
         }
         // A corner on a straight side is none.
         let ring = [[0.0, 0.0], [1.0, 0.0], [2.0, 0.0], [2.0, 1.0], [0.0, 1.0]];
-        assert_eq!(fit(&ring).expect("a rectangle").corners.len(), 4);
-        assert_eq!(fit(&[[0.0, 0.0], [1.0, 0.0], [2.0, 0.0]]), None);
+        assert_eq!(fit(&ring, 0.0).expect("a rectangle").corners.len(), 4);
+        assert_eq!(fit(&[[0.0, 0.0], [1.0, 0.0], [2.0, 0.0]], 0.0), None);
     }
 
     /// PV-EXPORT-2.6
@@ -519,9 +629,9 @@ mod tests {
         };
         let mut hole = round;
         hole.reverse();
-        let far = fit_all(&[ring(1.1), hole.clone()]);
+        let far = fit_all(&[ring(1.1), hole.clone()], 0.0);
         assert_eq!(far[1].sides.len(), 1);
-        let close = fit_all(&[ring(near), hole]);
+        let close = fit_all(&[ring(near), hole], 0.0);
         assert_eq!(close[1].sides, vec![Side::Line; 90]);
     }
 
@@ -537,12 +647,61 @@ mod tests {
             [4.0, 2.0],
             [0.0, 2.0],
         ];
-        let corners = fit(&ring).expect("a rectangle").corners;
+        let corners = fit(&ring, 0.0).expect("a rectangle").corners;
         assert!(corners.iter().all(|p| p[0] <= 4.0), "{corners:?}");
         // A wide one loses its end.
         let ring = [[0.0, 0.0], [10.0, 0.0], [0.0, 0.1]];
-        let corners = fit(&ring).expect("a wedge").corners;
+        let corners = fit(&ring, 0.0).expect("a wedge").corners;
         assert_eq!(corners.len(), 4);
         assert!(corners.iter().all(|p| p[0] < 9.9), "{corners:?}");
+    }
+
+    /// A square with a wave of `height` along its upper side.
+    fn wavy(height: f64) -> Vec<Xy> {
+        let wave = (1..40).map(|i| {
+            let x = f64::from(40 - i) / 10.0;
+            [x, 4.0 + if i % 2 == 0 { height } else { -height }]
+        });
+        let mut ring = vec![[0.0, 0.0], [4.0, 0.0], [4.0, 4.0]];
+        ring.extend(wave);
+        ring.push([0.0, 4.0]);
+        ring
+    }
+
+    /// PV-EXPORT-2.7
+    #[test]
+    fn lines_within_the_slack_are_one_whichever_way_they_run() {
+        let ring = wavy(0.004);
+        assert_eq!(fit(&ring, 0.0).expect("an area").sides.len(), 43);
+        for start in 0..ring.len() {
+            let mut ring = ring.clone();
+            ring.rotate_left(start);
+            assert_eq!(fit(&ring, 0.01).expect("an area").sides.len(), 4);
+            ring.reverse();
+            assert_eq!(fit(&ring, 0.01).expect("an area").sides.len(), 4);
+        }
+        assert_eq!(fit(&wavy(0.04), 0.01).expect("an area").sides.len(), 43);
+    }
+
+    /// PV-EXPORT-2.7
+    #[test]
+    fn a_joined_line_that_would_meet_another_outline_keeps_its_corners() {
+        let hole = |top: f64| vec![[1.0, 1.0], [1.0, top], [3.0, top], [3.0, 1.0]];
+        // The side goes back by 0.008 mm where it stands for a bay, and the hole reaches into the bulge of it.
+        let mut ring = vec![[0.0, 0.0], [4.0, 0.0], [4.0, 4.0]];
+        ring.extend([[3.5, 4.008], [0.5, 4.008], [0.0, 4.0]]);
+        let far = fit_all(&[ring.clone(), hole(3.9)], 0.01);
+        assert_eq!(far[0].sides.len(), 4);
+        let close = fit_all(&[ring, hole(4.004)], 0.01);
+        assert_eq!(close[0].sides.len(), 6);
+        assert_eq!(close[1].sides.len(), 4);
+    }
+
+    /// PV-EXPORT-2.7
+    #[test]
+    fn a_coarse_circle_is_an_arc_within_the_slack() {
+        let ring = mesh::circle([0.0; 2], 0.45, 16);
+        assert_eq!(fit(&ring, 0.0).expect("a polygon").sides.len(), 16);
+        assert_eq!(arcs(&fit(&ring, 0.01).expect("a circle")).len(), 1);
     }
 }
