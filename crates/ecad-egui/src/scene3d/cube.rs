@@ -10,12 +10,12 @@ use egui::{
     Align2, Color32, CursorIcon, FontId, Painter, PointerButton, Pos2, Rect, Response, Shape,
     Stroke, Ui, Vec2, vec2,
 };
-use pcb_scene3d::math::dot;
+use pcb_scene3d::math::{dot, normalize};
 
 use super::camera::Direction;
 use super::flat::{contains, flat_polygon};
 use super::press::pressed_at;
-use super::{Axis, CubeArrow, CubePlace, Scene3dLook, Scene3dView};
+use super::{Axis, CubeArrow, CubePlace, Projection, Scene3dLook, Scene3dView};
 use crate::navigation::let_go_at;
 
 /// The size at first: the side of the square that the cube turns in, in points. What has a length in
@@ -41,6 +41,11 @@ const NAME_ROOM: f32 = 0.24;
 const INNER: f32 = 0.56;
 /// Height of the capitals on the sides, with half a side as 1.
 const CAPITALS: f32 = 0.34;
+/// The least that a side faces the eye when it is seen.
+const SEEN: f32 = 0.02;
+/// The strongest perspective, as [`CubeFrame::closeness`]: that of a field of view of 36 degrees. In a stronger
+/// one the name of an axis that leads away would not come out from behind the cube.
+const CLOSEST: f32 = 0.18;
 
 /// What the sides of the cube are called. Each stands on the side that looks that way in the scene, so a host
 /// whose bodies have their front along X calls `right` the front.
@@ -264,6 +269,9 @@ struct CubeFrame {
     forward: [f32; 3],
     right: [f32; 3],
     up: [f32; 3],
+    /// How near the eye is: 1 over its way from the middle of the cube, with half a side as 1. 0 in a
+    /// parallel view, whose eye is endlessly far.
+    closeness: f32,
     /// Whether the arrows and the axes are there. They never are both.
     arrows: bool,
     axes: bool,
@@ -275,14 +283,25 @@ impl CubeFrame {
         HALF * self.scale
     }
 
-    /// Where a point of the cube is on the screen.
-    fn point(&self, p: [f32; 3]) -> Pos2 {
-        self.middle + vec2(dot(p, self.right), -dot(p, self.up)) * self.half()
+    /// Where a point of the cube is from its middle, to the right and down, with half a side as 1. A side that
+    /// the view is straight at has the same size in perspective, so that the arrows stay clear of it.
+    fn offset(&self, p: [f32; 3]) -> Vec2 {
+        let nearer = -dot(p, self.forward);
+        // What is beside or behind the eye goes far out.
+        let away = (1.0 - self.closeness * nearer).max(0.05);
+        vec2(dot(p, self.right), -dot(p, self.up)) * (1.0 - self.closeness) / away
     }
 
-    /// How much a side faces the viewer, up to 1. Below 0 it is at the back.
-    fn facing(&self, [out, ..]: Side) -> f32 {
-        -dot(out.map(f32::from), self.forward)
+    /// Where a point of the cube is on the screen.
+    fn point(&self, p: [f32; 3]) -> Pos2 {
+        self.middle + self.offset(p) * self.half()
+    }
+
+    /// How much a side faces the eye, up to 1. Below 0 it is at the back.
+    fn facing(&self, out: [f32; 3]) -> f32 {
+        // From the middle of the side to the eye.
+        let to_eye = [0, 1, 2].map(|k| -self.forward[k] - self.closeness * out[k]);
+        dot(out, normalize(to_eye))
     }
 
     /// The sides that are seen.
@@ -290,7 +309,7 @@ impl CubeFrame {
         let frame = *self;
         SIDES
             .into_iter()
-            .filter(move |side| frame.facing(*side) > 0.02)
+            .filter(move |[out, ..]| frame.facing(out.map(f32::from)) > SEEN)
     }
 
     fn place_at(&self, at: Pos2) -> Option<CubePlace> {
@@ -331,16 +350,21 @@ impl CubeFrame {
             })
         };
         let is_near = |name: [f32; 3]| {
-            let (x, y) = (dot(name, self.right), dot(name, self.up));
-            x.abs().max(y.abs()) <= NAME_REACH
+            let way = self.offset(name);
+            way.x.abs().max(way.y.abs()) <= NAME_REACH
         };
         [0, 1, 2].map(|axis| {
             // A line beside the cube is before it when it lies beyond a side that is seen.
             let mut others = [0, 1, 2].into_iter().filter(|k| *k != axis);
-            if others.any(|k| self.forward[k] > 0.02) {
+            let is_seen = |k: usize| {
+                let mut out = [0.0; 3];
+                out[k] = -1.0;
+                self.facing(out) > SEEN
+            };
+            if others.any(is_seen) {
                 return Some((AXIS_END, true));
             }
-            let ends = (0..60u8).map(|step| 1.2 + 0.05 * f32::from(step));
+            let ends = (0..120u8).map(|step| 1.2 + 0.05 * f32::from(step));
             let found = ends
                 .map(|end| (end, axis_point(axis, end + TO_NAME)))
                 .find(|(_, name)| is_clear(*name))
@@ -412,12 +436,21 @@ impl Scene3dView {
         // The arrows are there also on the way to a side, so that they can be clicked one after the other.
         let (_, ahead, _, _) = self.settled_camera().basis();
         let arrows = cube.arrows && ahead.iter().any(|v| v.abs() > 0.9999);
+        // As strong as in a picture of the cube that the camera frames with its corners.
+        let closeness = match self.camera.projection {
+            Projection::Perspective => {
+                let half_angle = self.camera.fov.to_radians() / 2.0;
+                (half_angle.sin() / 3.0_f32.sqrt()).clamp(0.0, CLOSEST)
+            }
+            Projection::Parallel => 0.0,
+        };
         Some(CubeFrame {
             middle: room.center(),
             scale: cube.size / SIZE,
             forward,
             right,
             up,
+            closeness,
             arrows,
             axes: cube.axes && !arrows,
         })
@@ -537,7 +570,7 @@ impl Scene3dView {
         };
         frame.paint_axes(&painter, &self.look, ends, false);
         for side in frame.seen() {
-            let facing = frame.facing(side);
+            let facing = frame.facing(side[0].map(f32::from));
             // A side that is seen at a slant is a little nearer to the ink.
             let fill = (visuals.window_fill).lerp_to_gamma(ink, 0.05 + 0.13 * (1.0 - facing));
             let seen = |corners: [[f32; 3]; 4]| corners.map(|p| frame.point(p)).to_vec();
@@ -693,22 +726,36 @@ mod tests {
         let rect = Rect::from_min_size(Pos2::ZERO, Vec2::splat(300.0));
         let room = view.view_cube_room(rect).expect("room");
         let frame = |view: &Scene3dView| view.cube_frame(rect).expect("a cube");
-        for yaw in (0..360u16).step_by(15) {
-            for pitch in [-60, -35, -10, 0, 10, 35, 60i8] {
-                view.camera.yaw = f32::from(yaw) + 1.0;
-                view.camera.pitch = f32::from(pitch);
-                let frame = frame(&view);
-                let ends = frame.axis_ends();
-                for (name, axis) in Axis::ALL.map(|a| (a.label(), a.index())) {
-                    let Some((end, is_before)) = ends[axis] else {
-                        // Only one that goes nearly straight away from the viewer.
-                        assert!(frame.forward[axis] > 0.75, "{name} at {yaw} {pitch}");
-                        continue;
-                    };
-                    let at = frame.point(axis_point(axis, end + TO_NAME));
-                    let is_hidden = !is_before && frame.place_at(at).is_some();
-                    assert!(!is_hidden, "{name} at {yaw} {pitch}");
-                    assert!(room.contains(at), "{name} at {yaw} {pitch}: {at:?}");
+        let cameras = [
+            (Projection::Parallel, 35.0),
+            (Projection::Perspective, 35.0),
+            (Projection::Perspective, 120.0),
+        ];
+        for (projection, fov) in cameras {
+            (view.camera.projection, view.camera.fov) = (projection, fov);
+            for yaw in (0..360u16).step_by(15) {
+                for pitch in [-60, -35, -10, 0, 10, 35, 60i8] {
+                    view.camera.yaw = f32::from(yaw) + 1.0;
+                    view.camera.pitch = f32::from(pitch);
+                    let frame = frame(&view);
+                    let ends = frame.axis_ends();
+                    for (name, axis) in Axis::ALL.map(|a| (a.label(), a.index())) {
+                        let Some((end, is_before)) = ends[axis] else {
+                            // Only one that goes nearly straight away from the viewer.
+                            assert!(
+                                frame.forward[axis] > 0.75,
+                                "{name} at {yaw} {pitch}, {projection:?} {fov}"
+                            );
+                            continue;
+                        };
+                        let at = frame.point(axis_point(axis, end + TO_NAME));
+                        let is_hidden = !is_before && frame.place_at(at).is_some();
+                        assert!(!is_hidden, "{name} at {yaw} {pitch}, {projection:?} {fov}");
+                        assert!(
+                            room.contains(at),
+                            "{name} at {yaw} {pitch}, {projection:?} {fov}: {at:?}"
+                        );
+                    }
                 }
             }
         }

@@ -474,6 +474,64 @@ fn a_double_click_on_the_cube_goes_where_the_first_click_asked() {
     assert_eq!(seen, 57);
 }
 
+/// PV-V3D-3.17
+#[test]
+fn the_cube_is_in_perspective_when_the_view_is() {
+    let mut s = Shown::front();
+    let place = |x, y, z| CubePlace::new(x, y, z).unwrap();
+    let width = |s: &Shown, y, z| s.place(place(1, y, z)).x - s.place(place(-1, y, z)).x;
+    let mut straight = Vec::new();
+    for projection in [Projection::Perspective, Projection::Parallel] {
+        let is_perspective = projection == Projection::Perspective;
+        s.view.camera.projection = projection;
+        // Straight at a side it is as large in both, beside its arrows.
+        (s.view.camera.pitch, s.view.camera.yaw) = (0.0, -90.0);
+        s.frame();
+        straight.push(width(&s, -1, 1));
+        // The far edge of the top is the shorter one, as that of a board in the view is.
+        s.view.camera.pitch = 45.0;
+        s.frame();
+        let far = width(&s, 1, 1) / width(&s, -1, 1);
+        let at = |x, y| s.view.project([x, y, 0.8]).unwrap();
+        let board =
+            (at(15.0, 10.0).x - at(-15.0, 10.0).x) / (at(15.0, -10.0).x - at(-15.0, -10.0).x);
+        assert_eq!(far < 0.9, is_perspective, "{far}");
+        assert_eq!(board < 0.9, is_perspective, "{board}");
+        assert!(far > 0.6 && far < 1.001, "{far}");
+        // A side that turns away is hidden behind the near one for longer.
+        (s.view.camera.pitch, s.view.camera.yaw) = (0.0, -85.0);
+        s.frame();
+        let right = s.view.view_cube_position(CubePlace::RIGHT);
+        assert_eq!(right.is_none(), is_perspective);
+    }
+    assert!((straight[0] - straight[1]).abs() < 0.01, "{straight:?}");
+}
+
+/// PV-V3D-3.17
+#[test]
+fn a_click_takes_the_place_that_is_drawn_there_in_both_projections() {
+    for projection in [Projection::Perspective, Projection::Parallel] {
+        let mut seen = 0;
+        for k in 0..27i8 {
+            let Some(place) = CubePlace::new(k % 3 - 1, k / 3 % 3 - 1, k / 9 - 1) else {
+                continue;
+            };
+            let mut s = Shown::new();
+            s.view.camera.projection = projection;
+            s.frame();
+            let Some(at) = s.view.view_cube_position(place) else {
+                continue;
+            };
+            seen += 1;
+            let mut wanted = s.view.camera;
+            wanted.look_from(place);
+            s.click(at);
+            assert_eq!(s.view.settled_camera(), wanted, "{place:?} {projection:?}");
+        }
+        assert_eq!(seen, 19, "{projection:?}");
+    }
+}
+
 /// PV-V3D-3.13
 #[test]
 fn the_view_with_its_cube_is_one_stop_of_the_keyboard() {
@@ -786,6 +844,11 @@ fn the_cube_is_in_its_corner_and_its_axes_point_as_those_of_the_scene() {
     let found: Vec<_> = names.iter().map(|(name, ..)| name.as_str()).collect();
     assert_eq!(found.iter().collect::<BTreeSet<_>>().len(), 3, "{found:?}");
     assert_eq!(found.len(), 3, "each once: {found:?}");
+    // A cube of 2 mm that the camera frames looks as the view cube does.
+    let mut near = Shown::new();
+    near.view.camera.target = [0.0; 3];
+    near.view.camera.distance = 3.0_f32.sqrt() / 17.5_f32.to_radians().sin();
+    near.frame();
     for (name, at, color) in names {
         let axis = ["X", "Y", "Z"].iter().position(|n| *n == name).unwrap();
         let rgb = [color.r(), color.g(), color.b()];
@@ -797,13 +860,14 @@ fn the_cube_is_in_its_corner_and_its_axes_point_as_those_of_the_scene() {
         });
         let [from, to] = line.unwrap();
         // All leave from the corner in front on the left, below.
-        let middle = s.view.project([0.0; 3]).unwrap();
-        let corner = s.view.project([-1.0; 3]).unwrap() - middle;
+        let middle = near.view.project([0.0; 3]).unwrap();
+        let mut ahead = [-1.12; 3];
+        let from_corner = near.view.project(ahead).unwrap();
+        let corner = from_corner - middle;
         let start = (from - s.cube()).normalized();
-        assert!(start.dot(corner.normalized()) > 0.99, "{name}");
-        let mut ahead = [0.0; 3];
+        assert!(start.dot(corner.normalized()) > 0.999, "{name}");
         ahead[axis] = 1.0;
-        let way = s.view.project(ahead).unwrap() - s.view.project([0.0; 3]).unwrap();
+        let way = near.view.project(ahead).unwrap() - from_corner;
         assert!(
             (to - from).normalized().dot(way.normalized()) > 0.99,
             "{name}"
@@ -815,7 +879,8 @@ fn the_cube_is_in_its_corner_and_its_axes_point_as_those_of_the_scene() {
     let filled = |all: &[Shape]| {
         let fills = all
             .iter()
-            .filter(|s| matches!(s, Shape::Path(p) if p.closed));
+            // One that is seen nearly from its edge is a mesh.
+            .filter(|s| matches!(s, Shape::Path(p) if p.closed) || matches!(s, Shape::Mesh(_)));
         fills.count()
     };
     assert_eq!(filled(&all), 3);
@@ -974,8 +1039,8 @@ fn a_side_of_the_cube_seen_from_its_edge_stays_in_its_place() {
         s.frame();
         let corners = (0..8).filter_map(|k| s.view.view_cube_position(corner(k)?));
         let corners: Vec<_> = corners.collect();
-        // What takes a click is the middle of a corner's field.
-        let place = Rect::from_points(&corners).expand(8.0);
+        // What takes a click is the middle of a corner's field, and the nearest field is the largest.
+        let place = Rect::from_points(&corners).expand(9.0);
         let (_, mut out) = s.output();
         let is_here = |shape: &Shape| place.contains(shape.visual_bounding_rect().center());
         out.shapes.retain(|drawn| is_here(&drawn.shape));
