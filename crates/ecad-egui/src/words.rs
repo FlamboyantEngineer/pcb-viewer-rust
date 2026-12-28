@@ -5,6 +5,8 @@ mod panels;
 use std::borrow::Cow;
 use std::fmt;
 
+use ecad_draw::measure::Snap;
+
 use crate::assembly::LengthUnit;
 use crate::navigation::{Gesture, Motion, NavigationScheme};
 use crate::scene3d::{SceneWord, triangles_text};
@@ -79,6 +81,8 @@ pub enum ViewWord<'a> {
     Wireframe,
     /// What that means, after its name.
     AboutWireframe,
+    /// What a place is on that the pointer takes while measuring in a drawing.
+    Snap(Snap),
     /// What a view writes too, such as why there is no value.
     Scene(SceneWord),
     /// The panel of contacts.
@@ -128,6 +132,7 @@ impl fmt::Display for ViewWord<'_> {
             }
             Self::Wireframe => "Wireframe",
             Self::AboutWireframe => "show the models as the edges of their triangles",
+            Self::Snap(snap) => snap.label(),
             Self::Scene(word) => return word.fmt(f),
             Self::Contact(word) => return word.fmt(f),
             Self::Material(word) => return word.fmt(f),

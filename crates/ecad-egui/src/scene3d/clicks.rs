@@ -7,7 +7,7 @@ const SAME_PLACE: f32 = 6.0;
 
 /// Where the last click of a mode was that picks with each click.
 #[derive(Debug, Default)]
-pub(super) struct PickClicks(Option<Pos2>);
+pub(crate) struct PickClicks(Option<Pos2>);
 
 impl PickClicks {
     /// Whether a click at `at` picks. The second or third one in quick succession at one place is none

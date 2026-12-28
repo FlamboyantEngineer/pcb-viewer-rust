@@ -239,6 +239,26 @@ Sources: `crates/ecad-draw/src/`. Tests: `crates/ecad-draw/tests/`, mainly `draw
   the foremost layer shown, with its hole open.
 - **9.3** `trace` draws a line around objects, each pad and via once.
 
+## PV-DRAW-10 Measuring
+
+`ecad_draw::measure` finds what a person means by a point of a drawing, for a view that measures (PV-V2D-5).
+
+- **10.1** `Drawing::place_near` gives the nearest centre (of a pad, via, hole or circle), end, corner or middle of a
+  side within a reach, and only without one of these the nearest place on a centre line or an edge, within 0.6 of the
+  reach. Without any it is the point itself. A turn of 30 degrees or more is a corner; the chords of a curve have
+  neither corners nor middles. The edge of the substrate counts too. Hidden layers, texts, pictures, the dashes of
+  keep-outs and missing connections do not.
+- **10.2** `Drawing::object_at` gives the object under a point: of several one on the layer that the host prefers, then
+  the smallest, then the one in front. The tolerance only helps with what is thinner than it. All items of a pad, via, track, zone,
+  hole or graphic on a layer are one object, and so is the edge of the board with its cut-outs (`BOARD_EDGE`). The artwork of a
+  component is taken item by item.
+- **10.3** `Drawing::gap` is the least distance between two objects from edge to edge, with the nearest points and a
+  tolerance: 5 µm for each of the two that is a curve drawn as chords (1.5), and none for straight edges, round pads, vias and
+  the ends of tracks. It is 0 when they touch or when one lies within the other.
+- **10.4** The distance is seen from above, so objects on different layers can be compared. An object that is on the
+  layer of the other one too, such as a via, is measured there. A hole is not the copper around it. The board ends at its edge or at
+  the middle of its outline. What clear items take away is no part of an object.
+
 ## Known gaps
 
 - Solder mask is drawn as openings, not as a film.

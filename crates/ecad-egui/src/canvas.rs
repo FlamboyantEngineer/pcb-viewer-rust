@@ -17,6 +17,7 @@ use egui::{
     StrokeKind, Ui, pos2, vec2,
 };
 
+use crate::assembly::LengthUnit;
 use crate::camera::Camera2d;
 use crate::navigation::{self, Motion, ViewKind};
 pub use crate::navigation::{Gestures, NavigationScheme};
@@ -32,6 +33,7 @@ mod overlay;
 mod picture;
 mod prepare;
 mod ratsnest;
+mod ruler;
 mod selection;
 mod side;
 mod state;
@@ -40,6 +42,7 @@ pub use framing::FitArea;
 pub use labels::ViewPadLabels;
 pub use look::DrawingLook;
 pub use overlay::{Overlay, OverlayKind, OverlayLook};
+pub use ruler::{Dimension, Ruler, RulerPrompt, RulerState};
 pub use selection::SelectionLook;
 pub use state::ViewState;
 
@@ -204,6 +207,9 @@ pub struct ViewEvents {
     pub vector: Option<crate::field::vectors::VectorProbe>,
     /// The same where the view was clicked.
     pub vector_clicked: Option<crate::field::vectors::VectorProbe>,
+    /// The dimension that a click completed while measuring ([`DrawingView::set_measuring`]), by its number in
+    /// [`DrawingView::dimensions`].
+    pub measured: Option<u64>,
     /// The view's own response, for a context menu, a tooltip or
     /// [`takes_keys`](crate::takes_keys). `None` only in a value that no view made.
     pub response: Option<Response>,
@@ -470,6 +476,11 @@ pub struct DrawingView {
     pub keep_fit: bool,
     /// Which gestures move the view.
     pub gestures: Gestures,
+    /// What is measured while measuring is on ([`Self::set_measuring`]).
+    pub ruler: Ruler,
+    /// The unit that dimensions are written in.
+    pub unit: LengthUnit,
+    measuring: ruler::Measuring,
     pending: Pending,
     /// The last fit and the camera that it gave.
     fitted: Option<(Pending, Camera2d)>,
@@ -598,6 +609,9 @@ impl DrawingView {
             style: LayerStyle::default(),
             keep_fit: false,
             gestures: Gestures::default(),
+            ruler: Ruler::default(),
+            unit: LengthUnit::default(),
+            measuring: ruler::Measuring::default(),
             pending: Pending::Fit,
             fitted: None,
             screen: None,
@@ -682,6 +696,7 @@ impl DrawingView {
         self.item_bounds = item_bounds;
         self.pick_owners = None;
         self.last_hover = None;
+        self.check_dimensions();
     }
 
     /// Keeps the layers on the GPU (`true`) instead of handing egui new triangles every
@@ -904,14 +919,17 @@ impl DrawingView {
         // Only when the view is the widget under the pointer: a window, menu or popup over
         // it takes the wheel and the hover (D4-9).
         let hovering = response.contains_pointer() && hover_pos.is_some_and(|p| rect.contains(p));
-        self.navigate(rect, &response, hover_pos.filter(|_| hovering));
+        let over = hover_pos.filter(|_| hovering);
+        self.navigate(rect, &response, over);
+        ev.measured = self.measure_input(ui, rect, &response, over);
+        let is_measuring = self.is_measuring();
         let vis_key = self.prepare_picking();
         let tol = 3.0 / self.camera.scale;
         if let Some(p) = hover_pos.filter(|_| hovering) {
             let w = self.camera.to_world(rect, p);
             ev.pointer = Some(w);
-            ev.overlay = self.overlay_at(rect, overlays, p);
-            if !response.dragged() {
+            ev.overlay = (self.overlay_at(rect, overlays, p)).filter(|_| !is_measuring);
+            if !response.dragged() && !is_measuring {
                 ev.probe = self.probe_at(w);
                 ev.vector = self.vector_at(p);
                 // The answer only changes with the point, the zoom or the visible layers.
@@ -934,7 +952,9 @@ impl DrawingView {
         let additive = modifiers.command || modifiers.ctrl || modifiers.shift;
         if response.clicked() {
             response.request_focus();
-            if let Some(p) = navigation::let_go_at(&response, PointerButton::Primary) {
+            if !is_measuring
+                && let Some(p) = navigation::let_go_at(&response, PointerButton::Primary)
+            {
                 ev.clicked = Some(self.hit_at(self.camera.to_world(rect, p), tol));
                 ev.probe_clicked = self.probe_at(self.camera.to_world(rect, p));
                 ev.vector_clicked = self.vector_at(p);
@@ -943,6 +963,7 @@ impl DrawingView {
             }
         }
         if response.double_clicked()
+            && !is_measuring
             && let Some(p) = navigation::let_go_at(&response, PointerButton::Primary)
         {
             ev.double_clicked = Some(self.hit_at(self.camera.to_world(rect, p), tol));
@@ -996,6 +1017,7 @@ impl DrawingView {
         for o in overlays {
             self.paint_overlay(&painter, rect, o);
         }
+        self.paint_ruler(&painter, rect);
         if let Some((r, _)) = box_rect {
             painter.rect(
                 r,
@@ -1036,6 +1058,7 @@ impl DrawingView {
         let press = ctx.input(|i| i.pointer.press_origin());
         let modifiers = ctx.input(|i| i.modifiers);
         if response.drag_started_by(PointerButton::Primary)
+            && !self.is_measuring()
             && self
                 .navigation
                 .drag(ViewKind::Drawing, PointerButton::Primary, modifiers)
