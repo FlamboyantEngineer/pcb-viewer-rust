@@ -138,6 +138,10 @@ pub struct State {
     pub on: Covered,
     /// `around=solid|hidden|through` or an opacity: how the rest is shown.
     pub around: Surroundings,
+    /// `light=on|off` chooses a reproducible theme for captures.
+    pub light: bool,
+    /// `editor=on|off` opens the scale editor.
+    pub editor: bool,
     /// `isolines=on|off`.
     pub isolines: bool,
     /// `gaps=on|off`: takes values away in three places, one for each reason to have none.
@@ -222,6 +226,8 @@ impl Default for State {
             field: None,
             on: Covered::Copper,
             around: Surroundings::Solid,
+            light: false,
+            editor: false,
             isolines: false,
             gaps: false,
             range: None,
@@ -463,6 +469,8 @@ impl State {
                     }
                 }
             }
+            "light" => self.light = on_off(value)?,
+            "editor" => self.editor = on_off(value)?,
             "isolines" => self.isolines = on_off(value)?,
             "gaps" => self.gaps = on_off(value)?,
             "range" if value == "auto" => self.range = None,
@@ -617,6 +625,12 @@ impl std::fmt::Display for State {
             Surroundings::Through => write!(f, "through")?,
             Surroundings::Ghost(opacity) => write!(f, "{opacity}")?,
         }
+        if self.light {
+            write!(f, " light=on")?;
+        }
+        if self.editor {
+            write!(f, " editor=on")?;
+        }
         write!(f, " isolines={} gaps={}", on(self.isolines), on(self.gaps))?;
         if let Some([lo, hi]) = self.range {
             write!(f, " range={lo},{hi}")?;
@@ -702,7 +716,7 @@ mod tests {
     fn a_state_reads_back_from_its_own_text() {
         let words = "view=2d side=bottom yaw=12.5 pitch=-30 distance=41 target=1,-2,0.5 \
                      projection=parallel center=110,-90.25 scale=30 hide=top_copper,vias lid=on \
-                     components=off field=phase on=all around=0.25 isolines=on gaps=on \
+                     components=off field=phase on=all around=0.25 light=on editor=on isolines=on gaps=on \
                      range=-90,90 pad=U1.9 probe=7.8,-0.75,0.8 arrows=current lines=poles \
                      phase=45.5 retrace=off seeds=plane length=log spacing=0.5 ontop=on";
         let state = read(words).unwrap();

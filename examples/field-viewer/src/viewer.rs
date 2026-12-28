@@ -7,7 +7,9 @@ use ecad_draw::board::{BoardOptions, board_drawing};
 use ecad_draw::{Drawing, Owner};
 use ecad_egui::canvas::{DrawingView, Highlight, Overlay, OverlayKind};
 use ecad_egui::field::vectors::{TraceWork, VectorItem, VectorLayer, VectorProbe, vector_legend};
-use ecad_egui::field::{FieldLayer, Footprint, Pin, Probe, Surroundings, color_legend};
+use ecad_egui::field::{
+    FieldLayer, Footprint, Pin, Probe, ScaleSettings, Surroundings, color_legend,
+};
 use ecad_egui::review::{CameraLink, ReviewState, same_place};
 use ecad_egui::scene3d::{Scene3dData, Scene3dView, ViewPreset};
 use ecad_egui::section::{
@@ -234,6 +236,7 @@ pub struct Viewer {
     state: State,
     built: Option<Built>,
     heatmap: Option<Arc<FieldLayer>>,
+    editor: Option<ScaleSettings>,
     /// The view of the section.
     pub section: SectionView,
     laid: Option<Laid>,
@@ -307,6 +310,7 @@ impl Viewer {
             state,
             built: None,
             heatmap: None,
+            editor: None,
             section: SectionView::default(),
             laid: None,
             swing: None,
@@ -335,6 +339,7 @@ impl Viewer {
     /// Shows something else, with the cameras of `state`.
     pub fn set_state(&mut self, state: State) {
         self.state = state;
+        self.editor = None;
         self.place = [true; 3];
         self.stage.place();
         self.pinned = None;
@@ -570,6 +575,7 @@ impl Viewer {
         }
         let before = self.built.as_ref();
         if before.is_none_or(|b| (b.field, b.colours) != (wanted.field, wanted.colours)) {
+            self.editor = None;
             // What has frames is made beside the drawing.
             let made = if review::has_frames(&self.state) {
                 Ok(None)
@@ -642,7 +648,11 @@ impl Viewer {
     /// Draws everything into the space of `ui`.
     pub fn show(&mut self, ui: &mut Ui) {
         // The same picture whatever theme the system or the browser has.
-        ui.ctx().set_theme(egui::Theme::Dark);
+        ui.ctx().set_theme(if self.state.light {
+            egui::Theme::Light
+        } else {
+            egui::Theme::Dark
+        });
         let narrow = ui.available_width() < NARROW;
         if let Some(case) = self.state.case {
             self.stage.show(ui, case, &mut self.state, narrow);
@@ -674,6 +684,9 @@ impl Viewer {
             });
         }
         self.build();
+        if (self.state.editor || self.editor.is_some()) && !self.state.checks.figure {
+            self.scale_controls(ui);
+        }
         self.build_vectors(ui.ctx());
         self.restore(ui.ctx());
         let in_place = !self.place[0];
@@ -997,6 +1010,13 @@ impl Viewer {
                     let on_plane = self.plane.as_ref().map(|p| p.stats());
                     let stats = on_plane.filter(|_| self.state.on == Covered::Nothing);
                     let stats = stats.unwrap_or_else(|| layer.stats());
+                    // Short keys have room beside the board without obscuring its left edge.
+                    if !self.state.gaps
+                        && self.state.range.is_none()
+                        && self.frames.sequence.is_none()
+                    {
+                        ui.set_max_width(76.0);
+                    }
                     color_legend(ui, title, layer.scale(), Some(&stats), height);
                 });
             });
@@ -1099,6 +1119,42 @@ impl Viewer {
         ui.ctx().request_repaint();
     }
 
+    fn scale_controls(&mut self, ui: &mut Ui) {
+        let Some(field) = self.state.field else {
+            return;
+        };
+        if self.state.compare != Compare::Off || self.state.on == Covered::Nothing {
+            return;
+        }
+        let Some(layer) = self.heatmap.as_ref() else {
+            return;
+        };
+        let stats = layer.stats();
+        let editor = self
+            .editor
+            .get_or_insert_with(|| ScaleSettings::from_scale(layer.scale()));
+        let unit = layer.scale().unit();
+        if self.state.editor {
+            egui::Panel::right("scale")
+                .default_size(290.0)
+                .show(ui, |ui| {
+                    ui.heading("Display");
+                    egui::ScrollArea::vertical().show(ui, |ui| {
+                        ui.push_id(field.key(), |ui| {
+                            editor.show(ui, field.key(), unit, &stats, "Current frame")
+                        });
+                    });
+                });
+        }
+        if let Ok(Some(scale)) = editor.scale(&stats, unit)
+            && &scale != layer.scale()
+        {
+            let recolored = (**layer).clone().with_scale(scale);
+            self.give(Some(Arc::new(recolored)));
+            ui.ctx().request_repaint();
+        }
+    }
+
     fn controls(&mut self, ui: &mut Ui, narrow: bool) {
         let state = &mut self.state;
         let (mut keep, mut back) = (false, false);
@@ -1165,6 +1221,12 @@ impl Viewer {
                         ui.selectable_value(&mut state.field, Some(field), field.label());
                     }
                 });
+            if state.field.is_some()
+                && state.on != Covered::Nothing
+                && state.compare == Compare::Off
+            {
+                ui.checkbox(&mut state.editor, "Scale");
+            }
             ui.menu_button("Show", |ui| {
                 for (on, name) in [
                     (Covered::Copper, "On all copper"),

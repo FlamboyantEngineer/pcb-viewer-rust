@@ -1,15 +1,16 @@
 //! The colour bar.
 
 use ecad_field::{ColorScale, Mapping, Position, Stats, Validity};
-use egui::{
-    Align2, Color32, FontId, Mesh, Pos2, Rect, Response, Sense, Shape, Stroke, StrokeKind, Ui,
-    pos2, vec2,
-};
+#[cfg(not(feature = "legend"))]
+use egui::{Align2, FontId, Mesh, Sense, Shape, StrokeKind, vec2};
+use egui::{Color32, Pos2, Rect, Response, Stroke, Ui, pos2};
 
 use crate::scene3d::SceneWord;
 use crate::words::{FieldWord as Word, ViewWord, say};
 
+#[cfg(not(feature = "legend"))]
 const BAR: f32 = 16.0;
+#[cfg(not(feature = "legend"))]
 const LINE: f32 = 16.0;
 
 /// Shows the colours of a scale with its marks, unit and lines of equal value, and below it the
@@ -37,6 +38,42 @@ pub(crate) fn full_legend(
     bar(ui, title, scale, full_notes(scale, stats), height)
 }
 
+#[cfg(feature = "legend")]
+pub(super) fn key(title: &str, scale: &ColorScale, count: usize) -> rusty_components::ColorLegend {
+    let stops = (0..=255_u8).map(|i| {
+        let t = f32::from(i) / 255.0;
+        let [r, g, b] = scale.palette().color(t);
+        (t, Color32::from_rgb(r, g, b))
+    });
+    rusty_components::ColorLegend::new(title, stops)
+        .unit(scale.unit())
+        .ticks(
+            scale
+                .ticks(count)
+                .into_iter()
+                .map(|t| (t.position, t.label)),
+        )
+        .lines(levels(scale))
+}
+
+#[cfg(feature = "legend")]
+fn bar(
+    ui: &mut Ui,
+    title: &str,
+    scale: &ColorScale,
+    notes: Vec<(Sign, ViewWord<'static>)>,
+    height: f32,
+) -> Response {
+    let mut legend = key(title, scale, (height / 28.0) as usize);
+    for (sign, word) in notes {
+        let text = say(ui.ctx(), word);
+        legend = legend.paint_swatch(text, move |painter, rect| sign.paint(painter, rect));
+    }
+    ui.add(legend.size(112.0, height))
+}
+
+// Keep color_legend available to hosts that build without the widget library.
+#[cfg(not(feature = "legend"))]
 fn bar(
     ui: &mut Ui,
     title: &str,
@@ -98,6 +135,7 @@ fn bar(
     response
 }
 
+#[cfg(not(feature = "legend"))]
 fn gradient(bar: Rect, scale: &ColorScale) -> Mesh {
     let mut mesh = Mesh::default();
     let steps = 128_u32;

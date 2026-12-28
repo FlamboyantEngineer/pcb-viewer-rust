@@ -55,6 +55,13 @@ modules in those files, and `field-viewer --verify` for the pixels.
 - **2.8** `color_legend`, `vector_legend`, `gap_list` and `profile_plot` write the words of the host (`FieldWord`, PV-V3D-4.17),
   and the last two write lengths in the unit they are given.
 
+- **2.9** With the `legend` feature, `ScaleSettings` edits a host-owned scale in Properties.
+  Automatic bounds use the named statistics scope. Manual bounds stay fixed across frames.
+  Both the preview and the legend use the same sampled palette, tick positions and isolines.
+- **2.10** Invalid edits leave the last accepted scale intact. A logarithmic range requires
+  positive bounds, a symmetric range a positive limit, a cyclic range a positive period.
+  Without usable data the editor names that state. Reset restores automatic bounds.
+
 ## PV-FIELD-3 Layers
 
 - **3.1** A `FieldLayer` is made for one revision of a scene. Data for another revision, a mesh that is

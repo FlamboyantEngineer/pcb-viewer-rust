@@ -10,7 +10,7 @@ publish = false
 
 [dependencies]
 ecad-draw = { workspace = true }
-ecad-egui = { path = "../../crates/ecad-egui" }
+ecad-egui = { path = "../../crates/ecad-egui", features = ["legend"] }
 ecad-field = { workspace = true }
 ecad-model = { workspace = true, features = ["serde"] }
 pcb-scene3d = { workspace = true }

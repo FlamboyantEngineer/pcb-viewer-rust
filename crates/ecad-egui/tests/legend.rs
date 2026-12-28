@@ -566,3 +566,39 @@ fn everything_is_said_in_the_words_of_the_host() {
     }
     assert_eq!(untranslated(&host), [""; 0]);
 }
+
+/// PV-FIELD-2.9, PV-FIELD-2.10: Enter applies only a complete and valid range.
+#[test]
+fn scale_edits_keep_a_valid_preview_in_a_narrow_panel() {
+    use ecad_egui::field::ScaleSettings;
+    use ecad_field::{ColorScale, Reading, Stats};
+
+    let mut host = Host::new();
+    let stats = Stats::of([Reading::Value(4.0), Reading::Value(9.0)]);
+    let mut settings = ScaleSettings::from_scale(&ColorScale::linear(1.0, 8.0).unwrap());
+    let draw = |host: &mut Host, settings: &mut ScaleSettings| {
+        for _ in 0..4 {
+            host.frame(|ui| {
+                ui.set_width(260.0);
+                settings.show(ui, "Level", "V", &stats, "Current frame");
+            });
+        }
+        assert!(host.has(Role::Image, "Level [V]"));
+        settings.scale(&stats, "V").unwrap().unwrap().range()
+    };
+    assert_eq!(draw(&mut host, &mut settings), (1.0, 8.0));
+    for (input, expected) in [("10", (1.0, 8.0)), ("2", (2.0, 8.0))] {
+        let at = host.centre(Role::SpinButton, "Minimum");
+        host.press(at, PointerButton::Primary, Modifiers::NONE);
+        draw(&mut host, &mut settings);
+        host.key(Key::A, Modifiers::COMMAND);
+        host.h.event(egui::Event::Text(input.into()));
+        draw(&mut host, &mut settings);
+        host.key(Key::Enter, Modifiers::NONE);
+        assert_eq!(draw(&mut host, &mut settings), expected);
+    }
+    let at = host.centre(Role::Button, "Reset to auto");
+    host.press(at, PointerButton::Primary, Modifiers::NONE);
+    assert_eq!(draw(&mut host, &mut settings), (4.0, 9.0));
+    assert!(!host.has(Role::SpinButton, "Minimum"));
+}

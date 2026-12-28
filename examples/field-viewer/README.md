@@ -12,7 +12,7 @@ so what a view shows or a probe reads can be checked.
 | --- | --- |
 | `linear` | x + 2y - 3z |
 | `bump` | 1 at pad U1.9, falling smoothly around it |
-| `signed` | The bump at U1.9 less one at C3.1 |
+| `signed` | A signed voltage example in V, the bump at U1.9 less one at C3.1 |
 | `phase` | 45 degrees for each millimetre from U1.9, from -180 up to 180 |
 | `swirl` | The vector (-y, x, 0) |
 | `rotating` | The phasor (1, -i, 0), which turns from X to Y as the phase grows |
@@ -190,3 +190,18 @@ The words of a state go in its query, `?field=bump&lid=on`, or in `data-state` o
 A picture at another pixel density needs Chromium started with `--force-device-scale-factor=2`. With
 the emulated `deviceScaleFactor` of Playwright the browser reports the canvas in CSS pixels, and the
 page is drawn at half its size and stretched.
+
+## Colour scale
+
+Select **Scale** on a surface field, or start with `editor=on field=heat on=all`.
+Try `field=signed` for a symmetric voltage scale, `field=phase` for a cyclic one
+or `gaps=on` to inspect absent and invalid samples. Use `light=on` for the light theme.
+
+A host keeps one `ecad_egui::field::ScaleSettings` per quantity. Start with
+`default()` for automatic bounds or `from_scale` for a fixed scale. Pass the
+same statistics to `show` and `scale`. Name the scope in the editor and use
+`Stats::union` for a shared range across frames. Use the returned scale for
+`FieldLayer::with_scale`, `FieldPlane::with_scale`, the matching vector paint
+and `color_legend`. An empty result has no numeric range. Keep editing state
+separate from the field and from `FrameSequence`. The existing `frame_controls`
+use the time or frequency on each frame when present.

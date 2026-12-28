@@ -28,7 +28,7 @@ field-viewer --cases DIR
     there, and saves the pictures
 
 keys: view side camera yaw pitch distance target projection center scale hide lid components
-      field on around isolines gaps range pad probe arrows lines phase retrace seeds
+      field on around light editor isolines gaps range pad probe arrows lines phase retrace seeds
       length spacing ontop cut cutat cutflip cuts slab plane planeat planeflip source
       handle seccenter secscale edges onlygaps marks hotspots profile along figure
       frame play compare restore case show";

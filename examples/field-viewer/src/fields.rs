@@ -222,7 +222,8 @@ impl Field {
             Self::Linear | Self::Swirl => Some("mm"),
             Self::Phase => Some("deg"),
             Self::Heat => Some("°C"),
-            Self::Bump | Self::Signed | Self::Rotating | Self::Wave | Self::Echo => None,
+            Self::Signed => Some("V"),
+            Self::Bump | Self::Rotating | Self::Wave | Self::Echo => None,
         }
     }
 

@@ -24,7 +24,7 @@ bytemuck = "1"
 log = "0.4"
 # Cargo cannot fetch git dependencies from SHA-256 repositories, so the design system is used
 # from a sibling checkout (CI clones it next to this repository). Only the features `legend` and
-# `generate` use it, and only the widgets, so none of its optional parts are asked for here.
+# `generate` use it. The colour key is part of the charts feature.
 rusty-components = { path = "../../../rusty-components/crates/components", version = "0.1.0", default-features = false, optional = true }
 # Saved view states and settings (feature `serde`).
 serde = { workspace = true, optional = true }
@@ -49,7 +49,7 @@ step = ["ecad-scene/step", "pcb-scene3d/step"]
 images = ["ecad-draw/images"]
 ## The layer legends (`legend`) and the view of library parts (`item`), built with the
 ## rusty-components design system.
-legend = ["dep:rusty-components"]
+legend = ["dep:rusty-components", "rusty-components/charts"]
 ## The form for the parameters of a generator (`form`), with the same widgets.
 generate = ["dep:ecad-generate", "dep:rusty-components"]
 ## Saves and reads the state of the views: cameras, layers, layer styles, mouse schemes and saved reviews.
