@@ -114,6 +114,8 @@ pub use ecad_scene::field::{
 };
 pub use gap_list::gap_list;
 pub use legend::color_legend;
+#[cfg(feature = "legend")]
+pub use legend::color_strip;
 pub use pins::Pin;
 pub use profile_plot::{ProfileMark, ProfilePlotEvents, profile_plot};
 

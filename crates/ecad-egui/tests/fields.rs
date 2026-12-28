@@ -1038,3 +1038,48 @@ fn a_moved_board_takes_its_pin_along_and_leaves_its_plane() {
     assert_eq!(clicked(&mut shown, on_board), Some(0));
     assert_eq!(clicked(&mut shown, on_plane), Some(1));
 }
+
+/// PV-FIELD-2.7
+#[test]
+fn a_low_legend_keeps_the_names_of_its_signs() {
+    let scale = ColorScale::linear(0.0, 1.0).unwrap();
+    let samples = Samples::new(vec![-1.0, 0.5, 2.0, f32::NAN]);
+    let stats = ecad_field::Stats::of(samples.iter());
+    let mut harness = Harness::new();
+    let mut texts = Vec::new();
+    let mut height = 0.0;
+    for _ in 0..2 {
+        let shapes = harness.shapes(|ui| {
+            let legend = ecad_egui::color_legend(ui, "Heat", &scale, Some(&stats), 30.0);
+            height = legend.rect.height();
+        });
+        texts = fixture::written(&shapes);
+    }
+    for word in ["Heat", "above", "below", "not a number"] {
+        assert!(texts.iter().any(|t| t == word), "{word} in {texts:?}");
+    }
+    assert!((60.0..160.0).contains(&height), "{height}");
+}
+
+/// PV-FIELD-2.7
+#[cfg(feature = "legend")]
+#[test]
+fn a_legend_that_lies_down_is_low_and_has_the_same_names() {
+    let scale = ColorScale::linear(0.0, 1.0).unwrap();
+    let stats = ecad_field::Stats::of(Samples::new(vec![0.5, 2.0]).iter());
+    let mut harness = Harness::new();
+    let mut texts = Vec::new();
+    let mut size = egui::Vec2::ZERO;
+    for _ in 0..2 {
+        let shapes = harness.shapes(|ui| {
+            size = ecad_egui::field::color_strip(ui, "Heat", &scale, Some(&stats), 240.0)
+                .rect
+                .size();
+        });
+        texts = fixture::written(&shapes);
+    }
+    for word in ["Heat", "0", "1", "above"] {
+        assert!(texts.iter().any(|t| t == word), "{word} in {texts:?}");
+    }
+    assert!((size.x - 240.0).abs() < 0.5 && size.y < 90.0, "{size:?}");
+}
