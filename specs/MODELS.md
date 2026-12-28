@@ -90,6 +90,8 @@ Sources: `crates/pcb-scene3d/src/{loaders,kicad,step,iges,vrml,gzip}.rs`. Tests:
 
 - **4.1** `IndexedFaceSet` shapes are read, with transforms, `DEF` and `USE`, and `Color`, `Normal`,
   `ccw` and `creaseAngle`. Other geometry nodes are skipped.
+  A mesh from a single named Shape keeps its DEF identifier (up to 256 bytes), even with USE.
+  Meshes that mix shapes keep their generated names. Grouping and triangle order stay the same.
 - **4.2** Colour, transparency and shininess come from the `Material` node. One that `DEF` names like a finish
   shines as that does ([REFINE.md](REFINE.md)). Shapes that differ in one of
   them keep their own materials.

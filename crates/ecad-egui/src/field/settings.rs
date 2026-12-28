@@ -185,6 +185,22 @@ impl ScaleSettings {
         }
     }
 
+    /// Whether the accepted range follows the statistics supplied by the host.
+    /// Save this alongside the resolved scale so reopening a view keeps its range policy.
+    #[must_use]
+    pub const fn is_automatic(&self) -> bool {
+        !self.active.manual
+    }
+
+    /// Restore the style and mapping of a saved scale with bounds from the next
+    /// statistics scope. For fixed bounds use [`Self::from_scale`].
+    #[must_use]
+    pub fn automatic_like(scale: &ColorScale) -> Self {
+        let mut settings = Self::from_scale(scale);
+        settings.active.manual = false;
+        settings
+    }
+
     /// Resolve the last accepted options. `Ok(None)` means there is no displayable
     /// data. Manual limits stay fixed even when a new frame changes the statistics.
     ///
@@ -365,6 +381,35 @@ mod tests {
             }
             assert_eq!(settings.scale(&Stats::default(), "V").unwrap(), None);
         }
+    }
+
+    // PV-FIELD-2.9
+    #[test]
+    fn restored_range_policy_survives_identical_initial_bounds() {
+        let original = ColorScale::linear(1., 3.)
+            .unwrap()
+            .with_palette(Palette::Diverging)
+            .with_opacity(0.65)
+            .unwrap()
+            .with_isolines(Some(0.5))
+            .unwrap()
+            .with_unit("V");
+        let auto = ScaleSettings::automatic_like(&original);
+        let manual = ScaleSettings::from_scale(&original);
+        assert!(auto.is_automatic());
+        assert!(!manual.is_automatic());
+        let initial = stats(&[1., 3.]);
+        assert_eq!(
+            auto.scale(&initial, "V").unwrap(),
+            manual.scale(&initial, "V").unwrap()
+        );
+        let other = stats(&[4., 9.]);
+        let next = auto.scale(&other, "V").unwrap().unwrap();
+        assert_eq!(next.range(), (4., 9.));
+        assert_eq!(next.palette(), original.palette());
+        assert_eq!(next.opacity(), original.opacity());
+        assert_eq!(next.isolines(), original.isolines());
+        assert_eq!(manual.scale(&other, "V").unwrap(), Some(original));
     }
 
     // PV-FIELD-2.10
