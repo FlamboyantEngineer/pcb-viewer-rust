@@ -3,12 +3,13 @@
 How `pcb-scene3d` finds and reads component models. Where a model sits is in PV-CONV-3, and how one is
 repaired in [MODEL-EDIT.md](MODEL-EDIT.md).
 
-Sources: `crates/pcb-scene3d/src/{loaders,kicad,step,vrml,gzip}.rs`. Tests:
+Sources: `crates/pcb-scene3d/src/{loaders,kicad,step,iges,vrml,gzip}.rs`. Tests:
 `crates/pcb-scene3d/tests/{step,step_parts,step_cones,step_worker,robustness,loader_options,kicad_models}.rs` and the test modules in those files.
 
 | Format | Support | Units |
 | --- | --- | --- |
 | STEP (`.step`, `.stp`) | feature `step` | from the file |
+| IGES (`.igs`, `.iges`) | feature `step`, through STEP ([IGES.md](IGES.md)) | from the file |
 | VRML 2.0 (`.wrl`, `.vrml`) | yes | 1 unit = 2.54 mm, or as chosen (1.7) |
 | STL, binary and ASCII | yes | millimetres, or as chosen (1.7) |
 | Gzip of STEP and VRML (`.stpz`, `.wrz`) | yes | as above |
@@ -29,7 +30,7 @@ Sources: `crates/pcb-scene3d/src/{loaders,kicad,step,vrml,gzip}.rs`. Tests:
 - **1.7** `ReadOptions` has what a file does not say: the unit of VRML and STL, and how far the chords of a STEP curve may be
   off it. `read_bytes_with` and `FileLoader::options` take them. A coarser tolerance gives fewer triangles.
 - **1.8** A file of an unknown format is told by its contents (`sniff_format`): the first words of STEP, VRML and ASCII
-  STL, and the length of a binary STL.
+  STL, the first line of IGES, and the length of a binary STL.
 
 ## PV-MOD-2 Finding files
 
@@ -40,7 +41,7 @@ Sources: `crates/pcb-scene3d/src/{loaders,kicad,step,vrml,gzip}.rs`. Tests:
   A missing `KISYS3DMOD` or `KICAD<n>_3DMODEL_DIR` is the newest
   `KICAD<n>_3DMODEL_DIR` that is set.
 - **2.4** When the named file is missing or cannot be read, files of the same name with the extensions
-  `step`, `stp`, `wrl`, `vrml`, `stl`, `stpz` and `wrz` are tried, in this order, in lower and upper
+  `step`, `stp`, `wrl`, `vrml`, `stl`, `stpz`, `wrz`, `igs` and `iges` are tried, in this order, in lower and upper
   case.
 - **2.5** `missing_models` lists the files that a scene of a board needs and that are not there, with the component
   that names each. It looks at the models that `build_scene` places with the same options. `FileLoader::has`
@@ -122,7 +123,8 @@ Sources: `crates/pcb-scene3d/src/{loaders,kicad,step,vrml,gzip}.rs`. Tests:
 - **7.5** The bytes of a model that was not refused are those of 7.1, so what older versions have kept still reads.
 - **7.6** `step::worker` reads STEP in a process of its own, where a file that takes too long or too much memory does no harm to
   the program (not on the web). A program starts itself or another one as the worker, which calls `serve` with its standard input
-  and output. `Worker::model` and `Worker::parts` give what `step::read` and `step::parts` give.
+  and output. `Worker::model` and `Worker::parts` give what `step::read` and `step::parts` give, and take
+  IGES files too.
 - **7.7** The process ends when the caller stops it, at a deadline, and with the call. A file and an answer have limits
   ([LIMITS.md](LIMITS.md)). `WorkerError` tells a file that is refused from a process that was stopped, was late or failed. After
   `Worker::into_reader` a failure is told to the host and gives `ModelError::Unknown`; the file is not read in the program

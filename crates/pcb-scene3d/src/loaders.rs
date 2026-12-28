@@ -82,10 +82,11 @@ impl std::fmt::Display for ModelError {
 impl std::error::Error for ModelError {}
 
 /// What [`ModelError::TooLarge`] names in this crate.
-const LIMITED: [&str; 7] = [
+const LIMITED: [&str; 8] = [
     "assembly placements",
     "bytes",
     "decoded size",
+    "faces",
     "nesting",
     "repeated shapes",
     "triangles",
@@ -254,9 +255,11 @@ impl ModelLoader for NoModels {
 
 /// File extensions of the model formats, best first: the same part is often shipped in several
 /// of them, so a loader that misses the named file tries its siblings in this order.
-pub const MODEL_EXTENSIONS: [&str; 7] = ["step", "stp", "wrl", "vrml", "stl", "stpz", "wrz"];
+pub const MODEL_EXTENSIONS: [&str; 9] = [
+    "step", "stp", "wrl", "vrml", "stl", "stpz", "wrz", "igs", "iges",
+];
 
-/// Loads models from disk and from embedded data: STEP, VRML (`.wrl`) and STL.
+/// Loads models from disk and from embedded data: STEP, IGES, VRML (`.wrl`) and STL.
 ///
 /// By default a board can name any file that this program can read, as a person's own boards do. For the
 /// boards of others use [`Self::confined`].
@@ -515,7 +518,7 @@ pub fn model_format(name: &str) -> ModelFormat {
 /// What the bytes of a model file do not say, and how finely its curves are cut.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct ReadOptions {
-    /// How far a chord may be off its curve in a STEP file, millimetres. 0.01 by default. A coarse value makes
+    /// How far a chord may be off its curve in a STEP or IGES file, millimetres. 0.01 by default. A coarse value makes
     /// light meshes, for a web page.
     pub step_tolerance_mm: f64,
     /// The length of a VRML unit, millimetres. 2.54 by default, as in the libraries of KiCad; files of
@@ -565,6 +568,9 @@ pub fn read_bytes_with(
         ModelFormat::Stl => parse_stl(&bytes, options.stl_unit_mm),
         #[cfg(feature = "step")]
         ModelFormat::Step => crate::step::read_model(&bytes, options.step_tolerance_mm),
+        #[cfg(feature = "step")]
+        ModelFormat::Iges => crate::iges::to_step(&bytes)
+            .and_then(|m| crate::step::read_model(m.step.as_bytes(), options.step_tolerance_mm)),
         _ => Err(ModelError::Unsupported),
     }?;
     usable(model)
@@ -585,7 +591,7 @@ pub(crate) fn usable(model: LoadedModel) -> Result<LoadedModel, ModelError> {
 }
 
 /// The format that the contents of a model file show, for a file without a name: the first words of STEP,
-/// VRML and ASCII STL, and a binary STL by its length. [`ModelFormat::Unknown`] for all else, also for
+/// VRML and ASCII STL, the first lines of IGES, and a binary STL by its length. [`ModelFormat::Unknown`] for all else, also for
 /// a compressed file.
 pub fn sniff_format(bytes: &[u8]) -> ModelFormat {
     // The header of a binary STL can say anything.
@@ -606,11 +612,24 @@ pub fn sniff_format(bytes: &[u8]) -> ModelFormat {
         ModelFormat::Wrl
     } else if start.starts_with(b"ISO-10303-21") {
         ModelFormat::Step
+    } else if is_iges(bytes) {
+        ModelFormat::Iges
     } else if is_solid(start) {
         ModelFormat::Stl
     } else {
         ModelFormat::Unknown
     }
+}
+
+/// Whether a file looks like an IGES file in the fixed form: the 80 columns of its first line end in `S` and
+/// the number 1.
+pub(crate) fn is_iges(bytes: &[u8]) -> bool {
+    let mut lines = bytes.split(|b| matches!(b, b'\n' | b'\r'));
+    let end = lines
+        .find(|l| !l.trim_ascii().is_empty())
+        .and_then(|l| l.get(72..))
+        .and_then(|l| l.trim_ascii_end().strip_prefix(b"S"));
+    end.and_then(|n| str::from_utf8(n).ok()?.trim_start().parse().ok()) == Some(1_u32)
 }
 
 /// Whether a text begins as an ASCII STL does.

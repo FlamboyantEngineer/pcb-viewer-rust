@@ -91,7 +91,7 @@ files and `crates/ecad-model/tests`.
 - **4.6** `models` may hold several 3D models. A source is a path with its variables left in, the
   bytes of an embedded file (shared between placements), or an extruded outline.
 - **4.7** `ModelFormat::from_path` reads the extension without regard to case: `step`, `stp`, `stpz`;
-  `wrl`, `vrml`, `wrz`; `gltf`, `glb`; `stl`; `obj`. Everything else is `Unknown`. What can be drawn
+  `igs`, `iges`; `wrl`, `vrml`, `wrz`; `gltf`, `glb`; `stl`; `obj`. Everything else is `Unknown`. What can be drawn
   is in [MODELS.md](MODELS.md).
 - **4.8** `models` are the simplified models that show the part. `analysis_models` are detailed ones of
   the same part for analysis, such as one with its lead frame and die, in the same frame. `models_of`

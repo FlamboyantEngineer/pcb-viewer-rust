@@ -1018,6 +1018,8 @@ pub enum ModelSource {
 pub enum ModelFormat {
     /// ISO 10303 STEP.
     Step,
+    /// IGES 5.3.
+    Iges,
     /// VRML 2.
     Wrl,
     /// glTF or GLB.
@@ -1034,7 +1036,7 @@ pub enum ModelFormat {
 
 impl ModelFormat {
     /// Guesses the format from a file name's extension (case-insensitive): `step`/`stp`,
-    /// `wrl`/`vrml`, `gltf`/`glb`, `stl`, `obj`, and the gzip-compressed `stpz` (STEP) and
+    /// `igs`/`iges`, `wrl`/`vrml`, `gltf`/`glb`, `stl`, `obj`, and the gzip-compressed `stpz` (STEP) and
     /// `wrz` (VRML) that KiCad also reads and `pcb-scene3d` inflates. Anything else
     /// is `Unknown`.
     pub fn from_path(path: &str) -> Self {
@@ -1042,6 +1044,7 @@ impl ModelFormat {
         let ext = lower.rsplit('.').next().unwrap_or("");
         match ext {
             "step" | "stp" | "stpz" => ModelFormat::Step,
+            "igs" | "iges" => ModelFormat::Iges,
             "wrl" | "vrml" | "wrz" => ModelFormat::Wrl,
             "gltf" | "glb" => ModelFormat::Gltf,
             "stl" => ModelFormat::Stl,
@@ -3773,6 +3776,8 @@ mod model_tests {
         for (path, format) in [
             ("a/b.STEP", ModelFormat::Step),
             ("b.stp", ModelFormat::Step),
+            ("b.IGS", ModelFormat::Iges),
+            ("b.iges", ModelFormat::Iges),
             ("b.wrl", ModelFormat::Wrl),
             ("b.VRML", ModelFormat::Wrl),
             ("b.glb", ModelFormat::Gltf),

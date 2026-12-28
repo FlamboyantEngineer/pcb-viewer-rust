@@ -30,7 +30,7 @@ use std::sync::mpsc::{RecvTimeoutError, channel};
 use std::time::{Duration, Instant};
 
 use super::{Reader, StepPart, TOLERANCE_MM, list, read};
-use crate::loaders::{LoadedModel, ModelError};
+use crate::loaders::{LoadedModel, ModelError, is_iges};
 
 /// The first bytes of a question, with the version of its form at the end.
 const ASK: [u8; 8] = *b"PSLASKS\x01";
@@ -381,7 +381,7 @@ fn receive(input: &mut impl Read) -> io::Result<Head> {
 
 /// Answers one question of a [`Worker`]: reads it from `input` and writes the answer to `output`, which are
 /// standard input and output in the process that the worker starts. Print nothing else there. A file that is
-/// refused is an answer too, so that the process ends as after any other. The file is always read here,
+/// refused is an answer too, and an IGES file is made a STEP file first, so that the process ends as after any other. The file is always read here,
 /// whatever [`set_reader`](super::set_reader) was given.
 ///
 /// # Errors
@@ -394,16 +394,24 @@ pub fn serve(mut input: impl Read, output: impl Write) -> io::Result<()> {
     if (bytes.len() as u64) < head.length {
         return Err(io::ErrorKind::UnexpectedEof.into());
     }
+    let step = if is_iges(&bytes) {
+        crate::iges::to_step(&bytes).map(|made| made.step.into_bytes())
+    } else {
+        Ok(bytes)
+    };
     match head.question {
         Question::Model(tolerance_mm) => {
-            let answer = read(&bytes, tolerance_mm);
+            let answer = step.and_then(|bytes| read(&bytes, tolerance_mm));
             reply(answer, head.output, output, |answer, mut to| {
                 LoadedModel::write_answer(answer, &mut to)
             })
         }
-        Question::Parts => reply(list(&bytes), head.output, output, |answer, mut to| {
-            StepPart::write_answer(answer, &mut to)
-        }),
+        Question::Parts => reply(
+            step.and_then(|bytes| list(&bytes)),
+            head.output,
+            output,
+            |answer, mut to| StepPart::write_answer(answer, &mut to),
+        ),
     }
 }
 

@@ -50,6 +50,10 @@ serde_json = { workspace = true }
 workspace = true
 
 [[example]]
+name = "iges2step"
+required-features = ["step"]
+
+[[example]]
 name = "model2glb"
 required-features = ["step", "glb"]
 

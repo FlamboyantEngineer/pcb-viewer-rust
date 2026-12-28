@@ -1,10 +1,10 @@
-//! Makes a supplied STEP or VRML model look right: gives its colours the look of metals and
+//! Makes a supplied STEP, IGES or VRML model look right: gives its colours the look of metals and
 //! standard plastics, and takes writing off it.
 //!
 //! [`survey`] reads a file and says what is there: each colour with the [`Finish`] it most likely
 //! stands for, and each piece of writing with whether it should go. Nothing is changed. [`refine`]
 //! then does what a user or a program chose, and nothing that was not named. What it writes is
-//! a model file of the same format, whose finishes the readers of this crate know again.
+//! a model file of the same format, STEP for IGES, whose finishes the readers of this crate know again.
 //!
 //! ```
 //! use ecad_model::board::ModelFormat;
@@ -205,7 +205,7 @@ impl std::fmt::Display for RefineError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::Model(e) => e.fmt(f),
-            Self::Unsupported => f.write_str("only STEP and VRML models can be changed"),
+            Self::Unsupported => f.write_str("only STEP, IGES and VRML models can be changed"),
             Self::NoColor(key) => write!(f, "the model has no colour {key}"),
             Self::NoFinish(id) => write!(f, "there is no finish {id}"),
             Self::NoMark(id) => write!(f, "the model has no mark {id}"),
@@ -232,6 +232,11 @@ enum Read {
 
 fn open(bytes: &[u8], format: ModelFormat) -> Result<Read, ModelError> {
     match format {
+        #[cfg(feature = "step")]
+        ModelFormat::Iges => {
+            let made = crate::iges::to_step(bytes)?;
+            open(made.step.as_bytes(), ModelFormat::Step)
+        }
         #[cfg(feature = "step")]
         ModelFormat::Step => {
             let (text, is_latin) = {
@@ -300,7 +305,7 @@ pub fn survey(bytes: &[u8], format: ModelFormat) -> Result<Survey, RefineError> 
 }
 
 /// Does to a model what `choices` name, and gives the file with it. Without a choice the bytes come
-/// back as they are.
+/// back as they are. Of an IGES file a STEP file is given, without a choice too.
 ///
 /// # Errors
 ///
@@ -311,6 +316,11 @@ pub fn refine(
     format: ModelFormat,
     choices: &Choices,
 ) -> Result<Vec<u8>, RefineError> {
+    #[cfg(feature = "step")]
+    if format == ModelFormat::Iges {
+        let made = crate::iges::to_step(bytes)?;
+        return refine(made.step.as_bytes(), ModelFormat::Step, choices);
+    }
     if choices.is_empty() {
         return Ok(bytes.to_vec());
     }

@@ -157,14 +157,21 @@ impl Model {
             step_tolerance_mm: TOLERANCE_MM,
             ..options
         };
-        let bytes = bytes.into();
-        let revision = Revision::of(&bytes);
+        let mut bytes = bytes.into();
         let mut is_latin = false;
-        let plain = unpacked(&bytes)?;
-        let format = match format {
+        let mut plain = unpacked(&bytes)?;
+        let mut format = match format {
             ModelFormat::Unknown => sniff_format(&plain),
             f => f,
         };
+        if format == ModelFormat::Iges {
+            let made = crate::iges::to_step(&plain)?.step.into_bytes();
+            drop(plain);
+            bytes = Arc::new(made);
+            plain = Cow::Borrowed(&bytes[..]);
+            format = ModelFormat::Step;
+        }
+        let revision = Revision::of(&bytes);
         let contents = if format == ModelFormat::Step {
             let text = decode(&plain);
             is_latin = matches!(text, Cow::Owned(_));
@@ -188,12 +195,12 @@ impl Model {
         encode(text, self.is_latin)
     }
 
-    /// The file.
+    /// The file. Of an IGES file, the STEP file made from it.
     pub fn bytes(&self) -> &Arc<Vec<u8>> {
         &self.bytes
     }
 
-    /// Its format, told from the contents when it was given as unknown.
+    /// The format of [`Self::bytes`], told from the contents when it was given as unknown.
     pub fn format(&self) -> ModelFormat {
         self.format
     }
