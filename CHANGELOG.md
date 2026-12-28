@@ -9,6 +9,13 @@ The 3D scenes, alignment and measuring are in the new crate `ecad-scene`, which 
 `ecad-egui` has the same types under their old paths, so no import changes. The tools of the 3D view have one
 protocol, and what it reports can grow without breaking a program.
 
+### Board statistics
+
+`ecad_model::statistics` (feature `statistics`, off by default) gives the copper, exposed copper, solder mask and silkscreen
+areas of a board with their inverse, the drill list, the holes to plug with their volume, the finished thickness and the foils,
+cores and prepregs. `ecad_draw::lettering::with_drawn_text` turns text into graphics so that it has an area too. The functions on
+negative planes are in `ecad_model::plane`; `ecad_draw::board` still has them. See [STATISTICS.md](specs/STATISTICS.md).
+
 ### STEP export
 
 `pcb_scene3d::export` (feature `step`) writes boards with their components as one STEP file: the plain shape, the copper of the

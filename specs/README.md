@@ -13,6 +13,7 @@ Start with [CONVENTIONS.md](CONVENTIONS.md) when you write a reader or a rendere
 | [SCHEMATIC.md](SCHEMATIC.md) | The schematic model and sheet hierarchy | `ecad-model` |
 | [LENGTHS.md](LENGTHS.md) | Track lengths and delays | `ecad-model` |
 | [IMPEDANCE.md](IMPEDANCE.md) | Impedance of tracks and pairs, and sizes for it | `ecad-model` |
+| [STATISTICS.md](STATISTICS.md) | Areas, drill list, holes to plug, thickness and build | `ecad-model`, `ecad-draw` |
 | [RATSNEST.md](RATSNEST.md) | Missing connections and jumper wires | `ecad-model`, `ecad-draw`, `ecad-egui` |
 | [JSON.md](JSON.md) | Saved designs | `ecad-model` |
 | [NETS.md](NETS.md) | Schematic nets, buses and navigation | `ecad-project` |

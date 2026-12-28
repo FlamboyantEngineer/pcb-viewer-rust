@@ -70,10 +70,13 @@ mod names;
 pub mod nets;
 pub mod outline;
 pub mod owner;
+pub mod plane;
 pub mod ratsnest;
 pub mod rules;
 pub mod schematic;
 pub mod stackup;
+#[cfg(feature = "statistics")]
+pub mod statistics;
 
 #[cfg(feature = "serde")]
 use serde::{Deserialize, Serialize};

@@ -3,9 +3,10 @@
 The format-neutral model of boards and schematics. File readers fill it; every other crate of the
 workspace reads it.
 
-Features: `serde` (on by default) for saving designs as JSON. No other dependencies.
+Features: `serde` (on by default) for saving designs as JSON, and `statistics` for areas, drill lists and the build of a
+board, which needs `i_overlay`. No other dependencies.
 
-- Specification: [CONVENTIONS](../../specs/CONVENTIONS.md), [BOARD](../../specs/BOARD.md), [SCHEMATIC](../../specs/SCHEMATIC.md), [LENGTHS](../../specs/LENGTHS.md), [JSON](../../specs/JSON.md)
+- Specification: [CONVENTIONS](../../specs/CONVENTIONS.md), [BOARD](../../specs/BOARD.md), [SCHEMATIC](../../specs/SCHEMATIC.md), [LENGTHS](../../specs/LENGTHS.md), [STATISTICS](../../specs/STATISTICS.md), [JSON](../../specs/JSON.md)
 - Part of [PCB Viewer Rust](../../README.md), which has pictures, examples and the build steps.
 
 Licensed under [MIT](LICENSE-MIT) or [Apache-2.0](LICENSE-APACHE), at your option.

@@ -14,8 +14,11 @@ categories = ["data-structures"]
 [features]
 default = ["serde"]
 serde = ["dep:serde"]
+# Copper, mask and silkscreen areas, drill list and build of a board (`statistics`).
+statistics = ["dep:i_overlay"]
 
 [dependencies]
+i_overlay = { workspace = true, optional = true }
 serde = { workspace = true, optional = true }
 
 [dev-dependencies]
