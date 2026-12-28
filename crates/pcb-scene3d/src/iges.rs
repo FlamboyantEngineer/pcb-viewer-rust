@@ -14,14 +14,14 @@
 //!
 //! Specification: [IGES](https://github.com/FlamboyantEngineer/pcb-viewer-rust/blob/main/specs/IGES.md).
 
-mod curve;
-mod entities;
+pub(crate) mod curve;
+pub(crate) mod entities;
 mod orient;
 mod records;
-mod sew;
+pub(crate) mod sew;
 mod spline;
-mod surface;
-mod write;
+pub(crate) mod surface;
+pub(crate) mod write;
 
 use std::collections::{BTreeMap, HashMap};
 
@@ -62,6 +62,9 @@ pub struct LeftOut {
     /// How many of them.
     pub count: usize,
 }
+
+/// What a converted file says of itself.
+const ABOUT: &str = "Converted from IGES";
 
 /// Makes a STEP file of an IGES file, or of a compressed one.
 ///
@@ -109,7 +112,7 @@ pub fn to_step(bytes: &[u8]) -> Result<Converted, ModelError> {
         return Err(ModelError::Empty);
     }
     let has_hollows = bodies.iter().any(|b| !b.voids.is_empty());
-    let mut written = write::write(&model.name, &bodies, &model.faces, has_hollows);
+    let mut written = write::write(&model.name, ABOUT, &bodies, &model.faces, has_hollows);
     // Which side of a shell is out shows in its volume.
     let volumes = volumes(&written)?;
     let mut is_turned = false;
@@ -122,7 +125,7 @@ pub fn to_step(bytes: &[u8]) -> Result<Converted, ModelError> {
         is_turned |= part.is_inside_out;
     }
     if is_turned || has_hollows {
-        written = write::write(&model.name, &bodies, &model.faces, false);
+        written = write::write(&model.name, ABOUT, &bodies, &model.faces, false);
     }
     let solids = bodies.iter().filter(|b| b.outer.shell.is_closed).count();
     Ok(Converted {

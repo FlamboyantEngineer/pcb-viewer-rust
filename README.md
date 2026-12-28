@@ -52,7 +52,7 @@ All pictures come from the demo designs in `examples/`; see [how to make them](d
 | Schematics | Hierarchy, repeated sheets, multi-unit parts, buses, harnesses, variants | Electrical rule checks, simulation |
 | Component models | STEP and IGES (feature `step`), VRML 2.0, STL, extruded shapes | VRML 1.0, OBJ and glTF as input |
 | Model repair | STEP in parts: fetch, close, sew, split, replace; any format whole | Curved faces without a CAD program |
-| Export | SVG, PNG, GLB, JSON, repaired STEP models, STEP from IGES | PDF, STEP of boards, fabrication files |
+| Export | SVG, PNG, GLB, JSON, STEP of boards and assemblies, repaired STEP models, STEP from IGES | PDF, fabrication files |
 | Text | Stroke font, two bundled outline fonts | Chinese, Japanese and Korean stroke glyphs, kerning |
 | Assemblies | Contacts, gaps and overlaps of bodies, with areas and depths | Bonds, forces, thermal contact |
 | Views | egui with the `glow` renderer, WebGL 2 | egui with `wgpu`; editing |

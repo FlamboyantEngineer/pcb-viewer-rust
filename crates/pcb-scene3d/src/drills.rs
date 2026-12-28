@@ -181,7 +181,7 @@ impl Builder<'_> {
                        show,
                        span: LayerSpan,
                        protection| {
-            if drill.diameter <= 0 {
+            if drill.diameter <= 0 || !self.is_drilled(hole) {
                 return;
             }
             let reach = drill.slot_length.unwrap_or(0).max(drill.diameter) as f64 / 2.0
@@ -283,7 +283,7 @@ impl Builder<'_> {
             } else {
                 in_stack(v.span)
             };
-            if v.drill > 0 && drilled {
+            if v.drill > 0 && drilled && self.is_drilled(HoleRef::Via(i)) {
                 let ring = self.via_disc(v, v.drill);
                 if bounds(std::slice::from_ref(&ring)).is_none_or(|b| self.off_board(&b)) {
                     continue;
@@ -309,6 +309,10 @@ impl Builder<'_> {
             });
         }
         bores
+    }
+
+    fn is_drilled(&self, hole: HoleRef) -> bool {
+        self.drilled.is_none_or(|holes| holes.contains(&hole))
     }
 
     /// How much wider than the hole the opening in the laminate is, on each side.

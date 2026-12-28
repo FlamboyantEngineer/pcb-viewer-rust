@@ -363,6 +363,90 @@ impl<'a> Draft<'a> {
     }
 }
 
+/// The entities of a file that is taken into another one as it is.
+pub(crate) struct Found<'a> {
+    text: &'a str,
+    spans: Vec<(u64, Range<usize>)>,
+}
+
+impl<'a> Found<'a> {
+    /// `None` for a file without a data section, or that gives two entities one id.
+    pub(crate) fn read(text: &'a str) -> Option<Self> {
+        let mut spans = statements(text)?.spans;
+        spans.sort_unstable_by_key(|(id, _)| *id);
+        let is_double = spans.array_windows::<2>().any(|[a, b]| a.0 == b.0);
+        (!is_double && !spans.is_empty()).then_some(Self { text, spans })
+    }
+
+    fn statement(&self, id: u64) -> &'a str {
+        let at = self.spans.binary_search_by_key(&id, |(id, _)| *id);
+        at.map_or("", |at| &self.text[self.spans[at].1.clone()])
+    }
+
+    /// The greatest id.
+    pub(crate) fn last(&self) -> u64 {
+        self.spans.last().map_or(0, |(id, _)| *id)
+    }
+
+    fn all(&self) -> impl Iterator<Item = (u64, &'a str)> {
+        let text = self.text;
+        self.spans
+            .iter()
+            .map(move |(id, span)| (*id, &text[span.clone()]))
+    }
+
+    /// The products that are in no other one, each by its definition, with its shape.
+    pub(crate) fn products(&self) -> Vec<(Option<u64>, u64)> {
+        let mut inner = BTreeSet::new();
+        let mut shapes: BTreeMap<u64, u64> = BTreeMap::new();
+        for (_, statement) in self.all() {
+            let named = || outer_names(statement);
+            match kind_of(statement) {
+                "NEXT_ASSEMBLY_USAGE_OCCURRENCE" => inner.extend(named().get(1).copied()),
+                "SHAPE_DEFINITION_REPRESENTATION" => {
+                    let [of, shape] = named()[..] else { continue };
+                    let of = self.statement(of);
+                    let definition =
+                        last_name(of).filter(|_| kind_of(of) == "PRODUCT_DEFINITION_SHAPE");
+                    // That of a use of a product, or of a detail of a shape, is none of its own.
+                    let is_product = |id: &u64| {
+                        let kind = kind_of(self.statement(*id));
+                        kind.starts_with("PRODUCT_DEFINITION") && kind != "PRODUCT_DEFINITION_SHAPE"
+                    };
+                    if let Some(definition) = definition.filter(is_product) {
+                        shapes.entry(definition).or_insert(shape);
+                    }
+                }
+                _ => {}
+            }
+        }
+        let outer = shapes.into_iter().filter(|(id, _)| !inner.contains(id));
+        outer.map(|(id, shape)| (Some(id), shape)).collect()
+    }
+
+    /// The representations with bodies or surfaces.
+    pub(crate) fn shapes(&self) -> impl Iterator<Item = u64> {
+        let is_shape = |statement: &str| {
+            matches!(
+                kind_of(statement),
+                "ADVANCED_BREP_SHAPE_REPRESENTATION"
+                    | "MANIFOLD_SURFACE_SHAPE_REPRESENTATION"
+                    | "FACETED_BREP_SHAPE_REPRESENTATION"
+            )
+        };
+        let shapes = self.all().filter(move |(_, statement)| is_shape(statement));
+        shapes.map(|(id, _)| id)
+    }
+
+    /// The entities with `shift` added to every id, without the id in front, in ASCII.
+    pub(crate) fn shifted(&self, shift: u64) -> impl Iterator<Item = (u64, String)> {
+        self.all().map(move |(id, statement)| {
+            let moved = renamed(statement, |n| Name::Be(vec![n.saturating_add(shift)]));
+            (id + shift, ascii(entity_of(&moved)).into_owned())
+        })
+    }
+}
+
 /// The name of the record in a statement, empty for a complex entity.
 fn kind_of(statement: &str) -> &str {
     let entity = statement

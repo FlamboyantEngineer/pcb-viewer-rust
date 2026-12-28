@@ -48,6 +48,8 @@ mod drills;
 mod edges;
 #[cfg(feature = "step")]
 pub mod edit;
+#[cfg(feature = "step")]
+pub mod export;
 pub mod feature;
 #[cfg(feature = "glb")]
 pub mod glb;
@@ -434,6 +436,8 @@ struct Builder<'a> {
     /// fabrication files often carry) are left out.
     limit: Option<BBox>,
     overlay: Option<Overlay<'a>>,
+    /// The holes to drill, all of them without a choice.
+    drilled: Option<&'a BTreeSet<analysis::HoleRef>>,
     /// Whether true dimensions are asked for: every arc keeps the tolerance, and what has no
     /// width is left out. A picture limits the corners and shows a hairline.
     for_analysis: bool,
@@ -484,6 +488,7 @@ impl<'a> Builder<'a> {
             tol_nm,
             limit: drills::outline_box(board, tol_nm),
             overlay,
+            drilled: None,
             for_analysis: false,
             plating: Plate {
                 hole_wall: None,

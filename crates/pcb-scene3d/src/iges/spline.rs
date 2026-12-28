@@ -35,14 +35,14 @@ fn mix(a: Weighted, b: Weighted, t: f64) -> Weighted {
 /// A curve whose knots begin and end with `degree + 1` equal ones, so that it starts and ends in its
 /// first and last control point.
 #[derive(Debug, Clone, PartialEq)]
-pub(super) struct Spline {
+pub(crate) struct Spline {
     pub knots: Knots,
     pub points: Vec<Weighted>,
 }
 
 /// The knots of one direction with their degree, before the ends are put right.
 #[derive(Debug, Clone, PartialEq)]
-pub(super) struct Knots {
+pub(crate) struct Knots {
     pub degree: usize,
     pub knots: Vec<f64>,
 }
@@ -315,7 +315,7 @@ fn is_sound(p: &Weighted) -> bool {
 
 /// A surface; the first direction runs from row to row, the second along a row.
 #[derive(Debug, Clone)]
-pub(super) struct SplineSurface {
+pub(crate) struct SplineSurface {
     pub u: Knots,
     pub v: Knots,
     pub rows: Vec<Vec<Weighted>>,

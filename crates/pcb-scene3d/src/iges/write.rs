@@ -16,20 +16,20 @@ use crate::step::source::Frame;
 const ROW: usize = 12;
 
 /// What the file says is one body.
-pub(super) struct Body {
+pub(crate) struct Body {
     pub name: String,
     pub outer: Part,
     pub voids: Vec<Part>,
 }
 
 /// A shell and whether all of its faces have to be turned over.
-pub(super) struct Part {
+pub(crate) struct Part {
     pub shell: Shell,
     pub is_inside_out: bool,
 }
 
 /// A file, and which part each `ADVANCED_FACE` belongs to, by its place among the parts of all bodies.
-pub(super) struct Written {
+pub(crate) struct Written {
     pub text: String,
     pub parts: HashMap<u64, usize>,
 }
@@ -42,7 +42,7 @@ struct Writer {
     known: HashMap<String, u64>,
 }
 
-fn real(v: f64) -> String {
+pub(crate) fn real(v: f64) -> String {
     // Beyond this a millimetre means nothing, and rounding makes zeros of what should be some.
     let v = (v * 1e11).round() / 1e11 + 0.0;
     let text = format!("{v:?}");
@@ -74,12 +74,12 @@ fn joined(items: impl Iterator<Item = String>) -> String {
     out
 }
 
-fn refs(ids: &[u64]) -> String {
+pub(crate) fn refs(ids: &[u64]) -> String {
     joined(ids.iter().map(|id| format!("#{id}")))
 }
 
 /// Text between quotes. A character outside of ASCII is written by its number.
-fn quoted(text: &str) -> String {
+pub(crate) fn quoted(text: &str) -> String {
     let mut out = String::from("'");
     for c in text.chars().filter(|c| !c.is_control()) {
         match c {
@@ -351,8 +351,15 @@ fn knots(k: &Knots) -> [String; 2] {
     [format!("({counts})"), format!("({knots})")]
 }
 
-/// Writes the bodies as one product. With `is_apart` a hollow is a body of its own.
-pub(super) fn write(name: &str, bodies: &[Body], faces: &[Face], is_apart: bool) -> Written {
+/// Writes the bodies as one product. `about` says what the file is. With `is_apart` a hollow is a body of its
+/// own.
+pub(crate) fn write(
+    name: &str,
+    about: &str,
+    bodies: &[Body],
+    faces: &[Face],
+    is_apart: bool,
+) -> Written {
     let mut w = Writer {
         out: String::new(),
         last: 0,
@@ -470,9 +477,10 @@ pub(super) fn write(name: &str, bodies: &[Body], faces: &[Face], is_apart: bool)
         ));
     }
     let head = format!(
-        "ISO-10303-21;\nHEADER;\nFILE_DESCRIPTION(('Converted from IGES'),'2;1');\n\
+        "ISO-10303-21;\nHEADER;\nFILE_DESCRIPTION(({}),'2;1');\n\
          FILE_NAME({title},'1970-01-01T00:00:00',(''),(''),'pcb-scene3d','pcb-scene3d','');\n\
-         FILE_SCHEMA(('AUTOMOTIVE_DESIGN {{ 1 0 10303 214 1 1 1 1 }}'));\nENDSEC;\nDATA;\n"
+         FILE_SCHEMA(('AUTOMOTIVE_DESIGN {{ 1 0 10303 214 1 1 1 1 }}'));\nENDSEC;\nDATA;\n",
+        quoted(about)
     );
     Written {
         text: format!("{head}{}ENDSEC;\nEND-ISO-10303-21;\n", w.out),

@@ -17,6 +17,19 @@ use crate::{Builder, Material, Overlay, SceneLayer, SceneOptions, mat};
 
 pub(super) type Region = Vec<Vec<Vec<Xy>>>;
 
+/// What a copper layer has in the plane.
+pub(super) struct FoilAreas {
+    /// Its copper before drilling.
+    pub solid: Region,
+    /// Its copper.
+    pub metal: Region,
+    pub holes: Region,
+    /// Where the mask over it is open.
+    pub windows: Region,
+    /// Solder paste of pads.
+    paste: Region,
+}
+
 pub(super) fn materials(board: &Board, options: &SceneOptions) -> Vec<Material> {
     let color = |layer: Layer| {
         board
@@ -683,9 +696,15 @@ impl Builder<'_> {
             .collect()
     }
 
-    pub(super) fn surface(&mut self, foil: &Foil, bores: &[Bore], bands: &[Band], area: &Region) {
+    /// The areas of a copper layer. `None` where an overlay has nothing on it.
+    pub(super) fn foil_areas(
+        &self,
+        foil: &Foil,
+        bores: &[Bore],
+        bands: &[Band],
+        area: &Region,
+    ) -> Option<FoilAreas> {
         let layer = foil.layer;
-        let Layer::Copper(index) = layer else { return };
         // A continuous internal foil can become either outer surface when the
         // enclosing layers stop. Artwork belongs to the physical face, while
         // foil, edge and plating visibility stay with the original copper ID.
@@ -708,7 +727,7 @@ impl Builder<'_> {
             Some(_) => {
                 let boxes = self.overlay_boxes(layer, &metal);
                 if boxes.is_empty() {
-                    return;
+                    return None;
                 }
                 Some(boxes)
             }
@@ -789,6 +808,44 @@ impl Builder<'_> {
         // artwork boundary so it cannot duplicate a shaft wall, outside the drills only.
         let solid = clipped(metal, area, &Region::new());
         let metal = combine(&solid, &holes, OverlayRule::Difference);
+        // Mask artwork opens the mask like a pad's opening.
+        if let Some(s) = side.filter(|s| self.is_present(Layer::SolderMask(*s))) {
+            windows.extend(self.artwork(Layer::SolderMask(s)));
+        }
+        if near.is_some() {
+            // Mask openings can belong to other items that overlap the selected copper.
+            let meets = |shape: &Vec<Vec<Xy>>| bounds(shape).is_some_and(|b| !far(b));
+            windows.retain(meets);
+        }
+        wind(&mut windows);
+        Some(FoilAreas {
+            solid,
+            metal,
+            holes,
+            windows,
+            paste,
+        })
+    }
+
+    /// Whether the section being built has a layer.
+    pub(super) fn is_present(&self, layer: Layer) -> bool {
+        self.region.is_none_or(|r| r.contains_layer(layer))
+    }
+
+    pub(super) fn surface(&mut self, foil: &Foil, bores: &[Bore], bands: &[Band], area: &Region) {
+        let layer = foil.layer;
+        let Layer::Copper(index) = layer else { return };
+        let side = foil.face;
+        let Some(areas) = self.foil_areas(foil, bores, bands, area) else {
+            return;
+        };
+        let FoilAreas {
+            solid,
+            metal,
+            holes,
+            windows,
+            mut paste,
+        } = areas;
         let own_layer = SceneLayer::of(layer).unwrap_or_default();
         let Some(s) = side else {
             let mut inner = Mesh::new(format!("inner_copper_{index}"), mat::COPPER).on(own_layer);
@@ -832,17 +889,7 @@ impl Builder<'_> {
         let mut edges = Mesh::new(foil_name("copper_edges"), mat::COPPER).on(own_layer);
         foil_edges(&mut edges, &solid, &holes, base, foil.z);
 
-        // Mask artwork opens the mask like a pad's opening.
-        let present = |layer| self.region.is_none_or(|r| r.contains_layer(layer));
-        if present(Layer::SolderMask(s)) {
-            windows.extend(self.artwork(Layer::SolderMask(s)));
-        }
-        if near.is_some() {
-            // Mask openings can belong to other items that overlap the selected copper.
-            let meets = |shape: &Vec<Vec<Xy>>| bounds(shape).is_some_and(|b| !far(b));
-            windows.retain(meets);
-        }
-        wind(&mut windows);
+        let present = |layer| self.is_present(layer);
         // A surface finish covers all copper the mask leaves open: pad lands, but also open
         // via lands and track ends inside a pad's opening (S4-8).
         let plated = combine(&metal, &windows, OverlayRule::Intersect);
@@ -850,7 +897,7 @@ impl Builder<'_> {
         // copper lies within the area, so its covered copper is its copper less the openings.
         let (mask, covered) = if !present(Layer::SolderMask(s)) {
             (Region::new(), Region::new())
-        } else if near.is_some() {
+        } else if self.overlay.is_some() {
             (
                 Region::new(),
                 combine(&metal, &windows, OverlayRule::Difference),
