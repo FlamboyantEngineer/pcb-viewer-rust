@@ -153,6 +153,10 @@ Sources: `scene3d.rs` and `scene3d/` in `crates/ecad-scene/src/` and in `crates/
   layers, switches and looks of a `SceneState`: a part that is seen before the board, what is behind something hidden, what a
   `Clip` leaves and its cut faces. The view uses the same rules. The `Hit` has the triangle too, by which
   `Features::face_at` gives the face for measuring and aligning. A cut face and the colours of materials have none.
+- **3.17** The cube and its axes have the projection of the view. In perspective their far edges are shorter, by as
+  much as the camera's field of view (from 36 degrees on, that of 36) gives a cube that fills the picture. In a
+  parallel view parallel edges stay parallel. A click takes what is drawn under it in both. A side that the view
+  is straight at has the same size in both.
 
 ## PV-V3D-4 Look
 
