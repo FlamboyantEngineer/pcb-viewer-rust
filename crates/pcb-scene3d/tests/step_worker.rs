@@ -3,6 +3,10 @@
 #![allow(missing_docs, reason = "a test file has no public items to document")]
 
 #[cfg(all(feature = "step", not(target_arch = "wasm32")))]
+#[path = "support/iges.rs"]
+#[allow(dead_code, reason = "each test file uses a part of it")]
+mod iges;
+#[cfg(all(feature = "step", not(target_arch = "wasm32")))]
 #[path = "support/solid.rs"]
 #[allow(dead_code, reason = "each test file uses a part of it")]
 mod solid;
@@ -19,7 +23,7 @@ mod tests {
     use pcb_scene3d::step::worker::{Worker, WorkerError, serve};
     use pcb_scene3d::step::{TOLERANCE_MM, parts, read, set_reader};
 
-    use super::solid;
+    use super::{iges, solid};
 
     /// What this program does when it is started as a worker.
     pub fn work(how: &str) -> std::io::Result<()> {
@@ -51,6 +55,11 @@ mod tests {
         let model = worker.model(&step, TOLERANCE_MM, &go).unwrap();
         assert_eq!(Ok(model), read(&step, TOLERANCE_MM));
         assert_eq!(worker.parts(&step, &go).unwrap(), parts(&step).unwrap());
+        let mut file = iges::Iges::new();
+        file.loose(&iges::block([0.0; 3], [1.0; 3]));
+        let file = file.file().into_bytes();
+        let model = worker.model(&file, TOLERANCE_MM, &go).unwrap();
+        assert_eq!(Ok(model), read_bytes(&file, ModelFormat::Iges));
 
         let empty = b"ISO-10303-21;HEADER;ENDSEC;DATA;ENDSEC;";
         let refused = |bytes: &[u8]| match worker.model(bytes, TOLERANCE_MM, &go) {

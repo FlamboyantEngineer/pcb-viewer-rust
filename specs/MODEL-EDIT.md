@@ -12,6 +12,7 @@ Sources: `crates/pcb-scene3d/src/{edit,feature}.rs`, `edit/`, `step/{source,text
 | Format | Read in parts | Edit in parts | Replace whole | Written as |
 | --- | --- | --- | --- | --- |
 | STEP, also compressed | yes | yes | yes | STEP, not compressed after an edit in parts |
+| IGES, also compressed | yes | yes | yes | the STEP file made from it when it is opened ([IGES.md](IGES.md)) |
 | VRML, STL | inventory and triangles | no | yes | the bytes that were given |
 
 ## PV-REPAIR-1 Names and coordinates

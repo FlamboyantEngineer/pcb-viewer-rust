@@ -11,6 +11,7 @@ in `crates/pcb-scene3d/examples/`.
 | Format | Survey | Written as |
 | --- | --- | --- |
 | STEP, also compressed (feature `step`) | yes | the same text with other colours and without the marks, not compressed |
+| IGES, also compressed (feature `step`) | yes | the STEP file made from it ([IGES.md](IGES.md)), also without a choice |
 | VRML 2, also compressed | yes | one shape for each material, with the same triangles, not compressed |
 | STL | yes, and its pieces | not written: it has no colours |
 

@@ -50,9 +50,9 @@ All pictures come from the demo designs in `examples/`; see [how to make them](d
 | Input | The model in memory, or as JSON | Design files: use a reader crate |
 | Boards | Any layer count, blind vias, filled, capped and plugged vias, slots, negative planes, flexible regions, knockout text | Pouring copper, design rule checks |
 | Schematics | Hierarchy, repeated sheets, multi-unit parts, buses, harnesses, variants | Electrical rule checks, simulation |
-| Component models | STEP (feature `step`), VRML 2.0, STL, extruded shapes | VRML 1.0, OBJ and glTF as input |
+| Component models | STEP and IGES (feature `step`), VRML 2.0, STL, extruded shapes | VRML 1.0, OBJ and glTF as input |
 | Model repair | STEP in parts: fetch, close, sew, split, replace; any format whole | Curved faces without a CAD program |
-| Export | SVG, PNG, GLB, JSON, repaired STEP models | PDF, STEP of boards, fabrication files |
+| Export | SVG, PNG, GLB, JSON, repaired STEP models, STEP from IGES | PDF, STEP of boards, fabrication files |
 | Text | Stroke font, two bundled outline fonts | Chinese, Japanese and Korean stroke glyphs, kerning |
 | Assemblies | Contacts, gaps and overlaps of bodies, with areas and depths | Bonds, forces, thermal contact |
 | Views | egui with the `glow` renderer, WebGL 2 | egui with `wgpu`; editing |

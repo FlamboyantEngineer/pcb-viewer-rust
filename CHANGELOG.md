@@ -9,6 +9,12 @@ The 3D scenes, alignment and measuring are in the new crate `ecad-scene`, which 
 `ecad-egui` has the same types under their old paths, so no import changes. The tools of the 3D view have one
 protocol, and what it reports can grow without breaking a program.
 
+### IGES models
+
+`pcb_scene3d::iges::to_step` (feature `step`) makes a STEP file of an IGES file: it joins the loose faces that most of
+them have into solids. The model loaders, `edit` and `refine` take `.igs` and `.iges` files too. `ModelFormat` has the new
+variant `Iges`, so a `match` on it needs an arm for it. `MODEL_EXTENSIONS` has nine names.
+
 ### View cube
 
 The view cube is drawn in perspective while the view is, and in parallel while the view is parallel.

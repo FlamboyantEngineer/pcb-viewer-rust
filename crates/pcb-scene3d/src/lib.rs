@@ -52,6 +52,8 @@ pub mod feature;
 #[cfg(feature = "glb")]
 pub mod glb;
 pub mod gzip;
+#[cfg(feature = "step")]
+pub mod iges;
 pub mod jobs;
 #[cfg(feature = "kicad")]
 pub mod kicad;
