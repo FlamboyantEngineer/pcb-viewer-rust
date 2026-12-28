@@ -139,9 +139,19 @@ impl Boxes {
                 let (p, q) = (at(i as f64), at(i as f64 + 1.0));
                 let low = |k: usize| ((p[k].min(q[k]) - slack) / self.size).floor() as i64;
                 let high = |k: usize| ((p[k].max(q[k]) + slack) / self.size).floor() as i64;
-                for x in low(0)..=high(0) {
-                    for y in low(1)..=high(1) {
-                        for z in low(2)..=high(2) {
+                let (low, high) = ([0, 1, 2].map(low), [0, 1, 2].map(high));
+                let boxes = (0..3).fold(1.0, |n, k| n * (high[k].abs_diff(low[k]) as f64 + 1.0));
+                if boxes > self.cells.len() as f64 {
+                    // Of few points in a small place all are looked at instead.
+                    let near =
+                        |cell: &[i64; 3]| (0..3).all(|k| (low[k]..=high[k]).contains(&cell[k]));
+                    let near = self.cells.iter().filter(|(cell, _)| near(cell));
+                    out.extend(near.flat_map(|(_, points)| points));
+                    continue;
+                }
+                for x in low[0]..=high[0] {
+                    for y in low[1]..=high[1] {
+                        for z in low[2]..=high[2] {
                             out.extend(self.cells.get(&[x, y, z]).into_iter().flatten());
                         }
                     }
@@ -260,6 +270,12 @@ fn cut(uses: Vec<Use>, vertices: &Vertices, reach: f64) -> Vec<Use> {
                 Curve::Line(_) => rest.nearest(vertices.all[v], &[]).0,
                 Curve::Arc(_) | Curve::Spline(_) => t,
             };
+            // Where another vertex cut it already there is nothing left between the two.
+            let (start, end) = rest.range();
+            let near = 1e-9 * (end - start);
+            if t - start <= near || end - t <= near {
+                continue;
+            }
             let [before, behind] = rest.split(t);
             push(before, [from, v]);
             (rest, from) = (behind, v);
@@ -457,4 +473,43 @@ fn shells(
         shell.faces.push(own);
     }
     out.into_values().collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::spline::{Knots, Spline, weighted};
+    use super::*;
+
+    /// Two vertices beside a curve, one on each side, in the same place along it: too far from each other to be
+    /// one, and both near enough to lie on it.
+    #[test]
+    fn a_curve_is_cut_once_in_one_place() {
+        let points = [[0.0; 3], [1.0, 2.0, 0.0], [2.0, 0.0, 0.0]].map(|p| weighted(p, 1.0));
+        let knots = Knots::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0], 3).unwrap();
+        let curve = Curve::Spline(Spline::new(knots, points.to_vec(), (0.0, 1.0)).unwrap());
+        let reach = 1e-3;
+        for curve in [curve, Curve::Line([[0.0, 1.0, 0.0], [2.0, 1.0, 0.0]])] {
+            let mut vertices = Vertices {
+                reach,
+                all: Vec::new(),
+                cells: HashMap::new(),
+            };
+            let [start, end] = curve.ends();
+            // The curve is level in its middle, [1, 1, 0].
+            let beside = [[1.0, 1.0 - 0.8 * reach, 0.0], [1.0, 1.0 + 0.8 * reach, 0.0]];
+            let places = [start, end, beside[0], beside[1]].map(|p| vertices.place(p));
+            assert_eq!(places, [0, 1, 2, 3]);
+            let own = Use {
+                face: 0,
+                looped: 0,
+                samples: samples(&curve),
+                curve,
+                ends: [0, 1],
+            };
+            let pieces = cut(vec![own], &vertices, reach);
+            assert_eq!(pieces.len(), 2);
+            assert_eq!((pieces[0].ends[0], pieces[1].ends[1]), (0, 1));
+            assert_eq!(pieces[0].ends[1], pieces[1].ends[0]);
+        }
+    }
 }

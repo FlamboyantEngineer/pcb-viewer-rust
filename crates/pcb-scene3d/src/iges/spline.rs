@@ -143,6 +143,57 @@ impl Knots {
         self.knots.insert(span + 1, t);
     }
 
+    /// Puts in all knots of `wanted` that are missing, each as often as it stands there, and gives the control
+    /// points for them. `wanted` rises and lies in the range. The work grows with the length of both alone.
+    fn refine(&mut self, wanted: &[f64], points: &[Weighted]) -> Vec<Weighted> {
+        let mut missing = Vec::new();
+        let mut at = 0;
+        for same in wanted.chunk_by(|a, b| is_same(*a, *b)) {
+            at += self.knots[at..].partition_point(|k| *k < same[0]);
+            let known = self.knots[at..].partition_point(|k| *k <= same[0]);
+            missing.extend(same.iter().skip(known));
+        }
+        let (Some(first), Some(last)) = (missing.first(), missing.last()) else {
+            return points.to_vec();
+        };
+        // From the end to the start, so that every value is still there when it is needed.
+        let p = self.degree;
+        let more = missing.len();
+        let (low, high) = (self.span(*first), self.span(*last) + 1);
+        let old = &self.knots;
+        let mut knots = vec![0.0; old.len() + more];
+        let mut made = vec![[0.0; 4]; points.len() + more];
+        made[..=low - p].copy_from_slice(&points[..=low - p]);
+        made[high - 1 + more..].copy_from_slice(&points[high - 1..]);
+        knots[..=low].copy_from_slice(&old[..=low]);
+        knots[high + p + more..].copy_from_slice(&old[high + p..]);
+        let mut from = high + p - 1;
+        let mut to = from + more;
+        for t in missing.into_iter().rev() {
+            while t <= old[from] && from > low {
+                made[to - p - 1] = points[from - p - 1];
+                knots[to] = old[from];
+                from -= 1;
+                to -= 1;
+            }
+            made[to - p - 1] = made[to - p];
+            for level in 1..=p {
+                let next = to - p + level;
+                let rest = knots[to + level] - t;
+                made[next - 1] = if rest > 0.0 {
+                    let ratio = rest / (knots[to + level] - old[from - p + level]);
+                    mix(made[next], made[next - 1], ratio)
+                } else {
+                    made[next]
+                };
+            }
+            knots[to] = t;
+            to -= 1;
+        }
+        self.knots = knots;
+        made
+    }
+
     /// Cuts everything outside of `from..to` off, which has to be inside the range.
     fn clip(&mut self, from: f64, to: f64, lines: &mut [Vec<Weighted>]) {
         let p = self.degree;
@@ -251,14 +302,10 @@ impl Spline {
     fn raised_once(&self) -> Self {
         let p = self.knots.degree;
         let mut knots = self.knots.clone();
-        let mut lines = [self.points.clone()];
         let distinct = knots.distinct();
-        for t in &distinct {
-            while knots.count(*t) < p {
-                knots.insert(*t, &mut lines);
-            }
-        }
-        let [points] = lines;
+        let every = distinct.iter().flat_map(|t| std::iter::repeat_n(*t, p));
+        let every: Vec<f64> = every.collect();
+        let points = knots.refine(&every, &self.points);
         let mut raised = vec![points[0]];
         for piece in points.windows(p + 1).step_by(p) {
             for i in 1..=p + 1 {
@@ -283,14 +330,8 @@ impl Spline {
 
     /// The same curve with these knots put in where it does not have them.
     fn refined(mut self, wanted: &[f64]) -> Self {
-        let mut lines = [self.points];
-        for same in wanted.chunk_by(|a, b| is_same(*a, *b)) {
-            while self.knots.count(same[0]) < same.len() {
-                self.knots.insert(same[0], &mut lines);
-            }
-        }
-        let [points] = lines;
-        Self { points, ..self }
+        self.points = self.knots.refine(wanted, &self.points);
+        self
     }
 
     /// The same curve with the parameters `0..1`.
@@ -459,6 +500,31 @@ mod tests {
             let [_, slope] = curve.evaluate(t);
             let step = sub(curve.at(t + 1e-6), curve.at(t - 1e-6));
             assert!(length(sub(slope, step.map(|v| v / 2e-6))) < 1e-3, "{t}");
+        }
+    }
+
+    /// Knots put in together give what they give one after the other.
+    #[test]
+    fn many_knots_are_put_in_at_once() {
+        let curve = sample();
+        let (from, to) = curve.range();
+        let mut wanted = vec![from; 4];
+        wanted.extend([2.1, 2.1, 2.5, 2.5, 2.5, 3.0, 3.3, 3.9]);
+        wanted.extend([to; 4]);
+        for wanted in [&wanted[..], &wanted[..4], &wanted[3..6], &[], &[2.5]] {
+            let many = curve.clone().refined(wanted);
+            let mut knots = curve.knots.clone();
+            let mut lines = [curve.points.clone()];
+            for same in wanted.chunk_by(|a, b| is_same(*a, *b)) {
+                while knots.count(same[0]) < same.len() {
+                    knots.insert(same[0], &mut lines);
+                }
+            }
+            assert_eq!(many.knots, knots);
+            assert_eq!(many.points.len(), lines[0].len());
+            for (a, b) in many.points.iter().zip(&lines[0]) {
+                near(plain(*a), plain(*b));
+            }
         }
     }
 

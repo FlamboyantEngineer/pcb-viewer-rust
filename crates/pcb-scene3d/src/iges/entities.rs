@@ -227,10 +227,12 @@ impl Reader<'_> {
             // Where the pointers are: single ones, and lists as the place of their length, the
             // first pointer and the step to the next one.
             let (single, lists): (&[usize], &[[usize; 3]]) = match kind {
-                118 | 120 | 122 | 142 => (&[0, 1], &[]),
+                118 | 120 => (&[0, 1], &[]),
+                122 | 144 | 430 | 510 => (&[0], &[]),
+                // Before the pointers stands how the curve was made.
+                142 => (&[1, 2, 3], &[]),
                 140 => (&[4], &[]),
                 143 => (&[1], &[[2, 3, 1]]),
-                144 | 430 | 510 => (&[0], &[]),
                 184 => (&[], &[[0, 1, 1]]),
                 186 => (&[0], &[[2, 3, 2]]),
                 308 => (&[], &[[2, 3, 1]]),
@@ -1110,6 +1112,13 @@ fn power_surface(v: &Values, m: &Mat4) -> Option<SplineSurface> {
     let us = v.numbers(4, rows + 1)?;
     let vs = v.numbers(5 + rows, columns + 1)?;
     let first = 6 + rows + columns;
+    // All patches are there before there is room for them.
+    let patches = (rows.checked_sub(1)?.checked_mul(columns + 1)?).checked_add(columns)?;
+    v.0.get(
+        first
+            .checked_add(patches.checked_mul(48)?)?
+            .checked_sub(1)?,
+    )?;
     let mut points = vec![vec![[0.0; 4]; 3 * columns + 1]; 3 * rows + 1];
     for i in 0..rows {
         for j in 0..columns {

@@ -33,7 +33,8 @@ The view cube is drawn in perspective while the view is, and in parallel while t
 ### Finding designs
 
 New in `ecad_model::files`: `FoundDesign` and `FoundKind`, what the readers find in a folder or an upload; `PathList`, which
-finds a file in the spelling that a design uses; and `Folder::paths`, the files of a folder on disk.
+finds a file in the spelling that a design uses; `Respelled`, a source that does so for a reader; and `Folder::paths`, the
+files of a folder on disk.
 
 ### Sources
 

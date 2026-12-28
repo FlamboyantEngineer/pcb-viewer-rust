@@ -124,6 +124,10 @@ fn what_does_not_matter_is_no_change() {
     let changed = areas(&b.content(), &a.content());
     assert_eq!(changed, [Area::Components, Area::Tracks]);
 
+    let mut tied = a.clone();
+    tied.board.components[0].net_ties = vec![vec!["1".into(), "2".into()]];
+    assert_eq!(areas(&tied.content(), &a.content()), [Area::Components]);
+
     // PV-EDIT-2.2: one track is another one, and two are new.
     let track = b.board.tracks[0].clone();
     b.board.tracks.extend([track.clone(), track]);

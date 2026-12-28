@@ -10,7 +10,7 @@ use crate::Design;
 
 mod found;
 
-pub use found::{FoundDesign, FoundKind, PathList};
+pub use found::{FoundDesign, FoundKind, PathList, Respelled};
 
 /// Files by path, for the readers. Paths are as the reader builds them from the name of the project and the links in
 /// its documents, with `/` between folders.

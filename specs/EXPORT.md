@@ -11,13 +11,15 @@ the test modules in the sources.
 - **1.1** `export::StepAssembly` puts parts at places and in groups, which can be in each other. A board is a group with the
   part `Board` and its components, which have their designators as names. Lengths are millimetres.
 - **1.2** A STEP file goes in as it is: its surfaces, colours, names and own assembly stay. An IGES file is converted
-  ([IGES.md](IGES.md)). A file with the same bytes is there once, however often it is placed.
+  ([IGES.md](IGES.md)). Without a stated format the contents tell it. A file with the same bytes is there once,
+  however often it is placed.
 - **1.3** A component stands where the scene has it ([SCENE.md](SCENE.md)). Components that are not populated and models that
   are hidden are left out, and so are the components in `hidden_components`. `is_bare_board_hidden` leaves out the board.
 - **1.4** VRML and STL models, extruded bodies and models that are scaled or mirrored become flat faces, one for each triangle.
   Triangles that share edges are one body, a solid where they close. Each keeps its colour.
 - **1.5** Text outside of ASCII is written as the exchange format has it.
-- **1.6** A model that cannot be added is returned with its component and the reason. The rest is written.
+- **1.6** A model that cannot be added is returned with its component and the reason. The rest is written. One whose
+  entity ids leave no room for others is too large.
 - **1.7** `StepAssembly::is_empty` is true until a part is placed at any level of the assembly.
   Loading a model or adding an empty group leaves the assembly empty.
 

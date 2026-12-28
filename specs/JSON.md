@@ -64,7 +64,8 @@ Sources: `crates/ecad-model/src/serde_util.rs` and the types themselves. Tests: 
   If a folder lacks the requested file, the search continues with the next spelling. Errors listing a folder or
   checking a matching file reach the reader.
 - **5.4** `files::PathList` finds a path of a list as a design writes it: with `\` or `/`, with `.` and `..`, and in another case when
-  no path has the exact spelling.
+  no path has the exact spelling. `Respelled` is a source that finds its files so, and `PathList::respell` gives a design that was
+  read from it the paths of the list.
 - **5.5** `files::FoundDesign` is a design that a reader found among many files: its format, kind, path, name and files.
   All readers give this one type, and each opens its own.
 - **5.6** `Folder::paths` lists the files of a folder and those below it. It leaves out names that begin with a dot, and does not

@@ -1,6 +1,9 @@
 //! The colour bar.
 
 use ecad_field::{ColorScale, Mapping, Position, Stats, Validity};
+#[cfg(feature = "legend")]
+use rusty_components::theme::Weight;
+
 #[cfg(not(feature = "legend"))]
 use egui::{Align2, FontId, Mesh, Sense, Shape, StrokeKind, vec2};
 use egui::{Color32, Pos2, Rect, Response, Stroke, Ui, pos2};
@@ -8,6 +11,9 @@ use egui::{Color32, Pos2, Rect, Response, Stroke, Ui, pos2};
 use crate::scene3d::SceneWord;
 use crate::words::{FieldWord as Word, ViewWord, say};
 
+/// How wide the bar with its texts is at least.
+#[cfg(feature = "legend")]
+const LEAST_WIDTH: f32 = 112.0;
 #[cfg(not(feature = "legend"))]
 const BAR: f32 = 16.0;
 #[cfg(not(feature = "legend"))]
@@ -80,8 +86,30 @@ fn bar(
     notes: Vec<(Sign, ViewWord<'static>)>,
     height: f32,
 ) -> Response {
-    let legend = key(title, scale, (height / 28.0) as usize);
-    ui.add(signs(ui.ctx(), legend, notes).size(112.0, height))
+    let count = (height / 28.0) as usize;
+    let theme = rusty_components::Theme::of(ui);
+    let font = theme.control_font(rusty_components::Size::Sm, Weight::Regular);
+    let wide = |text: String| {
+        let ink = Color32::PLACEHOLDER;
+        ui.painter()
+            .layout_no_wrap(text, font.clone(), ink)
+            .size()
+            .x
+    };
+    // Beside its marks and signs the widget has its ramp and up to two gaps.
+    let beside = rusty_components::Size::Sm.icon_size(theme.tokens) + ui.spacing().item_spacing.x;
+    let heading = match scale.unit() {
+        "" => title.to_owned(),
+        unit => format!("{title} [{unit}]"),
+    };
+    let marks = scale.ticks(count).into_iter().map(|t| t.label);
+    let names = notes
+        .iter()
+        .map(|(_, word)| say(ui.ctx(), *word).into_owned());
+    let width = (marks.chain(names)).map(|text| wide(text) + beside);
+    let width = width.fold(wide(heading).max(LEAST_WIDTH), f32::max);
+    let legend = key(title, scale, count);
+    ui.add(signs(ui.ctx(), legend, notes).size(width.ceil(), height))
 }
 
 #[cfg(feature = "legend")]

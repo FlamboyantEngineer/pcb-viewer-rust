@@ -402,6 +402,35 @@ fn only_placed_parts_make_an_assembly_nonempty() {
     assert!(!out.is_empty());
 }
 
+/// PV-EXPORT-1.2: a file whose format nobody named goes in as what it is.
+#[test]
+fn a_file_without_a_format_keeps_its_surfaces() {
+    let with = |format| {
+        let mut out = StepAssembly::new("scene");
+        let part = out.model_file("block", &block(), format).expect("a part");
+        out.place(None, "a", part, &IDENTITY);
+        out.finish()
+    };
+    assert_eq!(with(ModelFormat::Unknown), with(ModelFormat::Step));
+}
+
+/// PV-EXPORT-1.6: a file that leaves no ids for what the assembly adds is refused.
+#[test]
+fn the_highest_ids_are_refused() {
+    let text = String::from_utf8(block()).expect("ASCII");
+    let far = text.replace(
+        "ENDSEC;\nEND-ISO",
+        &format!(
+            "#{}=DIRECTION('',(0.,0.,1.));\nENDSEC;\nEND-ISO",
+            u64::MAX - 1
+        ),
+    );
+    assert_ne!(far, text);
+    let mut out = StepAssembly::new("scene");
+    let read = out.model_file("block", far.as_bytes(), ModelFormat::Step);
+    assert_eq!(read.err(), Some(ModelError::TooLarge("ids")));
+}
+
 /// PV-EXPORT-1.1, 1.2: a file of this crate goes into another one, with groups in groups.
 #[test]
 fn assemblies_stand_in_each_other() {

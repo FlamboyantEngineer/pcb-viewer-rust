@@ -10,7 +10,7 @@ use super::facets;
 use super::prism::Shapes;
 use crate::gzip::unpacked;
 use crate::iges::{self, write};
-use crate::loaders::{LoadedModel, ModelError, read_bytes};
+use crate::loaders::{LoadedModel, ModelError, read_bytes, sniff_format};
 use crate::math::{IDENTITY, Mat4};
 use crate::step::{decode, text};
 
@@ -147,6 +147,10 @@ impl StepAssembly {
         if let Some(part) = self.known.get(&key) {
             return Ok(PartId(*part));
         }
+        let format = match format {
+            ModelFormat::Unknown => sniff_format(&unpacked(bytes)?),
+            format => format,
+        };
         let part = match format {
             ModelFormat::Step => self.step(name, &decode(&unpacked(bytes)?))?,
             ModelFormat::Iges => self.step(name, &iges::to_step(bytes)?.step)?,
@@ -209,7 +213,9 @@ impl StepAssembly {
         let shift = self.last;
         let last = shift
             .checked_add(found.last())
-            .ok_or(ModelError::TooLarge("bytes"))?;
+            // Ids for what the assembly adds behind this file are left.
+            .filter(|last| *last <= u64::MAX / 2)
+            .ok_or(ModelError::TooLarge("ids"))?;
         self.last = last;
         for (id, entity) in found.shifted(shift) {
             self.write(id, &entity);

@@ -1,8 +1,11 @@
 //! The designs that a reader finds among many files.
 
+use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
+use std::io;
 
-use crate::SourceFormat;
+use super::SourceFiles;
+use crate::{Design, SourceFormat};
 
 /// A design among many files: what to show in a list, and what its reader opens.
 ///
@@ -83,6 +86,63 @@ impl<'a> PathList<'a> {
     }
 }
 
+impl PathList<'_> {
+    /// Gives the files that `design` names the paths of the list, in place of the spelling in the design.
+    pub fn respell(&self, design: &mut Design) {
+        let names = design.source.board_file.iter_mut();
+        let sheets = design.schematic.iter_mut().flat_map(|s| &mut s.sheets);
+        let sheets = sheets.flat_map(|sheet| {
+            let below = sheet.sheet_symbols.iter_mut().map(|s| &mut s.file_name);
+            below.chain([&mut sheet.file_name])
+        });
+        let notes = design.diagnostics.iter_mut();
+        let notes = notes.filter_map(|note| note.file.as_mut());
+        for name in names.chain(sheets).chain(notes) {
+            if let Some(path) = self.find(name).filter(|path| path != name) {
+                path.clone_into(name);
+            }
+        }
+    }
+}
+
+/// A source whose files are asked for in another spelling than they have: it finds them by a [`PathList`].
+/// What the list does not have is asked for as it is.
+///
+/// ```
+/// use std::collections::BTreeMap;
+/// use ecad_model::files::{PathList, Respelled, SourceFiles};
+///
+/// let mut files = BTreeMap::from([("Sub/Power.kicad_sch".to_owned(), b"(kicad_sch)".to_vec())]);
+/// let mut files = Respelled::new(PathList::new(&["Sub/Power.kicad_sch"]), &mut files);
+/// assert!(files.read("sub/power.kicad_sch")?.is_some());
+/// # Ok::<(), std::io::Error>(())
+/// ```
+pub struct Respelled<'a> {
+    list: PathList<'a>,
+    source: &'a mut dyn SourceFiles,
+}
+
+impl<'a> Respelled<'a> {
+    /// Finds the files of `source` by `list`.
+    pub fn new(list: PathList<'a>, source: &'a mut dyn SourceFiles) -> Self {
+        Self { list, source }
+    }
+}
+
+impl std::fmt::Debug for Respelled<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Respelled")
+            .field("list", &self.list)
+            .finish_non_exhaustive()
+    }
+}
+
+impl SourceFiles for Respelled<'_> {
+    fn read(&mut self, path: &str) -> io::Result<Option<Cow<'_, [u8]>>> {
+        self.source.read(self.list.find(path).unwrap_or(path))
+    }
+}
+
 /// `path` with `/` only and without `.`, `name/..` and empty names. A `..` that leads out of all folders stays.
 fn plain(path: &str) -> String {
     let rooted = path.starts_with(['/', '\\']);
@@ -128,6 +188,34 @@ mod tests {
         ] {
             assert_eq!(list.find(asked), found, "{asked}");
         }
+    }
+
+    #[test]
+    fn a_design_gets_the_spelling_of_the_list() {
+        // PV-JSON-5.4
+        let sheet = |file: &str, below: &[&str]| crate::schematic::Sheet {
+            file_name: file.to_owned(),
+            sheet_symbols: (below.iter())
+                .map(|file| crate::schematic::SheetSymbol {
+                    file_name: (*file).to_owned(),
+                    ..Default::default()
+                })
+                .collect(),
+            ..Default::default()
+        };
+        let mut design = Design::new(SourceFormat::KiCad, "x");
+        design.source.board_file = Some("a/x.pcb".to_owned());
+        design.schematic = Some(crate::Schematic {
+            sheets: vec![sheet("a/x.sch", &["a/Sub/y.sch", "a/gone.sch"])],
+            ..Default::default()
+        });
+        let note = crate::Diagnostic::warning("x", "y").in_file("a/Sub/y.sch");
+        design.diagnostics = vec![note];
+        PathList::new(&["a/X.pcb", "a/sub/Y.sch", "a/x.sch"]).respell(&mut design);
+        assert_eq!(design.source.board_file.as_deref(), Some("a/X.pcb"));
+        let sheets = design.schematic.unwrap().sheets;
+        assert_eq!(sheets, [sheet("a/x.sch", &["a/sub/Y.sch", "a/gone.sch"])]);
+        assert_eq!(design.diagnostics[0].file.as_deref(), Some("a/sub/Y.sch"));
     }
 
     #[test]

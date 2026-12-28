@@ -1061,6 +1061,34 @@ fn a_low_legend_keeps_the_names_of_its_signs() {
     assert!((60.0..160.0).contains(&height), "{height}");
 }
 
+/// PV-FIELD-2.7: a legend is as wide as its longest text, so that none is cut.
+#[test]
+fn a_legend_has_room_for_its_texts() {
+    fn cut(shape: &egui::Shape) -> bool {
+        match shape {
+            egui::Shape::Text(text) => text.galley.elided,
+            egui::Shape::Vec(all) => all.iter().any(cut),
+            _ => false,
+        }
+    }
+    let title = "Convective heat transfer coefficient";
+    let scale = ColorScale::linear(0.0, 1.0).unwrap().with_unit("W/(m²·K)");
+    let stats = ecad_field::Stats::of(Samples::new(vec![0.5, 2.0]).iter());
+    let mut harness = Harness::new();
+    let mut size = egui::Vec2::ZERO;
+    for title in ["Heat", title] {
+        let mut shapes = Vec::new();
+        for _ in 0..2 {
+            shapes = harness.shapes(|ui| {
+                let legend = ecad_egui::color_legend(ui, title, &scale, Some(&stats), 160.0);
+                size = legend.rect.size();
+            });
+        }
+        assert!(!shapes.iter().any(|s| cut(&s.shape)), "{title}");
+    }
+    assert!(size.x > 150.0, "{size:?}");
+}
+
 /// PV-FIELD-2.7
 #[cfg(feature = "legend")]
 #[test]
