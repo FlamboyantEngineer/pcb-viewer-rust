@@ -18,6 +18,8 @@ the test modules in the sources.
   Triangles that share edges are one body, a solid where they close. Each keeps its colour.
 - **1.5** Text outside of ASCII is written as the exchange format has it.
 - **1.6** A model that cannot be added is returned with its component and the reason. The rest is written.
+- **1.7** `StepAssembly::is_empty` is true until a part is placed at any level of the assembly.
+  Loading a model or adding an empty group leaves the assembly empty.
 
 ## PV-EXPORT-2 The board
 

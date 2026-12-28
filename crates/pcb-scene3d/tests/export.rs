@@ -381,6 +381,27 @@ fn other_formats_and_scaled_models_become_flat_faces_and_what_fails_is_named() {
     assert_eq!((inventory(&file).bodies.len(), left_out.len()), (1, 0));
 }
 
+/// PV-EXPORT-1.7: an empty board group and a model without a placement contribute no parts.
+#[test]
+fn only_placed_parts_make_an_assembly_nonempty() {
+    let mut out = StepAssembly::new("panel");
+    assert!(out.is_empty());
+    let hidden = BoardOptions {
+        is_bare_board_hidden: true,
+        ..BoardOptions::default()
+    };
+    let missing = out.board("hidden", &IDENTITY, &plain(), &hidden, &files());
+    assert_eq!(missing.len(), 0);
+    let part = out
+        .model_file("block", &block(), ModelFormat::Step)
+        .expect("a part");
+    let group = out.group(None, "row", &IDENTITY);
+    let nested = out.group(Some(group), "pair", &IDENTITY);
+    assert!(out.is_empty());
+    out.place(Some(nested), "a", part, &IDENTITY);
+    assert!(!out.is_empty());
+}
+
 /// PV-EXPORT-1.1, 1.2: a file of this crate goes into another one, with groups in groups.
 #[test]
 fn assemblies_stand_in_each_other() {

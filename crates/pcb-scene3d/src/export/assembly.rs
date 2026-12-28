@@ -100,6 +100,15 @@ impl StepAssembly {
         GroupId(id)
     }
 
+    /// Whether no part has been placed, even in a nested group. A board can leave
+    /// an empty group when its body is hidden and none of its models can be added.
+    pub fn is_empty(&self) -> bool {
+        self.groups
+            .iter()
+            .flat_map(|group| &group.members)
+            .all(|member| matches!(member.what, What::Group(_)))
+    }
+
     /// Puts a part somewhere in a group, or in the assembly without one. The place must only move and turn:
     /// STEP has no scale there, and one in the matrix is lost. [`Self::model`] takes any matrix.
     ///
