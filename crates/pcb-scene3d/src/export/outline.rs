@@ -31,6 +31,8 @@ const LONGER_CHORD: f64 = 1.05;
 const NARROWEST_TIP: f64 = 2e-3;
 /// A corner that turns back by more than this is such a point, as the sine of what is left.
 const SHARPEST: f64 = 0.03;
+/// A longer line keeps its ends, so that it does not turn, millimetres. Short lines beside it would else take it along.
+const EXACT_LINE: f64 = 0.2;
 /// Sides of a polygon that can be a whole circle: more than the widest chord leaves.
 const LEAST_SIDES: usize = 15;
 
@@ -296,7 +298,9 @@ fn join_lines(outline: &mut Outline, slack: f64) {
     let n = outline.corners.len();
     let is_line = |i: usize| outline.sides[i % n] == Side::Line;
     let mut kept: BTreeSet<usize> = BTreeSet::new();
-    for i in (0..n).filter(|i| !is_line(*i)) {
+    let is_long =
+        |i: usize| distance(outline.corners[i], outline.corners[(i + 1) % n]) > EXACT_LINE;
+    for i in (0..n).filter(|i| !is_line(*i) || is_long(*i)) {
         kept.extend([i, (i + 1) % n]);
     }
     if kept.is_empty() {
@@ -686,14 +690,20 @@ mod tests {
     /// PV-EXPORT-2.7
     #[test]
     fn a_joined_line_that_would_meet_another_outline_keeps_its_corners() {
-        let hole = |top: f64| vec![[1.0, 1.0], [1.0, top], [3.0, top], [3.0, 1.0]];
-        // The side goes back by 0.008 mm where it stands for a bay, and the hole reaches into the bulge of it.
+        let hole = |top: f64| vec![[1.97, 1.0], [1.97, top], [2.03, top], [2.03, 1.0]];
+        // One line stands for a bay of 0.008 mm, and the hole reaches into the bay.
         let mut ring = vec![[0.0, 0.0], [4.0, 0.0], [4.0, 4.0]];
-        ring.extend([[3.5, 4.008], [0.5, 4.008], [0.0, 4.0]]);
+        ring.extend([
+            [2.1, 4.0],
+            [2.05, 4.008],
+            [1.95, 4.008],
+            [1.9, 4.0],
+            [0.0, 4.0],
+        ]);
         let far = fit_all(&[ring.clone(), hole(3.9)], 0.01);
-        assert_eq!(far[0].sides.len(), 4);
+        assert_eq!(far[0].sides.len(), 6);
         let close = fit_all(&[ring, hole(4.004)], 0.01);
-        assert_eq!(close[0].sides.len(), 6);
+        assert_eq!(close[0].sides.len(), 8);
         assert_eq!(close[1].sides.len(), 4);
     }
 
@@ -703,5 +713,17 @@ mod tests {
         let ring = mesh::circle([0.0; 2], 0.45, 16);
         assert_eq!(fit(&ring, 0.0).expect("a polygon").sides.len(), 16);
         assert_eq!(arcs(&fit(&ring, 0.01).expect("a circle")).len(), 1);
+    }
+
+    /// PV-EXPORT-2.7
+    #[test]
+    fn a_long_line_does_not_turn_with_the_short_ones_beside_it() {
+        let end = [[3.05, 0.002], [3.1, 0.005], [3.15, 0.009]];
+        let mut ring = vec![[0.0, 0.0], [3.0, 0.0]];
+        ring.extend(end);
+        ring.extend([[3.15, 2.0], [0.0, 2.0]]);
+        let corners = fit(&ring, 0.01).expect("an area").corners;
+        assert!(corners.contains(&[3.0, 0.0]), "{corners:?}");
+        assert_eq!(corners.len(), 5);
     }
 }

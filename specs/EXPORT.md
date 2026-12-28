@@ -33,8 +33,8 @@ the test modules in the sources.
 - **2.6** Parts of an area narrower than 0.001 mm are left out, and an arc that would meet another side keeps its chords, so
   that the bodies are valid solids.
 - **2.7** The walls of copper, and of laminate beside it, stay within 0.01 mm of the outline, the default tolerance of the 3D
-  view. Runs of short lines and flat arcs become one line, and polygons that near a circle become arcs. Holes and
-  the plain board stay exact. A side that would meet another one keeps its corners.
+  view. Runs of short lines and flat arcs become one line, and polygons that near a circle become arcs. Holes,
+  the plain board and lines longer than 0.2 mm stay exact. A side that would meet another one keeps its corners.
 
 ## PV-EXPORT-3 Holes
 
