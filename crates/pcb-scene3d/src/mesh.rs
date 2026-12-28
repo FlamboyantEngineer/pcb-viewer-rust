@@ -4,7 +4,7 @@ use i_overlay::core::{fill_rule::FillRule, overlay_rule::OverlayRule};
 use i_overlay::float::single::SingleFloatOverlay;
 
 use crate::SceneLayer;
-use crate::math::{Mat4, apply, cross, normalize, sub};
+use crate::math::{Mat4, apply, cross, dot, normalize, sub};
 
 /// Most holes triangulated in one piece. Earcut joins each hole to the outline built so far,
 /// so one face costs about holes × vertices: a solder mask with 20,000 openings took seconds.
@@ -83,19 +83,18 @@ impl Mesh {
     }
 
     /// Adds a triangle with given vertex normals, falling back to the flat normal where a
-    /// normal is missing.
+    /// normal is missing, undefined or points against the winding.
     pub fn triangle_with_normals(&mut self, p: [[f64; 3]; 3], n: [Option<[f64; 3]>; 3]) {
         let flat = normalize(cross(sub(p[1], p[0]), sub(p[2], p[0])));
         let i = self.positions.len() as u32;
         for k in 0..3 {
-            let nk = n[k].map_or(flat, normalize);
-            // A normal pointing against the winding is a seam artefact; use the flat one.
-            let nk = if nk[0] * flat[0] + nk[1] * flat[1] + nk[2] * flat[2] < 0.0 {
-                flat
-            } else {
-                nk
-            };
-            self.vertex(p[k], nk);
+            // At a surface pole the tangent can vanish, giving a NaN normal.
+            // Requiring a nonnegative dot product also rules out reversed seam normals.
+            let normal = n[k]
+                .map(normalize)
+                .filter(|&v| dot(v, flat) >= 0.0)
+                .unwrap_or(flat);
+            self.vertex(p[k], normal);
         }
         self.indices.extend([i, i + 1, i + 2]);
     }
@@ -409,6 +408,22 @@ pub fn circle(center: Xy, radius: f64, segments: usize) -> Vec<Xy> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_missing_or_undefined_normal_only_flattens_its_own_corner() {
+        let points = [[0.0; 3], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
+        for bad in [None, Some([f64::NAN; 3]), Some([f64::INFINITY, 0.0, 0.0])] {
+            let mut mesh = Mesh::default();
+            mesh.triangle_with_normals(
+                points,
+                [bad, Some([3.0, 4.0, 0.0]), Some([-1.0, 0.0, 0.0])],
+            );
+            assert_eq!(
+                mesh.normals,
+                [[1.0, 0.0, 0.0], [0.6, 0.8, 0.0], [1.0, 0.0, 0.0]]
+            );
+        }
+    }
 
     #[test]
     fn non_uniform_and_mirrored_scales_keep_normals_perpendicular() {
