@@ -9,6 +9,10 @@ The 3D scenes, alignment and measuring are in the new crate `ecad-scene`, which 
 `ecad-egui` has the same types under their old paths, so no import changes. The tools of the 3D view have one
 protocol, and what it reports can grow without breaking a program.
 
+### View cube
+
+The view cube is drawn in perspective while the view is, and in parallel while the view is parallel.
+
 ### Net ties
 
 `Component::net_ties` names the pads that copper of a part joins on purpose. A `Component` made without
