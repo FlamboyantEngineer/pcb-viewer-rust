@@ -14,8 +14,8 @@ const BAR: f32 = 16.0;
 const LINE: f32 = 16.0;
 
 /// Shows the colours of a scale with its marks, unit and lines of equal value, and below it the
-/// signs for what `stats` counts beside values in range. It takes `height` points and as much width
-/// as its texts need.
+/// signs for what `stats` counts beside values in range. It takes `height` points, or more where its
+/// signs would have no place, and as much width as its texts need.
 pub fn color_legend(
     ui: &mut Ui,
     title: &str,
@@ -25,6 +25,22 @@ pub fn color_legend(
 ) -> Response {
     let notes = stats.map_or_else(Vec::new, |s| notes(scale, s));
     bar(ui, title, scale, notes, height)
+}
+
+/// The same key as [`color_legend`] lying down, `width` points wide and only as high as its lines of
+/// text need. It is for a view with little room beside the geometry.
+#[cfg(feature = "legend")]
+pub fn color_strip(
+    ui: &mut Ui,
+    title: &str,
+    scale: &ColorScale,
+    stats: Option<&Stats>,
+    width: f32,
+) -> Response {
+    let notes = stats.map_or_else(Vec::new, |s| notes(scale, s));
+    let legend = key(title, scale, (width / 45.0) as usize).horizontal();
+    // The widget makes itself high enough for its title, ramp and signs.
+    ui.add(signs(ui.ctx(), legend, notes).size(width, 1.0))
 }
 
 /// The same for what is drawn also where it has no data.
@@ -64,12 +80,21 @@ fn bar(
     notes: Vec<(Sign, ViewWord<'static>)>,
     height: f32,
 ) -> Response {
-    let mut legend = key(title, scale, (height / 28.0) as usize);
-    for (sign, word) in notes {
-        let text = say(ui.ctx(), word);
-        legend = legend.paint_swatch(text, move |painter, rect| sign.paint(painter, rect));
-    }
-    ui.add(legend.size(112.0, height))
+    let legend = key(title, scale, (height / 28.0) as usize);
+    ui.add(signs(ui.ctx(), legend, notes).size(112.0, height))
+}
+
+#[cfg(feature = "legend")]
+fn signs(
+    ctx: &egui::Context,
+    legend: rusty_components::ColorLegend,
+    notes: Vec<(Sign, ViewWord<'static>)>,
+) -> rusty_components::ColorLegend {
+    notes.into_iter().fold(legend, |legend, (sign, word)| {
+        legend.paint_swatch(say(ctx, word), move |painter, rect| {
+            sign.paint(painter, rect);
+        })
+    })
 }
 
 // Keep color_legend available to hosts that build without the widget library.
@@ -100,6 +125,8 @@ fn bar(
     let width = (BAR + 10.0 + wide(&mut marks.iter().map(|(_, g)| g.size().x)))
         .max(BAR + 6.0 + wide(&mut notes.iter().map(|(_, g)| g.size().x)))
         .max(heading.size().x);
+    // A sign without its name says nothing: the ramp keeps two lines, and the rest is added.
+    let height = height.max(LINE * (4 + notes.len()) as f32);
     let (rect, response) = ui.allocate_exact_size(vec2(width, height), Sense::hover());
     let painter = ui.painter_at(rect.expand(1.0));
     painter.galley(rect.min, heading, ink);

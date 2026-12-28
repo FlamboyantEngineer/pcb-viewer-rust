@@ -51,7 +51,8 @@ modules in those files, and `field-viewer --verify` for the pixels.
   a host, in equal steps. The text of a review does not hold them (PV-FIELD-44.4). As JSON they are written
   and not read.
 - **2.7** `color_legend` shows the bar, ticks, unit, isolines and each special case that the data has,
-  for a `Cycle` at any moment.
+  for a `Cycle` at any moment. A legend that is asked to be too low for the names of these cases is as
+  high as they need. `color_strip` (feature `legend`) is the same key lying down, for a narrow view.
 - **2.8** `color_legend`, `vector_legend`, `gap_list` and `profile_plot` write the words of the host (`FieldWord`, PV-V3D-4.17),
   and the last two write lengths in the unit they are given.
 
