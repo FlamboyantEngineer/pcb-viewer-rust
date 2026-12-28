@@ -8,7 +8,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use ecad_model::board::{Board, NetId, ValueSource, ViaProtection, text_bbox};
-use ecad_model::geometry::{Contour, Shape};
+use ecad_model::geometry::{Contour, Point, Shape};
 use ecad_model::layer::{Layer, LayerSpan, Side, StackEntry, StackMaterial};
 use i_overlay::core::{fill_rule::FillRule, overlay_rule::OverlayRule};
 use i_overlay::float::single::SingleFloatOverlay;
@@ -1302,12 +1302,21 @@ pub(super) fn revision(solids: &[Solid]) -> Revision {
     }))
 }
 
-/// `None` when it was stopped.
-pub(super) fn analyse(
+/// The bodies of a board, sorted by id, and what was found on the way.
+pub(super) struct Bodies {
+    pub solids: Vec<Solid>,
+    findings: Vec<Finding>,
+    origin: Point,
+    thickness: f64,
+}
+
+/// Cuts a board into its bodies, with all of its holes or only those of `drilled`. `None` when it was stopped.
+pub(super) fn bodies(
     board: &Board,
     options: &AnalysisOptions,
+    drilled: Option<&BTreeSet<HoleRef>>,
     watch: &Watch<'_>,
-) -> Option<Analysis> {
+) -> Option<Bodies> {
     let default = AnalysisOptions::default();
     let options = AnalysisOptions {
         tolerance: positive(options.tolerance, default.tolerance),
@@ -1321,6 +1330,7 @@ pub(super) fn analyse(
         ..SceneOptions::default()
     };
     let mut b = Builder::new(board, &scene, None);
+    b.drilled = drilled;
     b.for_analysis = true;
     b.board_levels = Levels::board(board, options.foil);
     b.levels = b.board_levels;
@@ -1361,11 +1371,26 @@ pub(super) fn analyse(
     let first = corners.next().unwrap_or([0.0; 2]);
     let second = corners.find(|p| (p[0] - first[0]).hypot(p[1] - first[1]) > SAME_LINE);
     collector.number([first, second.unwrap_or([first[0] + 1.0, first[1]])]);
-    let Collector {
+    Some(Bodies {
+        solids: collector.solids,
+        findings: collector.findings,
+        origin: b.scene.origin,
+        thickness: b.scene.thickness,
+    })
+}
+
+/// `None` when it was stopped.
+pub(super) fn analyse(
+    board: &Board,
+    options: &AnalysisOptions,
+    watch: &Watch<'_>,
+) -> Option<Analysis> {
+    let Bodies {
         solids,
         mut findings,
-        ..
-    } = collector;
+        origin,
+        thickness,
+    } = bodies(board, options, None, watch)?;
     let contacts = contacts(&solids, watch)?;
     let conductors = conductors(&solids, &contacts);
     for conductor in conductors.iter().filter(|c| c.nets.len() > 1) {
@@ -1375,8 +1400,8 @@ pub(super) fn analyse(
     findings.push(Finding::CoatingsNotBuilt);
     findings.sort_by_key(|f| std::cmp::Reverse::<Severity>(f.severity()));
     Some(Analysis {
-        origin: b.scene.origin,
-        thickness: b.scene.thickness,
+        origin,
+        thickness,
         revision: revision(&solids),
         solids,
         contacts,

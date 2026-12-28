@@ -520,3 +520,14 @@ pub fn build_while(
 ) -> Option<Analysis> {
     solids::analyse(board, options, &Watch::new(keep_going, 0, 0))
 }
+
+/// The solids of a board with only some of its holes, without looking for contacts.
+#[cfg(feature = "step")]
+pub(crate) fn solids_with(
+    board: &Board,
+    options: &AnalysisOptions,
+    drilled: &std::collections::BTreeSet<HoleRef>,
+) -> Vec<Solid> {
+    let watch = Watch::new(&|_| true, 0, 0);
+    solids::bodies(board, options, Some(drilled), &watch).map_or_else(Vec::new, |b| b.solids)
+}

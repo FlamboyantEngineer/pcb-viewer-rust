@@ -43,7 +43,7 @@ const UNITS: [f64; 11] = [
 
 /// A face as the file has it.
 #[derive(Debug)]
-pub(super) struct Face {
+pub(crate) struct Face {
     pub surface: Oriented,
     pub loops: Vec<Vec<Curve>>,
     pub color: Option<[f32; 3]>,

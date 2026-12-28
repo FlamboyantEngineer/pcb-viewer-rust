@@ -22,13 +22,13 @@ const MAX_BETWEEN: usize = 1000;
 const MAX_SLIVER: usize = 32;
 
 #[derive(Debug, Clone)]
-pub(super) struct Edge {
+pub(crate) struct Edge {
     pub curve: Curve,
     pub ends: [usize; 2],
 }
 
 #[derive(Debug, Default)]
-pub(super) struct Shell {
+pub(crate) struct Shell {
     pub vertices: Vec<Vec3>,
     pub edges: Vec<Edge>,
     pub faces: Vec<SewnFace>,
@@ -36,7 +36,7 @@ pub(super) struct Shell {
 }
 
 #[derive(Debug)]
-pub(super) struct SewnFace {
+pub(crate) struct SewnFace {
     /// Its place among the faces that were sewn.
     pub face: usize,
     /// Edges, and whether they are followed from their start.

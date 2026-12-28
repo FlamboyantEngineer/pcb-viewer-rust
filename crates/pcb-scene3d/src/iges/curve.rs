@@ -13,7 +13,7 @@ pub(super) const SAME_MM: f64 = 1e-6;
 const ROUND: f64 = 24.0;
 
 #[derive(Debug, Clone, PartialEq)]
-pub(super) enum Curve {
+pub(crate) enum Curve {
     Line([Vec3; 2]),
     Arc(Arc),
     Spline(Spline),
@@ -22,7 +22,7 @@ pub(super) enum Curve {
 /// Part of a circle or ellipse: `center + cos(t) x + sin(t) y`, with `x` and `y` at right angles, from
 /// `from` to a greater `to`.
 #[derive(Debug, Clone, Copy, PartialEq)]
-pub(super) struct Arc {
+pub(crate) struct Arc {
     pub center: Vec3,
     pub x: Vec3,
     pub y: Vec3,

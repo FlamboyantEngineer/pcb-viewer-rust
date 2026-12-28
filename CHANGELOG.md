@@ -9,6 +9,12 @@ The 3D scenes, alignment and measuring are in the new crate `ecad-scene`, which 
 `ecad-egui` has the same types under their old paths, so no import changes. The tools of the 3D view have one
 protocol, and what it reports can grow without breaking a program.
 
+### STEP export
+
+`pcb_scene3d::export` (feature `step`) writes boards with their components as one STEP file: the plain shape, the copper of the
+two faces, or all copper. `HoleFilter` chooses which holes are there. Component models keep their exact surfaces and
+colours. See [EXPORT.md](specs/EXPORT.md).
+
 ### IGES models
 
 `pcb_scene3d::iges::to_step` (feature `step`) makes a STEP file of an IGES file: it joins the loose faces that most of

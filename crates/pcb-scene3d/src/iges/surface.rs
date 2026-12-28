@@ -12,7 +12,7 @@ use crate::step::source::Frame;
 pub(super) type Uv = [f64; 2];
 
 #[derive(Debug, Clone)]
-pub(super) enum Surface {
+pub(crate) enum Surface {
     Plane(Frame),
     Cylinder {
         frame: Frame,
@@ -43,13 +43,13 @@ pub(super) enum Surface {
 
 /// A surface, and whether its normal is opposite to the one that the loops of the file go by.
 #[derive(Debug, Clone)]
-pub(super) struct Oriented {
+pub(crate) struct Oriented {
     pub surface: Surface,
     pub is_opposed: bool,
 }
 
 /// A frame with any reference direction.
-pub(super) fn frame(origin: Vec3, axis: Vec3) -> Frame {
+pub(crate) fn frame(origin: Vec3, axis: Vec3) -> Frame {
     let axis = normalize(axis);
     let least = (0..3).min_by(|a, b| axis[*a].abs().total_cmp(&axis[*b].abs()));
     let mut aside = [0.0; 3];
