@@ -20,7 +20,7 @@ use serde::{Deserialize, Serialize, Serializer};
 use crate::board::{Drill, Hole, KeepOut, Via, ViaMask, ViaProtection};
 use crate::geometry::{Coord, Point};
 use crate::layer::{Layer, LayerSpan};
-use crate::{Variant, VariantPart};
+use crate::{Variant, VariantPart, base64};
 
 /// An `f64` in the serde form of [`angle`].
 #[derive(Clone, Copy)]
@@ -150,78 +150,17 @@ pub(crate) mod angle3 {
     }
 }
 
-const ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-
-/// Standard base64 with padding.
-pub(crate) fn encode_base64(data: &[u8]) -> String {
-    let mut out = String::with_capacity(data.len().div_ceil(3) * 4);
-    for chunk in data.chunks(3) {
-        let b = [
-            chunk[0],
-            chunk.get(1).copied().unwrap_or(0),
-            chunk.get(2).copied().unwrap_or(0),
-        ];
-        let n = (u32::from(b[0]) << 16) | (u32::from(b[1]) << 8) | u32::from(b[2]);
-        for i in 0..4 {
-            if i <= chunk.len() {
-                out.push(char::from(ALPHABET[((n >> (18 - 6 * i)) & 63) as usize]));
-            } else {
-                out.push('=');
-            }
-        }
-    }
-    out
-}
-
-/// Decodes standard base64; padding is optional, ASCII whitespace is skipped. `None` for other
-/// characters and for a length that no payload encodes to.
-pub(crate) fn decode_base64(text: &str) -> Option<Vec<u8>> {
-    let mut out = Vec::with_capacity(text.len() / 4 * 3);
-    let mut acc = 0u32;
-    let mut bits = 0u32;
-    let mut padded = false;
-    for c in text.bytes() {
-        if c.is_ascii_whitespace() {
-            continue;
-        }
-        if c == b'=' {
-            padded = true;
-            continue;
-        }
-        if padded {
-            return None;
-        }
-        let v = match c {
-            b'A'..=b'Z' => c - b'A',
-            b'a'..=b'z' => c - b'a' + 26,
-            b'0'..=b'9' => c - b'0' + 52,
-            b'+' => 62,
-            b'/' => 63,
-            _ => return None,
-        };
-        acc = (acc << 6) | u32::from(v);
-        bits += 6;
-        if bits >= 8 {
-            bits -= 8;
-            out.push((acc >> bits) as u8);
-            acc &= (1 << bits) - 1;
-        }
-    }
-    // One character left over holds no whole byte: the text was cut off.
-    (bits < 6).then_some(out)
-}
-
 fn decode<'de, D: Deserializer<'de>>(d: D) -> Result<Vec<u8>, D::Error> {
     let text = Option::<String>::deserialize(d)?.unwrap_or_default();
-    decode_base64(&text).ok_or_else(|| de::Error::custom("invalid base64 payload"))
+    base64::decode(&text).ok_or_else(|| de::Error::custom("invalid base64 payload"))
 }
 
 /// `#[serde(with)]` for a `Vec<u8>` payload written as base64 text.
 pub(crate) mod bytes {
-    use super::{Deserializer, Serializer, encode_base64};
+    use super::{Deserializer, Serializer, base64};
 
     pub fn serialize<S: Serializer>(value: &[u8], s: S) -> Result<S::Ok, S::Error> {
-        s.serialize_str(&encode_base64(value))
+        s.serialize_str(&base64::encode(value))
     }
 
     pub fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<Vec<u8>, D::Error> {
@@ -239,7 +178,7 @@ pub(crate) mod shared_bytes {
     use std::hash::{DefaultHasher, Hash, Hasher};
     use std::sync::Weak;
 
-    use super::{Arc, Deserializer, Serializer, encode_base64};
+    use super::{Arc, Deserializer, Serializer, base64};
 
     /// Payloads read on this thread and still alive, by length and hash.
     type Interned = HashMap<(usize, u64), Vec<Weak<[u8]>>>;
@@ -249,7 +188,7 @@ pub(crate) mod shared_bytes {
     }
 
     pub fn serialize<S: Serializer>(value: &Arc<[u8]>, s: S) -> Result<S::Ok, S::Error> {
-        s.serialize_str(&encode_base64(value))
+        s.serialize_str(&base64::encode(value))
     }
 
     pub fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<Arc<[u8]>, D::Error> {
@@ -431,30 +370,4 @@ pub(crate) mod keepout {
 /// (the `LayerSpan::NONE` sentinel of earlier versions, `drill`..`drill`) to `None`.
 pub(crate) fn copper_span<'de, D: Deserializer<'de>>(d: D) -> Result<Option<LayerSpan>, D::Error> {
     Ok(Option::<LayerSpan>::deserialize(d)?.filter(|s| s.from.is_copper() && s.to.is_copper()))
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn base64_round_trips_every_length() {
-        let data: Vec<u8> = (0..=255u8).collect();
-        for n in 0..10 {
-            let enc = encode_base64(&data[..n]);
-            assert_eq!(enc.len() % 4, 0);
-            assert_eq!(decode_base64(&enc).as_deref(), Some(&data[..n]));
-        }
-        assert_eq!(encode_base64(b"Man"), "TWFu");
-        assert_eq!(encode_base64(b"Ma"), "TWE=");
-        assert_eq!(encode_base64(b"M"), "TQ==");
-        assert_eq!(decode_base64("TW E=\n").as_deref(), Some(&b"Ma"[..]));
-        assert_eq!(decode_base64("T!"), None);
-        // A payload cut off after one character of a group is an error, not a shorter payload.
-        assert_eq!(decode_base64("TWFuT"), None);
-        assert_eq!(decode_base64("T==="), None);
-        assert_eq!(decode_base64("TWE").as_deref(), Some(&b"Ma"[..]));
-        let enc = encode_base64(&data);
-        assert_eq!(decode_base64(&enc).as_deref(), Some(&data[..]));
-    }
 }

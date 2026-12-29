@@ -56,6 +56,7 @@
     )
 )]
 
+pub mod base64;
 pub mod board;
 pub mod crc;
 pub mod fabrication;

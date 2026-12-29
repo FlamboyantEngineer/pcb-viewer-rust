@@ -3826,7 +3826,7 @@ mod tests {
             });
         }
         let json = serde_json::to_string(&board).unwrap();
-        let encoded = crate::serde_util::encode_base64(&shared);
+        let encoded = crate::base64::encode(&shared);
         assert_eq!(json.matches(&encoded).count(), 1);
         let stored: serde_json::Value = serde_json::from_str(&json).unwrap();
         assert_eq!(stored["components"]["version"], 1);
