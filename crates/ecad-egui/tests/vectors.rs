@@ -651,3 +651,23 @@ fn an_arrow_that_points_at_the_viewer_is_found_on_its_whole_head() {
         assert_eq!(shown.at([-8.0, 1.0 + 0.3, 3.0]), None);
     }
 }
+
+/// PV-FIELD-32.7
+#[test]
+fn a_job_that_fails_asks_for_a_frame_and_ends() {
+    let ctx = egui::Context::default();
+    let (say, heard) = std::sync::mpsc::channel();
+    ctx.set_request_repaint_callback(move |_| say.send(()).unwrap_or_default());
+    // Without a message in the output of the tests.
+    let broken = from_fn(([-9.0; 3], [9.0; 3]), 0.1, |_| -> Reading<[f32; 3]> {
+        std::panic::resume_unwind(Box::new(()))
+    });
+    let job = TraceJob::new(broken, vec![[0.0; 3]], Tracing::default(), NOW).unwrap();
+    let mut work = TraceWork::default();
+    work.start(&ctx, job);
+    heard
+        .recv_timeout(Duration::from_secs(20))
+        .expect("a frame");
+    assert!(work.poll(&ctx).is_none());
+    assert!(!work.is_running());
+}
