@@ -433,6 +433,9 @@ pub struct DrawingView {
     gpu_substrate: Option<Arc<gpu::GpuMesh>>,
     /// The highlighted nets as the GPU looks them up.
     net_mask: Option<Arc<gpu::NetMask>>,
+    /// The layers from the top face down, for the drawing at hand.
+    #[cfg(feature = "legend")]
+    physical_order: Option<Vec<usize>>,
     /// Set by a paint callback when the layer shaders cannot be built on the context.
     gpu_failed: Arc<std::sync::atomic::AtomicBool>,
     /// Camera.
@@ -598,6 +601,8 @@ impl DrawingView {
             gpu_refused: false,
             gpu_substrate: None,
             net_mask: None,
+            #[cfg(feature = "legend")]
+            physical_order: None,
             gpu_failed: Arc::default(),
             fields: None,
             vectors: None,
@@ -694,6 +699,10 @@ impl DrawingView {
         self.selection_tess = None;
         self.repaint = None;
         self.net_mask = None;
+        #[cfg(feature = "legend")]
+        {
+            self.physical_order = None;
+        }
         self.max_net = (self.drawing.layers.iter())
             .flat_map(|l| l.items.iter().filter_map(|it| it.net))
             .max();
@@ -794,6 +803,12 @@ impl DrawingView {
     /// The drawing shown.
     pub fn drawing(&self) -> &Arc<Drawing> {
         &self.drawing
+    }
+
+    /// [`Drawing::physical_order`], found once for a drawing: it goes through all objects of `board`.
+    #[cfg(feature = "legend")]
+    pub(crate) fn physical_order(&mut self, board: &ecad_model::Board) -> &[usize] {
+        (self.physical_order).get_or_insert_with(|| self.drawing.physical_order(board))
     }
 
     /// Whether a layer is shown.
