@@ -76,6 +76,9 @@ const NARROWEST: f32 = 24.0;
 /// The most of a compact picture that the names of the layers take.
 const NAMES_SHARE: f32 = 0.34;
 
+/// Copper, seen from the side.
+const COPPER: u32 = 0xc9_7b3c;
+
 struct Inks {
     ground: Rgba,
     text: Rgba,
@@ -86,7 +89,7 @@ struct Inks {
 
 impl Inks {
     fn of(dark: bool) -> Self {
-        let copper = Rgba::hex(0xc9_7b3c);
+        let copper = Rgba::hex(COPPER);
         let copper_edge = Rgba::hex(0x8a_4f20);
         if dark {
             Self {
@@ -172,13 +175,14 @@ fn shortened(s: &str, room: f32) -> String {
     String::new()
 }
 
-fn entry_color(e: &StackEntry, inks: &Inks) -> Rgba {
+/// The colour of a layer in the picture: that of the source for all but copper, else a usual one for the material.
+pub fn layer_color(e: &StackEntry) -> Rgba {
     if let (Some(c), false) = (e.color, e.material == StackMaterial::Copper) {
         // Sources give masks some transparency, which has nothing to shine through to here.
         return Rgba([c.r, c.g, c.b, 255]);
     }
     match e.material {
-        StackMaterial::Copper => inks.copper,
+        StackMaterial::Copper => Rgba::hex(COPPER),
         StackMaterial::Dielectric => match e.kind {
             Some(DielectricKind::Prepreg) => Rgba::hex(0xd9_cf8f),
             Some(DielectricKind::Core) => Rgba::hex(0xb9_ab62),
@@ -368,7 +372,7 @@ impl<'a> View<'a> {
         for i in 0..self.stack.layers.len() {
             let e = &self.stack.layers[i].entry;
             let y = self.rows.y[i];
-            let color = entry_color(e, &self.inks);
+            let color = layer_color(e);
             let kind = e.kind.filter(|_| e.material == StackMaterial::Dielectric);
             let printed = matches!(
                 e.material,
@@ -524,7 +528,7 @@ impl<'a> View<'a> {
         } else if via.kind == ViaKind::Micro {
             y[0] = self.rows.y[bottom][1];
         }
-        let gap = |e: &StackEntry| entry_color(e, &self.inks);
+        let gap = |e: &StackEntry| layer_color(e);
         let filler = self.stack.layers[top..=bottom]
             .iter()
             .find(|l| l.entry.material == StackMaterial::Dielectric);

@@ -1,6 +1,6 @@
 //! The side view of a stack-up.
 
-use ecad_draw::stackup::{LAYERS_KEY, StackOptions, TEXT_KEY, VIAS_KEY, side_view};
+use ecad_draw::stackup::{LAYERS_KEY, StackOptions, TEXT_KEY, VIAS_KEY, layer_color, side_view};
 use ecad_draw::{Bounds, Drawing, Item, Owner, Prim};
 use ecad_model::board::{Board, Via, ViaProtection};
 use ecad_model::geometry::{Point, mm};
@@ -100,6 +100,18 @@ fn layers_lie_on_each_other_and_vias_reach_their_ends() {
     let buried = extent(&d, VIAS_KEY, Owner::Via(1));
     assert!((buried.max[1] - row(1).max[1]).abs() < 0.1);
     assert!((buried.min[1] - row(2).min[1]).abs() < 0.1);
+}
+
+/// PV-DRAW-8.1
+#[test]
+fn a_list_gets_the_colours_of_the_picture() {
+    let (d, stack) = (draw(&StackOptions::default()), board().stack());
+    let layers = d.layer(LAYERS_KEY).unwrap();
+    for (i, layer) in stack.layers.iter().enumerate() {
+        let mut items = layers.items.iter();
+        let band = items.find(|item| item.owner == Some(Owner::StackLayer(i)));
+        assert_eq!(band.unwrap().color, Some(layer_color(&layer.entry)));
+    }
 }
 
 /// PV-DRAW-8.2

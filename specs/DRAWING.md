@@ -211,7 +211,7 @@ Sources: `crates/ecad-draw/src/`. Tests: `crates/ecad-draw/tests/`, mainly `draw
 
 - **8.1** `stackup::side_view(stack, vias, options)` draws the layers of a `Stackup` one below the other. A core has a
   diagonal hatch and a prepreg a dashed line. Copper, coatings and the finish have their own colours, or those of the source. A bare
-  pad at the left shows the finish on both sides.
+  pad at the left shows the finish on both sides. `layer_color` gives the colour of a layer, for a list beside the picture.
 - **8.2** A thick layer is higher than a thin one, but all are high enough for a line of text. With `true_scale` the heights
   are in the ratio of the thicknesses, and the text beside them is moved apart and joined to its layer by a line.
 - **8.3** Each make of vias (PV-BOARD-11.5) goes from its first to its last copper layer, with its plating, fill, cap, plugs,
