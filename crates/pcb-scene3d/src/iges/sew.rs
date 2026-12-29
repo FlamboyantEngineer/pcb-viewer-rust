@@ -7,10 +7,11 @@
 
 use std::collections::{BTreeMap, HashMap};
 
+use ecad_model::sets::Sets;
+
 use super::curve::Curve;
 use super::entities::Face;
 use super::{Vec3, distance};
-use crate::union::{join, root};
 
 /// How far apart two points may be that become one vertex, millimetres. The narrowest that leaves the
 /// fewest open edges is taken.
@@ -394,14 +395,14 @@ fn shells(
     for (i, (edge, _)) in along.iter().enumerate() {
         sides[*edge].push(i);
     }
-    let mut group: Vec<usize> = (0..faces.len()).collect();
+    let mut group = Sets::new(faces.len());
     // The faces next to each face, and whether they agree which side is out: then they follow the
     // edge between them in opposite directions.
     let mut next: Vec<Vec<(usize, bool)>> = vec![Vec::new(); faces.len()];
     for side in &sides {
         if let [a, b] = side[..] {
             let (f, g) = (uses[a].face, uses[b].face);
-            join(&mut group, f, g);
+            group.join(f, g);
             let agrees = along[a].1 != along[b].1;
             next[f].push((g, agrees));
             next[g].push((f, agrees));
@@ -438,7 +439,7 @@ fn shells(
         if loops.is_empty() {
             continue;
         }
-        let key = root(&mut group, place);
+        let key = group.find(place);
         let shell = out.entry(key).or_insert_with(|| Shell {
             is_closed: true,
             ..Shell::default()

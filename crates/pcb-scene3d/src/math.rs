@@ -192,6 +192,11 @@ pub fn length<T: Real>(v: [T; 3]) -> T {
     dot(v, v).sqrt()
 }
 
+/// How far two points are apart.
+pub(crate) fn distance<T: Real>(a: [T; 3], b: [T; 3]) -> T {
+    length(sub(a, b))
+}
+
 /// The point at `t` on the way from `a` (0) to `b` (1).
 pub fn lerp<T: Real>(a: [T; 3], b: [T; 3], t: T) -> [T; 3] {
     std::array::from_fn(|i| a[i] + (b[i] - a[i]) * t)

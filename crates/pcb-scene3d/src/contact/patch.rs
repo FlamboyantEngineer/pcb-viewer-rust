@@ -2,13 +2,14 @@
 
 use std::collections::BTreeMap;
 
+use ecad_model::sets::Sets;
+
 use crate::math::{
-    Mat4, add, apply, clip_convex, cross, direction, dot, length, lerp, scaled, sub,
+    Mat4, add, apply, clip_convex, cross, direction, distance, dot, length, lerp, scaled, sub,
 };
 use crate::nearest::{Box3, Soup, apart, around, between_segments, on_triangle};
 use crate::sweep::{Flat, sweep};
 
-use super::geometry::{join, root};
 use super::{BodyId, Contact, ContactShape, Geometry, Surface, SurfaceRef, V3};
 
 /// Facets of two flat surfaces face each other when their planes are within this angle, radians
@@ -202,7 +203,7 @@ pub(super) type Piece = ([V3; 2], (usize, usize));
 /// Pieces beside a longer one by no more than `least` are part of it, such as the ends of the seams
 /// of a rod that lies on a plane. Pieces shorter than that and on no line are left in the second list.
 fn join_lines(mut pieces: Vec<Piece>, least: f64) -> (Vec<Line>, Vec<Piece>) {
-    let size = |[p, q]: &[V3; 2]| length(sub(*q, *p));
+    let size = |[p, q]: &[V3; 2]| distance(*q, *p);
     pieces.sort_by(|a, b| size(&b.0).total_cmp(&size(&a.0)));
     pieces.truncate(JOINED);
     let (mut lines, mut short): (Vec<Line>, _) = (Vec::new(), Vec::new());
@@ -210,17 +211,17 @@ fn join_lines(mut pieces: Vec<Piece>, least: f64) -> (Vec<Line>, Vec<Piece>) {
         let on = |line: &Line, v: V3| {
             let from = sub(v, line.at);
             let t = dot(from, line.dir);
-            (length(sub(from, scaled(line.dir, t))) <= least).then_some(t)
+            (distance(from, scaled(line.dir, t)) <= least).then_some(t)
         };
         let known = lines
             .iter_mut()
             .find_map(|line| Some((on(line, p)?, on(line, q)?, line)));
         if let Some((s, t, line)) = known {
             line.parts.push((s.min(t), s.max(t)));
-        } else if length(sub(q, p)) < least {
+        } else if distance(q, p) < least {
             short.push(([p, q], triangles));
         } else {
-            let l = length(sub(q, p));
+            let l = distance(q, p);
             lines.push(Line {
                 at: p,
                 dir: scaled(sub(q, p), 1.0 / l),
@@ -255,22 +256,20 @@ fn areas(pieces: &[Patch], reach: f64) -> Vec<bool> {
     let flat: Vec<Flat> = (boxes.iter())
         .map(|(low, high)| [low[0], low[1], high[0], high[1]])
         .collect();
-    let mut parents: Vec<u32> = (0..pieces.len() as u32).collect();
+    let mut joined = Sets::new(pieces.len());
     sweep(&flat, reach, |i, j| {
         if apart(&boxes[i], &boxes[j]) <= reach * reach {
-            join(&mut parents, i as u32, j as u32);
+            joined.join(i, j);
         }
     });
-    let mut groups: BTreeMap<u32, (f64, Box3)> = BTreeMap::new();
-    let roots: Vec<u32> = (0..parents.len() as u32)
-        .map(|i| root(&mut parents, i))
-        .collect();
+    let mut groups: BTreeMap<usize, (f64, Box3)> = BTreeMap::new();
+    let roots: Vec<usize> = (0..pieces.len()).map(|i| joined.find(i)).collect();
     for ((group, (_, size, _)), own) in roots.iter().zip(pieces).zip(&boxes) {
         let (area, whole) = groups.entry(*group).or_insert((0.0, *own));
         *area += size;
         *whole = around([whole.0, whole.1, own.0, own.1]);
     }
-    let is_area = |(area, (low, high)): &(f64, Box3)| *area > reach * length(sub(*high, *low));
+    let is_area = |(area, (low, high)): &(f64, Box3)| *area > reach * distance(*high, *low);
     roots.iter().map(|group| is_area(&groups[group])).collect()
 }
 
@@ -338,7 +337,7 @@ pub(super) fn contacts(
     for (pair, own) in near.iter().zip(own) {
         // Nearly every piece is on the rim of the area that the same two triangles share.
         let is_covered = |p: V3| {
-            let is_near = |t| length(sub(on_triangle(p, t), p)) <= least / 2.0;
+            let is_near = |t| distance(on_triangle(p, t), p) <= least / 2.0;
             fans[own.clone()].iter().any(is_near) || is_covered(p)
         };
         let (s, t) = (a.triangle(pair.a), b.triangle(pair.b));
@@ -371,7 +370,7 @@ pub(super) fn contacts(
     for (p, triangles) in std::iter::once((witness.0, (witness.1, witness.2))).chain(middles) {
         let on_line = spots
             .iter()
-            .any(|&[from, to]| length(sub(p, between_segments((p, p), (from, to)).1)) <= least);
+            .any(|&[from, to]| distance(p, between_segments((p, p), (from, to)).1) <= least);
         if !on_line && !is_covered(p) {
             spots.push([p, p]);
             found.push(Contact::new(a, b, triangles, ContactShape::Point { at: p }));

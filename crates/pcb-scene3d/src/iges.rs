@@ -27,15 +27,11 @@ use std::collections::{BTreeMap, HashMap};
 
 use crate::gzip::unpacked;
 use crate::loaders::ModelError;
-use crate::math::{cross, dot, length, sub};
+use crate::math::{cross, distance, dot, sub};
 use records::File;
 use write::{Body, Entities, Part};
 
 type Vec3 = [f64; 3];
-
-fn distance(a: Vec3, b: Vec3) -> f64 {
-    length(sub(a, b))
-}
 
 /// A STEP file made from an IGES file.
 #[derive(Debug, Clone, PartialEq, Eq)]

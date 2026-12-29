@@ -671,7 +671,7 @@ impl<'a> SpacingFinder<'a> {
         points.extend(bends.iter().map(|&(p, part)| self.place(p, height(part))));
         points.push(self.place(q, b.z));
         points.extend(b.way(q).into_iter().rev().map(|p| self.place(p, b.z)));
-        points.dedup_by(|a, b| crate::math::length(crate::math::sub(*a, *b)) < 1e-9);
+        points.dedup_by(|a, b| crate::math::distance(*a, *b) < 1e-9);
         SpacingPath {
             length: found.cost,
             points,

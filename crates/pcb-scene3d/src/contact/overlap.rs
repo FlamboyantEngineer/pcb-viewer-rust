@@ -1,6 +1,6 @@
 //! How much of two bodies is in the same place.
 
-use crate::math::{Mat4, add, cross, dot, length, lerp, scaled, sub};
+use crate::math::{Mat4, add, cross, distance, dot, length, lerp, scaled, sub};
 use crate::nearest::{Box3, around, moved, normal_of};
 
 use super::V3;
@@ -307,7 +307,7 @@ pub(super) fn overlap(
     known: V3,
     crossing: Vec<[V3; 2]>,
 ) -> Overlap {
-    let size_of = |(low, high): Box3| length(sub(high, low));
+    let size_of = |(low, high): Box3| distance(high, low);
     // Looks again at the part of the box where there was something, for as long as it gets smaller.
     let shrunk = |whole: Box3| {
         let mut small: Option<Box3> = None;
