@@ -18,7 +18,7 @@ use crate::loaders::{LoadedModel, MemoryModels, ModelKey, read_bytes};
 use crate::math::{IDENTITY, Mat4, is_mirrored, mul};
 use crate::mesh::{Xy, ring_area};
 use crate::surface::{Region, bounds, clipped, combine, overlaps};
-use crate::{Builder, SceneOptions, build_scene, linear_to_srgb, mat};
+use crate::{Builder, SceneOptions, build_scene, mat};
 
 /// Areas narrower than this are what rounding leaves between two outlines, millimetres.
 const NARROWEST: f64 = 1e-3;
@@ -66,8 +66,8 @@ fn opened(region: &Region) -> Region {
 
 impl Bodies<'_> {
     fn color(&self, material: usize) -> Rgb {
-        let [r, g, b, _] = self.b.scene.materials[material].color;
-        [r, g, b].map(linear_to_srgb)
+        let [r, g, b, _] = self.b.scene.materials[material].to_srgb();
+        [r, g, b]
     }
 
     /// The colour of a face of the board that has no copper.

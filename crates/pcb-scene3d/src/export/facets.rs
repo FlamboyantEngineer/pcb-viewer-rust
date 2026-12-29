@@ -48,8 +48,8 @@ pub(super) fn shapes(name: &str, model: &LoadedModel, by: &Mat4) -> Result<Shape
     let is_mirrored = is_mirrored(by);
     for mesh in &model.meshes {
         let color = model.materials.get(mesh.material).map(|m| {
-            let [r, g, b, _] = m.color;
-            [r, g, b].map(crate::linear_to_srgb)
+            let [r, g, b, _] = m.to_srgb();
+            [r, g, b]
         });
         for triangle in mesh.indices.as_chunks::<3>().0 {
             let mut ids = [0; 3];

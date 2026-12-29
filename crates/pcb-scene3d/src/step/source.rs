@@ -20,7 +20,7 @@ use super::{
 };
 use crate::feature::Feature;
 use crate::loaders::{LoadedModel, ModelError};
-use crate::math::{IDENTITY, Mat4, apply, cross, dot, length, mul, normalize, sub};
+use crate::math::{IDENTITY, Mat4, apply, cross, distance, dot, length, mul, normalize, sub};
 
 /// A point or a direction.
 pub type Vec3 = [f64; 3];
@@ -1237,10 +1237,6 @@ fn read_edge(index: &Index, id: u64, scale: f64) -> Option<Edge> {
         vertices,
         curve,
     })
-}
-
-pub(crate) fn distance(a: Vec3, b: Vec3) -> f64 {
-    length(sub(a, b))
 }
 
 pub(crate) fn half(a: Vec3, b: Vec3) -> Vec3 {

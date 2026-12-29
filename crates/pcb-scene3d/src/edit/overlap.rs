@@ -3,9 +3,11 @@
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::ops::ControlFlow;
 
-use crate::math::{Mat4, apply, clip_convex, cross, dot, lerp, mul, normalize, rigid_inverse, sub};
+use crate::math::{
+    Mat4, apply, clip_convex, cross, distance, dot, lerp, mul, normalize, rigid_inverse, sub,
+};
 use crate::nearest::{Soup, solid_angle};
-use crate::step::source::{Bounds, Vec3, bounds, distance};
+use crate::step::source::{Bounds, Vec3, bounds};
 
 pub(super) type Triangle = [Vec3; 3];
 

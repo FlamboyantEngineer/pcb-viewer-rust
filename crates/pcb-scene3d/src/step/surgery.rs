@@ -8,7 +8,7 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use super::source::{
-    BodyKind, Coedge, Flat, Frame, OpenLoop, SEW_MM, Shape, Source, Surface, Vec3, distance, half,
+    BodyKind, Coedge, Flat, Frame, OpenLoop, SEW_MM, Shape, Source, Surface, Vec3, half,
     plane_through,
 };
 use super::text::{Draft, Name, last_name, real, string};
@@ -16,7 +16,7 @@ use super::{Index, TOLERANCE_MM};
 use crate::edit::{EditError, Inferred, Mismatch, Missing, Obstacle};
 use crate::feature::Feature;
 use crate::loaders::ModelError;
-use crate::math::{Mat4, apply, cross, dot, sub};
+use crate::math::{Mat4, apply, cross, distance, dot, sub};
 use crate::nearest::between_segments;
 
 /// What an edit made.

@@ -132,6 +132,12 @@ impl Material {
             roughness: fraction_or(roughness, DEFAULT_ROUGHNESS),
         }
     }
+
+    /// Its base colour as sRGB, with the opacity as it is: the way back from [`Self::from_srgb_f32`].
+    pub fn to_srgb(&self) -> [f32; 4] {
+        let [r, g, b, a] = self.color;
+        [linear_to_srgb(r), linear_to_srgb(g), linear_to_srgb(b), a]
+    }
 }
 
 /// Roughness of a surface whose file gives none that can be used: neither matt nor glossy.
@@ -695,11 +701,7 @@ impl<'a> Builder<'a> {
             Shape::Polyline { points } => {
                 (vec![points.iter().map(|p| self.xy(*p)).collect()], false)
             }
-            Shape::Polygon(p) => {
-                let mut paths = vec![self.ring(&p.outline)];
-                paths.extend(p.holes.iter().map(|h| self.ring(h)));
-                (paths, true)
-            }
+            Shape::Polygon(p) => (p.rings().map(|r| self.ring(r)).collect(), true),
             Shape::Bezier { points } => (
                 vec![
                     flatten_bezier(points, bezier_steps(points, tol))

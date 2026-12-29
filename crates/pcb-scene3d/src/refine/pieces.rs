@@ -7,7 +7,7 @@ use ecad_model::board::ModelFormat;
 use ecad_model::sets::Sets;
 
 use super::skin::{Skin, rounded};
-use super::{Area, Finish, Read, RefineError, Vec3, bounds, color_of, finish, key_of, open};
+use super::{Area, Finish, Read, RefineError, Vec3, bounds, color_of, finish, open};
 use crate::Material;
 #[cfg(feature = "step")]
 use crate::loaders::ModelError;
@@ -365,7 +365,7 @@ fn face_of(places: &[Vec<[Vec3; 3]>], is_flat: bool, material: Option<&Material>
         normal: (is_one_way && places.len() == 1).then(|| normalize(whole)),
         area,
         bounds: [lo, hi],
-        color: material.map_or_else(|| super::NO_COLOR.to_owned(), |m| key_of(color_of(m))),
+        color: material.map_or_else(|| super::NO_COLOR.to_owned(), |m| color_of(m).hex()),
         triangles: places.iter().flatten().copied().collect(),
     }
 }
