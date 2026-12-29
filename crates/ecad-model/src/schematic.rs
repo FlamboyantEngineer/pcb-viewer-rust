@@ -2308,11 +2308,8 @@ mod tests {
     #[test]
     fn text_boxes_wrap_inside_their_margins() {
         let text = |rotation: f64| Text {
-            text: "a b c".into(),
-            position: Point::ZERO,
             rotation,
-            style: crate::geometry::TextStyle::default(),
-            visible: true,
+            ..Text::new("a b c", Point::ZERO)
         };
         let mut b = SchTextBox {
             min: Point::new(0, 0),
@@ -2346,18 +2343,8 @@ mod tests {
             ..SchImage::default()
         });
         sheet.labels.push(NetLabel {
-            kind: LabelKind::Directive,
-            shape: LabelShape::None,
-            text: Text {
-                text: "DiffPair".into(),
-                position: Point::ZERO,
-                rotation: 0.0,
-                style: crate::geometry::TextStyle::default(),
-                visible: true,
-            },
-            graphics: Vec::new(),
-            length: None,
             parameters: [("DifferentialPair".to_owned(), "True".to_owned())].into(),
+            ..NetLabel::new(LabelKind::Directive, Text::new("DiffPair", Point::ZERO))
         });
         let json = serde_json::to_string(&sheet).unwrap();
         let back: Sheet = serde_json::from_str(&json).unwrap();

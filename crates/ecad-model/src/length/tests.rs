@@ -1,6 +1,6 @@
 use super::*;
 use crate::board::{Board, DiffPair, Pad, PinLength, PinRef, Track, ValueSource, XSignal};
-use crate::board::{Component, Net, PadKind, PadShape, Via, ViaMask, ViaProtection};
+use crate::board::{Component, Net, PadKind, PadShape, Via};
 use crate::geometry::{Point, Shape};
 use crate::geometry::{Size, mm};
 use crate::layer::{Layer, LayerSpan};
@@ -26,12 +26,8 @@ fn smd(board: &mut Board, comp: usize, number: &str, at: Point, layer: Layer) ->
 
 fn line(board: &mut Board, layer: Layer, a: Point, b: Point) {
     board.tracks.push(Track {
-        layer,
-        width: mm(0.2),
-        shape: Shape::Line { start: a, end: b },
         net: Some(0),
-        component: None,
-        id: None,
+        ..Track::new(layer, mm(0.2), Shape::Line { start: a, end: b })
     });
 }
 
@@ -64,16 +60,9 @@ fn stacked_microvias_share_only_their_common_copper_layer() {
     line(&mut b, top, Point::ZERO, at);
     line(&mut b, bottom, at, end);
     let via = |from, to| Via {
-        position: at,
-        diameter: mm(0.35),
-        drill: mm(0.15),
         span: LayerSpan { from, to },
         net: Some(0),
-        mask: [ViaMask::Covered; 2],
-        layer_diameters: Vec::new(),
-        protection: ViaProtection::default(),
-        component: None,
-        id: None,
+        ..Via::new(at, mm(0.35), mm(0.15))
     };
     b.vias = vec![via(top, Layer::Copper(1)), via(Layer::Copper(2), bottom)];
     assert_eq!(compute(&b).nets[0].unrouted.len(), 1);
@@ -117,16 +106,8 @@ fn a_via_overlapping_the_side_of_a_trace_connects() {
     line(&mut b, top, Point::ZERO, Point::from_mm(10.0, 0.0));
     line(&mut b, bottom, via, end);
     b.vias.push(Via {
-        position: via,
-        diameter: mm(0.6),
-        drill: mm(0.2),
-        span: LayerSpan::THROUGH,
         net: Some(0),
-        mask: [ViaMask::Covered; 2],
-        layer_diameters: Vec::new(),
-        protection: ViaProtection::default(),
-        component: None,
-        id: None,
+        ..Via::new(via, mm(0.6), mm(0.2))
     });
     assert_eq!(compute(&b).nets[0].pairs.len(), 1);
     b.vias[0].layer_diameters.push((top, mm(0.4)));
@@ -171,17 +152,17 @@ fn invalid_arcs_do_not_create_graph_edges() {
     smd(&mut b, 0, "1", Point::from_mm(-1.0, 0.0), top);
     smd(&mut b, 1, "1", Point::from_mm(0.0, -1.0), top);
     b.tracks.push(Track {
-        layer: top,
-        width: mm(0.1),
         net: Some(0),
-        component: None,
-        shape: Shape::Arc {
-            center: Point::ZERO,
-            radius: -mm(1.0),
-            start_angle: 0.0,
-            sweep: 90.0,
-        },
-        id: None,
+        ..Track::new(
+            top,
+            mm(0.1),
+            Shape::Arc {
+                center: Point::ZERO,
+                radius: -mm(1.0),
+                start_angle: 0.0,
+                sweep: 90.0,
+            },
+        )
     });
     assert_eq!(track_length(&b.tracks[0]).to_bits(), 0.0_f64.to_bits());
     assert_eq!(compute(&b).nets[0].unrouted.len(), 1);
@@ -250,16 +231,8 @@ fn via_adds_vertical_travel_and_stub_is_reported() {
         Point::from_mm(5.0, 0.0),
     );
     b.vias.push(Via {
-        position: Point::from_mm(5.0, 0.0),
-        diameter: mm(0.6),
-        drill: mm(0.3),
-        span: LayerSpan::THROUGH,
         net: Some(0),
-        mask: [ViaMask::Covered; 2],
-        layer_diameters: Vec::new(),
-        protection: ViaProtection::default(),
-        component: None,
-        id: None,
+        ..Via::new(Point::from_mm(5.0, 0.0), mm(0.6), mm(0.3))
     });
     line(
         &mut b,
@@ -321,16 +294,8 @@ fn unused_via_barrel_is_a_stub_and_die_length_counts() {
     );
     for x in [1.0, 3.0] {
         b.vias.push(Via {
-            position: Point::from_mm(x, 0.0),
-            diameter: mm(0.6),
-            drill: mm(0.3),
-            span: LayerSpan::THROUGH,
             net: Some(0),
-            mask: [ViaMask::Covered; 2],
-            layer_diameters: Vec::new(),
-            protection: ViaProtection::default(),
-            component: None,
-            id: None,
+            ..Via::new(Point::from_mm(x, 0.0), mm(0.6), mm(0.3))
         });
     }
     let nets = compute(&b).nets;
@@ -378,17 +343,17 @@ fn arc_length_and_skip() {
     smd(&mut b, 0, "1", Point::from_mm(1.0, 0.0), Layer::TOP_COPPER);
     smd(&mut b, 1, "1", Point::from_mm(0.0, 1.0), Layer::TOP_COPPER);
     b.tracks.push(Track {
-        layer: Layer::TOP_COPPER,
-        width: mm(0.2),
-        shape: Shape::Arc {
-            center: Point::ZERO,
-            radius: mm(1.0),
-            start_angle: 0.0,
-            sweep: 90.0,
-        },
         net: Some(0),
-        component: None,
-        id: None,
+        ..Track::new(
+            Layer::TOP_COPPER,
+            mm(0.2),
+            Shape::Arc {
+                center: Point::ZERO,
+                radius: mm(1.0),
+                start_angle: 0.0,
+                sweep: 90.0,
+            },
+        )
     });
     let nets = compute(&b).nets;
     assert_eq!(
@@ -816,16 +781,8 @@ fn vias_meet_only_the_track_ends_around_them() {
         let at = Point::new(i * mm(1.0), 0);
         line(&mut b, top, at, Point::new((i + 1) * mm(1.0), 0));
         b.vias.push(Via {
-            position: at,
-            diameter: mm(0.5),
-            drill: mm(0.3),
-            span: LayerSpan::THROUGH,
             net: Some(0),
-            mask: [ViaMask::Covered; 2],
-            layer_diameters: Vec::new(),
-            protection: ViaProtection::default(),
-            component: None,
-            id: None,
+            ..Via::new(at, mm(0.5), mm(0.3))
         });
     }
     near::TESTED.with(|n| n.set(0));

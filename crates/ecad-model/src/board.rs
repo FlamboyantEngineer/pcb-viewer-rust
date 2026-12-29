@@ -3090,19 +3090,11 @@ mod model_tests {
     #[test]
     fn a_blind_via_is_not_tented_on_the_side_it_does_not_reach() {
         let via = Via {
-            position: Point::ZERO,
-            diameter: 600_000,
-            drill: 300_000,
             span: LayerSpan {
                 from: Layer::TOP_COPPER,
                 to: Layer::Copper(1),
             },
-            net: None,
-            mask: [ViaMask::Covered; 2],
-            layer_diameters: Vec::new(),
-            protection: ViaProtection::default(),
-            component: None,
-            id: None,
+            ..Via::new(Point::ZERO, 600_000, 300_000)
         };
         assert_eq!(via.ipc4761(), Some(Ipc4761::Ia));
     }
@@ -3243,16 +3235,8 @@ mod model_tests {
         assert_eq!(board.bbox().min, Point::from_mm(-2.0, -1.5));
         assert_eq!(board.bbox().max, Point::from_mm(2.0, 3.5));
         board.vias.push(Via {
-            position: Point::from_mm(10.0, 0.0),
-            drill: mm(0.3),
-            diameter: mm(0.6),
-            span: LayerSpan::THROUGH,
-            net: None,
-            mask: [ViaMask::Covered; 2],
             layer_diameters: vec![(Layer::Copper(1), mm(1.4))],
-            protection: ViaProtection::default(),
-            component: None,
-            id: None,
+            ..Via::new(Point::from_mm(10.0, 0.0), mm(0.6), mm(0.3))
         });
         assert_eq!(board.bbox().max.x, mm(10.7));
     }
@@ -3309,21 +3293,10 @@ mod model_tests {
             (Point::from_mm(4.0, 4.0), Point::from_mm(6.0, 6.0))
         );
         let mut t = Board::default();
-        t.texts.push(BoardText {
-            layer: Layer::Silkscreen(Side::Top),
-            text: Text {
-                text: "X".into(),
-                position: Point::from_mm(1.0, 2.0),
-                rotation: 0.0,
-                style: crate::geometry::TextStyle::default(),
-                visible: true,
-            },
-            role: TextRole::Plain,
-            component: None,
-            knockout: false,
-            frame: None,
-            id: None,
-        });
+        t.texts.push(BoardText::new(
+            Layer::Silkscreen(Side::Top),
+            Text::new("X", Point::from_mm(1.0, 2.0)),
+        ));
         // A left/bottom-anchored text extends right and up from its anchor.
         let tb = t.bbox();
         assert!(tb.min.x < mm(1.0) && tb.min.y < mm(2.0), "{tb:?}");
@@ -3379,22 +3352,16 @@ mod model_tests {
     #[test]
     fn via_lands_and_mask_openings_per_layer_and_side() {
         let v = Via {
-            position: Point::ZERO,
-            diameter: mm(0.6),
-            drill: mm(0.3),
             span: LayerSpan {
                 from: Layer::TOP_COPPER,
                 to: Layer::Copper(2),
             },
-            net: None,
             mask: [
                 ViaMask::open_with_margin(mm(0.3), mm(0.03)),
                 ViaMask::Covered,
             ],
             layer_diameters: vec![(Layer::Copper(1), mm(0.3))],
-            protection: ViaProtection::default(),
-            component: None,
-            id: None,
+            ..Via::new(Point::ZERO, mm(0.6), mm(0.3))
         };
         assert_eq!(v.diameter_on(Layer::TOP_COPPER), Some(mm(0.6)));
         assert_eq!(v.diameter_on(Layer::Copper(1)), Some(mm(0.3)));
@@ -3452,10 +3419,8 @@ mod model_tests {
     fn mask_geometry_ignores_a_removed_outer_land() {
         let drill = Drill {
             diameter: mm(1.0),
-            slot_length: None,
-            slot_rotation: 0.0,
-            offset: Point::ZERO,
             plated: true,
+            ..Drill::default()
         };
         let hole = PadCopper {
             shape: PadShape::Circle,
@@ -3725,23 +3690,20 @@ mod model_tests {
         });
         let bb = b.bbox();
         assert_eq!((bb.min.x, bb.max.x), (mm(9.5), mm(13.0)));
-        b.tracks.push(Track {
-            layer: Layer::TOP_COPPER,
-            width: mm(1.0),
-            shape: Shape::Line {
+        b.tracks.push(Track::new(
+            Layer::TOP_COPPER,
+            mm(1.0),
+            Shape::Line {
                 start: Point::from_mm(0.0, 0.0),
                 end: Point::from_mm(5.0, 0.0),
             },
-            net: None,
-            component: None,
-            id: None,
-        });
+        ));
         let bb = b.bbox();
         assert_eq!(bb.min.x, -mm(0.5));
         let mut t = Board::default();
-        t.texts.push(BoardText {
-            layer: Layer::Silkscreen(Side::Top),
-            text: Text {
+        t.texts.push(BoardText::new(
+            Layer::Silkscreen(Side::Top),
+            Text {
                 text: "ABCDEFGHIJ".into(),
                 position: Point::ZERO,
                 rotation: 90.0,
@@ -3752,12 +3714,7 @@ mod model_tests {
                 },
                 visible: true,
             },
-            role: TextRole::Plain,
-            component: None,
-            knockout: false,
-            frame: None,
-            id: None,
-        });
+        ));
         // Ten stroke-font characters of 0.6 mm, turned to run up from the anchor.
         let bb = t.bbox();
         assert!(bb.max.y >= mm(6.0) && bb.min.y < 0, "{bb:?}");
@@ -3768,20 +3725,14 @@ mod model_tests {
     /// outline (a footprint with a long hidden description field).
     #[test]
     fn bbox_skips_hidden_texts() {
-        let text = |s: &str, x: f64, visible: bool| BoardText {
-            layer: Layer::Fabrication(Side::Top),
-            text: Text {
-                text: s.into(),
-                position: Point::from_mm(x, 0.0),
-                rotation: 0.0,
-                style: crate::geometry::TextStyle::default(),
-                visible,
-            },
-            role: TextRole::Plain,
-            component: None,
-            knockout: false,
-            frame: None,
-            id: None,
+        let text = |s: &str, x: f64, visible: bool| {
+            BoardText::new(
+                Layer::Fabrication(Side::Top),
+                Text {
+                    visible,
+                    ..Text::new(s, Point::from_mm(x, 0.0))
+                },
+            )
         };
         let mut b = Board::default();
         b.texts.push(text("R1", 0.0, true));
@@ -3927,22 +3878,16 @@ mod tests {
             }],
             ..Component::default()
         });
-        board.graphics.push(Graphic {
-            layer: Layer::BoardOutline,
-            shape: Shape::Arc {
+        board.graphics.push(Graphic::new(
+            Layer::BoardOutline,
+            Shape::Arc {
                 center: Point::ZERO,
                 radius: 10,
                 start_angle: f64::NAN,
                 sweep: f64::NEG_INFINITY,
             },
-            stroke: Stroke::default(),
-            filled: false,
-            component: None,
-            net: None,
-            clear: false,
-            keepout: None,
-            id: None,
-        });
+            Stroke::default(),
+        ));
         let json = serde_json::to_string(&board).unwrap();
         assert!(json.contains(r#""rotation":"inf""#), "{json}");
         let back: Board = serde_json::from_str(&json).unwrap();
@@ -4025,20 +3970,14 @@ mod tests {
         );
 
         let zone = Zone {
-            layer: Layer::TOP_COPPER,
-            net: None,
-            outline: Contour::rect(Point::ZERO, Point::new(10, 10)),
-            holes: Vec::new(),
-            fill: Vec::new(),
-            priority: 0,
             keepout: Some(KeepOut {
                 vias: false,
                 ..KeepOut::ALL
             }),
-            component: None,
-            name: None,
-            id: None,
-            settings: None,
+            ..Zone::new(
+                Layer::TOP_COPPER,
+                Contour::rect(Point::ZERO, Point::new(10, 10)),
+            )
         };
         let mut z = serde_json::to_value(&zone).unwrap();
         assert_eq!(serde_json::from_value::<Zone>(z.clone()).unwrap(), zone);

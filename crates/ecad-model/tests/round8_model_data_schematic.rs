@@ -171,11 +171,8 @@ fn files_that_differ_only_in_case_are_different_sheets() {
 
 fn text(s: &str, x: f64, y: f64, rotation: f64) -> Text {
     Text {
-        text: s.into(),
-        position: Point::from_mm(x, y),
         rotation,
-        style: TextStyle::default(),
-        visible: true,
+        ..Text::new(s, Point::from_mm(x, y))
     }
 }
 

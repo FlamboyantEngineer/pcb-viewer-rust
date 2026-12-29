@@ -1,7 +1,5 @@
 use super::*;
-use crate::board::{
-    Drill, Graphic, Jumper, Net, Pad, PadKind, Track, Via, ViaMask, ViaProtection, Zone,
-};
+use crate::board::{Drill, Graphic, Jumper, Net, Pad, PadKind, Track, Via, Zone};
 use crate::geometry::{Contour, Polygon, Shape, Size, Stroke, mm};
 use crate::layer::{Layer, LayerSpan};
 
@@ -39,50 +37,28 @@ fn through(x: f64, y: f64, plated: bool) -> Pad {
 
 fn track(layer: Layer, start: Point, end: Point) -> Track {
     Track {
-        layer,
-        width: mm(0.2),
-        shape: Shape::Line { start, end },
         net: Some(0),
-        component: None,
-        id: None,
+        ..Track::new(layer, mm(0.2), Shape::Line { start, end })
     }
 }
 
 fn via(x: f64, y: f64, span: LayerSpan) -> Via {
     Via {
-        position: at(x, y),
-        diameter: mm(0.6),
-        drill: mm(0.3),
         span,
         net: Some(0),
-        mask: [ViaMask::Covered; 2],
-        layer_diameters: Vec::new(),
-        protection: ViaProtection::default(),
-        component: None,
-        id: None,
+        ..Via::new(at(x, y), mm(0.6), mm(0.3))
     }
 }
 
 fn square(from: (f64, f64), to: (f64, f64)) -> Polygon {
-    Polygon {
-        outline: Contour::rect(at(from.0, from.1), at(to.0, to.1)),
-        holes: Vec::new(),
-    }
+    Polygon::simple(Contour::rect(at(from.0, from.1), at(to.0, to.1)))
 }
 
 fn pour(layer: Layer, fill: Vec<Polygon>) -> Zone {
     Zone {
-        layer,
         net: Some(0),
-        outline: Contour::rect(at(-50.0, -50.0), at(50.0, 50.0)),
-        holes: Vec::new(),
         fill,
-        priority: 0,
-        keepout: None,
-        component: None,
-        name: None,
-        id: None,
-        settings: None,
+        ..Zone::new(layer, Contour::rect(at(-50.0, -50.0), at(50.0, 50.0)))
     }
 }
 
@@ -245,18 +221,16 @@ fn a_negative_plane_joins_the_holes_through_it() {
 fn graphics_on_copper_join_too() {
     let mut b = board(vec![pad(TOP, 0.0, 0.0), pad(TOP, 9.0, 0.0)]);
     let graphic = |shape, filled| Graphic {
-        layer: TOP,
-        shape,
-        stroke: Stroke {
-            width: mm(0.2),
-            ..Stroke::default()
-        },
         filled,
-        component: None,
         net: Some(0),
-        clear: false,
-        keepout: None,
-        id: None,
+        ..Graphic::new(
+            TOP,
+            shape,
+            Stroke {
+                width: mm(0.2),
+                ..Stroke::default()
+            },
+        )
     };
     let circle = Shape::Circle {
         center: at(4.5, 0.0),
@@ -384,15 +358,12 @@ fn empty_and_damaged_boards_have_no_lines() {
     b.pads[1].rotation = f64::NAN;
     b.zones.push(pour(TOP, vec![Polygon::default()]));
     b.graphics.push(Graphic {
-        layer: TOP,
-        shape: Shape::Polyline { points: Vec::new() },
-        stroke: Stroke::default(),
-        filled: false,
-        component: None,
         net: Some(0),
-        clear: false,
-        keepout: None,
-        id: None,
+        ..Graphic::new(
+            TOP,
+            Shape::Polyline { points: Vec::new() },
+            Stroke::default(),
+        )
     });
     let lines = open(&b);
     assert!(lines.iter().all(|(a, b)| a == b), "{lines:?}");
