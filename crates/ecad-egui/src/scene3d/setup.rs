@@ -469,7 +469,10 @@ mod tests {
     fn internal_markers_require_selection_and_opt_in_and_obey_target_visibility() {
         let mut h = Harness::new();
         let (mut view, _) = top(&mut h);
-        let point = [0.0, 0.0, 1.0];
+        // Result inspection has no assembly gizmo. A click on the enclosing block
+        // in edit mode would select it and put a drag handle over the next click.
+        view.set_assembly_editing(false);
+        let point = [0.5, 1.0, 1.0];
         let anchor = SetupAnchor::Local {
             instance: 7,
             revision: 12,
@@ -483,13 +486,16 @@ mod tests {
         };
         view.setup[0].selected = true;
         assert!(!view.is_visible(point));
-        assert!(click(&mut h, &mut view).setup_clicked.is_none());
+        assert!(!view.show_selected_setup_through_parts);
         view.show_selected_setup_through_parts = true;
         assert_eq!(
             click(&mut h, &mut view).setup_clicked.as_deref(),
             Some("inner")
         );
         assert!(!view.is_visible(point));
+        view.show_selected_setup_through_parts = false;
+        assert!(click(&mut h, &mut view).setup_clicked.is_none());
+        view.show_selected_setup_through_parts = true;
         view.setup[0].selected = false;
         assert!(click(&mut h, &mut view).setup_clicked.is_none());
         view.setup[0].selected = true;
