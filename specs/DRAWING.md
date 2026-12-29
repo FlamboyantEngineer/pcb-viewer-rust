@@ -225,6 +225,9 @@ Sources: `crates/ecad-draw/src/`. Tests: `crates/ecad-draw/tests/`, mainly `draw
 - **8.6** At most `max_vias` makes of vias are drawn, and a note counts the others.
 - **8.7** A layer is owned by `Owner::StackLayer` with its index in the stack-up, in the picture and in the table. A make of
   vias is owned by `Owner::Via` with one via of it.
+- **8.8** With `compact` the picture is just as wide as asked for, from 24 units, whatever is in it, so that a narrow pane has text of a size
+  that it chooses. Each layer has one line, with its name at the left, shortened to a third of the width, and its thickness at
+  the right. Below a via are its kind and its copper layers. Vias that do not fit side by side are counted in a note.
 
 ## PV-DRAW-9 A selection and highlighted nets
 

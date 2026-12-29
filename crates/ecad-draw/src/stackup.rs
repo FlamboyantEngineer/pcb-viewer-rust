@@ -8,7 +8,7 @@ use ecad_model::geometry::{HAlign, VAlign};
 use ecad_model::layer::{Layer, StackEntry, StackMaterial};
 use ecad_model::stackup::{
     DielectricKind, FinishKind, KnownMaterial, Stackup, SurfaceFinish, TableOptions, ViaKind,
-    ViaType, summary, table, via_notes,
+    ViaType, length_text, summary, table, via_notes,
 };
 
 use crate::board::hole_color;
@@ -39,6 +39,11 @@ pub struct StackOptions {
     pub max_vias: usize,
     /// Materials with figures that go before the published ones, by the name that a layer gives.
     pub materials: Vec<KnownMaterial>,
+    /// Draws a picture just this wide, in units of the drawing, for a narrow pane beside the fields of the layers. A capital
+    /// letter is [`CAP_HEIGHT`] units high, so a pane chooses the size of the text with the width it asks for. The layers have
+    /// their name and thickness, and the vias their kind and copper layers. The table, the other notes and
+    /// `true_scale` are left out, and so are vias that do not fit, which a note counts. `None` gives the whole picture.
+    pub compact: Option<f32>,
 }
 
 impl Default for StackOptions {
@@ -51,12 +56,13 @@ impl Default for StackOptions {
             mils: false,
             max_vias: 8,
             materials: Vec::new(),
+            compact: None,
         }
     }
 }
 
-/// Cap height of the text.
-const CAP: f32 = 1.5;
+/// Height of a capital letter in the picture, in units of the drawing.
+pub const CAP_HEIGHT: f32 = 1.5;
 /// Distance between two lines of text.
 const LINE: f32 = 2.8;
 /// Height of the whole stack at true scale.
@@ -65,6 +71,10 @@ const TRUE_HEIGHT: f32 = 48.0;
 const PAD: f32 = 7.0;
 /// Space around things.
 const GAP: f32 = 3.0;
+/// The narrowest compact picture.
+const NARROWEST: f32 = 24.0;
+/// The most of a compact picture that the names of the layers take.
+const NAMES_SHARE: f32 = 0.34;
 
 struct Inks {
     ground: Rgba,
@@ -121,7 +131,7 @@ fn line(a: Pt, b: Pt, width: f32) -> Prim {
 fn text(text: &str, position: Pt, h: HAlign) -> Prim {
     let text = text.lines().collect::<Vec<_>>().join(" ");
     let v = VAlign::Middle;
-    let mut prim = Prim::text(text, position, CAP, Anchor { h, v });
+    let mut prim = Prim::text(text, position, CAP_HEIGHT, Anchor { h, v });
     if let Prim::Text { font, .. } = &mut prim {
         *font = TextFont::Sans;
     }
@@ -145,6 +155,21 @@ fn width_of(s: &str, bold: bool) -> f32 {
     };
     let width = crate::line_width(&prim, line).unwrap_or(0.0);
     if bold { width * BOLD } else { width }
+}
+
+/// `s`, or as much of its start as fits in `room` with an ellipsis.
+fn shortened(s: &str, room: f32) -> String {
+    if width_of(s, false) <= room {
+        return s.to_owned();
+    }
+    let mut kept = s.to_owned();
+    while kept.pop().is_some() {
+        let short = format!("{}…", kept.trim_end());
+        if width_of(&short, false) <= room {
+            return short;
+        }
+    }
+    String::new()
 }
 
 fn entry_color(e: &StackEntry, inks: &Inks) -> Rgba {
@@ -211,17 +236,28 @@ struct Rows {
 }
 
 impl Rows {
+    /// Rows for a compact picture: each is high enough for its line of text.
+    fn compact(stack: &Stackup) -> Self {
+        Self::stacked(stack, |t| LINE + 3.0 * (t / 1e6).min(4.0).sqrt())
+    }
+
     fn of(stack: &Stackup, true_scale: bool) -> Self {
         let total = stack.thickness().max(1) as f32;
-        let mut top = 0.0;
-        let y = stack.layers.iter().map(|l| {
-            let t = l.entry.thickness.max(0) as f32;
-            let height = if true_scale {
+        Self::stacked(stack, |t| {
+            if true_scale {
                 (t / total * TRUE_HEIGHT).max(0.15)
             } else {
                 // The root brings a 1.5 mm core and a 35 µm foil onto one page.
                 2.2 + 4.5 * (t / 1e6).min(4.0).sqrt()
-            };
+            }
+        })
+    }
+
+    /// Rows below each other, each as high as `height` says for its thickness in nanometres.
+    fn stacked(stack: &Stackup, height: impl Fn(f32) -> f32) -> Self {
+        let mut top = 0.0;
+        let y = stack.layers.iter().map(|l| {
+            let height = height(l.entry.thickness.max(0) as f32);
             let row = [top - height, top];
             top -= height;
             row
@@ -271,7 +307,6 @@ struct View<'a> {
     stack: &'a Stackup,
     rows: Rows,
     inks: Inks,
-    mils: bool,
     layers: Vec<Item>,
     vias: Vec<Item>,
     text: Vec<Item>,
@@ -289,7 +324,39 @@ fn via_size(via: &ViaType) -> (f32, f32) {
     (hole, hole * ratio.clamp(1.4, 2.4))
 }
 
-impl View<'_> {
+impl<'a> View<'a> {
+    fn new(stack: &'a Stackup, rows: Rows, dark: bool) -> Self {
+        Self {
+            stack,
+            rows,
+            inks: Inks::of(dark),
+            layers: Vec::new(),
+            vias: Vec::new(),
+            text: Vec::new(),
+        }
+    }
+
+    /// The drawing of what was put in so far.
+    fn finish(self) -> Drawing {
+        let layer = |key: &str, name: &str, kind, color, items| DrawLayer {
+            items,
+            ..DrawLayer::new(key, name, kind, color, true)
+        };
+        let copper = self.inks.copper;
+        let layers = vec![
+            layer(LAYERS_KEY, "Layers", LayerKind::Other, copper, self.layers),
+            layer(VIAS_KEY, "Vias", LayerKind::Drill, copper, self.vias),
+            layer(
+                TEXT_KEY,
+                "Text",
+                LayerKind::Other,
+                self.inks.text,
+                self.text,
+            ),
+        ];
+        Drawing::new(layers, self.inks.ground)
+    }
+
     fn layer(&mut self, index: usize, prim: Prim, color: Rgba) {
         let owner = Some(Owner::StackLayer(index));
         self.layers
@@ -385,6 +452,56 @@ impl View<'_> {
                 [face - 0.5, face]
             };
             paint(rect(x, y), finish_color(finish));
+        }
+    }
+
+    /// The names of the layers, with the number of each copper layer.
+    fn names(&self) -> Vec<String> {
+        let mut copper = 0;
+        let layers = self.stack.layers.iter().map(|l| {
+            if l.entry.material != StackMaterial::Copper {
+                return l.entry.name.clone();
+            }
+            copper += 1;
+            format!("{}  L{copper}", l.entry.name)
+        });
+        layers.collect()
+    }
+
+    /// The bands, the bare pads at the left and the plated edge.
+    fn body(&mut self, x: [f32; 2]) {
+        self.bands(x);
+        for side in 0..2 {
+            self.bare([x[0] + 1.0, x[0] + PAD - 1.0], side, false);
+        }
+        let copper_span = [self.rows.copper.first(), self.rows.copper.last()];
+        if let ([Some(&a), Some(&b)], true) = (copper_span, self.stack.build.edge_plating) {
+            let y = [self.rows.y[b][0], self.rows.y[a][1]];
+            let prim = rect([x[0] - 0.8, x[0]], y);
+            let ink = self.inks.copper;
+            self.layers.push(Item::new(prim).color(Some(ink)));
+        }
+    }
+
+    /// The makes of `vias` whose ends are both in the stack.
+    fn drawn<'v>(&self, vias: &'v [ViaType]) -> Vec<&'v ViaType> {
+        let on = |l| self.rows.copper_row(self.stack, l).is_some();
+        let both = |via: &&ViaType| on(via.span.from) && on(via.span.to);
+        vias.iter().filter(both).collect()
+    }
+
+    /// The lines about a make of vias below it.
+    fn via_text(&mut self, via: &ViaType, x: f32, notes: &[String]) {
+        let owner = via.example.map(Owner::Via);
+        for (n, note) in notes.iter().enumerate() {
+            let y = self.rows.bottom() - GAP - n as f32 * LINE;
+            let ink = if n == 0 {
+                self.inks.text
+            } else {
+                self.inks.faint
+            };
+            let prim = restyled(text(note, [x, y], HAlign::Center), n == 0, false);
+            self.write(prim, ink, owner);
         }
     }
 
@@ -508,18 +625,6 @@ impl View<'_> {
                 }
             }
         }
-        let notes = via_notes(self.stack, via, self.mils);
-        for (n, note) in notes.into_iter().enumerate() {
-            let y = self.rows.bottom() - GAP - n as f32 * LINE;
-            let ink = if n == 0 {
-                self.inks.text
-            } else {
-                self.inks.faint
-            };
-            let prim = restyled(text(&note, [x, y], HAlign::Center), n == 0, false);
-            self.text
-                .push(Item::new(prim).owner(owner).color(Some(ink)));
-        }
     }
 
     fn write(&mut self, prim: Prim, ink: Rgba, owner: Option<Owner>) {
@@ -542,46 +647,31 @@ fn finish_color(finish: &SurfaceFinish) -> Rgba {
 /// Draws `stack` from the side with the makes of `vias` ([`ecad_model::Board::via_types`]). The layers are owned by
 /// [`Owner::StackLayer`] with their index in [`Stackup::layers`], and a make of vias by [`Owner::Via`] with one of them.
 pub fn side_view(stack: &Stackup, vias: &[ViaType], options: &StackOptions) -> Drawing {
-    let mut view = View {
-        stack,
-        rows: Rows::of(stack, options.true_scale),
-        inks: Inks::of(options.dark),
-        mils: options.mils,
-        layers: Vec::new(),
-        vias: Vec::new(),
-        text: Vec::new(),
-    };
-    let drawn = |via: &&ViaType| {
-        let on = |l| view.rows.copper_row(stack, l).is_some();
-        on(via.span.from) && on(via.span.to)
-    };
-    let fitting: Vec<&ViaType> = vias.iter().filter(drawn).collect();
-    let shown = &fitting[..fitting.len().min(options.max_vias)];
+    if let Some(width) = options.compact {
+        return compact_view(stack, vias, options, width);
+    }
+    let mut view = View::new(stack, Rows::of(stack, options.true_scale), options.dark);
+    let mut fitting = view.drawn(vias);
+    fitting.truncate(options.max_vias);
+    let shown: Vec<(&ViaType, Vec<String>)> = fitting
+        .into_iter()
+        .map(|via| (via, via_notes(stack, via, options.mils)))
+        .collect();
 
     // The body: a bare pad at the left, and then the vias, each as wide as its notes.
     let mut middles = Vec::new();
     let mut x = PAD + GAP;
-    for via in shown {
-        let notes = via_notes(stack, via, options.mils);
+    for (via, notes) in &shown {
         let widest = notes.iter().map(|n| width_of(n, true)).fold(0.0, f32::max);
         let half = (widest / 2.0).max(via_size(via).1 + 1.0) + GAP / 2.0;
         middles.push(x + half);
         x += 2.0 * half;
     }
     let body = [0.0, x.max(36.0)];
-    view.bands(body);
-    for side in 0..2 {
-        view.bare([1.0, PAD - 1.0], side, false);
-    }
-    let copper_span = [view.rows.copper.first(), view.rows.copper.last()];
-    if let ([Some(&a), Some(&b)], true) = (copper_span, stack.build.edge_plating) {
-        let y = [view.rows.y[b][0], view.rows.y[a][1]];
-        let prim = rect([-0.8, 0.0], y);
-        let ink = view.inks.copper;
-        view.layers.push(Item::new(prim).color(Some(ink)));
-    }
-    for (via, middle) in shown.iter().zip(&middles) {
+    view.body(body);
+    for ((via, notes), middle) in shown.iter().zip(&middles) {
         view.via(via, *middle);
+        view.via_text(via, *middle, notes);
     }
 
     let wanted: Vec<f32> = view
@@ -594,13 +684,7 @@ pub fn side_view(stack: &Stackup, vias: &[ViaType], options: &StackOptions) -> D
     let (text_ink, faint) = (view.inks.text, view.inks.faint);
 
     // Names at the left.
-    let mut copper = 0;
-    for (i, l) in stack.layers.iter().enumerate() {
-        let mut name = l.entry.name.clone();
-        if l.entry.material == StackMaterial::Copper {
-            copper += 1;
-            name = format!("{name}  L{copper}");
-        }
+    for (i, name) in view.names().into_iter().enumerate() {
         let owner = Some(Owner::StackLayer(i));
         let to = [body[0] - 1.0, wanted[i]];
         let from = [body[0] - 4.0, lines[i]];
@@ -659,15 +743,7 @@ pub fn side_view(stack: &Stackup, vias: &[ViaType], options: &StackOptions) -> D
 
     // Notes below the table, or below the vias without one.
     let mut notes = summary(stack, options.mils);
-    let hidden = vias.len() - shown.len();
-    if hidden > 0 {
-        let more = if hidden == 1 {
-            "1 more make of vias is not drawn".to_owned()
-        } else {
-            format!("{hidden} more makes of vias are not drawn")
-        };
-        notes.push(more);
-    }
+    notes.extend(hidden_vias(vias.len() - shown.len()));
     if any_typical {
         notes.push("Italic: typical figures of the material, not from the design".to_owned());
     }
@@ -680,9 +756,7 @@ pub fn side_view(stack: &Stackup, vias: &[ViaType], options: &StackOptions) -> D
     let (at, start) = if options.table {
         (body[1] + 5.0, floor)
     } else {
-        let longest = shown
-            .iter()
-            .map(|v| via_notes(stack, v, options.mils).len());
+        let longest = shown.iter().map(|(_, notes)| notes.len());
         (0.0, floor - longest.max().unwrap_or(0) as f32 * LINE)
     };
     for (n, note) in notes.into_iter().enumerate() {
@@ -691,32 +765,88 @@ pub fn side_view(stack: &Stackup, vias: &[ViaType], options: &StackOptions) -> D
         view.write(text(&note, [at, y], HAlign::Left), ink, None);
     }
 
-    let layer = |key: &str, name: &str, kind, color, items| DrawLayer {
-        items,
-        ..DrawLayer::new(key, name, kind, color, true)
-    };
-    let layers = vec![
-        layer(
-            LAYERS_KEY,
-            "Layers",
-            LayerKind::Other,
-            view.inks.copper,
-            view.layers,
-        ),
-        layer(
-            VIAS_KEY,
-            "Vias",
-            LayerKind::Drill,
-            view.inks.copper,
-            view.vias,
-        ),
-        layer(TEXT_KEY, "Text", LayerKind::Other, text_ink, view.text),
-    ];
-    let drawing = Drawing::new(layers, view.inks.ground);
+    let drawing = view.finish();
     Drawing {
         frame: drawing.frame.expand(GAP),
         ..drawing
     }
+}
+
+/// Says that `count` makes of vias are left out.
+fn hidden_vias(count: usize) -> Option<String> {
+    match count {
+        0 => None,
+        1 => Some("1 more make of vias is not drawn".to_owned()),
+        n => Some(format!("{n} more makes of vias are not drawn")),
+    }
+}
+
+/// The picture for a narrow pane: see [`StackOptions::compact`].
+fn compact_view(stack: &Stackup, vias: &[ViaType], options: &StackOptions, width: f32) -> Drawing {
+    const SPACE: f32 = 1.2;
+    let width = if width.is_finite() {
+        width.max(NARROWEST)
+    } else {
+        NARROWEST
+    };
+    let mut view = View::new(stack, Rows::compact(stack), options.dark);
+    let (text_ink, faint) = (view.inks.text, view.inks.faint);
+    let names: Vec<String> = view.names();
+    let names = names.iter().map(|n| shortened(n, width * NAMES_SHARE));
+    let names: Vec<String> = names.collect();
+    let thicknesses: Vec<String> = stack
+        .layers
+        .iter()
+        .map(|l| match l.entry.thickness {
+            0 => String::new(),
+            t => length_text(t, options.mils),
+        })
+        .collect();
+    let widest = |texts: &[String]| texts.iter().map(|t| width_of(t, false)).fold(0.0, f32::max);
+    let body = [widest(&names) + SPACE, width - widest(&thicknesses) - SPACE];
+    view.body(body);
+    for (i, (name, thickness)) in names.iter().zip(&thicknesses).enumerate() {
+        let y = f32::midpoint(view.rows.y[i][0], view.rows.y[i][1]);
+        let owner = Some(Owner::StackLayer(i));
+        view.write(text(name, [0.0, y], HAlign::Left), text_ink, owner);
+        if !thickness.is_empty() {
+            view.write(text(thickness, [width, y], HAlign::Right), faint, owner);
+        }
+    }
+
+    // As many vias as have room for their notes, spread over the body.
+    let mut shown = Vec::new();
+    let start = body[0] + PAD;
+    let mut room = body[1] - start;
+    for via in view.drawn(vias).into_iter().take(options.max_vias) {
+        let mut notes = via_notes(stack, via, options.mils);
+        notes.truncate(2);
+        let widest = notes.iter().map(|n| width_of(n, true)).fold(0.0, f32::max);
+        let slot = widest.max(2.0 * via_size(via).1 + 2.0) + SPACE;
+        if slot > room {
+            break;
+        }
+        room -= slot;
+        shown.push((via, notes, slot));
+    }
+    let spare = room / shown.len().max(1) as f32;
+    let mut x = start;
+    for (via, notes, slot) in &shown {
+        let middle = x + (slot + spare) / 2.0;
+        view.via(via, middle);
+        view.via_text(via, middle, notes);
+        x += slot + spare;
+    }
+    if let Some(note) = hidden_vias(vias.len() - shown.len()) {
+        let rows = if shown.is_empty() { 0.0 } else { 2.0 };
+        let y = view.rows.bottom() - GAP - rows * LINE;
+        view.write(text(&note, [width, y], HAlign::Right), faint, None);
+    }
+    let drawing = view.finish();
+    let mut frame = drawing.frame;
+    frame.include([0.0, 0.0]);
+    frame.include([width, 0.0]);
+    Drawing { frame, ..drawing }
 }
 
 #[cfg(test)]

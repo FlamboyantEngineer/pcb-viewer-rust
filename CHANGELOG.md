@@ -15,6 +15,11 @@ protocol, and what it reports can grow without breaking a program.
 holes and over the edges of the board. `Route` draws such a path in `DrawingView::routes` and `Scene3dView::routes`. See
 [SPACING.md](specs/SPACING.md).
 
+### Stack-up in a narrow pane
+
+`StackOptions::compact` draws the side view of a stack-up as wide as a pane asks for, with the names and thicknesses of the
+layers in letters of `CAP_HEIGHT` units. A `StackOptions` with every field written out needs the new one.
+
 ### Board statistics
 
 `ecad_model::statistics` (feature `statistics`, off by default) gives the copper, exposed copper, solder mask and silkscreen
