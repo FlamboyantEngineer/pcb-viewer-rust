@@ -199,6 +199,7 @@ New: `SvgOptions` writes text as shapes, in fonts of the host too, and names the
 `Fonts::fallback` sets characters that the built-in fonts lack. `symbol_drawing` and `render_symbol` draw a library symbol.
 `Drawing::enclosed_in` finds what is in an area. `ecad_draw::emphasis` has the looks of a selection and of nets as plain meshes.
 `ecad-draw` has a feature `serde` that writes a drawing as JSON.
+`Rgba::faded` scales the opacity of a colour.
 
 ### The 2D view
 

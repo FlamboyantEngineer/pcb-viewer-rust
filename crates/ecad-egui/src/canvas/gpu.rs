@@ -17,7 +17,7 @@ use ecad_draw::tess::{Mesh2, resolve_fill};
 use ecad_draw::{Item, Prim, Rgba, TextFont};
 use egui::{Color32, Rect};
 
-use super::Tint;
+use super::{Tint, c32};
 use crate::camera::Camera2d;
 use crate::glsl::ContextId;
 
@@ -192,10 +192,7 @@ impl GpuMesh {
             let (color, net) = if it.clear {
                 (Color32::TRANSPARENT, CLEAR)
             } else if planar {
-                let ink = it.color.map_or(layer_color, |ink| {
-                    let alpha = u16::from(ink.0[3]) * u16::from(layer_color.0[3]);
-                    ink.with_alpha(((alpha + 127) / 255) as u8)
-                });
+                let ink = (it.color).map_or(layer_color, |ink| ink.faded(layer_color.0[3]));
                 (c32(ink), net_of(it))
             } else {
                 (c32(base), net_of(it))
@@ -240,11 +237,6 @@ impl GpuMesh {
 fn net_of(it: &Item) -> f32 {
     // Net ids beyond 2^24 lose precision in a float; no board has that many nets.
     it.net.map_or(NO_NET, |n| n as f32)
-}
-
-fn c32(c: Rgba) -> Color32 {
-    let [r, g, b, a] = c.0;
-    Color32::from_rgba_unmultiplied(r, g, b, a)
 }
 
 /// Whether a layer item goes into the GPU layer mesh: everything but outline-font text and
