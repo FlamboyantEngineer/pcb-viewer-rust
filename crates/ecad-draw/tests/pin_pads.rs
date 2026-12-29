@@ -224,8 +224,13 @@ fn a_mapped_altium_pin_shows_its_pads_and_its_number_in_grey() {
         texts(&draw(vec![p.clone()], &SheetTheme::altium())),
         ["GND", "1"]
     );
-    // KiCad keeps the pin's number on a mapped pin.
+    // In the KiCad style the pads are there too, without the pin's number, and one other pad is not.
     p.pad_numbers = vec!["5".into(), "7".into()];
+    assert_eq!(
+        texts(&draw(vec![p.clone()], &SheetTheme::kicad())),
+        ["GND", "5,7"]
+    );
+    p.pad_numbers = vec!["9".into()];
     assert_eq!(texts(&draw(vec![p], &SheetTheme::kicad())), ["GND", "1"]);
 }
 
@@ -264,5 +269,66 @@ fn the_own_number_of_a_mapped_altium_pin_is_past_its_pads_at_the_free_end() {
         };
         assert!(side(&pads) > 0.0 && side(&own) > 0.0, "{direction}");
         assert!(half(&own, 1 - axis) < half(&pads, 1 - axis), "{direction}");
+    }
+}
+
+/// PV-DRAW-3.14: the visible pin of several in one place writes the numbers of all.
+#[test]
+fn pins_in_one_place_show_all_their_numbers() {
+    let here = |number: &str, hidden| Pin {
+        number: number.into(),
+        hidden,
+        ..pin(mm(7.62), 0.0)
+    };
+    let hidden = vec![here("8", true), here("1", false), here("10", true)];
+    let items = draw(hidden.clone(), &SheetTheme::kicad());
+    assert_eq!(texts(&items), ["GND", "1,8,10"]);
+    // Altium's own sheets show what the file has.
+    let altium = draw(hidden, &SheetTheme::altium());
+    assert_eq!(texts(&altium), ["GND", "1"]);
+
+    // Visible ones wrote their numbers over each other. The first writes them all.
+    let visible = vec![here("1", false), here("2", false), here("3", false)];
+    let items = draw(visible, &SheetTheme::kicad());
+    assert_eq!(texts(&items), ["GND", "1-3", "GND", "GND"]);
+
+    // A long list is the lowest number with the icon and the count.
+    let many = (0..20).map(|i| here(&(2 * i + 1).to_string(), i > 0));
+    let items = draw(many.collect(), &SheetTheme::kicad());
+    assert_eq!(texts(&items), ["GND", "1", "20"]);
+    assert_ne!(icon(&items), Bounds::EMPTY);
+}
+
+#[test]
+fn a_line_of_numbers_shrinks_and_then_leaves_the_pin_at_its_free_end() {
+    for direction in [0.0, 90.0, 180.0, 270.0] {
+        let line = |numbers: &[&str]| {
+            let pins = numbers.iter().enumerate().map(|(i, &n)| Pin {
+                number: n.into(),
+                hidden: i > 0,
+                ..pin(mm(2.54), direction)
+            });
+            let pins: Vec<_> = pins.collect();
+            let end = pins[0].body_end();
+            let items = draw(pins, &SheetTheme::kicad());
+            let text = texts(&items).pop().expect("the numbers");
+            (text_box(&items, &text), end)
+        };
+        let axis = usize::from(direction == 90.0 || direction == 270.0);
+        let across = |b: &Bounds| b.max[1 - axis] - b.min[1 - axis];
+        let (one, _) = line(&["1"]);
+        let (few, _) = line(&["1", "9"]);
+        let (many, end) = line(&["1", "10", "22", "33", "42", "49"]);
+        assert!(across(&few) < across(&one), "{direction}");
+        assert!(across(&many) > 0.55 * across(&one), "{direction}");
+        // The body is past `end` in the direction of the pin. The rest of the line is on the wire.
+        let (sin, cos) = (direction as f32).to_radians().sin_cos();
+        let end = [end.x as f32 / 1e6, end.y as f32 / 1e6];
+        for corner in [many.min, many.max] {
+            let into = (corner[0] - end[0]) * cos + (corner[1] - end[1]) * sin;
+            let along = if axis == 0 { cos } else { sin };
+            assert!(into * along.abs() < 0.2, "{direction}: {into} in the body");
+        }
+        assert!(many.max[axis] - many.min[axis] > 2.54, "{direction}");
     }
 }

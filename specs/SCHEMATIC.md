@@ -90,6 +90,10 @@ Sources: `crates/ecad-model/src/schematic.rs`. Tests: the test module in that fi
 - **4.8** `SchSymbol::pads_label` gives the pads of a pin that has several as a text to read (`1, 2, 5-6`),
   from its mapping or from the stack it is in, and nothing for a pin with one pad.
 - **4.9** `Pin::description` is what the library says that the pin does.
+- **4.10** Separate pins in one place, of which at least one is visible, are connected as one, and `stack_of` and
+  `pads_label` give all their numbers for each of them, in order and with three or more in a row as a range.
+  Hidden pins that name a net of their own, by `hidden_net` or as a supply input with another name, are not
+  among them. The model keeps the pins as the file has them.
 
 ## PV-SCH-5 Wires, buses and labels
 

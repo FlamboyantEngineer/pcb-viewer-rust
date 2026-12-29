@@ -56,6 +56,9 @@ fn schematic() -> Schematic {
         ],
         ..SchSymbol::default()
     };
+    for (pin, y) in symbol.pins.iter_mut().zip([0.0, 0.0, 1.0, 2.0, 3.0]) {
+        pin.position = at(0.0, y);
+    }
     symbol.instance_designators.insert("/b".into(), "U2".into());
     let label = NetLabel::new(LabelKind::Local, Text::new("SDA", Point::ZERO));
     let sheet = Sheet {

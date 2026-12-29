@@ -152,6 +152,11 @@ Sources: `crates/ecad-draw/src/`. Tests: `crates/ecad-draw/tests/`, mainly `draw
   symbol editor.
 - **3.13** `symbol_drawing(symbol, unit, &theme)` draws one unit of a library symbol as on a sheet without paper, or
   gives `None` for a unit it does not have. Its pins are `Owner::Pin` of symbol 0.
+- **3.14** In the KiCad style the first visible pin of several in one place (PV-SCH-4.10) writes all their
+  numbers, and a pin with several `pad_numbers` writes those pads, on one line separated by commas. KiCad itself
+  shows one number there. A line longer than the pin is written smaller, down to 0.6 of the height, and the
+  rest runs past the free end, not into the body. More than 8 numbers and ranges are the lowest number, the
+  icon of a stack and the count.
 
 ## PV-DRAW-4 Picking
 

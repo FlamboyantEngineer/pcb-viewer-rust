@@ -4,8 +4,11 @@
 //! column in braces, or shows the lowest number with an icon. The sizes are KiCad's, in parts of the
 //! number height. Altium writes the pads of a mapped pin in place of its number.
 
+use std::borrow::Cow;
+use std::collections::HashMap;
+
 use ecad_model::geometry::{Coord, HAlign, Point, Text, VAlign};
-use ecad_model::schematic::{Pin, PinStack, StackDisplay};
+use ecad_model::schematic::{Pin, PinStack, SchSymbol, StackDisplay};
 
 use super::{ALTIUM_SECONDARY, B, kicad_label_text_size, kicad_text_pen};
 use crate::{Owner, Prim, Pt, Rgba, len, line_width, pt};
@@ -14,6 +17,10 @@ use crate::{Owner, Prim, Pt, Rgba, len, line_width, pt};
 const MIN_LINE_ROOM: Coord = 1_270_000;
 /// Tallest stack icon, nm.
 const MAX_ICON: Coord = 1_500_000;
+/// Most numbers and ranges that separate pins in one place write out.
+const MAX_PLACED: usize = 8;
+/// Smallest text of such a line, in heights of the number. KiCad writes the count of a stack in it.
+const SMALLEST: f32 = 0.6;
 /// Distance between the lines of a list, in text heights.
 const LINE_PITCH: f32 = 1.3;
 /// Room between the pads of an Altium pin and its own number, in heights of the pads.
@@ -21,6 +28,67 @@ const ALTIUM_OWN_GAP: f32 = 0.28;
 /// How far Altium lifts a pin's own number for its line to end level with the top of the pads' line,
 /// in heights of the pads.
 const ALTIUM_OWN_RAISE: f32 = 0.67;
+
+/// What pins write that the file does not have as one pin with several numbers: separate pins in one place, and
+/// pins that a map sends to several pads. KiCad itself writes one number there.
+pub(super) struct PlacedStacks {
+    /// By pin: the stack that it writes, or `None` where an earlier pin writes it.
+    by_pin: HashMap<usize, Option<PinStack>>,
+}
+
+impl PlacedStacks {
+    /// Those of the unit of `symbol` on the sheet instance `path`, when the sheet is drawn as `kicad` does.
+    pub(super) fn of(symbol: &SchSymbol, path: &str, kicad: bool) -> Self {
+        let mut by_pin = HashMap::new();
+        if !kicad {
+            return Self { by_pin };
+        }
+        let pins = symbol.pins_in(path);
+        let mut at: HashMap<Point, Vec<usize>> = HashMap::new();
+        for (i, p) in pins.iter().enumerate() {
+            at.entry(p.position).or_default().push(i);
+        }
+        for (i, p) in pins.iter().enumerate() {
+            let writes = |p: &Pin| !p.hidden && p.show_number;
+            if !writes(p) || p.stack.is_some() {
+                continue;
+            }
+            let here = at.get(&p.position).map_or(&[][..], Vec::as_slice);
+            if p.pad_numbers.len() > 1 {
+                let pads = PinStack {
+                    items: p.pad_numbers.clone(),
+                    lowest: p.pad_numbers.first().cloned().unwrap_or_default(),
+                    count: p.pad_numbers.len(),
+                    ..PinStack::default()
+                };
+                by_pin.insert(i, Some(pads));
+            } else if here.len() > 1
+                && let Some(stack) = symbol.stack_of(path, i)
+            {
+                let mut before = here.iter().take_while(|&&j| j < i);
+                let written = before.any(|&j| pins.get(j).is_some_and(writes));
+                by_pin.insert(i, (!written).then(|| stack.into_owned()));
+            }
+        }
+        Self { by_pin }
+    }
+
+    /// The numbers that the pin at index `pin` writes in place of its own.
+    pub(super) fn written_by(&self, pin: usize) -> Option<&PinStack> {
+        self.by_pin.get(&pin)?.as_ref()
+    }
+
+    /// The pin `p` at index `pin`, without its number when an earlier one in its place writes them all.
+    pub(super) fn shown<'p>(&self, pin: usize, p: &'p Pin) -> Cow<'p, Pin> {
+        match self.by_pin.get(&pin) {
+            Some(None) => Cow::Owned(Pin {
+                show_number: false,
+                ..p.clone()
+            }),
+            Some(Some(_)) | None => Cow::Borrowed(p),
+        }
+    }
+}
 
 /// Axes of a pin's texts: `along` the reading direction and `up` from the line, millimetres.
 struct Frame {
@@ -117,6 +185,43 @@ impl B<'_> {
             vertical,
         };
         self.stack_icon(&frame, size, self.theme.pin_name, owner);
+    }
+
+    /// The numbers of the pins in the place of `p`, on one line where `number` would go. A line longer than the
+    /// pin is written smaller, down to [`SMALLEST`], and what is left over runs past the free end, clear of the
+    /// body and the pins beside it. More than [`MAX_PLACED`] are the lowest with the stack icon and their count.
+    pub(super) fn placed_numbers(
+        &mut self,
+        p: &Pin,
+        stack: &PinStack,
+        mut number: Text,
+        owner: Owner,
+    ) {
+        if stack.items.len() > MAX_PLACED {
+            let counted = PinStack {
+                display: StackDisplay::FirstAndCount,
+                ..stack.clone()
+            };
+            self.stack_summary(p, &counted, &number, owner);
+            return;
+        }
+        number.text = stack.items.join(",");
+        let room = len(p.length);
+        let long = width(&number, &number.text);
+        if long > room {
+            let height = f64::from(p.number_size as f32 * (room / long).max(SMALLEST));
+            number.style.height = Point::from_f64(height, 0.0).x;
+        }
+        let excess = ((width(&number, &number.text) - room) / 2.0).max(0.0);
+        let (sin, cos) = p.direction.to_radians().sin_cos();
+        let frame = Frame {
+            origin: pt(number.position),
+            vertical: number.rotation != 0.0,
+        };
+        let forward = if frame.vertical { sin > 0.0 } else { cos > 0.0 };
+        let [x, y] = frame.at(if forward { -excess } else { excess }, 0.0);
+        number.position = Point::from_mm(x.into(), y.into());
+        self.drawn_text(&number, self.theme.pin_number, Some(owner), false);
     }
 
     /// The numbers of a stacked pin, where `number` would go: beside the middle of the pin, `gap`
