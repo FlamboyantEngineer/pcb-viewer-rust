@@ -22,7 +22,7 @@
 use std::collections::{BTreeSet, HashMap};
 
 use crate::tess::Mesh2;
-use crate::{Bounds, DrawLayer, Drawing, Item, LayerKind, Owner, Prim, Pt, Rgba};
+use crate::{Bounds, DrawLayer, Drawing, Item, LayerKind, Owner, Prim, Rgba};
 
 /// KiCad's selection glow, a light cyan.
 const GLOW: Rgba = Rgba::hex(0xa8_e4ff);
@@ -36,18 +36,11 @@ const BACKGROUND_LIFT: f32 = 0.6;
 const GLOW_TINT: f32 = 0.25;
 /// How far selected board artwork moves toward white.
 const BOARD_LIFT: f32 = 0.55;
-fn lift(c: Rgba, t: f32) -> Rgba {
-    let [r, g, b, a] = c.0;
-    let up = |v: u8| (f32::from(v) + (255.0 - f32::from(v)) * t).round() as u8;
-    Rgba([up(r), up(g), up(b), a])
-}
+const WHITE: Rgba = Rgba::hex(0xff_ffff);
 
 /// The pale body of a selected symbol: lightened and tinted toward the glow.
 pub fn lit_background(c: Rgba) -> Rgba {
-    let [r, g, b, a] = lift(c, BACKGROUND_LIFT).0;
-    let mix =
-        |v: u8, w: u8| (f32::from(v) + (f32::from(w) - f32::from(v)) * GLOW_TINT).round() as u8;
-    Rgba([mix(r, GLOW.0[0]), mix(g, GLOW.0[1]), mix(b, GLOW.0[2]), a])
+    c.toward(WHITE, BACKGROUND_LIFT).toward(GLOW, GLOW_TINT)
 }
 
 fn light(c: Rgba) -> bool {
@@ -116,7 +109,7 @@ pub fn add_glow(mesh: &mut Mesh2, item: &Item, g: f32) {
                 // keeps it readable.
                 let b = item.bounds();
                 if !b.is_empty() {
-                    mesh.fill(&[rect_ring(&b.expand(g))], GLOW.with_alpha(0x70));
+                    mesh.fill(&[b.expand(g).corners().to_vec()], GLOW.with_alpha(0x70));
                 }
             }
         }
@@ -133,10 +126,6 @@ pub fn add_glow(mesh: &mut Mesh2, item: &Item, g: f32) {
             }
         }
     }
-}
-
-fn rect_ring(b: &Bounds) -> Vec<Pt> {
-    vec![b.min, [b.max[0], b.min[1]], b.max, [b.min[0], b.max[1]]]
 }
 
 fn add_trace(mesh: &mut Mesh2, prim: &Prim, ink: Rgba, pen: f32, more: f32) {
@@ -389,7 +378,7 @@ impl<'a> Selected<'a> {
                 if layer.kind == LayerKind::Drill {
                     color
                 } else {
-                    lift(color, BOARD_LIFT)
+                    color.toward(WHITE, BOARD_LIFT)
                 }
             };
             let clears: Vec<(usize, Bounds)> = (layer.items.iter().enumerate())
@@ -513,7 +502,7 @@ mod tests {
             area(&lifted)
         );
         let front = drawing.layers.iter().rfind(|l| l.kind == LayerKind::Copper);
-        let front = lift(front.expect("copper").color, BOARD_LIFT);
+        let front = front.expect("copper").color.toward(WHITE, BOARD_LIFT);
         assert!(lifted.colors.contains(&front));
 
         let ink = Rgba([255, 0, 0, 255]);

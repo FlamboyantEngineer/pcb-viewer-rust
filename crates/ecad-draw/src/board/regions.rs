@@ -9,7 +9,7 @@ use i_overlay::float::{clip::FloatClip, single::SingleFloatOverlay};
 use i_overlay::string::clip::ClipRule;
 
 use crate::tess::{circle_points, fill_rings};
-use crate::{DrawLayer, Owner, Prim, Pt, Rgba, polygon_rings, pt};
+use crate::{Bounds, DrawLayer, Owner, Prim, Pt, Rgba, polygon_rings};
 
 pub(super) fn order(board: &Board, front: Side, order: &mut [Layer]) {
     if board.stack_regions.is_empty() {
@@ -109,13 +109,10 @@ pub(super) fn clip(board: &Board, layer: Layer, dl: &mut DrawLayer) {
     }) {
         let mut flat = None;
         let outline = region_rings(&region.polygon);
-        let bounds = region.polygon.outline.bbox();
-        let [x0, y0] = pt(bounds.min);
-        let [x1, y1] = pt(bounds.max);
+        let bounds = Bounds::from(region.polygon.outline.bbox());
         let mut items = Vec::with_capacity(dl.items.len());
         for item in std::mem::take(&mut dl.items) {
-            let b = item.bounds();
-            if b.min[0] > x1 || b.min[1] > y1 || b.max[0] < x0 || b.max[1] < y0 {
+            if !item.bounds().intersects(&bounds) {
                 items.push(item);
                 continue;
             }

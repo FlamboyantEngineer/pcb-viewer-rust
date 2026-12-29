@@ -18,7 +18,8 @@ use crate::board::readable;
 use crate::font::{AUTOMATIC_THICKNESS, StrokeStyle};
 use crate::{
     Anchor, Bounds, DrawLayer, Drawing, Grid, HAIRLINE, Image, Item, LayerKind, Owner, Prim, Rgba,
-    TextFont, contour_pts, flatten_shape, len, line_width, pt, shape_prims, text_prim, wrap_words,
+    TextFont, contour_pts, flatten_shape, len, line_width, pt, shape_prims, text_prim, turned,
+    wrap_words,
 };
 
 /// Which tool's look a sheet is drawn in: page frame, title block and default colours.
@@ -397,10 +398,7 @@ impl B<'_> {
         match a.kind {
             SchAreaKind::CompileMask if a.collapsed => {
                 // Only the corner triangle at the top left shows.
-                let mut bb = Bounds::EMPTY;
-                for p in contour_pts(&a.region.outline) {
-                    bb.include(p);
-                }
+                let bb = Bounds::of(contour_pts(&a.region.outline));
                 if bb.is_empty() {
                     return;
                 }
@@ -453,7 +451,7 @@ impl B<'_> {
         else {
             return;
         };
-        let (sin, cos) = std::mem::take(rotation).to_radians().sin_cos();
+        let turn = std::mem::take(rotation).to_radians().sin_cos();
         let (x, y, h_align, height) = (*x, *y, anchor.h, *height);
         // The box of outline text is an estimate; its measured width is not.
         let measured = (*font != TextFont::Stroke).then(|| {
@@ -469,7 +467,7 @@ impl B<'_> {
             (Some(w), HAlign::Right) => [-w, 0.0],
         };
         let drop = b.min[1] - y;
-        let points = ends.map(|along| [x + along * cos - drop * sin, y + along * sin + drop * cos]);
+        let points = ends.map(|along| turned([x, y], [along, drop], turn));
         self.push(prim, color, None);
         self.push(
             Prim::Stroke {
@@ -522,9 +520,7 @@ impl B<'_> {
                 continue;
             }
             let (dx, dy) = ((end_x - x) / length, (end_y - y) / length);
-            let at = |along: f32, across: f32| {
-                [x + dx * along - dy * across, y + dy * along + dx * across]
-            };
+            let at = |along: f32, across: f32| turned([x, y], [along, across], (dy, dx));
             let mut c = (40.0 * MIL).min(length / 2.0);
             let mut marks = 0;
             while c <= length.max(80.0 * MIL) - 40.0 * MIL && marks < 4096 {
@@ -1349,12 +1345,7 @@ pub fn sheet_drawing_in(sheet: &Sheet, path: &str, theme: &SheetTheme) -> Drawin
         theme_frame: None,
         label_offset_ratio: sheet.label_offset_ratio.unwrap_or(KICAD_TEXT_OFFSET_RATIO),
     };
-    let mut page = Bounds::EMPTY;
-    let pb = sheet.page_bbox();
-    if !pb.is_empty() {
-        page.include(pt(pb.min));
-        page.include(pt(pb.max));
-    }
+    let mut page = Bounds::from(sheet.page_bbox());
     if page.is_empty() {
         page = Bounds {
             min: [0.0, 0.0],
@@ -1470,12 +1461,9 @@ pub fn sheet_drawing_in(sheet: &Sheet, path: &str, theme: &SheetTheme) -> Drawin
             }
             b.text_box(&tb, theme.body, Some(Owner::Symbol(si)));
         }
-        let mut body = Bounds::EMPTY;
-        for item in &b.items[start..] {
-            if !matches!(item.prim, Prim::Text { .. }) {
-                body.union(&item.bounds());
-            }
-        }
+        let drawn = b.items[start..].iter();
+        let drawn = drawn.filter(|item| !matches!(item.prim, Prim::Text { .. }));
+        let mut body = Bounds::around_all(drawn.map(Item::bounds));
         if body.is_empty() {
             body.include(pt(sym.position));
         }
@@ -1685,14 +1673,7 @@ pub fn sheet_drawing_in(sheet: &Sheet, path: &str, theme: &SheetTheme) -> Drawin
         .map_or(theme.background, Rgba::from);
     // With a workspace colour, the paper is a sheet laid on it.
     let (background, substrate) = match theme.workspace.filter(|_| sheet.paper.is_some()) {
-        Some(around) => {
-            let Bounds {
-                min: [x0, y0],
-                max: [x1, y1],
-            } = page;
-            let ring = vec![[x0, y0], [x1, y0], [x1, y1], [x0, y1]];
-            (around, Some((vec![ring], paper)))
-        }
+        Some(around) => (around, Some((vec![page.corners().to_vec()], paper))),
         None => (paper, None),
     };
     Drawing {
@@ -1959,7 +1940,7 @@ fn frame_text(
 }
 
 fn rect_pts(a: [f32; 2], c: [f32; 2]) -> Vec<[f32; 2]> {
-    vec![a, [c[0], a[1]], c, [a[0], c[1]]]
+    Bounds { min: a, max: c }.corners().to_vec()
 }
 
 fn frame_line(b: &mut B<'_>, points: Vec<[f32; 2]>, closed: bool, width: f32) {

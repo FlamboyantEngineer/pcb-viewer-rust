@@ -225,8 +225,7 @@ fn middle(pad: &Pad, copper: &PadCopper) -> Option<(Pt, f32)> {
 /// point of a grid, then moved by ever smaller steps.
 fn widest_spot(rings: &[Vec<Pt>]) -> Option<(Pt, f32)> {
     const CELLS: u16 = 16;
-    let mut b = Bounds::EMPTY;
-    rings.iter().flatten().for_each(|p| b.include(*p));
+    let b = Bounds::of(rings.iter().flatten().copied());
     if b.is_empty() {
         return None;
     }

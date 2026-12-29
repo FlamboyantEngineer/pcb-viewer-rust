@@ -8,7 +8,7 @@ pub static SERIF: &[u8] = include_bytes!("../fonts/LiberationSerif-Regular.ttf")
 
 use crate::board::{board_text_prim, knockout_plate, text_frame_ring};
 use crate::truetype::{Face, Outline};
-use crate::{Prim, Pt, TextFont, font, len, pt};
+use crate::{Prim, Pt, TextFont, font, len, pt, turned};
 use ecad_model::{
     Board,
     board::{BoardText, Graphic},
@@ -325,14 +325,13 @@ pub fn ink(t: &BoardText) -> Option<Vec<Vec<Vec<Pt>>>> {
     if t.knockout {
         ink = background.overlay(&ink, OverlayRule::Difference, FillRule::NonZero);
     }
-    let [ox, oy] = pt(text.position);
-    let (sin, cos) = (finite_angle(text.rotation).rem_euclid(360.) as f32)
+    let position = pt(text.position);
+    let turn = (finite_angle(text.rotation).rem_euclid(360.) as f32)
         .to_radians()
         .sin_cos();
     for p in ink.iter_mut().flatten().flatten() {
         let x = if style.mirrored { -p[0] } else { p[0] };
-        let y = p[1];
-        *p = [ox + cos * x - sin * y, oy + sin * x + cos * y];
+        *p = turned(position, [x, p[1]], turn);
     }
     Some(ink)
 }
@@ -517,13 +516,10 @@ pub fn text_ink_with(prim: &Prim, fonts: &Fonts<'_>) -> Option<Vec<Vec<Vec<Pt>>>
     }
     let grow = bold.then_some(em * font.cap_ratio() * BOLD_GROWTH);
     let mut ink = merged(&pen.rings, grow);
-    let (sin, cos) = rotation.to_radians().sin_cos();
+    let turn = rotation.to_radians().sin_cos();
     for p in ink.iter_mut().flatten().flatten() {
-        let (x, y) = (if *mirrored { -p[0] } else { p[0] } * stretch, p[1]);
-        *p = [
-            position[0] + cos * x - sin * y,
-            position[1] + sin * x + cos * y,
-        ];
+        let x = if *mirrored { -p[0] } else { p[0] } * stretch;
+        *p = turned(*position, [x, p[1]], turn);
     }
     Some(ink)
 }
@@ -662,11 +658,7 @@ mod tests {
     }
 
     fn bounds(shapes: &[Vec<Vec<Pt>>]) -> Bounds {
-        let mut b = Bounds::EMPTY;
-        for p in shapes.iter().flatten().flatten() {
-            b.include(*p);
-        }
-        b
+        Bounds::of(shapes.iter().flatten().flatten().copied())
     }
 
     #[test]

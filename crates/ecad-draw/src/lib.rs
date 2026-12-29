@@ -98,6 +98,17 @@ impl Rgba {
         Rgba([r, g, b, alpha])
     }
 
+    /// This colour moved `part` of the way towards `other`, from 0 to 1, at its own opacity.
+    #[must_use]
+    pub fn toward(self, other: Rgba, part: f32) -> Self {
+        let ([r, g, b, a], [to_r, to_g, to_b, _]) = (self.0, other.0);
+        let mix = |v: u8, to: u8| {
+            let (v, to) = (f32::from(v), f32::from(to));
+            (v + (to - v) * part).round() as u8
+        };
+        Rgba([mix(r, to_r), mix(g, to_g), mix(b, to_b), a])
+    }
+
     /// The same colour with `by` of 255 of its opacity, as ink on a layer that is see-through itself.
     #[must_use]
     pub const fn faded(self, by: u8) -> Self {
@@ -128,6 +139,29 @@ impl Bounds {
         min: [f32::INFINITY, f32::INFINITY],
         max: [f32::NEG_INFINITY, f32::NEG_INFINITY],
     };
+
+    /// The box around `points`, empty without any.
+    pub fn of(points: impl IntoIterator<Item = Pt>) -> Bounds {
+        let mut b = Bounds::EMPTY;
+        points.into_iter().for_each(|p| b.include(p));
+        b
+    }
+
+    /// The box around `boxes`. Empty ones add nothing.
+    pub fn around_all(boxes: impl IntoIterator<Item = Bounds>) -> Bounds {
+        let mut all = Bounds::EMPTY;
+        boxes.into_iter().for_each(|b| all.union(&b));
+        all
+    }
+
+    /// Its corners: lower left, lower right, upper right, upper left.
+    pub fn corners(&self) -> [Pt; 4] {
+        let Bounds {
+            min: [x0, y0],
+            max: [x1, y1],
+        } = *self;
+        [[x0, y0], [x1, y0], [x1, y1], [x0, y1]]
+    }
 
     /// Whether the box contains nothing.
     pub fn is_empty(&self) -> bool {
@@ -200,12 +234,28 @@ impl Bounds {
         bounds: &HashMap<Owner, Bounds>,
         owners: impl IntoIterator<Item = Owner>,
     ) -> Option<Bounds> {
-        let mut all = Bounds::EMPTY;
-        for b in owners.into_iter().filter_map(|o| bounds.get(&o)) {
-            all.union(b);
-        }
+        let owned = owners.into_iter().filter_map(|o| bounds.get(&o));
+        let all = Bounds::around_all(owned.copied());
         (!all.is_empty()).then_some(all)
     }
+}
+
+impl From<BBox> for Bounds {
+    /// The box in millimetres, [`Bounds::EMPTY`] for an empty one.
+    fn from(b: BBox) -> Self {
+        if b.is_empty() {
+            return Bounds::EMPTY;
+        }
+        Bounds {
+            min: pt(b.min),
+            max: pt(b.max),
+        }
+    }
+}
+
+/// The point `[x, y]` in axes that are turned about their origin `at`.
+pub(crate) fn turned(at: Pt, [x, y]: Pt, (sin, cos): (f32, f32)) -> Pt {
+    [at[0] + x * cos - y * sin, at[1] + x * sin + y * cos]
 }
 
 /// Horizontal and vertical text anchoring.
@@ -399,16 +449,13 @@ pub fn text_prim(t: &Text, rotation: f32, anchor: Anchor, mirrored: bool) -> Pri
 /// about the centre of `min`..`max`: lower-left, lower-right, upper-right, upper-left of the
 /// unturned picture (so the picture's top row runs from the fourth corner to the third).
 pub fn image_corners(min: Pt, max: Pt, rotation: f32) -> [Pt; 4] {
-    let corners = [min, [max[0], min[1]], max, [min[0], max[1]]];
+    let frame = Bounds { min, max };
     if rotation == 0.0 || !rotation.is_finite() {
-        return corners;
+        return frame.corners();
     }
-    let c = [f32::midpoint(min[0], max[0]), f32::midpoint(min[1], max[1])];
-    let (s, k) = rotation.to_radians().sin_cos();
-    corners.map(|p| {
-        let (x, y) = (p[0] - c[0], p[1] - c[1]);
-        [c[0] + x * k - y * s, c[1] + x * s + y * k]
-    })
+    let (c, turn) = (frame.center(), rotation.to_radians().sin_cos());
+    let turn_corner = |[x, y]: Pt| turned(c, [x - c[0], y - c[1]], turn);
+    frame.corners().map(turn_corner)
 }
 
 /// A drawable primitive, in millimetres.
@@ -667,11 +714,12 @@ impl Prim {
             (VAlign::Middle, None) => -h / 2.0,
             (VAlign::Top, None) => -h,
         };
-        let (s, c) = rotation.to_radians().sin_cos();
-        Some(
-            [(x0, y0), (x0 + w, y0), (x0 + w, y0 + h), (x0, y0 + h)]
-                .map(|(x, y)| [position[0] + x * c - y * s, position[1] + x * s + y * c]),
-        )
+        let frame = Bounds {
+            min: [x0, y0],
+            max: [x0 + w, y0 + h],
+        };
+        let turn = rotation.to_radians().sin_cos();
+        Some(frame.corners().map(|p| turned(*position, p, turn)))
     }
 }
 
@@ -815,14 +863,10 @@ pub struct OutlineLayout {
 impl Prim {
     /// Bounding box, with the width of a stroke.
     pub fn bounds(&self) -> Bounds {
-        let mut b = Bounds::EMPTY;
         match self {
-            Prim::Fill { rings } => rings.iter().flatten().for_each(|p| b.include(*p)),
+            Prim::Fill { rings } => Bounds::of(rings.iter().flatten().copied()),
             Prim::Stroke { points, width, .. } => {
-                for p in points {
-                    b.include(*p);
-                }
-                b = b.expand(width / 2.0);
+                Bounds::of(points.iter().copied()).expand(width / 2.0)
             }
             Prim::Circle {
                 center,
@@ -830,30 +874,15 @@ impl Prim {
                 width,
             } => {
                 let r = radius + width / 2.0;
-                b.include([center[0] - r, center[1] - r]);
-                b.include([center[0] + r, center[1] + r]);
+                Bounds::of([-r, r].map(|r| center.map(|c| c + r)))
             }
-            Prim::Text { .. } => {
-                if let Some(t) = self.stroke_bounds() {
-                    return t;
-                }
-                return self.outline_text_box().map_or(Bounds::EMPTY, |c| {
-                    let mut b = Bounds::EMPTY;
-                    for p in c {
-                        b.include(p);
-                    }
-                    b
-                });
-            }
+            Prim::Text { .. } => (self.stroke_bounds())
+                .or_else(|| self.outline_text_box().map(Bounds::of))
+                .unwrap_or(Bounds::EMPTY),
             Prim::Image {
                 min, max, rotation, ..
-            } => {
-                for c in image_corners(*min, *max, *rotation) {
-                    b.include(c);
-                }
-            }
+            } => Bounds::of(image_corners(*min, *max, *rotation)),
         }
-        b
     }
 }
 
@@ -1052,11 +1081,7 @@ impl DrawLayer {
 
     /// Bounding box of every item.
     pub fn bounds(&self) -> Bounds {
-        let mut b = Bounds::EMPTY;
-        for i in &self.items {
-            b.union(&i.bounds());
-        }
-        b
+        Bounds::around_all(self.items.iter().map(Item::bounds))
     }
 }
 
@@ -1139,10 +1164,7 @@ impl Drawing {
     /// assert_eq!(drawing.frame.max, [7.0, 7.0]);
     /// ```
     pub fn new(layers: Vec<DrawLayer>, background: Rgba) -> Self {
-        let mut frame = Bounds::EMPTY;
-        for layer in &layers {
-            frame.union(&layer.bounds());
-        }
+        let frame = Bounds::around_all(layers.iter().map(DrawLayer::bounds));
         Self {
             targets: SelectionTargets::default(),
             layers,

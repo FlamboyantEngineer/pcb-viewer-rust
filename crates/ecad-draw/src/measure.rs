@@ -180,10 +180,7 @@ fn round(ring: &[Pt]) -> Option<(P, f64)> {
     if ring.len() < LEAST {
         return None;
     }
-    let mut around = Bounds::EMPTY;
-    for p in ring {
-        around.include(*p);
-    }
+    let around = Bounds::of(ring.iter().copied());
     let center = [0, 1].map(|k| f64::midpoint(around.min[k].into(), around.max[k].into()));
     let radius = distance(center, wide(ring[0]));
     // The corners are rounded to single precision.
@@ -715,10 +712,7 @@ impl Drawing {
 
     /// The box around an object. `None` when the drawing does not have it.
     pub fn object_bounds(&self, object: &Object) -> Option<Bounds> {
-        let mut around = Bounds::EMPTY;
-        for prim in self.object_prims(object) {
-            around.union(&prim.bounds());
-        }
+        let around = Bounds::around_all(self.object_prims(object).map(|prim| prim.bounds()));
         (!around.is_empty()).then_some(around)
     }
 
