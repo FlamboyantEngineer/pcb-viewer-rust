@@ -1,11 +1,12 @@
 //! Tracing beside the drawing of frames.
 
-use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::mpsc::{Receiver, TryRecvError, channel};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
 
 use ecad_field::trace::TraceJob;
 use ecad_field::{StreamLines, Volume};
+
+use crate::background::{Background, Progress};
 
 /// Steps traced in one frame where there is one thread only: some milliseconds.
 const STEPS: usize = 4_000;
@@ -13,8 +14,8 @@ const STEPS: usize = 4_000;
 type Sliced = Box<dyn FnMut() -> Option<StreamLines> + Send>;
 
 enum Running {
-    /// On a thread, which looks at the flag before every step.
-    Thread(Arc<AtomicBool>, Receiver<StreamLines>),
+    /// On a thread, which has no lines when it was stopped.
+    Thread(Background<Option<StreamLines>>),
     /// In this thread, a slice for each [`TraceWork::poll`].
     Slices(Sliced),
 }
@@ -57,39 +58,31 @@ impl std::fmt::Debug for TraceWork {
     }
 }
 
-impl Drop for TraceWork {
-    fn drop(&mut self) {
-        self.cancel();
-    }
-}
-
 impl TraceWork {
-    /// Starts a job in place of the one that runs. `ctx` is asked for a frame when the lines are
-    /// there.
+    /// Starts a job in place of the one that runs. `ctx` is asked for a frame when it ends, also when
+    /// it fails and there are no lines.
     pub fn start<S>(&mut self, ctx: &egui::Context, job: TraceJob<S>)
     where
         S: Volume<[f32; 3]> + 'static,
     {
         self.cancel();
         // The thread takes the job out, so that it is still here when no thread can be made.
-        let job = Arc::new(std::sync::Mutex::new(Some(job)));
-        let (stop, (done, lines)) = (Arc::new(AtomicBool::new(false)), channel());
-        let (waiting, stopped, taken) = (ctx.clone(), Arc::clone(&stop), Arc::clone(&job));
-        let run = move || {
-            let Some(mut job) = taken.lock().ok().and_then(|mut j| j.take()) else {
-                return;
-            };
-            let going = || !stopped.load(Ordering::Relaxed);
-            while job.step(&going) {}
-            // Nobody waits for the lines of a job that was given up.
-            if going() && done.send(job.finish()).is_ok() {
-                waiting.request_repaint();
-            }
-        };
+        let job = Arc::new(Mutex::new(Some(job)));
+        let (waiting, taken) = (ctx.clone(), Arc::clone(&job));
+        let thread = Background::start(
+            "field lines",
+            move |stop| {
+                let mut job = taken.lock().ok()?.take()?;
+                let going = || !stop.load(Ordering::Relaxed);
+                while job.step(&going) {}
+                // Nobody waits for the lines of a job that was given up.
+                going().then(|| job.finish())
+            },
+            Arc::new(move || waiting.request_repaint()),
+        );
         // The web has no threads and says so here.
-        let thread = std::thread::Builder::new().name("field lines".into());
-        if thread.spawn(run).is_ok() {
-            self.running = Some(Running::Thread(stop, lines));
+        if let Some(thread) = thread {
+            self.running = Some(Running::Thread(thread));
             return;
         }
         if let Some(job) = job.lock().ok().and_then(|mut j| j.take()) {
@@ -123,9 +116,7 @@ impl TraceWork {
 
     /// Gives up the job that runs. Its lines are dropped.
     pub fn cancel(&mut self) {
-        if let Some(Running::Thread(stop, _)) = self.running.take() {
-            stop.store(true, Ordering::Relaxed);
-        }
+        self.running = None;
     }
 
     /// Whether lines are still to come.
@@ -136,11 +127,10 @@ impl TraceWork {
     /// The lines, once, in the first frame they are there. Call it in every frame.
     pub fn poll(&mut self, ctx: &egui::Context) -> Option<StreamLines> {
         let (made, over) = match self.running.as_mut()? {
-            Running::Thread(_, lines) => match lines.try_recv() {
-                Ok(lines) => (Some(lines), true),
-                Err(TryRecvError::Empty) => (None, false),
-                // The field panicked in the thread. There will be no lines.
-                Err(TryRecvError::Disconnected) => (None, true),
+            Running::Thread(thread) => match thread.fetch() {
+                Progress::Running => (None, false),
+                // There are no lines when the field panicked.
+                Progress::Ended(made) => (made.flatten(), true),
             },
             Running::Slices(slice) => {
                 let made = slice();

@@ -339,3 +339,55 @@ fn a_program_measures_in_steps_without_a_view() {
     assert!(dimensions.remove(gap) && !dimensions.remove(gap));
     assert_eq!(dimensions.take_events(), []);
 }
+
+/// The lines of one colour in a picture.
+fn lines(shown: &mut Shown, color: egui::Color32) -> Vec<[Pos2; 2]> {
+    let shapes = shown::shapes(&shown.output().1);
+    let lines = shapes.into_iter().filter_map(|shape| match shape {
+        egui::Shape::LineSegment { points, stroke } if stroke.color == color => Some(points),
+        _ => None,
+    });
+    lines.collect()
+}
+
+/// PV-ASM-3.11, PV-FIELD-26.12
+#[test]
+fn an_edge_that_goes_past_the_eye_is_drawn_up_to_it() {
+    let mut shown = Shown::new();
+    let accent = shown.view.look.accent;
+    let box_color = accent.gamma_multiply(0.8);
+    assert_eq!(lines(&mut shown, box_color).len(), 12, "all is in front");
+    // Low over the block, with its near corners behind the eye.
+    let mut camera = shown.view.camera;
+    camera.target = [-7.0, 4.0, 2.0];
+    (camera.yaw, camera.pitch, camera.distance) = (-90.0, 30.0, 10.0);
+    shown.view.restore_camera(camera);
+    shown.frame();
+    let behind = [-5.0, -10.0, 4.0];
+    let (far, near) = ([-5.0, 10.0, 4.0], [-5.0, 2.0, 4.0]);
+    assert_eq!(shown.view.project(behind), None);
+    let on_edge = |shown: &Shown, all: &[[Pos2; 2]], [p, q]: [[f64; 3]; 2]| {
+        let [p, q] = [p, q].map(|p| shown.seen(p));
+        let off = |[a, b]: &[Pos2; 2], p: Pos2| {
+            let (along, to) = ((*b - *a).normalized(), p - *a);
+            (along.x * to.y - along.y * to.x).abs()
+        };
+        all.iter().any(|l| off(l, p) < 0.1 && off(l, q) < 0.1)
+    };
+    let all = lines(&mut shown, box_color);
+    assert!(on_edge(&shown, &all, [far, near]), "{all:?}");
+
+    shown.view.select_instance(None).unwrap();
+    let plane = Plane::across([0.0, 0.0, 4.0], [0.0, 0.0, 1.0]).unwrap();
+    shown.view.plane_handle = Some(PlaneHandle::new(plane));
+    // Its left side, 1.5 mm beside the scene.
+    let mut camera = shown.view.camera;
+    camera.target[0] = -25.0;
+    shown.view.restore_camera(camera);
+    shown.frame();
+    let more = 0.03 * 50.0;
+    let left = [-25.0 - more, 9.0, 4.0];
+    let all = lines(&mut shown, accent);
+    let next = [left[0], 3.0, 4.0];
+    assert!(on_edge(&shown, &all, [left, next]), "{all:?}");
+}

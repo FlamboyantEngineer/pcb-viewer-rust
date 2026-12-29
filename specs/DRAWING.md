@@ -59,8 +59,8 @@ Sources: `crates/ecad-draw/src/`. Tests: `crates/ecad-draw/tests/`, mainly `draw
 - **2.7** The colour of a layer is the one in `BoardColors::layers`, or else that of the source unless
   `source_layers` is off, or else that of the built-in palette.
 - **2.8** A zone without copper and a keep-out are drawn as dashed hairline outlines.
-- **2.9** On a negative plane the antipad reaches `Board::plane_clearance` beyond the hole, or 0.508 mm (20 mil)
-  where the source sets none. It is one value for the board: rules for single nets or holes are not in the model. Where two plane areas overlap, the higher priority wins, then the area inside the other, then
+- **2.9** An antipad is cleared by the rule of fills (1.9). On a negative plane it reaches `Board::plane_clearance` beyond
+  the hole, or 0.508 mm (20 mil) where the source sets none. It is one value for the board: rules for single nets or holes are not in the model. Where two plane areas overlap, the higher priority wins, then the area inside the other, then
   the later one.
 - **2.10** Items are clipped to the stack regions that contain their layer. Via lands, texts and
   dots (strokes without length) are kept or left out whole, by their centre. Flexible regions have

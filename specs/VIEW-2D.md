@@ -133,7 +133,8 @@ The same schemes in the 3D view (PV-V3D-3.2):
   arrow keys between its rows; a name makes its layer active, the eye shows or hides it, and Alt-click
   shows only that layer. A right-click on the name, the eye or the colour or Shift+F10 opens its menu: `Show only this
   layer`, `Show all`, `Hide all`, `Copper` (the copper, outline and drill layers) and `Defaults`. There are no
-  buttons above the list. `LegendOptions::stack` lists the layers from the top face down whichever side is viewed. `LayerList` is the same list for the layers of any other view.
+  buttons above the list. `LegendOptions::stack` lists the layers from the top face down whichever side is viewed. The
+  view keeps that order until its drawing changes, by `set_drawing` or `set_side`. `LayerList` is the same list for the layers of any other view.
   `layer_legend_with_overlays` adds a row above the layers for each kind of marker that the host draws over the
   view (`OverlayLayer`). Such a row has no colour. The eye and the name show or hide it, `Show only this layer`, `Show all` and `Hide all` treat it as a
   layer, `Defaults` sets it to its own default and `Copper` leaves it as it is.

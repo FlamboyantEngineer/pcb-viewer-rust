@@ -13,6 +13,7 @@ use pcb_scene3d::math::{Mat4, apply, mul};
 use pcb_scene3d::mesh::Mesh;
 use pcb_scene3d::{SceneOptions, build_scene};
 
+use super::instance::join;
 use super::{Buffers, SceneLayer, Surface, instance, picking};
 use crate::ParseNameError;
 use crate::assembly::AssemblyError;
@@ -342,8 +343,7 @@ impl Scene3dData {
             }
             if let Some(id) = mesh.component {
                 let bounds = result.components.entry(id).or_insert(EMPTY_BOX);
-                grow(bounds, mesh.bounds.0);
-                grow(bounds, mesh.bounds.1);
+                join(bounds, &mesh.bounds);
             }
             result.meshes.push(mesh.clone());
         }
@@ -394,12 +394,9 @@ impl Scene3dData {
         id: MeshId,
     ) {
         let b = instance::exact(&mesh, &transform);
-        grow(&mut self.bounds, b.0);
-        grow(&mut self.bounds, b.1);
+        join(&mut self.bounds, &b);
         if let Some(c) = component {
-            let e = self.components.entry(c).or_insert(EMPTY_BOX);
-            grow(e, b.0);
-            grow(e, b.1);
+            join(self.components.entry(c).or_insert(EMPTY_BOX), &b);
         }
         mesh.transform = transform;
         mesh.component = component;
@@ -661,6 +658,26 @@ pub(super) mod tests {
         assert_eq!(partial.components[&1], scene.meshes[0].bounds);
         assert!((all.components[&1].1[0] - 4.0).abs() < f32::EPSILON);
         assert!(scene.filtered(|_| false).components.is_empty());
+    }
+
+    /// PV-V3D-2.3
+    #[test]
+    fn a_mesh_without_points_changes_no_box() {
+        let transform = m32(&pcb_scene3d::math::IDENTITY);
+        let triangle = [[0.0; 3], [2.0, 0.0, 0.0], [0.0, 1.0, 0.0]];
+        let solid = CpuMesh::plain(MeshId::default(), "a", &triangle, &[0, 1, 2], transform);
+        let bare = CpuMesh::plain(MeshId::default(), "b", &[], &[], transform);
+        let mut data = Scene3dData {
+            bounds: EMPTY_BOX,
+            ..Scene3dData::default()
+        };
+        for mesh in [solid, bare] {
+            let id = data.next_id(Some(3));
+            data.place(mesh, transform, Some(3), id);
+        }
+        let around = ([0.0; 3], [2.0, 1.0, 0.0]);
+        assert_eq!((data.bounds, data.components[&3]), (around, around));
+        assert_eq!(data.filtered(|_| true).components[&3], around);
     }
 
     pub(in crate::scene3d) fn cube(layer: SceneLayer, surface: Surface, x: f32) -> CpuMesh {

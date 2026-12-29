@@ -132,11 +132,12 @@ fn figures_have_four_digits_and_their_unit() {
         Figure::new("l", "Inductance", 12.345_678, "uH"),
         Figure::new("n", "Ratio", 3.0, ""),
         Figure::new("r", "Resistance", 0.012_345, "ohm"),
+        Figure::new("e", "Error", -0.000_000_4, "mm"),
     ];
     for _ in 0..2 {
         host.frame(|ui| figure_list(ui, &figures));
     }
-    for text in ["12.35 uH", "3", "0.01235 ohm", "Inductance"] {
+    for text in ["12.35 uH", "3", "0.01235 ohm", "0 mm", "Inductance"] {
         let said = |n: &egui::accesskit::Node| n.value() == Some(text) || n.label() == Some(text);
         assert!(host.nodes.iter().any(|(_, n)| said(n)), "{text}");
     }

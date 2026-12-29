@@ -277,6 +277,7 @@ pub(crate) fn switch_overlays(
 pub struct LegendOptions<'a> {
     /// Lists the layers of this board from the top face down, whichever side is viewed
     /// ([`Drawing::physical_order`](ecad_draw::Drawing::physical_order)). Without it the layers are in the order in which they are drawn.
+    /// The view keeps the order until its drawing changes, so give it the drawing of the board that this is.
     pub stack: Option<&'a Board>,
     /// Scrolls the rows when they are higher than this, in points.
     pub max_height: Option<f32>,
@@ -318,10 +319,8 @@ pub fn layer_legend_with_overlays(
     });
     let listed: Vec<ListedLayer> = overlay_rows(overlays).chain(layers).collect();
     let order: Option<Vec<usize>> = options.stack.map(|board| {
-        let layers = view.drawing().physical_order(board);
-        (0..count)
-            .chain(layers.into_iter().map(|i| i + count))
-            .collect()
+        let layers = view.physical_order(board);
+        (0..count).chain(layers.iter().map(|i| i + count)).collect()
     });
     let mut list = LayerList::new(&listed);
     if let Some(order) = &order {

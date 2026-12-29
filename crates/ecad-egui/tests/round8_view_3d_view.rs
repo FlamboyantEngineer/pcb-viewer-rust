@@ -142,11 +142,7 @@ fn a_scene_that_follows_an_empty_one_is_framed() {
     let scene = Arc::new(build_scene(&bare, &options));
     let start = Arc::new(Scene3dData::board_only(&scene));
     assert!(start.meshes.is_empty(), "{}", start.meshes.len());
-    let (loaded, ..) = start
-        .clone()
-        .component_batches(scene, Arc::new(bare))
-        .next_batch(&mut OneTriangle, 1)
-        .unwrap();
+    let loaded = Arc::new(Scene3dData::from_scene(&scene, &bare, &mut OneTriangle));
     for (name, first, next) in [
         ("default", Arc::default(), &real),
         ("board only", start.clone(), &real),

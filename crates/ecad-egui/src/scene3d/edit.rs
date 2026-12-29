@@ -523,7 +523,7 @@ impl Scene3dView {
         let place = self.data.instance_transform(instance);
         let lines = box_lines(|p| place.point(p), low.map(f64::from), high.map(f64::from));
         for line in lines {
-            if let [Some(a), Some(b)] = line.map(|p| self.seen(p)) {
+            if let Some([a, b]) = self.project_segment(line) {
                 painter.line_segment(
                     [a, b],
                     Stroke::new(1.0, self.look.accent.gamma_multiply(0.8)),

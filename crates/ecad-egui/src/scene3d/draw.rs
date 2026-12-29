@@ -749,6 +749,7 @@ impl Batches {
 #[cfg(test)]
 mod tests {
     use super::super::fixture::{self, cube, mesh};
+    use super::super::instance::joined;
     use super::super::{HighlightedMesh, MeshHighlight, OrbitCamera, Projection, SceneLayer};
     use super::super::{Scene3dView, Shown};
     use super::*;
@@ -792,11 +793,7 @@ mod tests {
     }
 
     fn scene(meshes: Vec<CpuMesh>) -> Scene3dData {
-        let mut bounds = EMPTY_BOX;
-        for m in &meshes {
-            grow(&mut bounds, m.bounds.0);
-            grow(&mut bounds, m.bounds.1);
-        }
+        let bounds = joined(meshes.iter().map(|m| &m.bounds));
         fixture::scene(meshes, bounds)
     }
 

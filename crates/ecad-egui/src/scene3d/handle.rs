@@ -379,9 +379,8 @@ impl Scene3dView {
             return;
         };
         let (look, scale) = (&self.look, self.look.handle_scale);
-        let seen = corners.map(|c| self.seen(c));
         for k in 0..4 {
-            if let (Some(a), Some(b)) = (seen[k], seen[(k + 1) % 4]) {
+            if let Some([a, b]) = self.project_segment([corners[k], corners[(k + 1) % 4]]) {
                 painter.line_segment([a, b], Stroke::new(2.5, look.under(90)));
                 painter.line_segment([a, b], Stroke::new(1.0, look.accent));
             }

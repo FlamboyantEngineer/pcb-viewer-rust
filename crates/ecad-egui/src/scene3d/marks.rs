@@ -9,7 +9,8 @@ use egui::{Align2, Color32, FontId, Painter, Pos2, Stroke};
 
 use super::camera::Angles;
 use super::flat::{contains, flat_polygon};
-use super::{EMPTY_BOX, Hit, OrbitCamera, Scene3dView, ViewPreset, grow};
+use super::instance::join;
+use super::{EMPTY_BOX, Hit, OrbitCamera, Scene3dView, ViewPreset};
 use crate::canvas::OverlayKind;
 
 /// Radius of a marker's head, in screen points.
@@ -294,9 +295,8 @@ impl Scene3dView {
         let mut around = EMPTY_BOX;
         let mut sides = [false; 2];
         for part in parts {
-            if let Some((low, high)) = self.data.components.get(&part) {
-                grow(&mut around, *low);
-                grow(&mut around, *high);
+            if let Some(bounds) = self.data.components.get(&part) {
+                join(&mut around, bounds);
                 match self.data.mounted_side(part) {
                     Some(Side::Top) => sides[0] = true,
                     Some(Side::Bottom) => sides[1] = true,
