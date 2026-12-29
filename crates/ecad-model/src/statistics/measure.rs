@@ -951,6 +951,17 @@ mod tests {
     use crate::geometry::{Contour, mm};
     use crate::layer::LayerSpan;
 
+    /// PV-STAT-1.4: the opening of a hole is made once, whatever asks for it.
+    #[test]
+    fn the_opening_of_a_hole_is_made_once() {
+        let mut board = Board::new(2);
+        board.vias.push(Via::new(Point::ZERO, mm(2.0), mm(1.0)));
+        let measured = Measurements::new(&board, &StatisticsOptions::default());
+        let bore = &measured.bores[0];
+        assert!(std::ptr::eq(measured.hole(bore), measured.hole(bore)));
+        assert!((measured.hole(bore).area() - std::f64::consts::FRAC_PI_4).abs() < 1e-3);
+    }
+
     /// PV-STAT-1.4: layers that the same holes pass share one drilled board, and a blind hole tells them apart.
     #[test]
     fn layers_with_the_same_holes_share_their_board() {

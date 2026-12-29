@@ -564,4 +564,27 @@ mod tests {
         assert!((plate.filled(|_| true).area() - 100.0).abs() < 1e-6);
         assert!((plate.area() - 76.0).abs() < 1e-6);
     }
+
+    /// PV-STAT-1.2: a boolean looks at the shapes that can meet the other side, and leaves the rest as they are.
+    #[test]
+    fn shapes_that_meet_nothing_stay_out_of_a_boolean() {
+        let boxes = [0.0, 1.0, 2.5, 8.0].map(|x| [x, 0.0, x + 1.0, 1.0]);
+        let other = [[0.0, 0.0, 0.5, 1.0]];
+        assert_eq!(meeting(&boxes, true, &other, 0.0), [0]);
+        // The first two of these touch, so without a union the second can change what the first gives.
+        assert_eq!(meeting(&boxes, false, &other, 0.0), [0, 1]);
+
+        let square = |x: f64| {
+            let corners = [Point::from_mm(x, 0.0), Point::from_mm(x + 1.0, 1.0)];
+            Region::contour(&Contour::rect(corners[0], corners[1]), 1000.0)
+        };
+        let mut row = square(0.0);
+        row.add(square(5.0));
+        let row = row.merged();
+        let half = square(0.5);
+        assert!((row.within(&half).area() - 0.5).abs() < 1e-6);
+        let rest = row.less(&half);
+        assert_eq!(rest.pieces().count(), 2);
+        assert!((rest.area() - 1.5).abs() < 1e-6);
+    }
 }
