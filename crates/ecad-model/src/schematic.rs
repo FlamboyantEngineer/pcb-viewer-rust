@@ -3,6 +3,7 @@
 //! Like the board, everything is in sheet coordinates (Y-up, nanometres). Symbol graphics are
 //! already transformed by the symbol's placement, rotation and mirroring.
 
+use std::borrow::Cow;
 use std::collections::hash_map::Entry;
 use std::collections::{BTreeMap, HashMap, HashSet};
 
@@ -1356,21 +1357,84 @@ impl SchSymbol {
         self.stack_of(path, pin).map(|stack| stack.items.join(", "))
     }
 
-    /// The stack that the pin at index `pin` of [`pins_in`](Self::pins_in) belongs to, when that is more than one pin. A
-    /// reader makes a pin of every number of a stack, and only the first of them holds it.
-    pub fn stack_of(&self, path: &str, pin: usize) -> Option<&PinStack> {
+    /// The stack that the pin at index `pin` of [`pins_in`](Self::pins_in) belongs to, when that is more than one pin.
+    ///
+    /// Either one pin of the file has several numbers: a reader makes a pin of every number, and only the first of
+    /// them holds the stack. Or the symbol has separate pins in one place, most often with all but one hidden: they
+    /// are connected as one, and the stack has all their numbers in order, three or more in a row as a range.
+    pub fn stack_of(&self, path: &str, pin: usize) -> Option<Cow<'_, PinStack>> {
         let pins = self.pins_in(path);
         let own = pins.get(pin)?;
-        let first = pins.get(..=pin)?.iter().rposition(|p| p.stack.is_some())?;
-        let start = &pins[first];
-        let stack = start.stack.as_deref()?;
-        let same = start.position == own.position && start.name == own.name;
-        (stack.count > 1 && pin - first < stack.count && same).then_some(stack)
+        let written = || {
+            let first = pins.get(..=pin)?.iter().rposition(|p| p.stack.is_some())?;
+            let start = pins.get(first)?;
+            let stack = start.stack.as_deref()?;
+            let same = start.position == own.position && start.name == own.name;
+            (stack.count > 1 && pin - first < stack.count && same).then_some(stack)
+        };
+        match written() {
+            Some(stack) => Some(Cow::Borrowed(stack)),
+            None => pins_in_one_place(pins, own).map(Cow::Owned),
+        }
     }
 
     /// The graphics of the unit shown in sheet instance `path`.
     pub fn graphics_in(&self, path: &str) -> &[SchGraphic] {
         self.body_in(path).map_or(&self.graphics, |b| &b.graphics)
+    }
+}
+
+/// The numbers of the pins that are where `own` is, when they are several and at least one is shown. A hidden
+/// pin that names its own net is no part of it.
+fn pins_in_one_place(pins: &[Pin], own: &Pin) -> Option<PinStack> {
+    let shown = |p: &&Pin| p.position == own.position && !p.hidden;
+    let visible = pins.iter().find(shown)?;
+    let joined = |p: &&Pin| {
+        let own_net = p.hidden_net.is_some()
+            || (p.electrical == PinElectrical::PowerIn && p.name != visible.name);
+        p.position == own.position && !(p.hidden && own_net)
+    };
+    if !joined(&own) {
+        return None;
+    }
+    let numbers = pins.iter().filter(joined).map(|p| p.number.as_str());
+    let mut numbers: Vec<_> = numbers.filter(|n| !n.is_empty()).map(counted).collect();
+    numbers.sort_unstable();
+    numbers.dedup();
+    let &(prefix, first) = numbers.first().filter(|_| numbers.len() > 1)?;
+    let written = |(prefix, n): (&str, Option<u64>)| match n {
+        Some(n) => format!("{prefix}{n}"),
+        None => prefix.to_owned(),
+    };
+    let next = |a: &(&str, Option<u64>), b: &(&str, Option<u64>)| {
+        a.0 == b.0
+            && a.1
+                .and_then(|n| n.checked_add(1))
+                .is_some_and(|n| b.1 == Some(n))
+    };
+    let mut items = Vec::new();
+    for run in numbers.chunk_by(next) {
+        match run {
+            [from, _, .., to] => items.push(format!("{}-{}", written(*from), written(*to))),
+            few => items.extend(few.iter().map(|&n| written(n))),
+        }
+    }
+    Some(PinStack {
+        items,
+        lowest: written((prefix, first)),
+        count: numbers.len(),
+        ..PinStack::default()
+    })
+}
+
+/// A pin number as the text before its last figures and their value: `A12` is `A` and 12. Figures that would not
+/// be written the same again (`01`) stay text.
+fn counted(number: &str) -> (&str, Option<u64>) {
+    let prefix = number.trim_end_matches(|c: char| c.is_ascii_digit());
+    let figures = number.strip_prefix(prefix).unwrap_or_default();
+    match figures.parse() {
+        Ok(n) if figures == "0" || !figures.starts_with('0') => (prefix, Some(n)),
+        Ok(_) | Err(_) => (number, None),
     }
 }
 
@@ -2416,9 +2480,9 @@ mod tests {
             pins: vec![
                 pin("1", 0),
                 pin("2", 0),
-                pin("9", 0),
+                pin("9", 1),
                 pin("3", 5),
-                pin("4", 5),
+                pin("4", 6),
             ],
             ..SchSymbol::default()
         };
@@ -2433,6 +2497,44 @@ mod tests {
         let labels: Vec<_> = labels.iter().map(Option::as_deref).collect();
         let pads = Some("1, 2");
         assert_eq!(labels, [pads, pads, None, Some("5, 7"), None, None]);
+    }
+
+    /// PV-SCH-4.10: separate pins in one place are a stack, whichever of them is asked for.
+    #[test]
+    fn pins_in_one_place_are_a_stack() {
+        let pin = |number: &str, hidden| Pin {
+            number: number.into(),
+            name: "GND".into(),
+            hidden,
+            ..Pin::default()
+        };
+        let label = |pins: &[Pin], at| {
+            let pins = pins.to_vec();
+            let sym = SchSymbol {
+                pins,
+                ..SchSymbol::default()
+            };
+            sym.pads_label("/", at)
+        };
+        let mut pins = ["B12", "A1", "10", "2", "A12", "11", "12", "B1", "1"].map(|n| pin(n, true));
+        pins[3].hidden = false;
+        for at in 0..pins.len() {
+            let list = label(&pins, at);
+            assert_eq!(list.as_deref(), Some("1, 2, 10-12, A1, A12, B1, B12"));
+        }
+        // Figures with zeros in front are no range, and a number that two pins have counts once.
+        let zeros = ["01", "02", "03", "03"].map(|n| pin(n, false));
+        assert_eq!(label(&zeros, 0).as_deref(), Some("01, 02, 03"));
+        assert_eq!(label(&zeros[2..], 0), None);
+
+        // A hidden supply pin with another name is on the net of that name, not on this one.
+        let mut supply = [pin("1", false), pin("2", true), pin("3", true)];
+        supply[2].name = "VCC".into();
+        supply[2].electrical = PinElectrical::PowerIn;
+        assert_eq!(label(&supply, 0).as_deref(), Some("1, 2"));
+        assert_eq!(label(&supply, 2), None);
+        // Pins that are all hidden are shown nowhere.
+        assert_eq!(label(&supply[1..], 0), None);
     }
 
     #[test]

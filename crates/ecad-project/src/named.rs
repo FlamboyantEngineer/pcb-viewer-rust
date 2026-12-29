@@ -1,8 +1,9 @@
 //! What to call an object that someone points at.
 
+use std::borrow::Cow;
 use std::fmt;
 
-use ecad_model::schematic::{FieldRole, PinStack, Schematic};
+use ecad_model::schematic::{FieldRole, Schematic};
 use ecad_model::{Board, Owner};
 #[cfg(feature = "serde")]
 use serde::Serialize;
@@ -44,7 +45,7 @@ pub enum Named<'a> {
         /// The number of the pin that was asked for.
         number: &'a str,
         /// The numbers of all of them, a range as one text.
-        numbers: &'a [String],
+        numbers: Cow<'a, [String]>,
     },
     /// A field of a part: `R1 · Value: 10k`.
     Field {
@@ -155,10 +156,13 @@ impl DesignIndex {
                 let pads = own.pad_numbers.as_slice();
                 let stack = symbol.stack_of(path, pin);
                 Some(match (pads, stack) {
-                    ([], Some(PinStack { items, .. })) => Named::PinStack {
+                    ([], Some(stack)) => Named::PinStack {
                         part,
                         number,
-                        numbers: items,
+                        numbers: match stack {
+                            Cow::Borrowed(stack) => Cow::Borrowed(&stack.items),
+                            Cow::Owned(stack) => Cow::Owned(stack.items),
+                        },
                     },
                     ([pad], _) if pad == number => Named::Pin {
                         part,
