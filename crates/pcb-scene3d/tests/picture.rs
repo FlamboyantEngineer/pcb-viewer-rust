@@ -376,3 +376,22 @@ fn one_model_and_bodies_from_anywhere_are_drawn_alone() {
     let alone = render_bodies([under], &[TOP], 40, DEFAULT_BACKGROUND).unwrap();
     assert!(is_blue(at(&alone, 20, 20)));
 }
+
+/// PV-SCN-6.7
+#[test]
+fn colours_follow_the_srgb_curve() {
+    let model = Triangles { far: 1.0, times: 1 }
+        .try_load(&Model3d::from_path(""))
+        .unwrap();
+    let place = pcb_scene3d::math::IDENTITY;
+    let black = Body {
+        color: [0.0, 0.0, 0.0, 0.98],
+        ..Body::of(&model.meshes[0], &[], &place)
+    };
+    // A fiftieth of the white behind it, and the 0.012 that a black face gives back: 0.0318 in linear light.
+    let picture = render_bodies([black], &[TOP], 40, [255; 4]).unwrap();
+    assert_eq!(at(&picture, 20, 20), [50; 3]);
+    // What nothing covers comes out as it was given, however dark it is.
+    let dark = render_bodies([black], &[TOP], 40, [3, 9, 27, 255]).unwrap();
+    assert_eq!(at(&dark, 0, 0), [3, 9, 27]);
+}

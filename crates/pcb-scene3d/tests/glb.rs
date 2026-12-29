@@ -358,3 +358,40 @@ fn geometry_used_twice_is_stored_once() {
     assert_eq!((count("meshes"), count("materials")), (Some(2), Some(2)));
     assert_eq!(count("bufferViews"), Some(3));
 }
+
+/// PV-SCN-5.8
+#[test]
+fn models_share_equal_materials() {
+    struct Red;
+    impl pcb_scene3d::loaders::ModelLoader for Red {
+        fn try_load(&mut self, _: &Model3d) -> Result<LoadedModel, ModelError> {
+            let text = "#VRML V2.0 utf8
+                Shape { appearance Appearance { material Material { diffuseColor 1 0 0 } }
+                  geometry IndexedFaceSet { coord Coordinate { point [0 0 0, 1 0 0, 0 1 0] }
+                    coordIndex [0,1,2,-1] } }";
+            read_bytes(text.as_bytes(), ModelFormat::Wrl)
+        }
+    }
+    let clear = Model3d {
+        opacity: 0.5,
+        ..Model3d::from_path("b.wrl")
+    };
+    let mut b = board();
+    b.components[0].models = vec![Model3d::from_path("a.wrl")];
+    b.components[1].models = vec![Model3d::from_path("b.wrl"), clear];
+    let scene = build_scene(&b, &SceneOptions::default());
+    let glb = write_glb(&scene, &b, &mut Red).bytes;
+    let (doc, _) = parts(&glb);
+    let meshes = doc["meshes"].as_array().unwrap().iter();
+    let models = meshes.filter(|m| m["name"] == "a.wrl" || m["name"] == "b.wrl");
+    let used: Vec<_> = models.map(|m| &m["primitives"][0]["material"]).collect();
+    let [a, b, clear] = used[..] else {
+        panic!("{used:?}");
+    };
+    assert_eq!(a, b);
+    assert_ne!(a, clear);
+    let materials = doc["materials"].as_array().unwrap();
+    for (i, material) in materials.iter().enumerate() {
+        assert!(!materials[..i].contains(material), "{material} twice");
+    }
+}
