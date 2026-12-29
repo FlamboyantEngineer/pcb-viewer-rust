@@ -904,15 +904,16 @@ impl Viewer {
             .then(|| ui.input(|i| i.pointer.interact_pos()))
             .flatten();
         let at = clicked.and_then(|at| self.scene.surface_at(at));
-        if clicked.is_some() && self.checked.click(at.map(|p| p.world), &mut self.state) {
+        if clicked.is_some()
+            && self
+                .checked
+                .click(at.as_ref().map(|p| p.world), &mut self.state)
+        {
             ui.ctx().request_repaint();
             return self.finish_scene(ui, place, orbit);
         }
         // Lines can start at a surface without a field too.
-        let start = (events.clicked.is_some() && self.state.seeds == Seeds::Click)
-            .then(|| ui.input(|i| i.pointer.interact_pos()))
-            .flatten()
-            .and_then(|at| self.scene.surface_at(at));
+        let start = at.filter(|_| self.state.seeds == Seeds::Click);
         if let Some(probe) = events.probe_clicked.or(start) {
             self.pin(probe, ui);
         } else if events.clicked.is_some() {
@@ -1539,18 +1540,27 @@ mod tests {
     use super::*;
     use crate::Case;
 
-    fn frame(viewer: &mut Viewer, width: f32) {
-        let ctx = egui::Context::default();
+    /// Shows a frame of a window 600 points high.
+    fn run(
+        ctx: &egui::Context,
+        viewer: &mut Viewer,
+        width: f32,
+        input: egui::RawInput,
+    ) -> egui::FullOutput {
+        let size = egui::vec2(width, 600.0);
         let input = egui::RawInput {
-            screen_rect: Some(egui::Rect::from_min_size(
-                egui::Pos2::ZERO,
-                egui::vec2(width, 600.0),
-            )),
-            ..egui::RawInput::default()
+            screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, size)),
+            ..input
         };
         // The painted shapes need a GPU; the state after the frame does not.
         let mut output = ctx.run_ui(input, |ui| viewer.show(ui));
         output.textures_delta.clear();
+        output
+    }
+
+    fn frame(viewer: &mut Viewer, width: f32) {
+        let ctx = egui::Context::default();
+        run(&ctx, viewer, width, egui::RawInput::default());
     }
 
     /// Shows frames until everything is in place, waiting for what is made beside them.
@@ -1621,15 +1631,9 @@ mod tests {
     fn tick(v: &mut Viewer, ctx: &egui::Context, time: f64) -> std::time::Duration {
         let input = egui::RawInput {
             time: Some(time),
-            screen_rect: Some(egui::Rect::from_min_size(
-                egui::Pos2::ZERO,
-                egui::vec2(1000.0, 600.0),
-            )),
             ..egui::RawInput::default()
         };
-        let mut output = ctx.run_ui(input, |ui| v.show(ui));
-        output.textures_delta.clear();
-        output
+        run(ctx, v, 1000.0, input)
             .viewport_output
             .values()
             .next()
@@ -1920,16 +1924,10 @@ mod tests {
         }
         let mut show = |events| {
             let input = egui::RawInput {
-                screen_rect: Some(egui::Rect::from_min_size(
-                    egui::Pos2::ZERO,
-                    egui::vec2(1000.0, 600.0),
-                )),
                 events,
                 ..egui::RawInput::default()
             };
-            let mut output = ctx.run_ui(input, |ui| viewer.show(ui));
-            output.textures_delta.clear();
-            output.shapes
+            run(ctx, viewer, 1000.0, input).shapes
         };
         let shapes = show(Vec::new());
         let pos = shapes.iter().find_map(|s| find(&s.shape, text));
