@@ -237,10 +237,10 @@ impl Scene3dView {
                 ev.unresolved.push(self.setup[i].id.clone());
                 continue;
             };
+            let through_parts = self.show_selected_setup_through_parts && self.setup[i].selected;
             if self.setup[i].enabled
                 && anchor.shown(self, &pass.filter, p)
-                && self.is_visible(p)
-                && let Some(at) = self.project(p.map(|v| v as f32))
+                && let Some(at) = self.visible_position(p, through_parts)
             {
                 markers.places.push((i, at));
             }
@@ -462,6 +462,50 @@ mod tests {
         let ev = frame(&mut h, &mut view);
         assert!(ev.setup_clicked.is_none());
         assert_eq!(ev.unresolved, ["bad"]);
+    }
+
+    /// PV-V3D-10.2
+    #[test]
+    fn internal_markers_require_selection_and_opt_in_and_obey_target_visibility() {
+        let mut h = Harness::new();
+        let (mut view, _) = top(&mut h);
+        let point = [0.0, 0.0, 1.0];
+        let anchor = SetupAnchor::Local {
+            instance: 7,
+            revision: 12,
+            point,
+        };
+        view.setup = vec![marker("inner", anchor), marker("other", anchor)];
+        let click = |h: &mut Harness, view: &mut Scene3dView| {
+            let at = view.project(point.map(|v| v as f32)).unwrap();
+            h.click(at.x, at.y);
+            frame(h, view)
+        };
+        view.setup[0].selected = true;
+        assert!(!view.is_visible(point));
+        assert!(click(&mut h, &mut view).setup_clicked.is_none());
+        view.show_selected_setup_through_parts = true;
+        assert_eq!(
+            click(&mut h, &mut view).setup_clicked.as_deref(),
+            Some("inner")
+        );
+        assert!(!view.is_visible(point));
+        view.setup[0].selected = false;
+        assert!(click(&mut h, &mut view).setup_clicked.is_none());
+        view.setup[0].selected = true;
+        view.setup[0].enabled = false;
+        assert!(click(&mut h, &mut view).setup_clicked.is_none());
+        view.setup[0].enabled = true;
+        view.clip = Some(Clip::new(Plane::across([0.0; 3], [0.0, 0.0, 1.0]).unwrap()));
+        assert!(click(&mut h, &mut view).setup_clicked.is_none());
+        view.clip = None;
+        view.set_instance_visible(7, false);
+        assert!(click(&mut h, &mut view).setup_clicked.is_none());
+        view.set_instance_visible(7, true);
+        view.set_data(block(13));
+        let events = click(&mut h, &mut view);
+        assert!(events.setup_clicked.is_none());
+        assert_eq!(events.unresolved, ["inner", "other"]);
     }
 
     /// PV-V3D-10.3

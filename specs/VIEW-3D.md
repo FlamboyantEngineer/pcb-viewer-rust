@@ -321,7 +321,9 @@ Sources: `scene3d.rs` and `scene3d/` in `crates/ecad-scene/src/` and in `crates/
   geometry revision and `Features::VERSION` with inferred faces.
 - **10.2** A marker takes eight screen points around its centre for clicks. It has a ring and
   a label while selected or hovered. It is drawn and picked only inside the view, when enabled,
-  in front of obstructions by the rules of field pins, and on shown geometry. A global clip applies
+  on shown geometry and, by default, in front of obstructions by the rules of field pins.
+  With `show_selected_setup_through_parts` enabled, a selected marker can be drawn and picked
+  through an obstruction. Camera bounds, target visibility and clips still apply. A global clip applies
   to every point. A selective cut applies to the meshes of the target only. The last marker drawn
   under the pointer wins and `setup_clicked` gives its ID. `focus_setup` can centre a marker
   behind another part. The host can pass the result of `setup_highlight` to `set_highlight`

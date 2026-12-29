@@ -291,6 +291,9 @@ pub struct Scene3dView {
     pub surroundings: Surroundings,
     /// Markers supplied by the host, independent of board overlays and field pins.
     pub setup: Vec<setup::SetupMarker>,
+    /// Draw and pick selected setup markers through other surfaces, for example a probe
+    /// inside a package. Hidden, clipped and unresolved targets still stay hidden.
+    pub show_selected_setup_through_parts: bool,
     /// Which geometry clicks propose to the host. Align and Measure take priority.
     /// Clear it to end placement. Escape also clears it.
     pub placement: Option<setup::Placement>,
@@ -355,6 +358,7 @@ impl Scene3dView {
             measure: MeasureSettings::default(),
             surroundings: Surroundings::default(),
             setup: Vec::new(),
+            show_selected_setup_through_parts: false,
             placement: None,
             pins: Vec::new(),
             hotspots: Vec::new(),
