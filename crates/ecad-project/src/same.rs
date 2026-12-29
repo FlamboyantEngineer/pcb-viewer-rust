@@ -104,8 +104,7 @@ fn ring(contour: &Contour) -> Vec<Point> {
 }
 
 fn rings<'p>(polygons: impl IntoIterator<Item = &'p Polygon>) -> Vec<Vec<Point>> {
-    let contours = polygons.into_iter();
-    let contours = contours.flat_map(|p| std::iter::once(&p.outline).chain(&p.holes));
+    let contours = polygons.into_iter().flat_map(Polygon::rings);
     contours.map(ring).collect()
 }
 
