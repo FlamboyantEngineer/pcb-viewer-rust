@@ -984,9 +984,7 @@ impl DrawingView {
             }
             if response.drag_stopped() || !ui.input(|i| i.pointer.primary_down()) {
                 if let Some((r, to_left)) = box_rect {
-                    let mut b = Bounds::EMPTY;
-                    b.include(self.camera.to_world(rect, r.min));
-                    b.include(self.camera.to_world(rect, r.max));
+                    let b = Bounds::of([r.min, r.max].map(|p| self.camera.to_world(rect, p)));
                     let mut owners = self.drawing.intersecting_in(self.pick_owners(), &b);
                     owners.retain(|o| self.pickable.allow(*o));
                     ev.boxed = Some(owners);

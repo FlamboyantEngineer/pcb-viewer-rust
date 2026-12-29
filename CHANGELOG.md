@@ -63,10 +63,11 @@ colours. See [EXPORT.md](specs/EXPORT.md).
 them have into solids. The model loaders, `edit` and `refine` take `.igs` and `.iges` files too. `ModelFormat` has the new
 variant `Iges`, so a `match` on it needs an arm for it. `MODEL_EXTENSIONS` has nine names.
 
-### Matrices
+### Matrices and colours
 
-`pcb_scene3d::math::is_mirrored` tells whether a matrix turns a body into its mirror image. `math::bounds` gives the least and the
-greatest coordinates of points.
+`pcb_scene3d::math::is_mirrored` tells whether a matrix turns a body into its mirror image.
+
+`Material::to_srgb` gives the colour of a material as model files and pictures write it.
 
 ### View cube
 
@@ -151,7 +152,7 @@ New:
   with `Board::layer_pairs` gives the other side of a layer. `Board::plane_clearance` sizes the antipads of negative planes.
 - `SchSymbol::local_to_sheet` and its inverse, `SchSymbol::stack_of` and `Schematic::instance_titles`.
 - `jobs` shares work between threads; `pcb_scene3d::jobs` has the same functions. `sets::Sets` groups what is joined two by two,
-  `plane2d` has distances, nearest points, areas and point tests for `[f64; 2]`, `base64` and `crc::crc32` are for files.
+  `plane2d` has distances, nearest points, boxes, areas and point tests for `[f64; 2]`, `base64` and `crc::crc32` are for files.
 - `Point::distance_to_segment`, `BBox::contains`, `contains_box` and `meets`, `Polygon::rings`, `rings_mut` and `mapped`,
   `geometry::finite_angle` and `degrees_apart`, `HAlign::flipped` and `VAlign::flipped`.
 - `Layer::outer_copper`, `LayerSpan::on`, `Pad::own_copper`, `copper_bbox` and `mask_polygons`, `Model3d::embedded`,

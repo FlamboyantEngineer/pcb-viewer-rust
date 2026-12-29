@@ -5,11 +5,10 @@ use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 
 use ecad_field::Transform;
-use ecad_field::geometry::V3;
+use ecad_field::geometry::{V3, corners};
 use egui::epaint::{Mesh, Vertex, WHITE_UV};
 use egui::{Color32, Context, Painter, Pos2, Rect, Shape, Stroke, Vec2};
 
-use super::instance::corners;
 use super::tool::Tool;
 use super::{CpuMesh, Filter, MeshId, PickKey, Remembered, Scene3dData, Scene3dView};
 use crate::assembly::{

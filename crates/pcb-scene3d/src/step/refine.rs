@@ -8,7 +8,7 @@ use super::surgery::{exchange, holders, listed};
 use super::text::{Draft, Name, real};
 use super::{ModelError, Parameter, Record, args, as_f64, predefined};
 use crate::Material;
-use crate::refine::{Finish, NO_COLOR, RefineError, color_of, key_of};
+use crate::refine::{Finish, NO_COLOR, RefineError, color_of};
 
 /// A mark by the entities that it is made of.
 pub(crate) struct Removal {
@@ -117,7 +117,7 @@ fn colored(
     })?;
     for (id, [r, g, b]) in colors {
         let material = Material::from_srgb_f32("", [r, g, b, 1.0], 0.0, 0.5);
-        let key = key_of(color_of(&material));
+        let key = color_of(&material).hex();
         if let Some(finish) = finishes.get(&key) {
             left.remove(&key);
             draft.set(id, format!("#{id}={};", rgb(finish)));

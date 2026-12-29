@@ -221,7 +221,7 @@ impl CpuMesh {
             roughness: material.map_or(0.5, |m| m.roughness),
             vertices: vertices.into(),
             indices: Arc::from(m.indices.as_slice()),
-            color: material.map_or([0.7, 0.7, 0.7, 1.0], |m| to_srgb(m.color)),
+            color: material.map_or([0.7, 0.7, 0.7, 1.0], pcb_scene3d::Material::to_srgb),
             transform: m32(&pcb_scene3d::math::IDENTITY),
             component: None,
             layer: if model { SceneLayer::Models } else { m.layer },
@@ -267,11 +267,6 @@ pub struct Scene3dData {
     pub(super) index: OnceLock<HashMap<MeshId, usize>>,
     /// What it was before meshes were left out.
     pub(super) whole: Option<instance::Whole>,
-}
-
-fn to_srgb(c: [f32; 4]) -> [f32; 4] {
-    let [r, g, b] = [c[0], c[1], c[2]].map(pcb_scene3d::linear_to_srgb);
-    [r, g, b, c[3]]
 }
 
 #[doc(hidden)]

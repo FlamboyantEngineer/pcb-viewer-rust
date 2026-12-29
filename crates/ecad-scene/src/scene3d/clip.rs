@@ -65,9 +65,7 @@ impl Clip {
     /// # Errors
     /// [`FieldError::Range`] when the thickness is not above 0.
     pub fn slab(plane: Plane, thickness: f64) -> Result<Self, FieldError> {
-        if !(thickness.is_finite() && thickness > 0.0) {
-            return Err(FieldError::Range);
-        }
+        FieldError::check_above_zero(thickness)?;
         Ok(Self::new(plane).and(plane.moved(-thickness).reversed()))
     }
 

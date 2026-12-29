@@ -95,22 +95,6 @@ mod tests {
         assert_eq!(cut.pixels(64), None);
     }
 
-    /// The PNG chunk checksum (CRC-32, IEEE).
-    fn crc32(bytes: &[u8]) -> u32 {
-        let mut c = 0xffff_ffff_u32;
-        for &b in bytes {
-            c ^= u32::from(b);
-            for _ in 0..8 {
-                c = if c & 1 == 1 {
-                    (c >> 1) ^ 0xedb8_8320
-                } else {
-                    c >> 1
-                };
-            }
-        }
-        !c
-    }
-
     /// PV-DRAW-1.11: a picture that says it is too large is refused before it is decoded, and
     /// other formats are not read even when they are known.
     #[test]
@@ -121,7 +105,7 @@ mod tests {
             data[16..20].copy_from_slice(&side.to_be_bytes());
             data[20..24].copy_from_slice(&side.to_be_bytes());
             // The header keeps a valid checksum, so only the bounds refuse it.
-            let crc = crc32(&data[12..29]);
+            let crc = ecad_model::crc::crc32(&data[12..29]);
             data[29..33].copy_from_slice(&crc.to_be_bytes());
             image.pixels(4096)
         };

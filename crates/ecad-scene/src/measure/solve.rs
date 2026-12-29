@@ -5,7 +5,7 @@ mod round;
 use std::sync::Arc;
 
 use ecad_field::Transform;
-use ecad_field::geometry::{V3, add, cross, dot, length, scaled, sub, unit};
+use ecad_field::geometry::{V3, add, corners, cross, dot, length, scaled, sub, unit};
 use pcb_scene3d::nearest::Soup;
 
 use super::desk::Work;
@@ -15,7 +15,6 @@ use super::{
     Query, Subject,
 };
 use crate::assembly::{Certainty, Feature, FeatureId, FeatureKind, Features, Shape};
-use crate::scene3d::instance::corners;
 use crate::scene3d::{CpuMesh, Scene3dData};
 
 /// Sine below which two directions count as parallel, for a corner between them would be anywhere.

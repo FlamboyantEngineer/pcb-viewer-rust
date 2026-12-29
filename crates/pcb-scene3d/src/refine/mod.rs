@@ -45,11 +45,11 @@ use marks::Found;
 pub use pieces::{FaceShape, ModelFace, ModelPart, Pieces, Select, Spread, pieces};
 use skin::Skin;
 
+use crate::Material;
 use crate::loaders::{LoadedModel, ModelError, UNCOLORED, read_bytes};
 use crate::math::{cross, length, normalize, sub};
 use crate::mesh::Mesh;
 use crate::nearest::around;
-use crate::{Material, linear_to_srgb};
 
 type Vec3 = [f64; 3];
 
@@ -76,7 +76,7 @@ pub struct ColorUse {
 impl ColorUse {
     /// Names it in [`Choices::finishes`]: `#rrggbb`, or [`NO_COLOR`].
     pub fn key(&self) -> String {
-        self.color.map_or_else(|| NO_COLOR.to_owned(), key_of)
+        self.color.map_or_else(|| NO_COLOR.to_owned(), |c| c.hex())
     }
 }
 
@@ -427,15 +427,9 @@ fn chosen(skin: &Skin, ids: &BTreeSet<String>) -> Result<Vec<(String, Found)>, R
     Ok(found)
 }
 
-/// `#rrggbb` of a colour.
-pub(crate) fn key_of(c: Color) -> String {
-    format!("#{:02x}{:02x}{:02x}", c.r, c.g, c.b)
-}
-
 /// The sRGB colour of a material.
 pub(crate) fn color_of(material: &Material) -> Color {
-    let [r, g, b, _] = material.color;
-    let [r, g, b] = [r, g, b].map(|v| (linear_to_srgb(v).clamp(0.0, 1.0) * 255.0).round() as u8);
+    let [r, g, b, _] = (material.to_srgb()).map(|v| (v.clamp(0.0, 1.0) * 255.0).round() as u8);
     Color { r, g, b, a: 255 }
 }
 

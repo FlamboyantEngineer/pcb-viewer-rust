@@ -1535,9 +1535,7 @@ pub fn contour_pts(c: &Contour) -> Vec<Pt> {
 
 /// Flattens a polygon into rings (outline first).
 pub fn polygon_rings(p: &Polygon) -> Vec<Vec<Pt>> {
-    let mut v = vec![contour_pts(&p.outline)];
-    v.extend(p.holes.iter().map(contour_pts));
-    v
+    p.rings().map(contour_pts).collect()
 }
 
 /// A flattened shape: its points and whether they form a closed loop.

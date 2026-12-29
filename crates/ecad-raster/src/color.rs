@@ -34,10 +34,7 @@ pub fn heat_color(value: f32, scale: f32) -> [u8; 3] {
 
 /// `c` faded toward `background`: `keep` of the colour stays (0 = background, 1 = as is).
 pub(crate) fn fade(c: Rgba, background: Rgba, keep: f32) -> Rgba {
-    let [r, g, b, a] = c.0;
-    let [br, bg, bb, _] = background.0;
-    let mix = |x: u8, y: u8| (f32::from(y) + (f32::from(x) - f32::from(y)) * keep).round() as u8;
-    Rgba([mix(r, br), mix(g, bg), mix(b, bb), a])
+    background.toward(c, keep).with_alpha(c.0[3])
 }
 
 #[cfg(test)]

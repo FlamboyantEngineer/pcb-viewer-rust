@@ -3,14 +3,13 @@
 use std::collections::HashMap;
 
 use ecad_field::cut::ON_PLANE;
-use ecad_field::geometry::{V3, dot, sub};
+use ecad_field::geometry::{V3, around, corners as box_corners, dot};
 use ecad_field::{CutLine, Level, Plane, Transform, cut_faces, cut_lines, join_lines};
 use ecad_model::plane2d::{self, along, cross, distance, less, ring_contains};
-use pcb_scene3d::math::{IDENTITY, bounds};
+use pcb_scene3d::math::IDENTITY;
 
 use super::runs::Runs;
 use super::{BodyCut, Rank};
-use crate::scene3d::instance::corners as box_corners;
 use crate::scene3d::{CpuMesh, EMPTY_BOX, grow, m32};
 
 /// The lines in which a plane cuts one mesh of a closed body, and how many triangles were read.
@@ -64,7 +63,7 @@ struct Ring {
 
 impl Ring {
     fn new(line: CutLine) -> Self {
-        let (low, high) = bounds(line.points.iter().copied());
+        let [low, high] = around(line.points.iter().copied());
         // From a corner of the box and not from the origin, which can be far away.
         let turn = |(p, q): (&[f64; 2], &[f64; 2])| cross(less(*p, low), less(*q, low));
         let next = line.points.iter().cycle().skip(1);

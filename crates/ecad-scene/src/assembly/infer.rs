@@ -9,9 +9,9 @@ use std::ops::ControlFlow;
 use std::sync::OnceLock;
 
 use ecad_field::Transform;
-use ecad_field::geometry::{V3, add, cross, dot, length, scaled, sub, unit};
+use ecad_field::geometry::{V3, add, around, cross, dot, length, scaled, sub, unit};
 use ecad_model::plane2d::distance;
-use pcb_scene3d::math::{bounds, normal_transform};
+use pcb_scene3d::math::normal_transform;
 use pcb_scene3d::nearest::Soup;
 
 use super::outline::{
@@ -55,7 +55,7 @@ impl Boxes {
     pub fn new<'a>(groups: impl IntoIterator<Item = &'a [V3]>) -> Self {
         // As a triangle from corner to corner of it.
         let boxes = groups.into_iter().map(|points| {
-            let (low, high) = bounds(points.iter().copied());
+            let [low, high] = around(points.iter().copied());
             [low, high, high]
         });
         Self(Soup::new(boxes))

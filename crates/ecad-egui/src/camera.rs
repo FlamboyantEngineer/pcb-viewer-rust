@@ -91,10 +91,7 @@ impl Camera2d {
 
     /// World rectangle visible in `rect`.
     pub fn visible(&self, rect: Rect) -> Bounds {
-        let mut b = Bounds::EMPTY;
-        b.include(self.to_world(rect, rect.min));
-        b.include(self.to_world(rect, rect.max));
-        b
+        Bounds::of([rect.min, rect.max].map(|p| self.to_world(rect, p)))
     }
 }
 
@@ -128,11 +125,8 @@ mod tests {
     #[test]
     fn a_zoom_after_a_fit_goes_the_way_it_was_asked() {
         let rect = Rect::from_min_size(pos2(0.0, 0.0), egui::vec2(800.0, 600.0));
-        let mut wide = Bounds::EMPTY;
-        wide.include([-30_000.0, 0.0]);
-        wide.include([30_000.0, 100.0]);
-        let mut point = Bounds::EMPTY;
-        point.include([1.0, 1.0]);
+        let wide = Bounds::of([[-30_000.0, 0.0], [30_000.0, 100.0]]);
+        let point = Bounds::of([[1.0, 1.0]]);
         for b in [wide, point] {
             for (factor, larger) in [(0.9, false), (1.1, true)] {
                 let mut cam = Camera2d::default();

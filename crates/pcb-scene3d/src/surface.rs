@@ -5,6 +5,7 @@ use ecad_model::board::{Board, Pad, PadCopper, PadShape};
 use ecad_model::geometry::{Color, Dash, Point, Shape};
 use ecad_model::layer::{Layer, Side};
 use ecad_model::plane::zone_area;
+use ecad_model::plane2d;
 use ecad_model::stackup::{FinishKind, SurfaceFinish};
 use i_overlay::core::{fill_rule::FillRule, overlay_rule::OverlayRule};
 use i_overlay::float::{clip::FloatClip, single::SingleFloatOverlay};
@@ -182,16 +183,8 @@ pub(super) fn clipped(mut shapes: Region, area: &Region, holes: &Region) -> Regi
 
 /// `[min x, min y, max x, max y]` of every ring, `None` when there are none.
 pub(super) fn bounds(rings: &[Vec<Xy>]) -> Option<[f64; 4]> {
-    let mut b = [
-        f64::INFINITY,
-        f64::INFINITY,
-        f64::NEG_INFINITY,
-        f64::NEG_INFINITY,
-    ];
-    for &[x, y] in rings.iter().flatten() {
-        b = [b[0].min(x), b[1].min(y), b[2].max(x), b[3].max(y)];
-    }
-    (b[0] <= b[2]).then_some(b)
+    let [[x0, y0], [x1, y1]] = plane2d::bounds(rings.iter().flatten().copied());
+    (x0 <= x1).then_some([x0, y0, x1, y1])
 }
 
 pub(super) fn overlaps(a: &[f64; 4], b: &[f64; 4]) -> bool {
@@ -414,15 +407,7 @@ impl Builder<'_> {
             // Knockout text (DR3), as the 2D drawing builds it: the plate (the text's frame
             // when it has one, D4-8), with the glyphs removed from it and from everything
             // drawn on the layer before it.
-            let plate = t
-                .knockout
-                .then(|| {
-                    ecad_draw::board::text_frame_ring(t)
-                        .map(|ring| ecad_draw::Prim::Fill { rings: vec![ring] })
-                        .or_else(|| ecad_draw::board::knockout_plate(&prim))
-                })
-                .flatten();
-            if let Some(ecad_draw::Prim::Fill { rings }) = plate {
+            if let Some(rings) = ecad_draw::board::text_plate(t, &prim) {
                 let mut plate: Region = vec![
                     rings
                         .into_iter()

@@ -8,11 +8,12 @@ use std::collections::{BTreeSet, HashMap};
 use ecad_draw::{
     Bounds, Drawing, Owner, Prim, Pt, dist_to_polyline, flatten_shape, len, point_in_ring, pt,
 };
-use ecad_model::nets::is_ground;
+use ecad_model::nets::{is_ground, is_unconnected};
+use ecad_model::sets::Sets;
 use ecad_model::{Board, Layer};
 
 use super::axes::Points;
-use super::{Canvas, NetRef, distinct, is_unconnected_name, not_checked};
+use super::{Canvas, NetRef, distinct, not_checked};
 use crate::capture::{check_choice, check_length, check_net_choice, check_nets};
 use crate::color::heat_color;
 use crate::dist::{Regions, regions};
@@ -347,7 +348,8 @@ pub(super) fn return_path_in(
                 References::given(n)
             } else {
                 let pours = pours(board, rl)
-                    .filter(|&n| !is_unconnected_name(&crate::net_name(board, n)))
+                    // No current returns through the net of an unconnected pin.
+                    .filter(|&n| !is_unconnected(&crate::net_name(board, n)))
                     .collect();
                 let mut routed: Vec<usize> = request
                     .nets
@@ -639,24 +641,15 @@ impl Plane {
     /// For each piece (from 1) the first of the pieces it is joined to, when the pieces of
     /// map id `skip` are not there.
     fn join(&self, skip: u32) -> Vec<u32> {
-        fn root(parent: &mut [u32], mut i: u32) -> u32 {
-            while parent[i as usize] != i {
-                parent[i as usize] = parent[parent[i as usize] as usize];
-                i = parent[i as usize];
-            }
-            i
-        }
-        let mut parent: Vec<u32> = (0..=self.regions.ids.len() as u32).collect();
+        let pieces = 0..self.regions.ids.len() + 1;
+        let mut joined = Sets::new(pieces.len());
         let there = |r: u32| self.regions.ids[r as usize - 1] != skip;
         for &(a, b) in &self.regions.touching {
             if there(a) && there(b) {
-                let (a, b) = (root(&mut parent, a), root(&mut parent, b));
-                parent[a.max(b) as usize] = a.min(b);
+                joined.join(a as usize, b as usize);
             }
         }
-        (0..parent.len() as u32)
-            .map(|i| root(&mut parent, i))
-            .collect()
+        pieces.map(|i| joined.find(i) as u32).collect()
     }
 
     fn mask(&self, frame: &Frame) -> Mask {

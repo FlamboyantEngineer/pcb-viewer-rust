@@ -4,7 +4,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use super::marks::Found;
 use super::skin::Skin;
-use super::{Finish, NO_COLOR, color_of, key_of};
+use super::{Finish, NO_COLOR, color_of};
 use crate::loaders::{LoadedModel, UNCOLORED};
 use crate::math::{cross, dot, sub};
 use crate::mesh::Mesh;
@@ -147,7 +147,7 @@ pub(super) fn paint(model: &mut LoadedModel, finishes: &BTreeMap<String, &'stati
         let key = if material.name == UNCOLORED {
             NO_COLOR.to_owned()
         } else {
-            key_of(color_of(material))
+            color_of(material).hex()
         };
         if let Some(finish) = finishes.get(&key) {
             *material = finish.material(material.color[3]);

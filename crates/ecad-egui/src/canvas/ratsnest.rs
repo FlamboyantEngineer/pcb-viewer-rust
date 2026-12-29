@@ -33,11 +33,7 @@ impl DrawingView {
             };
             let bent = lines.and_then(|lines| bend(points, lines));
             let points = bent.as_deref().unwrap_or(points);
-            let mut bounds = ecad_draw::Bounds::EMPTY;
-            for p in points {
-                bounds.include(*p);
-            }
-            if !bounds.intersects(&view) {
+            if !ecad_draw::Bounds::of(points.iter().copied()).intersects(&view) {
                 continue;
             }
             let color = item.color.unwrap_or(layer.color);

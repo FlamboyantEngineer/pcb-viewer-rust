@@ -10,6 +10,7 @@ use ecad_model::board::ModelFormat;
 use super::EditError;
 use super::overlap::reaches;
 use super::reason::Obstacle;
+use crate::Material;
 use crate::feature::{Feature, FeatureRef, Revision};
 use crate::gzip::unpacked;
 use crate::loaders::{LoadedModel, ModelError, ReadOptions, read_bytes_with, sniff_format};
@@ -19,7 +20,6 @@ use crate::step::source::{
     Body, BodyKind, Bounds, Edge, Face, Finding, Group, OpenLoop, Product, Source, Vec3, bounds,
 };
 use crate::step::{TOLERANCE_MM, decode, encode, surgery};
-use crate::{Material, linear_to_srgb};
 
 /// Sizes of a model or a body.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -298,7 +298,7 @@ impl Model {
                         name: mesh.name.clone(),
                         kind: BodyKind::Triangles,
                         is_closed: false,
-                        color: material.map(srgb),
+                        color: material.map(Material::to_srgb),
                         product: None,
                         placements: vec![IDENTITY],
                         totals: Totals {
@@ -524,11 +524,6 @@ fn can_be_shown(model: &LoadedModel) -> bool {
         .iter()
         .flat_map(|m| m.positions.iter().flatten());
     !model.is_empty() && coordinates.all(|v| v.is_finite())
-}
-
-fn srgb(material: &Material) -> [f32; 4] {
-    let [r, g, b, a] = material.color;
-    [linear_to_srgb(r), linear_to_srgb(g), linear_to_srgb(b), a]
 }
 
 /// Whether every edge of a body has a face on both sides.
