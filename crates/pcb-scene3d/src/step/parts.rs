@@ -6,7 +6,6 @@
 //! the face instead, a pocket or a hole, stays with it. A pin that leaves over a slot or a step
 //! has no such loop, but it is slender and meets the rest in inside corners only.
 
-use std::borrow::Cow;
 use std::cell::RefCell;
 use std::cmp::Reverse;
 use std::collections::{BTreeMap, BinaryHeap, HashMap, HashSet};
@@ -22,7 +21,7 @@ use super::text::Draft;
 use super::{
     FaceMesh, Index, Parameter, Record, TOLERANCE_MM, add_polygon, all_refs, args, as_ref, refs,
 };
-use super::{Records, decode, encode, exchange, is_representation, mesh_shells};
+use super::{Records, decode, encode, exchange, is_representation, mesh_shells, text_of};
 use crate::gzip::unpacked;
 use crate::loaders::ModelError;
 use crate::loaders::packed::parts as packed;
@@ -236,8 +235,7 @@ pub fn recolor(bytes: &[u8], colors: &[(&StepPart, [f32; 4])]) -> Result<Vec<u8>
         })
         .collect();
     let bytes = unpacked(bytes)?;
-    let text = decode(&bytes);
-    let is_latin = matches!(text, Cow::Owned(_));
+    let (text, is_latin) = text_of(&bytes);
     Ok(encode(&paint(&text, &colors)?, is_latin))
 }
 
@@ -312,11 +310,17 @@ pub(super) fn features(index: &Index, faces: &[FaceMesh]) -> Vec<Vec<usize>> {
     let mut around: HashMap<u64, Vec<usize>> = HashMap::new();
     let mut inside: Vec<(usize, Vec<u64>)> = Vec::new();
     for (i, face) in faces.iter().enumerate() {
-        for (edges, inner) in index.loops(face.id) {
+        let surface = index.face(face.id).and_then(|f| as_ref(args(f).get(2)?));
+        let is_flat = surface.is_some_and(|s| index.record(s, "PLANE").is_some());
+        let loops = index.loops(face.id).unwrap_or_default();
+        // Some writers name no outer loop; then none can be said to be an inner one.
+        let is_named = loops.iter().any(|l| l.is_outer);
+        for outline in loops {
+            let edges: Vec<u64> = outline.edges.iter().map(|e| e.edge).collect();
             for &e in &edges {
                 around.entry(e).or_default().push(i);
             }
-            if inner {
+            if is_flat && is_named && !outline.is_outer {
                 inside.push((i, edges));
             }
         }
@@ -390,7 +394,8 @@ fn inside_corners(faces: &[FaceMesh]) -> Corners {
     let extent = Extent::of(faces.iter().flat_map(|f| f.mesh.positions()));
     let grid = (extent.diagonal() * 1e-6).max(f64::MIN_POSITIVE);
     let key = |p: Point3| [p.x, p.y, p.z].map(|v| (v / grid).round() as i64);
-    let mut edges: HashMap<_, Vec<Side>> = HashMap::new();
+    // Sorted, for the order in which lengths are added up decides a near tie.
+    let mut edges: BTreeMap<_, Vec<Side>> = BTreeMap::new();
     for (i, face) in faces.iter().enumerate() {
         let positions = face.mesh.positions();
         for t in face.mesh.faces().triangle_iter() {
@@ -571,35 +576,6 @@ fn area(mesh: &PolygonMesh) -> f64 {
 }
 
 impl Index<'_> {
-    /// The edges of each loop of a face, and whether it is an inner loop of a flat face.
-    fn loops(&self, face: u64) -> Vec<(Vec<u64>, bool)> {
-        let Some(a) = self.face(face).map(args) else {
-            return Vec::new();
-        };
-        let flat = (a.get(2).and_then(as_ref)).is_some_and(|s| self.record(s, "PLANE").is_some());
-        let mut bounds = Vec::new();
-        if let Some(list) = a.get(1) {
-            refs(list, &mut bounds);
-        }
-        // Some writers name no outer loop; then none can be said to be an inner one.
-        let named = (bounds.iter()).any(|b| self.record(*b, "FACE_OUTER_BOUND").is_some());
-        bounds
-            .iter()
-            .filter_map(|&b| {
-                let outer = self.record(b, "FACE_OUTER_BOUND");
-                let bound = outer.or_else(|| self.record(b, "FACE_BOUND"))?;
-                let edges = self.record(as_ref(args(bound).get(1)?)?, "EDGE_LOOP")?;
-                let mut oriented = Vec::new();
-                refs(args(edges).get(1)?, &mut oriented);
-                let edges = oriented.iter().filter_map(|&o| {
-                    let r = self.record(o, "ORIENTED_EDGE")?;
-                    args(r).get(3).and_then(as_ref)
-                });
-                Some((edges.collect(), flat && named && outer.is_none()))
-            })
-            .collect()
-    }
-
     /// The name of the solid a shell belongs to, or of the product it represents.
     pub(super) fn name_of_shell(&self, shell: u64) -> String {
         let text = |r: &Record, i: usize| match args(r).get(i) {
@@ -856,7 +832,44 @@ fn is_data(statement: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::decoded;
+    use truck_meshalgo::prelude::*;
+
+    use super::{FaceMesh, decoded, inside_corners};
+
+    /// PV-MOD-3.4: a flat face and one that stands on it along three edges and hangs below it along three others.
+    /// Both kinds are as long as each other but for rounding.
+    #[test]
+    fn a_near_tie_of_corners_has_one_answer() {
+        let (mut flat, mut upright) = (Vec::new(), Vec::new());
+        for (y, height) in [(0.0, 0.5), (5.0, -0.5)] {
+            for (k, long) in [0.1, 0.2, 0.3].into_iter().enumerate() {
+                let y = y + k as f64;
+                let (a, b) = (Point3::new(0.0, y, 0.0), Point3::new(long, y, 0.0));
+                flat.extend([a, b, Point3::new(0.0, y + 0.5, 0.0)]);
+                upright.extend([b, a, Point3::new(0.0, y, height)]);
+            }
+        }
+        let mesh = |positions: Vec<Point3>| {
+            let triangles = (0..positions.len() / 3).map(|t| [0, 1, 2].map(|k| 3 * t + k));
+            let faces = Faces::from_iter(triangles);
+            let attributes = StandardAttributes {
+                positions,
+                ..StandardAttributes::default()
+            };
+            PolygonMesh::new(attributes, faces)
+        };
+        let meshes = [mesh(flat), mesh(upright)];
+        let faces = meshes.each_ref().map(|mesh| FaceMesh {
+            id: 1,
+            color: None,
+            finish: None,
+            mesh,
+            orientation: true,
+            is_thin: false,
+        });
+        let first = inside_corners(&faces).len();
+        assert!((0..100).all(|_| inside_corners(&faces).len() == first));
+    }
 
     /// SM8-16: the control directives of ISO 10303-21.
     #[test]

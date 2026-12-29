@@ -15,9 +15,12 @@ use pcb_scene3d::feature::{Feature, Revision};
 use pcb_scene3d::loaders::{ModelError, ReadOptions, read_bytes};
 use pcb_scene3d::step::source::{BodyKind, FindingKind, Surface};
 
+#[path = "support/gzip.rs"]
+mod gzip;
 #[allow(dead_code, reason = "each test file uses a part of it")]
 #[path = "support/solid.rs"]
 mod solid;
+use gzip::packed;
 use solid::{CM, Outline, Solid, block, housing, sealed, square, turned};
 
 const UP: [f64; 3] = [0.0, 0.0, 1.0];
@@ -160,6 +163,43 @@ fn an_inventory_tells_a_hole_from_an_opening_and_from_a_face_that_cannot_be_draw
     assert!(model.inventory().expect("an inventory").bodies[0].is_closed);
 }
 
+/// PV-REPAIR-2.2: what the outline of a face does not say in full is not made up.
+#[test]
+fn a_face_with_a_broken_outline_is_named_and_left_out() {
+    let whole = housing(true, &[]);
+    let line = |id: u64| {
+        let start = format!("#{id}=");
+        let found = whole.step.lines().find(|l| l.starts_with(&start));
+        found.expect("a line").to_owned()
+    };
+    // The first entity that a line names.
+    let named = |line: &str| -> u64 {
+        let id = line.split('#').nth(2).expect("a name");
+        let end = id.find(|c: char| !c.is_ascii_digit());
+        id[..end.expect("an end")].parse().expect("an id")
+    };
+    let bound = line(named(&line(whole.side)));
+    let around = line(named(&bound));
+    let edge = line(named(&around));
+    let without_sense = |line: &str| line.replace(".T.)", "$)").replace(".F.)", "$)");
+    for (from, to) in [
+        (&bound, without_sense(&bound)),
+        (&edge, without_sense(&edge)),
+        (&around, around.replace("(#", "($,#")),
+    ] {
+        assert_ne!(from, &to);
+        let step = whole.step.replace(from, &to);
+        let model = Model::read(step.into_bytes(), ModelFormat::Step).expect("reads");
+        assert_eq!(
+            findings(&model, FindingKind::Unresolved),
+            [[Feature::Face(whole.side)]],
+            "{to}"
+        );
+        let faces = model.source().expect("exact geometry").faces();
+        assert!(!faces.contains_key(&whole.side));
+    }
+}
+
 /// Puts a face on a surface that the geometry library does not read.
 fn undrawable(step: &str, face: u64) -> String {
     let line = |id: u64| {
@@ -248,7 +288,7 @@ fn a_missing_side_is_closed_and_all_else_stays_as_it_was() {
     );
     let source = candidate.model().source().expect("exact geometry");
     let face = &source.faces()[&new];
-    let Surface::Plane(plane) = &face.surface else {
+    let Surface::Plane { frame: plane } = &face.surface else {
         panic!("{face:?}");
     };
     assert_eq!(plane.axis, [1.0, 0.0, 0.0]);
@@ -410,6 +450,17 @@ fn a_patch_that_does_not_fit_is_refused_and_says_why() {
     let mm = solid::MM;
     let fits = try_with(flat_side(6.0, true, mm), 1.0).expect("fits");
     assert!(fits.report().is_acceptable());
+    let compressed = Geometry {
+        step: Arc::new(packed(flat_side(6.0, true, mm).as_bytes())),
+        ..geometry("", Frame::Model)
+    };
+    let compressed = Operation::Patch {
+        faces: Vec::new(),
+        edges: edges.clone(),
+        with: compressed,
+    };
+    let compressed = stage(&editor, compressed).expect("fits");
+    assert_eq!(compressed.model().bytes(), fits.model().bytes());
     let small = try_with(flat_side(5.5, true, mm), 1.0);
     assert!(
         matches!(small, Err(EditError::Boundary { gap_mm: Some(g), .. }) if (g - 0.5).abs() < 1e-9),
@@ -1653,7 +1704,7 @@ fn a_reason_reads_as_a_sentence() {
 #[cfg(feature = "serde")]
 mod saved {
     use pcb_scene3d::edit::{Fetched, Inventory, Mapping, Report};
-    use pcb_scene3d::step::source::Curve;
+    use pcb_scene3d::step::source::{Curve, Edge, Face};
     use serde::Serialize;
     use serde::de::DeserializeOwned;
     use serde_json::{Value, json};
@@ -1699,7 +1750,7 @@ mod saved {
         };
         let at = json!({"origin": [1.0, 2.0, 3.0], "axis": [0.0, 0.0, 1.0], "reference": [1.0, 0.0, 0.0]});
         assert_eq!(
-            json_of(&Surface::Plane(frame)),
+            json_of(&Surface::Plane { frame }),
             json!({"kind": "plane", "frame": at})
         );
         let round = Surface::Cylinder { frame, radius: 1.5 };
@@ -1708,8 +1759,36 @@ mod saved {
             json!({"kind": "cylinder", "frame": at, "radius": 1.5})
         );
         let other = json!({"kind": "other", "name": "B_SPLINE_SURFACE"});
-        assert_eq!(json_of(&Surface::Other("B_SPLINE_SURFACE".into())), other);
+        assert_eq!(
+            json_of(&Surface::Other {
+                name: "B_SPLINE_SURFACE".into()
+            }),
+            other
+        );
         assert_eq!(json_of(&Curve::Line), json!({"kind": "line"}));
+    }
+
+    /// PV-REPAIR-2.8: texts from the version whose `Plane` and `Other` had no field names.
+    #[test]
+    fn what_was_saved_before_still_reads_and_is_written_the_same() {
+        fn same<T: Serialize + DeserializeOwned>(text: &str) -> T {
+            let value = serde_json::from_str(text).expect("reads");
+            assert_eq!(serde_json::to_string(&value).expect("writes"), text);
+            value
+        }
+        let face: Face = same(
+            r#"{"shell":16,"surface":{"kind":"plane","frame":{"origin":[-1.65,1.45,0.0],"axis":[1.0,-2.22044604925e-16,0.0],"reference":[-2.22044604925e-16,-1.0,0.0]}},"is_along_normal":false,"loops":[{"is_outer":false,"edges":[{"edge":47,"forward":true},{"edge":39,"forward":true},{"edge":31,"forward":false},{"edge":21,"forward":true}]}],"color":[0.824,0.82,0.781,1.0]}"#,
+        );
+        let Surface::Plane { frame } = face.surface else {
+            panic!("{:?}", face.surface);
+        };
+        assert_eq!(frame.origin, [-1.65, 1.45, 0.0]);
+        let edge: Edge = same(
+            r#"{"ends":[[3.981110350076,3.025,2.56],[3.903416661932,3.125,2.66]],"vertices":[2116,2144],"curve":{"kind":"other","name":"ELLIPSE"}}"#,
+        );
+        assert!(matches!(edge.curve, Curve::Other { name } if name == "ELLIPSE"));
+        let other: Surface = same(r#"{"kind":"other","name":"B_SPLINE_SURFACE_WITH_KNOTS"}"#);
+        assert!(matches!(other, Surface::Other { name } if name == "B_SPLINE_SURFACE_WITH_KNOTS"));
     }
 
     /// PV-REPAIR-2.8

@@ -212,7 +212,7 @@ impl Found {
                 };
                 let placed = |m: &Mat4| own.iter().map(|t| t.map(|p| apply(m, p))).collect();
                 let all: Vec<Vec<[Vec3; 3]>> = places.iter().map(placed).collect();
-                let is_flat = matches!(face.surface, Surface::Plane(_));
+                let is_flat = matches!(face.surface, Surface::Plane { .. });
                 let color = |c| Material::from_srgb_f32("", c, 0.0, 0.5);
                 let material = face.color.map(color);
                 faces.push(Draft {
@@ -414,7 +414,8 @@ fn links_of(faces: &[&[[Vec3; 3]]]) -> Vec<Link> {
         far: Vec3,
         long: f64,
     }
-    let mut sides: HashMap<[[i64; 3]; 2], Vec<Side>> = HashMap::new();
+    // Sorted, for the order in which lengths are added up decides the last digit.
+    let mut sides: BTreeMap<[[i64; 3]; 2], Vec<Side>> = BTreeMap::new();
     for (face, triangles) in faces.iter().enumerate() {
         for t in *triangles {
             let normal = normalize(cross(sub(t[1], t[0]), sub(t[2], t[0])));

@@ -92,7 +92,7 @@ impl Skin {
                 });
             }
             let flat = match &face.surface {
-                Surface::Plane(frame) => {
+                Surface::Plane { frame } => {
                     let sign = if face.is_along_normal { 1.0 } else { -1.0 };
                     Some(normalize(direction(place, frame.axis.map(|v| v * sign))))
                 }
