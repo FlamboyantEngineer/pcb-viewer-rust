@@ -1,8 +1,6 @@
 //! Copper stack, drilling and layer visibility checks on synthetic boards in millimetres.
 
-use ecad_model::board::{
-    Board, Drill, Graphic, Hole, Pad, PadKind, PadShape, Track, Via, ViaProtection, Zone,
-};
+use ecad_model::board::{Board, Drill, Graphic, Hole, Pad, PadKind, PadShape, Track, Via, Zone};
 use ecad_model::geometry::{Contour, Point, Polygon, Shape, Size, Stroke, mm};
 use ecad_model::layer::{Layer, LayerSpan, StackEntry, StackMaterial};
 use pcb_scene3d::mesh::Mesh;
@@ -32,16 +30,9 @@ fn board() -> Board {
 
 fn via(x: f64, from: Layer, to: Layer) -> Via {
     Via {
-        position: Point::from_mm(x, 0.0),
-        drill: mm(0.6),
-        diameter: mm(1.2),
         span: LayerSpan { from, to },
-        net: None,
         mask: [ecad_model::board::ViaMask::Open { diameter: mm(1.2) }; 2],
-        layer_diameters: Vec::new(),
-        protection: ViaProtection::default(),
-        component: None,
-        id: None,
+        ..Via::new(Point::from_mm(x, 0.0), mm(1.2), mm(0.6))
     }
 }
 
@@ -189,28 +180,16 @@ fn pours_and_pad_walls_respect_real_inner_depths_and_mounting_holes() {
     }
     let outline = Contour::rect(Point::from_mm(-8.0, -3.0), Point::from_mm(8.0, 3.0));
     b.zones.push(Zone {
-        layer: IN1,
-        net: None,
-        outline: outline.clone(),
         fill: vec![Polygon::simple(outline.clone())],
-        priority: 0,
-        holes: Vec::new(),
-        keepout: None,
-        component: None,
-        name: None,
-        id: None,
-        settings: None,
+        ..Zone::new(IN1, outline.clone())
     });
     b.graphics.push(Graphic {
-        layer: IN2,
-        shape: Shape::Polygon(Polygon::simple(outline)),
-        stroke: Stroke::default(),
         filled: true,
-        component: None,
-        net: None,
-        clear: false,
-        keepout: None,
-        id: None,
+        ..Graphic::new(
+            IN2,
+            Shape::Polygon(Polygon::simple(outline)),
+            Stroke::default(),
+        )
     });
     b.vias.push(via(4.0, TOP, IN1));
     b.pads.push(Pad {
@@ -255,17 +234,14 @@ fn tracks_and_via_in_pad_keep_the_drill_open_on_both_faces() {
         ..Pad::default()
     });
     for layer in [TOP, BOT] {
-        b.tracks.push(Track {
+        b.tracks.push(Track::new(
             layer,
-            width: mm(0.45),
-            shape: Shape::Line {
+            mm(0.45),
+            Shape::Line {
                 start: Point::from_mm(-1.0, 0.0),
                 end: Point::from_mm(2.0, 0.0),
             },
-            net: None,
-            component: None,
-            id: None,
-        });
+        ));
     }
     let scene = build_scene(&b, &SceneOptions::default());
     for (tag, sign) in [("top", 1.0), ("bottom", -1.0)] {
@@ -308,19 +284,16 @@ fn slotted_drill_cuts_only_its_rotated_footprint_and_leaves_no_pad_disc() {
         ..Pad::default()
     });
     b.graphics.push(Graphic {
-        layer: IN1,
-        shape: Shape::Rect {
-            min: Point::from_mm(-2.0, -1.0),
-            max: Point::from_mm(4.0, 5.0),
-            corner_radius: 0,
-        },
-        stroke: Stroke::default(),
         filled: true,
-        component: None,
-        net: None,
-        clear: false,
-        keepout: None,
-        id: None,
+        ..Graphic::new(
+            IN1,
+            Shape::Rect {
+                min: Point::from_mm(-2.0, -1.0),
+                max: Point::from_mm(4.0, 5.0),
+                corner_radius: 0,
+            },
+            Stroke::default(),
+        )
     });
     let scene = build_scene(&b, &SceneOptions::default());
     let foil = mesh(&scene, "inner_copper_1");
@@ -358,19 +331,16 @@ fn dense_drills_leave_the_expected_copper_area_and_winding() {
     }
     for layer in [TOP, IN1, BOT] {
         b.graphics.push(Graphic {
-            layer,
-            shape: Shape::Rect {
-                min: Point::from_mm(-9.0, -5.0),
-                max: Point::from_mm(9.0, 5.0),
-                corner_radius: 0,
-            },
-            stroke: Stroke::default(),
             filled: true,
-            component: None,
-            net: None,
-            clear: false,
-            keepout: None,
-            id: None,
+            ..Graphic::new(
+                layer,
+                Shape::Rect {
+                    min: Point::from_mm(-9.0, -5.0),
+                    max: Point::from_mm(9.0, 5.0),
+                    corner_radius: 0,
+                },
+                Stroke::default(),
+            )
         });
     }
     let scene = build_scene(&b, &SceneOptions::default());
@@ -422,7 +392,7 @@ fn negative_plane_skips_through_lands_and_via_rings_but_keeps_the_barrel() {
         position: Point::from_mm(-3.0, 0.0),
         shape: PadShape::Rect,
         size: Size::new(mm(1.0), mm(1.0)),
-        copper: Some(LayerSpan { from: IN2, to: IN2 }),
+        copper: Some(LayerSpan::on(IN2)),
         ..Pad::default()
     });
     b.vias = vec![via(3.0, TOP, BOT), via(6.0, TOP, IN2)];
@@ -466,29 +436,20 @@ fn a_negative_plane_is_its_zone_minus_drawn_items_and_foreign_net_antipads() {
     let sig = b.intern_net("SIG");
     b.negative_planes.push(IN1);
     b.zones.push(Zone {
-        layer: IN1,
         net: Some(gnd),
-        outline: Contour::rect(Point::from_mm(-8.0, -5.0), Point::from_mm(8.0, 5.0)),
-        fill: Vec::new(),
-        priority: 0,
-        holes: Vec::new(),
-        keepout: None,
-        component: None,
-        name: None,
-        id: None,
-        settings: None,
+        ..Zone::new(
+            IN1,
+            Contour::rect(Point::from_mm(-8.0, -5.0), Point::from_mm(8.0, 5.0)),
+        )
     });
-    b.tracks.push(Track {
-        layer: IN1,
-        width: mm(1.0),
-        shape: Shape::Line {
+    b.tracks.push(Track::new(
+        IN1,
+        mm(1.0),
+        Shape::Line {
             start: Point::from_mm(-8.0, 4.0),
             end: Point::from_mm(8.0, 4.0),
         },
-        net: None,
-        component: None,
-        id: None,
-    });
+    ));
     b.vias = vec![
         Via {
             net: Some(gnd),
@@ -545,17 +506,12 @@ fn negative_planes_cover_the_same_points_in_2d_and_3d() {
     let pwr = b.intern_net("PWR");
     b.negative_planes.extend([IN1, TOP]);
     let zone = |net, x0: f64, x1: f64, priority| Zone {
-        layer: IN1,
         net: Some(net),
-        outline: Contour::rect(Point::from_mm(x0, -5.0), Point::from_mm(x1, 5.0)),
-        fill: Vec::new(),
         priority,
-        holes: Vec::new(),
-        keepout: None,
-        component: None,
-        name: None,
-        id: None,
-        settings: None,
+        ..Zone::new(
+            IN1,
+            Contour::rect(Point::from_mm(x0, -5.0), Point::from_mm(x1, 5.0)),
+        )
     };
     // PWR overlaps GND on 0..2 and wins there by priority. The GND zone has a hole (KP18):
     // no plane copper there in either view, through the shared `zone_area` rule.
@@ -565,17 +521,14 @@ fn negative_planes_cover_the_same_points_in_2d_and_3d() {
         Point::from_mm(-7.0, -0.5),
     ));
     b.zones.extend([ground, zone(pwr, 0.0, 9.0, 1)]);
-    b.tracks.push(Track {
-        layer: IN1,
-        width: mm(0.4),
-        shape: Shape::Line {
+    b.tracks.push(Track::new(
+        IN1,
+        mm(0.4),
+        Shape::Line {
             start: Point::from_mm(-9.0, -3.5),
             end: Point::from_mm(9.0, -3.5),
         },
-        net: None,
-        component: None,
-        id: None,
-    });
+    ));
     let at = |x, y, net| Via {
         position: Point::from_mm(x, y),
         net,
@@ -617,19 +570,17 @@ fn negative_planes_cover_the_same_points_in_2d_and_3d() {
             ((-4.6, 2.5), (-3.9, 3.5), true),
         ] {
             b.graphics.push(Graphic {
-                layer,
-                shape: Shape::Rect {
-                    min: Point::from_mm(min.0, min.1),
-                    max: Point::from_mm(max.0, max.1),
-                    corner_radius: 0,
-                },
-                stroke: Stroke::default(),
                 filled: true,
-                component: None,
-                net: None,
                 clear,
-                keepout: None,
-                id: None,
+                ..Graphic::new(
+                    layer,
+                    Shape::Rect {
+                        min: Point::from_mm(min.0, min.1),
+                        max: Point::from_mm(max.0, max.1),
+                        corner_radius: 0,
+                    },
+                    Stroke::default(),
+                )
             });
         }
     }
@@ -840,17 +791,14 @@ fn the_body_is_dielectric_and_inner_copper_and_parts_sit_on_the_outer_layers() {
         mask: [true, true],
         ..Pad::default()
     });
-    b.tracks.push(Track {
-        layer: TOP,
-        width: mm(0.5),
-        shape: Shape::Line {
+    b.tracks.push(Track::new(
+        TOP,
+        mm(0.5),
+        Shape::Line {
             start: Point::from_mm(-5.0, 3.0),
             end: Point::from_mm(5.0, 3.0),
         },
-        net: None,
-        component: None,
-        id: None,
-    });
+    ));
     b.components.push(Component {
         designator: "U1".into(),
         position: Point::from_mm(2.0, 0.0),
@@ -889,21 +837,18 @@ fn the_body_is_dielectric_and_inner_copper_and_parts_sit_on_the_outer_layers() {
 
 fn keepout_line(layer: Layer, from: [f64; 2], to: [f64; 2], width: f64) -> Graphic {
     Graphic {
-        layer,
-        shape: Shape::Line {
-            start: Point::from_mm(from[0], from[1]),
-            end: Point::from_mm(to[0], to[1]),
-        },
-        stroke: Stroke {
-            width: mm(width),
-            ..Stroke::default()
-        },
-        filled: false,
-        component: None,
-        net: None,
-        clear: false,
         keepout: Some(ecad_model::board::KeepOut::ALL),
-        id: None,
+        ..Graphic::new(
+            layer,
+            Shape::Line {
+                start: Point::from_mm(from[0], from[1]),
+                end: Point::from_mm(to[0], to[1]),
+            },
+            Stroke {
+                width: mm(width),
+                ..Stroke::default()
+            },
+        )
     }
 }
 
@@ -916,17 +861,11 @@ fn keepout_graphics_are_never_copper_and_never_cut_a_negative_plane() {
         .push(keepout_line(TOP, [-5.0, 2.0], [5.0, 2.0], 0.5));
     b.negative_planes.push(IN1);
     b.zones.push(Zone {
-        layer: IN1,
         net: Some(1),
-        outline: Contour::rect(Point::from_mm(-8.0, -5.0), Point::from_mm(8.0, 5.0)),
-        fill: Vec::new(),
-        priority: 0,
-        holes: Vec::new(),
-        keepout: None,
-        component: None,
-        name: None,
-        id: None,
-        settings: None,
+        ..Zone::new(
+            IN1,
+            Contour::rect(Point::from_mm(-8.0, -5.0), Point::from_mm(8.0, 5.0)),
+        )
     });
     b.graphics
         .push(keepout_line(IN1, [0.0, -5.0], [0.0, 5.0], 1.0));
@@ -944,20 +883,15 @@ fn a_blind_hole_from_a_drill_file_stops_at_the_end_of_its_span() {
     // its wall ends at In1.
     let mut b = board();
     b.zones.push(Zone {
-        layer: BOT,
         net: Some(3),
-        outline: Contour::rect(Point::from_mm(-8.0, -5.0), Point::from_mm(8.0, 5.0)),
-        fill: vec![Polygon {
-            outline: Contour::rect(Point::from_mm(-8.0, -5.0), Point::from_mm(8.0, 5.0)),
-            holes: Vec::new(),
-        }],
-        priority: 0,
-        holes: Vec::new(),
-        keepout: None,
-        component: None,
-        name: None,
-        id: None,
-        settings: None,
+        fill: vec![Polygon::simple(Contour::rect(
+            Point::from_mm(-8.0, -5.0),
+            Point::from_mm(8.0, 5.0),
+        ))],
+        ..Zone::new(
+            BOT,
+            Contour::rect(Point::from_mm(-8.0, -5.0), Point::from_mm(8.0, 5.0)),
+        )
     });
     b.holes.push(Hole {
         position: Point::from_mm(0.0, 0.0),
@@ -970,17 +904,14 @@ fn a_blind_hole_from_a_drill_file_stops_at_the_end_of_its_span() {
         ..Hole::default()
     });
     // Some In1 copper away from the hole, to read the foil's height.
-    b.tracks.push(Track {
-        layer: IN1,
-        width: mm(0.5),
-        shape: Shape::Line {
+    b.tracks.push(Track::new(
+        IN1,
+        mm(0.5),
+        Shape::Line {
             start: Point::from_mm(5.0, -3.0),
             end: Point::from_mm(7.0, -3.0),
         },
-        net: None,
-        component: None,
-        id: None,
-    });
+    ));
     let scene = build_scene(&b, &SceneOptions::default());
     assert!(
         covers(mesh(&scene, "copper_bottom"), 0.0, 0.0, -COPPER),
@@ -1066,28 +997,20 @@ fn a_clear_graphic_erases_zone_fills_and_tracks_drawn_before_it() {
     };
     let pour = Contour::rect(Point::from_mm(1.0, 1.0), Point::from_mm(9.0, 9.0));
     b.zones.push(Zone {
-        layer: TOP,
         net: Some(0),
-        outline: pour.clone(),
-        holes: Vec::new(),
-        fill: vec![Polygon::simple(pour)],
-        priority: 0,
-        keepout: None,
-        component: None,
-        name: None,
-        id: None,
-        settings: None,
+        fill: vec![Polygon::simple(pour.clone())],
+        ..Zone::new(TOP, pour)
     });
     b.tracks.push(Track {
-        layer: TOP,
-        width: mm(1.0),
-        shape: Shape::Line {
-            start: Point::from_mm(11.0, 5.0),
-            end: Point::from_mm(19.0, 5.0),
-        },
         net: Some(0),
-        component: None,
-        id: None,
+        ..Track::new(
+            TOP,
+            mm(1.0),
+            Shape::Line {
+                start: Point::from_mm(11.0, 5.0),
+                end: Point::from_mm(19.0, 5.0),
+            },
+        )
     });
     b.pads.push(Pad {
         position: Point::from_mm(7.0, 8.0),
@@ -1098,18 +1021,16 @@ fn a_clear_graphic_erases_zone_fills_and_tracks_drawn_before_it() {
     });
     for (x, y) in [(5.0, 5.0), (15.0, 5.0), (7.0, 8.0)] {
         b.graphics.push(Graphic {
-            layer: TOP,
-            shape: Shape::Circle {
-                center: Point::from_mm(x, y),
-                radius: mm(1.5),
-            },
-            stroke: Stroke::default(),
             filled: true,
-            component: None,
-            net: None,
             clear: true,
-            keepout: None,
-            id: None,
+            ..Graphic::new(
+                TOP,
+                Shape::Circle {
+                    center: Point::from_mm(x, y),
+                    radius: mm(1.5),
+                },
+                Stroke::default(),
+            )
         });
     }
     let probes: [([f32; 2], bool); 6] = [

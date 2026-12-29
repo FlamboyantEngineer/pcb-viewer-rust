@@ -2,7 +2,7 @@
 
 use ecad_model::board::{
     Board, Drill, EdgeContour, HoleFill, Net, Pad, PadKind, PadShape, PlatedEdge, Plating, Track,
-    Via, ViaMask, ViaProtection, Zone,
+    Via, ViaProtection, Zone,
 };
 use ecad_model::geometry::{Contour, Point, Polygon, Shape, Size, mm};
 use ecad_model::layer::{Layer, LayerSpan, StackEntry, StackMaterial};
@@ -31,48 +31,35 @@ fn rect(x0: f64, y0: f64, x1: f64, y1: f64) -> Contour {
 }
 
 pub fn zone(layer: Layer, net: usize, outline: Contour, holes: Vec<Contour>) -> Zone {
-    let polygon = Polygon { outline, holes };
+    let polygon = Polygon {
+        outline: outline.clone(),
+        holes,
+    };
     Zone {
-        layer,
         net: Some(net),
-        outline: polygon.outline.clone(),
-        holes: Vec::new(),
         fill: vec![polygon],
-        priority: 0,
-        keepout: None,
-        component: None,
-        name: None,
-        id: None,
-        settings: None,
+        ..Zone::new(layer, outline)
     }
 }
 
 pub fn track(layer: Layer, net: usize, from: Point, to: Point) -> Track {
     Track {
-        layer,
-        width: mm(0.2),
-        shape: Shape::Line {
-            start: from,
-            end: to,
-        },
         net: Some(net),
-        component: None,
-        id: None,
+        ..Track::new(
+            layer,
+            mm(0.2),
+            Shape::Line {
+                start: from,
+                end: to,
+            },
+        )
     }
 }
 
 pub fn via(net: usize, position: Point) -> Via {
     Via {
-        position,
-        diameter: mm(0.6),
-        drill: mm(0.3),
-        span: LayerSpan::THROUGH,
         net: Some(net),
-        mask: [ViaMask::Covered; 2],
-        layer_diameters: Vec::new(),
-        protection: ViaProtection::default(),
-        component: None,
-        id: None,
+        ..Via::new(position, mm(0.6), mm(0.3))
     }
 }
 

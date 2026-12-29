@@ -2,9 +2,7 @@
 
 use std::collections::BTreeSet;
 
-use ecad_model::board::{
-    Board, Drill, Graphic, Pad, PadKind, PadShape, Track, Via, ViaMask, ViaProtection, Zone,
-};
+use ecad_model::board::{Board, Drill, Graphic, Pad, PadKind, PadShape, Track, Via, Zone};
 use ecad_model::geometry::{Contour, Point, Shape, Size, Stroke, mm};
 use ecad_model::layer::{Layer, LayerSpan};
 use pcb_scene3d::{
@@ -13,15 +11,15 @@ use pcb_scene3d::{
 
 fn board() -> Board {
     let track = |net, x0: f64, x1: f64| Track {
-        layer: Layer::TOP_COPPER,
-        width: mm(0.5),
-        shape: Shape::Line {
-            start: Point::from_mm(x0, 0.0),
-            end: Point::from_mm(x1, 0.0),
-        },
         net: Some(net),
-        component: None,
-        id: None,
+        ..Track::new(
+            Layer::TOP_COPPER,
+            mm(0.5),
+            Shape::Line {
+                start: Point::from_mm(x0, 0.0),
+                end: Point::from_mm(x1, 0.0),
+            },
+        )
     };
     let pad = |net, x| Pad {
         position: Point::from_mm(x, 2.0),
@@ -32,16 +30,8 @@ fn board() -> Board {
         ..Pad::default()
     };
     let via = |net, x| Via {
-        position: Point::from_mm(x, -2.0),
-        diameter: mm(0.8),
-        drill: mm(0.4),
-        span: LayerSpan::THROUGH,
         net: Some(net),
-        mask: [ViaMask::Covered; 2],
-        layer_diameters: Vec::new(),
-        protection: ViaProtection::default(),
-        component: None,
-        id: None,
+        ..Via::new(Point::from_mm(x, -2.0), mm(0.8), mm(0.4))
     };
     Board {
         thickness: mm(1.6),
@@ -84,10 +74,7 @@ fn pad_selection_follows_rotated_lands_without_following_the_net() {
     b.pads[0].rotation = 90.0;
     // A wider mask opening leaves the entire rotated land exposed, including its edges.
     b.pads[0].mask_margin = Some(mm(0.05));
-    b.pads[0].copper = Some(LayerSpan {
-        from: Layer::TOP_COPPER,
-        to: Layer::TOP_COPPER,
-    });
+    b.pads[0].copper = Some(LayerSpan::on(Layer::TOP_COPPER));
     let options = SceneOptions::default();
     let selected = build_pad_overlay(&b, &options, &BTreeSet::from([0, usize::MAX]));
     assert_eq!(selected.origin, build_scene(&b, &options).origin);
@@ -240,19 +227,17 @@ fn the_overlay_lies_on_the_boards_own_surfaces() {
 fn clear_artwork_still_erases_the_nets_copper() {
     let mut b = board();
     b.graphics.push(Graphic {
-        layer: Layer::TOP_COPPER,
-        shape: Shape::Rect {
-            min: Point::from_mm(-6.0, -1.0),
-            max: Point::from_mm(-4.0, 1.0),
-            corner_radius: 0,
-        },
-        stroke: Stroke::default(),
         filled: true,
-        component: None,
-        net: None,
         clear: true,
-        keepout: None,
-        id: None,
+        ..Graphic::new(
+            Layer::TOP_COPPER,
+            Shape::Rect {
+                min: Point::from_mm(-6.0, -1.0),
+                max: Point::from_mm(-4.0, 1.0),
+                corner_radius: 0,
+            },
+            Stroke::default(),
+        )
     });
     // The clear rectangle erases the net's track, drawn before it (S6-1).
     let net = build_net_overlay(&b, &SceneOptions::default(), &NetFilter::all(0));
@@ -296,17 +281,11 @@ fn a_negative_plane_belongs_to_the_net_of_its_zone() {
     let inner = Layer::Copper(1);
     b.negative_planes.push(inner);
     b.zones.push(Zone {
-        layer: inner,
         net: Some(1),
-        outline: Contour::rect(Point::from_mm(-8.0, -4.0), Point::from_mm(8.0, 4.0)),
-        holes: Vec::new(),
-        fill: Vec::new(),
-        priority: 0,
-        keepout: None,
-        component: None,
-        name: None,
-        id: None,
-        settings: None,
+        ..Zone::new(
+            inner,
+            Contour::rect(Point::from_mm(-8.0, -4.0), Point::from_mm(8.0, 4.0)),
+        )
     });
     let plane = build_net_overlay(&b, &SceneOptions::default(), &NetFilter::all(1));
     assert!(covers(&plane, "inner_copper_1", [0.0, 0.0]));
@@ -316,20 +295,15 @@ fn a_negative_plane_belongs_to_the_net_of_its_zone() {
 
 fn plane_zone(net: usize, from: [f64; 2], to: [f64; 2], priority: i32) -> Zone {
     Zone {
-        layer: Layer::Copper(1),
         net: Some(net),
-        outline: Contour::rect(
-            Point::from_mm(from[0], from[1]),
-            Point::from_mm(to[0], to[1]),
-        ),
-        holes: Vec::new(),
-        fill: Vec::new(),
         priority,
-        keepout: None,
-        component: None,
-        name: None,
-        id: None,
-        settings: None,
+        ..Zone::new(
+            Layer::Copper(1),
+            Contour::rect(
+                Point::from_mm(from[0], from[1]),
+                Point::from_mm(to[0], to[1]),
+            ),
+        )
     }
 }
 
@@ -343,15 +317,15 @@ fn the_overlay_of_a_negative_plane_loses_what_other_nets_draw_on_it() {
     b.negative_planes.push(inner);
     b.zones.push(plane_zone(1, [-8.0, -4.0], [8.0, 4.0], 0));
     let line = |x: f64, net| Track {
-        layer: inner,
-        width: mm(1.0),
-        shape: Shape::Line {
-            start: Point::from_mm(x, -4.0),
-            end: Point::from_mm(x, 4.0),
-        },
         net,
-        component: None,
-        id: None,
+        ..Track::new(
+            inner,
+            mm(1.0),
+            Shape::Line {
+                start: Point::from_mm(x, -4.0),
+                end: Point::from_mm(x, 4.0),
+            },
+        )
     };
     b.tracks.push(line(-4.0, None));
     b.tracks.push(line(4.0, Some(0)));
@@ -443,16 +417,8 @@ fn a_net_that_spans_the_board_costs_its_own_items_not_the_board() {
             });
             if (i + j) % 3 == 0 {
                 b.vias.push(Via {
-                    position: Point::from_mm(x + 1.0, y + 1.0),
-                    diameter: mm(0.6),
-                    drill: mm(0.3),
-                    span: LayerSpan::THROUGH,
                     net: Some(net + 1),
-                    mask: [ViaMask::Covered; 2],
-                    layer_diameters: Vec::new(),
-                    protection: ViaProtection::default(),
-                    component: None,
-                    id: None,
+                    ..Via::new(Point::from_mm(x + 1.0, y + 1.0), mm(0.6), mm(0.3))
                 });
             }
         }

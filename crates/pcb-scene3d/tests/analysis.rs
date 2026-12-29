@@ -1204,15 +1204,9 @@ fn copper_without_a_width_is_named_and_not_built() {
     let mut b = board();
     b.tracks[1].width = 0;
     let line = |filled, shape| Graphic {
-        layer: BOTTOM,
-        shape,
-        stroke: Stroke::default(),
         filled,
-        clear: false,
         net: Some(VCC),
-        component: None,
-        keepout: None,
-        id: None,
+        ..Graphic::new(BOTTOM, shape, Stroke::default())
     };
     let edge = |x| Shape::Line {
         start: at(x, 4.0),

@@ -56,19 +56,16 @@ fn copper_rows_without_dielectric_thickness_space_inner_foils_evenly() {
             )],
             graphics: layers
                 .map(|layer| Graphic {
-                    layer,
-                    shape: Shape::Rect {
-                        min: Point::from_mm(-5.0, -5.0),
-                        max: Point::from_mm(5.0, 5.0),
-                        corner_radius: 0,
-                    },
-                    stroke: Stroke::default(),
                     filled: true,
-                    component: None,
-                    net: None,
-                    clear: false,
-                    keepout: None,
-                    id: None,
+                    ..Graphic::new(
+                        layer,
+                        Shape::Rect {
+                            min: Point::from_mm(-5.0, -5.0),
+                            max: Point::from_mm(5.0, 5.0),
+                            corner_radius: 0,
+                        },
+                        Stroke::default(),
+                    )
                 })
                 .to_vec(),
             ..Board::default()
