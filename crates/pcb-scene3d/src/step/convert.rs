@@ -369,7 +369,7 @@ fn triple(index: &Index, id: u64, kind: &str) -> Option<Vector3> {
     Some(Vector3::new(at(0), at(1), at(2)))
 }
 
-fn list(p: Option<&Parameter>) -> Option<&[Parameter]> {
+pub(super) fn list(p: Option<&Parameter>) -> Option<&[Parameter]> {
     match p {
         Some(Parameter::List(list)) => Some(list),
         _ => None,

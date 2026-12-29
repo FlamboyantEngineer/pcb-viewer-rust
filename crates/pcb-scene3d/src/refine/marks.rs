@@ -4,10 +4,11 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
+use ecad_model::sets::Sets;
+
 use super::skin::{Skin, area};
 use super::{Form, MarkKind, Vec3, plane_of};
 use crate::math::{cross, dot, length, normalize, scaled, sub};
-use crate::union::{join, root};
 
 /// Something small that stands on, sinks into or lies on a face, or lies loose.
 struct Glyph {
@@ -24,7 +25,9 @@ struct Glyph {
     is_cross: bool,
     /// The place of its plane along the normal.
     level: f64,
-    area: f64,
+    /// What two pieces of one shape have in common: the diagonal and the length of the outline, the root of the
+    /// area, and [`spread`].
+    form: [f64; 4],
 }
 
 /// What was found, before it has an id.
@@ -203,15 +206,19 @@ fn in_plane(glyphs: &[Glyph], plane: &[usize], out: &mut Vec<Found>) {
     };
     let y = normalize(cross(normal, side));
     let x = cross(y, normal);
+    // Along a row that is turned by so many degrees, and across it.
+    let axes_at = |turn: f64| {
+        let (s, c) = turn.to_radians().sin_cos();
+        [
+            [0, 1, 2].map(|k| c * x[k] + s * y[k]),
+            [0, 1, 2].map(|k| c * y[k] - s * x[k]),
+        ]
+    };
     let mut left: BTreeSet<usize> = plane.iter().copied().collect();
     let mut rows: Vec<(f64, Vec<Tile>, Tile)> = Vec::new();
     if left.len() >= LETTERS {
         let tiles_at = |turn: f64, of: &BTreeSet<usize>| -> Vec<Tile> {
-            let (s, c) = turn.to_radians().sin_cos();
-            let axes = [
-                [0, 1, 2].map(|k| c * x[k] + s * y[k]),
-                [0, 1, 2].map(|k| c * y[k] - s * x[k]),
-            ];
+            let axes = axes_at(turn);
             of.iter().map(|&g| tile(&glyphs[g], g, axes)).collect()
         };
         // The direction of the text is the one with long and low rows: seen askew, letters still
@@ -239,11 +246,7 @@ fn in_plane(glyphs: &[Glyph], plane: &[usize], out: &mut Vec<Found>) {
     for (turn, tiles, whole) in &rows {
         let ids: Vec<usize> = tiles.iter().map(|t| t.glyph).collect();
         out.push(found(glyphs, &ids, MarkKind::Writing, true, whole));
-        let (s, c) = turn.to_radians().sin_cos();
-        let axes = [
-            [0, 1, 2].map(|k| c * x[k] + s * y[k]),
-            [0, 1, 2].map(|k| c * y[k] - s * x[k]),
-        ];
+        let axes = axes_at(*turn);
         let height = whole.size(1);
         for &g in &left {
             let own = tile(&glyphs[g], g, axes);
@@ -289,7 +292,7 @@ type Row = (Vec<Tile>, Tile);
 
 /// The rows of letters along X.
 fn rows_of(glyphs: &[Glyph], tiles: &[Tile]) -> Vec<Row> {
-    let mut group: Vec<usize> = (0..tiles.len()).collect();
+    let mut group = Sets::new(tiles.len());
     let mut sorted: Vec<usize> = (0..tiles.len()).collect();
     sorted.sort_by(|a, b| tiles[*a].lo[0].total_cmp(&tiles[*b].lo[0]));
     let highest = tiles.iter().map(|t| t.size(1)).fold(0.0, f64::max);
@@ -301,14 +304,13 @@ fn rows_of(glyphs: &[Glyph], tiles: &[Tile]) -> Vec<Row> {
             }
             let (small, large) = (a.size(1).min(b.size(1)), a.size(1).max(b.size(1)));
             if a.gap(b, 0) <= GAP * large && -a.gap(b, 1) >= 0.6 * small && small >= 0.5 * large {
-                join(&mut group, i, j);
+                group.join(i, j);
             }
         }
     }
     let mut rows: BTreeMap<usize, Vec<Tile>> = BTreeMap::new();
     for (i, tile) in tiles.iter().enumerate() {
-        let root = root(&mut group, i);
-        rows.entry(root).or_default().push(*tile);
+        rows.entry(group.find(i)).or_default().push(*tile);
     }
     let mut out = Vec::new();
     let mut taken = HashSet::new();
@@ -374,18 +376,12 @@ fn depth(g: &Glyph) -> f64 {
 /// Whether one piece could be a logo: shallow, and with more to it than a rectangle, a circle or a
 /// plus, which mark pin 1 and polarity.
 fn is_sign(g: &Glyph) -> bool {
-    let (lo, hi) = super::bounds(g.line.iter().copied());
-    let size = length(sub(hi, lo));
+    let [size, ..] = g.form;
     !g.is_plain && !g.is_cross && corners(&g.line).len() > 6 && depth(g) <= (0.12 * size).min(0.3)
 }
 
 fn looks_like(a: &Glyph, b: &Glyph) -> bool {
-    let of = |g: &Glyph| {
-        let (lo, hi) = super::bounds(g.line.iter().copied());
-        let round: f64 = g.line.windows(2).map(|p| length(sub(p[1], p[0]))).sum();
-        [length(sub(hi, lo)), round, g.area.sqrt(), spread(&g.line)]
-    };
-    let (a, b) = (of(a), of(b));
+    let (a, b) = (a.form, b.form);
     (0..4).all(|k| (a[k] - b[k]).abs() <= 0.02 * a[k].max(b[k]))
 }
 
@@ -447,12 +443,8 @@ fn found(
 
 /// The pieces of a model that could be letters by their size.
 fn glyphs(skin: &Skin) -> Vec<Glyph> {
-    let group = skin.groups();
-    let count = group.iter().max().map_or(0, |g| g + 1);
-    let mut members: Vec<Vec<usize>> = vec![Vec::new(); count];
-    for (face, g) in group.iter().enumerate() {
-        members[*g].push(face);
-    }
+    let (group, members) = skin.groups();
+    let count = members.len();
     // Which outlines join two groups.
     let mut links: Vec<(usize, usize, (usize, usize))> = Vec::new();
     let mut at: Vec<Vec<usize>> = vec![Vec::new(); count];
@@ -595,12 +587,12 @@ fn glyph(
         return None;
     }
     let corners = corners(&line);
-    let area = (faces.iter())
-        .map(|f| area(&skin.faces[*f].triangles))
-        .sum();
+    let round = line.windows(2).map(|p| length(sub(p[1], p[0]))).sum();
+    let area: f64 = faces.iter().map(|f| skin.faces[*f].area).sum();
     Some(Glyph {
         is_plain: is_plain(&line, &corners),
         is_cross: is_cross(&corners),
+        form: [size, round, area.sqrt(), spread(&line)],
         faces,
         host,
         normal,
@@ -608,7 +600,6 @@ fn glyph(
         highest,
         line,
         level,
-        area,
     })
 }
 

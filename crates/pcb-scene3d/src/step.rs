@@ -27,6 +27,7 @@ use geometry::{ElementarySurface, StepSurface};
 use parts::Products;
 #[cfg(not(target_arch = "wasm32"))]
 use parts::list;
+pub(crate) use parts::part_id;
 pub use parts::{RecolorError, StepPart, parts, recolor};
 pub(crate) use refine::{Removal, refined};
 
@@ -479,7 +480,8 @@ fn add_polygon(mesh: &mut Mesh, poly: &PolygonMesh, orientation: bool, m: &Mat4)
 
 /// The entities this module reads itself, by id.
 struct Index<'a> {
-    records: BTreeMap<u64, Vec<&'a Record>>,
+    /// One, or those of a complex entity.
+    records: BTreeMap<u64, &'a [Record]>,
     /// The solid or surface model that owns each shell.
     solid_of_shell: HashMap<u64, u64>,
     /// Shells that are the wall of a void in a solid.
@@ -525,14 +527,14 @@ fn all_refs(r: &Record, out: &mut Vec<u64>) {
 
 impl<'a> Index<'a> {
     fn new(entities: &'a [EntityInstance]) -> Self {
-        let mut records: BTreeMap<u64, Vec<&Record>> = BTreeMap::new();
+        let mut records: BTreeMap<u64, &[Record]> = BTreeMap::new();
         for e in entities {
             match e {
                 EntityInstance::Simple { id, record } => {
-                    records.insert(*id, vec![record]);
+                    records.insert(*id, std::slice::from_ref(record));
                 }
                 EntityInstance::Complex { id, records: parts } => {
-                    records.insert(*id, parts.iter().collect());
+                    records.insert(*id, parts);
                 }
             }
         }
@@ -541,13 +543,14 @@ impl<'a> Index<'a> {
         let mut turned_shells = HashSet::new();
         // The shell that a solid names, itself or through an oriented one.
         let mut resolve = |named: u64| {
-            let oriented = records.get(&named).into_iter().flatten().find(|r| {
+            let own = records.get(&named).copied().unwrap_or_default();
+            let oriented = own.iter().find(|r| {
                 matches!(
                     r.name.as_str(),
                     "ORIENTED_CLOSED_SHELL" | "ORIENTED_OPEN_SHELL"
                 )
             });
-            let Some(a) = oriented.map(|r| args(r)) else {
+            let Some(a) = oriented.map(args) else {
                 return named;
             };
             let shell = a.get(2).and_then(as_ref).unwrap_or(named);
@@ -557,7 +560,7 @@ impl<'a> Index<'a> {
             shell
         };
         for (id, rs) in &records {
-            for r in rs {
+            for r in *rs {
                 match r.name.as_str() {
                     "MANIFOLD_SOLID_BREP" | "BREP_WITH_VOIDS" => {
                         if let Some(shell) = args(r).get(1).and_then(as_ref) {
@@ -602,11 +605,12 @@ impl<'a> Index<'a> {
     }
 
     fn record(&self, id: u64, name: &str) -> Option<&'a Record> {
-        self.records
-            .get(&id)?
-            .iter()
-            .find(|r| r.name == name)
-            .copied()
+        self.records.get(&id)?.iter().find(|r| r.name == name)
+    }
+
+    /// The records of all entities, in the order of their ids.
+    fn all(&self) -> impl Iterator<Item = &'a Record> {
+        self.records.values().copied().flatten()
     }
 
     /// The record of a face. Some programs write the more general name.
@@ -652,7 +656,7 @@ impl<'a> Index<'a> {
         let [value, unit, ..] = measure
             .iter()
             .filter(|r| r.name.ends_with("MEASURE_WITH_UNIT"))
-            .map(|r| args(r))
+            .map(args)
             .find(|a| a.len() >= 2)?
         else {
             return None;
@@ -699,22 +703,20 @@ impl<'a> Index<'a> {
     fn colors(&self) -> HashMap<u64, [f32; 4]> {
         let mut base = HashMap::new();
         let mut over = HashMap::new();
-        for rs in self.records.values() {
-            for r in rs {
-                let target = match r.name.as_str() {
-                    "STYLED_ITEM" => &mut base,
-                    "OVER_RIDING_STYLED_ITEM" => &mut over,
-                    _ => continue,
-                };
-                let a = args(r);
-                let (Some(styles), Some(item)) = (a.get(1), a.get(2).and_then(as_ref)) else {
-                    continue;
-                };
-                let mut start = Vec::new();
-                refs(styles, &mut start);
-                if let Some(c) = self.find_color(&start) {
-                    target.insert(item, c);
-                }
+        for r in self.all() {
+            let target = match r.name.as_str() {
+                "STYLED_ITEM" => &mut base,
+                "OVER_RIDING_STYLED_ITEM" => &mut over,
+                _ => continue,
+            };
+            let a = args(r);
+            let (Some(styles), Some(item)) = (a.get(1), a.get(2).and_then(as_ref)) else {
+                continue;
+            };
+            let mut start = Vec::new();
+            refs(styles, &mut start);
+            if let Some(c) = self.find_color(&start) {
+                target.insert(item, c);
             }
         }
         base.extend(over);
@@ -723,8 +725,8 @@ impl<'a> Index<'a> {
 
     /// The finishes that colours of the file name, by the colour.
     fn finishes(&self) -> HashMap<[u32; 3], &'static str> {
-        let colors = self.records.values().flatten();
-        let named = colors.filter(|r| r.name == "COLOUR_RGB").filter_map(|r| {
+        let colors = self.all().filter(|r| r.name == "COLOUR_RGB");
+        let named = colors.filter_map(|r| {
             let Some(Parameter::String(name)) = args(r).first() else {
                 return None;
             };
@@ -752,7 +754,7 @@ impl<'a> Index<'a> {
             let Some(rs) = self.records.get(&id) else {
                 continue;
             };
-            for r in rs {
+            for r in *rs {
                 let a = args(r);
                 match r.name.as_str() {
                     "COLOUR_RGB" if color.is_none() => {
@@ -840,9 +842,7 @@ impl<'a> Index<'a> {
             args(r).get(2).and_then(as_ref)
         };
         let products: HashMap<_, _> = self
-            .records
-            .values()
-            .flatten()
+            .all()
             .filter_map(|r| {
                 if r.name != "SHAPE_DEFINITION_REPRESENTATION" {
                     return None;
@@ -851,9 +851,7 @@ impl<'a> Index<'a> {
                 Some((as_ref(a.get(1)?)?, definition(as_ref(a.first()?)?)?))
             })
             .collect();
-        self.records
-            .values()
-            .flatten()
+        self.all()
             .filter_map(|r| {
                 if r.name != "CONTEXT_DEPENDENT_SHAPE_REPRESENTATION" {
                     return None;

@@ -14,6 +14,7 @@ use std::fmt::Write as _;
 use std::io::{self, Read, Write};
 use std::ops::Range;
 
+use ecad_model::sets::Sets;
 use truck_meshalgo::prelude::PolygonMesh;
 use truck_meshalgo::prelude::*;
 
@@ -27,7 +28,6 @@ use crate::loaders::ModelError;
 use crate::loaders::packed::parts as packed;
 use crate::math::{dot, length, normalize};
 use crate::mesh::Mesh;
-use crate::union::{join, root};
 
 /// A part of a STEP model: a solid, or a feature standing on one of its faces.
 #[derive(Debug, Clone, PartialEq)]
@@ -127,11 +127,7 @@ pub(super) fn list(bytes: &[u8]) -> Result<Vec<StepPart>, ModelError> {
             }
             let color = (areas.iter()).max_by(|a, b| a.1.total_cmp(b.1));
             out.push(StepPart {
-                id: if k == 0 {
-                    solids.to_string()
-                } else {
-                    format!("{solids}.{k}")
-                },
+                id: part_id(solids, k),
                 name: name.clone(),
                 color: color.and_then(|(c, _)| *c).map(|c| c.map(f32::from_bits)),
                 mesh,
@@ -156,6 +152,15 @@ pub(super) fn list(bytes: &[u8]) -> Result<Vec<StepPart>, ModelError> {
         return Err(ModelError::Empty);
     }
     Ok(out)
+}
+
+/// The [`StepPart::id`] of group `k` of a solid, whose body is the first group.
+pub(crate) fn part_id(solid: usize, k: usize) -> String {
+    if k == 0 {
+        solid.to_string()
+    } else {
+        format!("{solid}.{k}")
+    }
 }
 
 /// Why [`recolor`] gives no file.
@@ -253,7 +258,7 @@ pub(super) fn paint(text: &str, colors: &[(&[u64], String, f32)]) -> Result<Stri
     // Items that carry a style already get the new one in place, as others may refer to them.
     let mut styled: HashMap<u64, Vec<u64>> = HashMap::new();
     for (&id, records) in &index.records {
-        for r in records {
+        for r in *records {
             if matches!(r.name.as_str(), "STYLED_ITEM" | "OVER_RIDING_STYLED_ITEM")
                 && let Some(item) = args(r).get(2).and_then(as_ref)
             {
@@ -317,10 +322,10 @@ pub(super) fn features(index: &Index, faces: &[FaceMesh]) -> Vec<Vec<usize>> {
         }
     }
     let cut: HashSet<u64> = inside.iter().flat_map(|(_, e)| e.iter().copied()).collect();
-    let mut group: Vec<usize> = (0..faces.len()).collect();
+    let mut group = Sets::new(faces.len());
     for (_, sharing) in around.iter().filter(|(e, _)| !cut.contains(e)) {
         for pair in sharing.windows(2) {
-            join(&mut group, pair[0], pair[1]);
+            group.join(pair[0], pair[1]);
         }
     }
     // Put back what goes into the face, or lies flush with it.
@@ -329,32 +334,29 @@ pub(super) fn features(index: &Index, faces: &[FaceMesh]) -> Vec<Vec<usize>> {
         let Some(other) = (edges.iter().flat_map(|e| &around[e])).find(|f| *f != face) else {
             continue;
         };
-        let (a, b) = (root(&mut group, *face), root(&mut group, *other));
-        if a != b {
+        if group.find(*face) != group.find(*other) {
             stands.push((*face, *other));
         }
     }
+    let things = members(&mut group, faces.len());
     let raised: Vec<bool> = stands
         .iter()
         .map(|&(face, other)| {
-            let feature = root(&mut group, other);
-            let members = (0..faces.len()).filter(|&i| root(&mut group, i) == feature);
-            rises(&faces[face], members.map(|i| faces[i].mesh))
+            let feature = things[&group.find(other)].iter();
+            rises(&faces[face], feature.map(|&i| faces[i].mesh))
         })
         .collect();
     for (&(face, other), raised) in stands.iter().zip(raised) {
         if !raised {
-            join(&mut group, face, other);
+            group.join(face, other);
         }
     }
-    let corners = inside_corners(faces);
-    let mut groups: Vec<Vec<usize>> = members(&mut group)
-        .into_iter()
-        .flat_map(|g| slender(faces, &around, &corners, &g))
-        .collect();
+    let areas: Vec<f64> = faces.iter().map(|f| area(f.mesh)).collect();
+    let mut groups = slender(faces, &areas, &around, &mut group);
     groups.sort_by_key(|g| g[0]);
-    let size = |g: &Vec<usize>| g.iter().map(|&i| area(faces[i].mesh)).sum::<f64>();
-    let body = (0..groups.len()).max_by(|&a, &b| size(&groups[a]).total_cmp(&size(&groups[b])));
+    let size = |g: &Vec<usize>| g.iter().map(|&i| areas[i]).sum::<f64>();
+    let sizes: Vec<f64> = groups.iter().map(size).collect();
+    let body = (0..groups.len()).max_by(|&a, &b| sizes[a].total_cmp(&sizes[b]));
     if let Some(body) = body {
         let body = groups.remove(body);
         groups.insert(0, body);
@@ -362,13 +364,13 @@ pub(super) fn features(index: &Index, faces: &[FaceMesh]) -> Vec<Vec<usize>> {
     groups
 }
 
-/// The members of each group, by their first.
-fn members(group: &mut [usize]) -> Vec<Vec<usize>> {
+/// The members of each group of `0..count`, by the one that stands for it, which is its first.
+fn members(group: &mut Sets, count: usize) -> BTreeMap<usize, Vec<usize>> {
     let mut groups: BTreeMap<usize, Vec<usize>> = BTreeMap::new();
-    for i in 0..group.len() {
-        groups.entry(root(group, i)).or_default().push(i);
+    for i in 0..count {
+        groups.entry(group.find(i)).or_default().push(i);
     }
-    groups.into_values().collect()
+    groups
 }
 
 /// Pairs of faces that meet in an inside corner, and the ends of the edges between them.
@@ -436,65 +438,86 @@ fn inside_corners(faces: &[FaceMesh]) -> Corners {
 const SLENDER: f64 = 0.5;
 
 /// Splits off what stands out of a group like a pin: faces that meet the rest in inside
-/// corners only, at a joint that is small against their length. The rest comes first.
+/// corners only, at a joint that is small against their length. The rest of a group comes before
+/// what was split off it.
 fn slender(
     faces: &[FaceMesh],
+    areas: &[f64],
     around: &HashMap<u64, Vec<usize>>,
-    corners: &Corners,
-    group: &[usize],
+    group: &mut Sets,
 ) -> Vec<Vec<usize>> {
-    let place: HashMap<usize, usize> = group.iter().enumerate().map(|(k, &i)| (i, k)).collect();
-    let mut patch: Vec<usize> = (0..group.len()).collect();
+    let corners = inside_corners(faces);
+    // The faces of a group that meet other than in inside corners. All groups go at once, for a
+    // connector has hundreds.
+    let mut patch = Sets::new(faces.len());
     for sharing in around.values() {
-        for (k, a) in sharing.iter().enumerate() {
-            for b in &sharing[k + 1..] {
-                if !corners.contains_key(&(*a.min(b), *a.max(b)))
-                    && let (Some(&a), Some(&b)) = (place.get(a), place.get(b))
-                {
-                    join(&mut patch, a, b);
+        for (k, &a) in sharing.iter().enumerate() {
+            for &b in &sharing[k + 1..] {
+                if group.find(a) == group.find(b) && !corners.contains_key(&(a.min(b), a.max(b))) {
+                    patch.join(a, b);
                 }
             }
         }
     }
-    let total: f64 = group.iter().map(|&i| area(faces[i].mesh)).sum();
-    let mut rest = Vec::new();
-    let mut out = vec![Vec::new()];
-    for members in members(&mut patch) {
-        let members: Vec<usize> = members.into_iter().map(|k| group[k]).collect();
-        let own: HashSet<usize> = members.iter().copied().collect();
-        let joint = corners
-            .iter()
-            .filter(|((a, b), _)| own.contains(a) != own.contains(b))
-            .flat_map(|(_, points)| points);
-        let joint = Extent::of(joint).diagonal();
-        let size = Extent::of(members.iter().flat_map(|&i| faces[i].mesh.positions())).diagonal();
-        let small = members.iter().map(|&i| area(faces[i].mesh)).sum::<f64>() < total / 2.0;
-        // Fewer than four faces and the joint do not make a solid thing.
-        if members.len() >= 4 && small && joint > 0.0 && joint <= SLENDER * size {
-            out.push(members);
-        } else {
-            rest.extend(members);
+    let mut joints: HashMap<usize, Extent> = HashMap::new();
+    for (&(a, b), points) in &corners {
+        let (a, b) = (patch.find(a), patch.find(b));
+        if a != b {
+            for own in [a, b] {
+                joints.entry(own).or_default().add(points);
+            }
         }
     }
-    rest.sort_unstable();
-    out[0] = rest;
-    out.retain(|g| !g.is_empty());
-    out
+    let mut totals = vec![0.0; faces.len()];
+    for (i, area) in areas.iter().enumerate() {
+        totals[group.find(i)] += area;
+    }
+    let mut out: BTreeMap<usize, Vec<Vec<usize>>> = BTreeMap::new();
+    for (first, members) in members(&mut patch, faces.len()) {
+        let of = group.find(first);
+        let joint = joints.get(&first).map_or(0.0, Extent::diagonal);
+        let size = || Extent::of(members.iter().flat_map(|&i| faces[i].mesh.positions()));
+        let small = members.iter().map(|&i| areas[i]).sum::<f64>() < totals[of] / 2.0;
+        let split = out.entry(of).or_insert_with(|| vec![Vec::new()]);
+        // Fewer than four faces and the joint do not make a solid thing.
+        if members.len() >= 4 && small && joint > 0.0 && joint <= SLENDER * size().diagonal() {
+            split.push(members);
+        } else {
+            split[0].extend(members);
+        }
+    }
+    for split in out.values_mut() {
+        split[0].sort_unstable();
+    }
+    let groups = out.into_values().flatten();
+    groups.filter(|g| !g.is_empty()).collect()
 }
 
 /// The box around some points.
 struct Extent([Point3; 2]);
 
+/// Around nothing.
+impl Default for Extent {
+    fn default() -> Self {
+        Self([f64::INFINITY, f64::NEG_INFINITY].map(|v| Point3::new(v, v, v)))
+    }
+}
+
 impl Extent {
-    fn of<'a>(points: impl Iterator<Item = &'a Point3>) -> Self {
-        let start = [f64::INFINITY, f64::NEG_INFINITY].map(|v| Point3::new(v, v, v));
-        Self(points.fold(start, |[mut lo, mut hi], p| {
+    fn of<'a>(points: impl IntoIterator<Item = &'a Point3>) -> Self {
+        let mut out = Self::default();
+        out.add(points);
+        out
+    }
+
+    fn add<'a>(&mut self, points: impl IntoIterator<Item = &'a Point3>) {
+        let [lo, hi] = &mut self.0;
+        for p in points {
             for k in 0..3 {
                 lo[k] = lo[k].min(p[k]);
                 hi[k] = hi[k].max(p[k]);
             }
-            [lo, hi]
-        }))
+        }
     }
 
     /// 0 without any points.
@@ -584,7 +607,8 @@ impl Index<'_> {
             _ => None,
         };
         let solid = self.solid_of_shell.get(&shell).copied().unwrap_or(shell);
-        let own = (self.records.get(&solid).into_iter().flatten()).find_map(|r| text(r, 0));
+        let records = self.records.get(&solid).copied().unwrap_or_default();
+        let own = records.iter().find_map(|r| text(r, 0));
         own.or_else(|| {
             self.product_of(solid)
                 .and_then(|r| text(r, 0).or_else(|| text(r, 1)))
@@ -623,7 +647,7 @@ impl Products {
         let records = index
             .records
             .iter()
-            .flat_map(|(&id, rs)| rs.iter().map(move |r| (id, *r)));
+            .flat_map(|(&id, rs)| rs.iter().map(move |r| (id, r)));
         for (place, (id, r)) in records.enumerate() {
             let a = args(r);
             if is_representation(r)
@@ -696,8 +720,8 @@ pub(super) fn product_of_definition(index: &Index, shape: u64) -> Option<u64> {
             return Some(product);
         }
         let mut deeper = Vec::new();
-        for r in at.iter().filter_map(|id| index.records.get(id)).flatten() {
-            all_refs(r, &mut deeper);
+        for r in at.iter().filter_map(|id| index.records.get(id)) {
+            r.iter().for_each(|r| all_refs(r, &mut deeper));
         }
         at = deeper;
     }
