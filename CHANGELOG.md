@@ -323,6 +323,7 @@ and writes the model with the finishes and without the marks that were chosen ([
 For a model of one colour, `pieces` lists its bodies, volumes and faces, finds them by place, direction, size or
 neighbours, and `Choices::areas` gives them finishes; `picture::draw_pieces` shows them and says which one is at a pixel.
 Models show metallic materials as metal.
+`FINISHES` has `matte-tin`, the plating of parts that are soldered on, beside the shiny metals.
 
 ### Boards, solids and contacts
 
