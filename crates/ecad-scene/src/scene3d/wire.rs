@@ -2,6 +2,8 @@
 
 use std::collections::{HashMap, HashSet};
 
+use ecad_model::sets::Sets;
+
 /// Index pairs of the edges of `indices`' triangles. An edge that two triangles share by its
 /// vertices is there once.
 pub fn edges(indices: &[u32]) -> Vec<u32> {
@@ -74,13 +76,13 @@ pub fn outline(vertices: &[f32], indices: &[u32]) -> Vec<u32> {
     }
 
     // The walls that hang together are one contour. One inside another is a hole.
-    let mut contours = Groups::new(places.len());
+    let mut contours = Sets::new(places.len());
     for (_, [a, b], _) in &around {
         contours.join(*a, *b);
     }
     let mut boxes: HashMap<usize, [f32; 4]> = HashMap::new();
     for (_, [place, _], ends) in &around {
-        let of = boxes.entry(contours.of(*place)).or_insert([
+        let of = boxes.entry(contours.find(*place)).or_insert([
             f32::INFINITY,
             f32::INFINITY,
             f32::NEG_INFINITY,
@@ -93,17 +95,23 @@ pub fn outline(vertices: &[f32], indices: &[u32]) -> Vec<u32> {
     let is_inside = |[x0, y0, x1, y1]: [f32; 4], [ax, ay, bx, by]: [f32; 4]| {
         x0 > ax && y0 > ay && x1 < bx && y1 < by
     };
-    let outer: HashSet<usize> = boxes
-        .iter()
-        .filter(|(_, b)| !boxes.values().any(|other| is_inside(**b, *other)))
-        .map(|(contour, _)| *contour)
-        .collect();
+    // A box around another one begins before it on the left.
+    let mut boxes: Vec<(usize, [f32; 4])> = boxes.into_iter().collect();
+    boxes.sort_by(|(_, a), (_, b)| a[0].total_cmp(&b[0]));
+    let mut outermost: Vec<[f32; 4]> = Vec::new();
+    let mut outer = HashSet::new();
+    for (contour, own) in boxes {
+        if !outermost.iter().any(|other| is_inside(own, *other)) {
+            outermost.push(own);
+            outer.insert(contour);
+        }
+    }
 
     // The directions in which the upper outline leaves each corner.
     let mut ways: HashMap<usize, Vec<[f32; 2]>> = HashMap::new();
     let mut out = Vec::new();
     for (pair, [from, to], [a, b]) in &around {
-        if !outer.contains(&contours.of(*from)) {
+        if !outer.contains(&contours.find(*from)) {
             continue;
         }
         out.extend(pair);
@@ -131,30 +139,6 @@ pub fn outline(vertices: &[f32], indices: &[u32]) -> Vec<u32> {
         }
     }
     out
-}
-
-/// Numbers that belong together, found by joining two at a time.
-struct Groups(Vec<usize>);
-
-impl Groups {
-    fn new(count: usize) -> Self {
-        Self((0..count).collect())
-    }
-
-    /// The number that stands for the group of `i`.
-    fn of(&self, mut i: usize) -> usize {
-        while let Some(&up) = self.0.get(i).filter(|up| **up != i) {
-            i = up;
-        }
-        i
-    }
-
-    fn join(&mut self, a: usize, b: usize) {
-        let (a, b) = (self.of(a), self.of(b));
-        if let Some(up) = self.0.get_mut(a.max(b)) {
-            *up = a.min(b);
-        }
-    }
 }
 
 /// The sRGB colour of the lines of a material: its own, moved half way to white, or to black on a
@@ -230,6 +214,9 @@ mod tests {
         // Two boards side by side.
         let beside = square.map(|[x, y]| [x + 20.0, y]);
         assert_eq!(count(&[&square, &beside]), 24);
+        // Neither the hole nor what lies in it is drawn, whichever contour comes first.
+        let within = hole.map(|[x, y]| [4.2 + (x - 4.0) / 2.0, 4.2 + (y - 4.0) / 2.0]);
+        assert_eq!(count(&[&within, &hole, &square]), 12);
         assert_eq!(outline(&[], &[]), [0; 0]);
     }
 
