@@ -22,7 +22,7 @@
 use std::collections::{BTreeSet, HashMap};
 
 use crate::tess::Mesh2;
-use crate::{Bounds, DrawLayer, Drawing, Item, LayerKind, Owner, Prim, Rgba};
+use crate::{Bounds, DrawLayer, Drawing, Item, LayerKind, Owner, Prim, Rgba, TextFont};
 
 /// KiCad's selection glow, a light cyan.
 const GLOW: Rgba = Rgba::hex(0xa8_e4ff);
@@ -70,47 +70,13 @@ pub fn glow_width(scale: f32) -> f32 {
 
 /// Adds the glow of an item, `g` millimetres wide around its ink.
 pub fn add_glow(mesh: &mut Mesh2, item: &Item, g: f32) {
-    let prim = &item.prim;
-    match prim {
-        Prim::Fill { rings } => {
-            mesh.fill(rings, GLOW);
-            for ring in rings {
-                mesh.polyline(ring, 2.0 * g, true, GLOW);
-            }
-        }
-        Prim::Stroke {
-            points,
-            width,
-            closed,
-        } => mesh.polyline(points, width + 2.0 * g, *closed, GLOW),
-        Prim::Circle {
-            center,
-            radius,
-            width,
-        } => {
-            if *width > 0.0 {
-                mesh.ring(
-                    *center,
-                    (radius - width / 2.0 - g).max(0.0),
-                    radius + width / 2.0 + g,
-                    GLOW,
-                );
-            } else {
-                mesh.disc(*center, radius + g, GLOW);
-            }
-        }
-        Prim::Text { .. } => {
-            if let Some(t) = prim.stroke_text() {
-                for s in &t.strokes {
-                    mesh.polyline(s, t.pen + 2.0 * g, false, GLOW);
-                }
-            } else {
-                // Outline text is painted over the artwork and is not in this mesh: a translucent plate
-                // keeps it readable.
-                let b = item.bounds();
-                if !b.is_empty() {
-                    mesh.fill(&[b.expand(g).corners().to_vec()], GLOW.with_alpha(0x70));
-                }
+    match &item.prim {
+        // Outline text is painted over the artwork and is not in this mesh: a translucent plate
+        // keeps it readable.
+        Prim::Text { font, .. } if *font != TextFont::Stroke => {
+            let b = item.bounds();
+            if !b.is_empty() {
+                mesh.fill(&[b.expand(g).corners().to_vec()], GLOW.with_alpha(0x70));
             }
         }
         Prim::Image {
@@ -125,6 +91,7 @@ pub fn add_glow(mesh: &mut Mesh2, item: &Item, g: f32) {
                 mesh.polyline(&corners, 2.0 * g, true, GLOW);
             }
         }
+        prim => mesh.add_grown(prim, g, GLOW),
     }
 }
 

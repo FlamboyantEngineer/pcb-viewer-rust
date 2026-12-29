@@ -160,13 +160,25 @@ impl Mesh2 {
     /// Adds a primitive. Stroke-font text is stroked; outline-font text and images are left
     /// to the renderer.
     pub fn add(&mut self, prim: &Prim, color: Rgba) {
+        self.add_grown(prim, 0.0, color);
+    }
+
+    /// [`Mesh2::add`] with ink that reaches `g` further on every side.
+    pub(crate) fn add_grown(&mut self, prim: &Prim, g: f32, color: Rgba) {
         match prim {
-            Prim::Fill { rings } => self.fill(rings, color),
+            Prim::Fill { rings } => {
+                self.fill(rings, color);
+                if g > 0.0 {
+                    for ring in rings {
+                        self.polyline(ring, 2.0 * g, true, color);
+                    }
+                }
+            }
             Prim::Stroke {
                 points,
                 width,
                 closed,
-            } => self.polyline(points, *width, *closed, color),
+            } => self.polyline(points, width + 2.0 * g, *closed, color),
             Prim::Circle {
                 center,
                 radius,
@@ -175,18 +187,18 @@ impl Mesh2 {
                 if *width > 0.0 {
                     self.ring(
                         *center,
-                        (radius - width / 2.0).max(0.0),
-                        radius + width / 2.0,
+                        (radius - width / 2.0 - g).max(0.0),
+                        radius + width / 2.0 + g,
                         color,
                     );
                 } else {
-                    self.disc(*center, *radius, color);
+                    self.disc(*center, radius + g, color);
                 }
             }
             Prim::Text { .. } => {
                 if let Some(t) = prim.stroke_text() {
                     for s in &t.strokes {
-                        self.polyline(s, t.pen, false, color);
+                        self.polyline(s, t.pen + 2.0 * g, false, color);
                     }
                 }
             }
