@@ -241,6 +241,26 @@ files and `crates/ecad-model/tests`.
   there, or mil with three decimals.
 - **11.13** `SurfaceFinish::kind` sorts the finish by its name as gold, tin, bare copper or unknown, for programs that
   colour it or choose a material. What it cannot tell is `FinishKind::Unknown` and not a guess.
+- **11.14** `known_finishes` has a density for each common finish, and `SurfaceFinish::known_material` finds it by the name of the
+  finish, or by its material where the name says nothing. It is a figure of the kind of finish and never part of the
+  design. A finish of several layers has the density of those layers together, by volume, at a nominal thickness of each.
+  The gold is a small part of it, except for hard gold, where the figure depends most on the thicknesses.
+
+  | Finish | g/cm³ | From |
+  | --- | --- | --- |
+  | ENIG | 8.1 | 4.5 µm nickel, 0.07 µm gold |
+  | ENEPIG | 8.2 | 4.5 µm nickel, 0.15 µm palladium, 0.05 µm gold |
+  | Hard gold | 11.0 | 2.5 µm nickel, 0.8 µm hard gold |
+  | Immersion silver | 10.5 | Silver |
+  | Immersion tin | 7.3 | Tin |
+  | HASL | 8.4 | Solder with 37 % lead, also when nothing says which solder |
+  | Lead-free HASL | 7.3 | Tin with 0.7 % copper |
+  | OSP | 1.3 | Crystals of benzimidazole (1.27); no density of the film is published |
+
+  The layers: nickel with about 8 % phosphorus 7.9, between the 8.5 of very little phosphorus and the 7.75 of 10 to 11 %;
+  plated nickel 8.9; palladium 12.0; gold 19.3; hard gold 17.5 (ASTM B488). The thicknesses lie in the ranges of the IPC
+  finish specifications (IPC-4552 to 4556 and IPC-6012). A name that stands for several finishes, plain `Gold`,
+  direct immersion gold and immersion nickel have no figure.
 
 ## PV-BOARD-12 Plating
 

@@ -31,7 +31,7 @@ pub struct DetailOptions {
     pub stagger_reach_mm: f64,
     /// Whether a material without a stated density gets the published one of
     /// [`StackEntry::known_material`](crate::layer::StackEntry::known_material). Such a mass is an estimate and is marked as
-    /// one. The default is `false`.
+    /// one. The default is `false`. A surface finish has the density of its kind in any case.
     pub typical_materials: bool,
 }
 

@@ -479,6 +479,51 @@ fn coated() -> Board {
     b
 }
 
+/// PV-STAT-21.17: without a stated density a finish has that of its kind, which the figures tell.
+#[test]
+fn a_finish_without_a_stated_density_has_that_of_its_kind() {
+    let stated = mass(&coated());
+    let mut b = finished_via();
+    b.fabrication.finishes = Default::default();
+    let m = mass(&b);
+    let finish = row(&m, MassPart::SurfaceFinish);
+    close(finish.density_g_cm3, 8.1);
+    assert_eq!(finish.density_source, Some(DensitySource::Typical));
+    close(finish.mass_g, 0.016 * 8.1e-3);
+    let walls = m.plated_finish.as_ref().expect("a finish");
+    close(
+        walls.whole.as_ref().map(|w| w.mass_g),
+        film() * 1.2 * 8.1e-3,
+    );
+    // The finished board is whole and an estimate. The structural subtotal has no finish in it.
+    assert!(m.finished.whole.is_some() && !m.is_estimated);
+    assert_eq!(m.finished.provenance, Provenance::Assumed);
+    assert_eq!(stated.finished.provenance, Provenance::Stated);
+    // The specific heat has no such figure.
+    assert!(m.finished.heat_capacity_j_k.is_none());
+    assert!(
+        m.missing
+            .iter()
+            .all(|p| p.figures == [MassFigure::SpecificHeat])
+    );
+
+    // What the source states wins.
+    let m = mass(&coated());
+    let finish = row(&m, MassPart::SurfaceFinish);
+    close(finish.density_g_cm3, 8.0);
+    assert_eq!(finish.density_source, Some(DensitySource::Stated));
+
+    // A name alone gives no thickness, so no mass either.
+    let mut b = coated();
+    b.fabrication.finishes = Default::default();
+    b.finish_layers = [None, None];
+    b.finish = Some("ENIG".to_owned());
+    let m = mass(&b);
+    close(row(&m, MassPart::SurfaceFinish).density_g_cm3, 8.1);
+    assert!(m.finished.whole.is_none());
+    assert!(m.missing[0].figures.contains(&MassFigure::Thickness));
+}
+
 /// A block: its mass, centre and size.
 type Block = (f64, [f64; 3], [f64; 3]);
 
@@ -633,13 +678,14 @@ fn a_coating_without_a_figure_leaves_the_finished_board_open() {
 
     let mut b = coated();
     b.fabrication.finishes = Default::default();
+    b.finish_layers[0].as_mut().unwrap().name = "Special".to_owned();
     let missing = [MassFigure::Density, MassFigure::SpecificHeat];
     let m = check(&b, gold, &missing);
     assert!(m.finished.volume_mm3.is_some() && m.finished.whole.is_none());
 
     // Only its name is known.
     b.finish_layers = [None, None];
-    b.finish = Some("ENIG".to_owned());
+    b.finish = Some("Special".to_owned());
     let missing = [
         MassFigure::Thickness,
         MassFigure::Density,

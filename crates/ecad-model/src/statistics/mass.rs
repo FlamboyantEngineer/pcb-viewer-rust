@@ -74,7 +74,8 @@ pub enum DensitySource {
     Stated,
     /// The physical constant of copper.
     Copper,
-    /// Published figures for a material of this name, on request: see
+    /// A figure for a material of this name: for a surface finish that of
+    /// [`known_finishes`](crate::stackup::known_finishes), and for the other layers a published one on request, see
     /// [`DetailOptions::typical_materials`](super::DetailOptions::typical_materials).
     Typical,
 }
@@ -418,6 +419,16 @@ fn properties_of(properties: &MaterialProperties) -> Figures {
     Figures {
         density: density.map(|v| (v, DensitySource::Stated)),
         specific_heat: heat.filter(is_usable),
+    }
+}
+
+/// The figures of the finish on a side: those of the source, and the density of its kind where that states none.
+fn finish_figures(finish: &SurfaceFinish, stated: &MaterialProperties) -> Figures {
+    let stated = properties_of(stated);
+    let known = || finish.known_material()?.properties.density_g_cm3;
+    Figures {
+        density: (stated.density).or_else(|| known().map(|v| (v, DensitySource::Typical))),
+        ..stated
     }
 }
 
@@ -996,7 +1007,7 @@ impl<'a, 'b> Work<'a, 'b> {
                 }
                 solid
             });
-            let figures = properties_of(&board.fabrication.finishes[side as usize]);
+            let figures = finish_figures(&finish, &board.fabrication.finishes[side as usize]);
             let volume = solid.map(|s| s.volume);
             self.out.layers.push(LayerMass {
                 layer: Some(layer),
@@ -1149,7 +1160,7 @@ impl<'a, 'b> Work<'a, 'b> {
                     area: None,
                     solid: Some(solid),
                     is_placed,
-                    figures: properties_of(&fabrication.finishes[side]),
+                    figures: finish_figures(finish, &fabrication.finishes[side]),
                 });
             }
         }
@@ -1164,7 +1175,9 @@ impl<'a, 'b> Work<'a, 'b> {
                 area: None,
                 solid: None,
                 is_placed: false,
-                figures: properties_of(&fabrication.finishes[named]),
+                figures: finish.map_or_else(Figures::default, |f| {
+                    finish_figures(f, &fabrication.finishes[named])
+                }),
             });
         }
     }

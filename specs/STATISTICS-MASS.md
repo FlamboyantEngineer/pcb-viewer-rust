@@ -48,7 +48,7 @@ Tests: `crates/ecad-model/tests/statistics/mass.rs` and those in `solids.rs`.
   8.96 g/cm³, and so has all plated copper: its material is specified, only its figure is not. With
   `DetailOptions::typical_materials`, which is off by default, a material without a density gets that of
   `StackEntry::known_material`, and `gap_fill` that of the prepreg beside it. `density_source` marks such figures as
-  `typical`, and `is_estimated` a result with one. A specific heat is one that the source gives by its own name in
+  `typical`, and `is_estimated` a result with one. A surface finish has a rule of its own (21.17). A specific heat is one that the source gives by its own name in
   `MaterialProperties::other`, with `specificheat` in the name and a value in J/(g·K), J/(kg·K) or kJ/(kg·K), where °C can
   stand for K. A number without a unit is not used. Copper without one has 0.385 J/(g·K). There are no published
   specific heats to fall back on.
@@ -91,9 +91,8 @@ Tests: `crates/ecad-model/tests/statistics/mass.rs` and those in `solids.rs`.
   `legend` and `surface_finish` have each of the two by itself, and are `None` when the board has none. The finish lies on
   the exposed copper of PV-STAT-2.2, outside its outer face, at the height that the copper has in each area with a stack of
   its own. There is none over an open hole, also with `StatisticsOptions::subtract_holes` off. Its density and specific heat
-  are those of `FabricationData::finishes`, and nothing stands in for them: a name such as ENIG does not say what share of it
-  is gold. `plated_finish` has the finish on the walls of holes and on plated edges (21.14, 21.15), which counts in
-  `finished` too and is in no row of a layer.
+  are those of `FabricationData::finishes`, and 21.17 where that has no density. `plated_finish` has the finish on the walls of
+  holes and on plated edges (21.14, 21.15), which counts in `finished` too and is in no row of a layer.
 - **21.11** A total of `finished` is `None` when one part that is on the board lacks a figure that it needs, and
   `known_volume_mm3`, `known` and `known_heat_capacity_j_k` still have the sum of the known parts. A coating is on the board
   when
@@ -130,6 +129,11 @@ Tests: `crates/ecad-model/tests/statistics/mass.rs` and those in `solids.rs`.
   there. A solder mask does not cover it. An edge from the top to the bottom needs the same finish on both sides.
 - **21.16** A stack-up that leaves out a dielectric (5.6) gives no volume and no mass of the board, and no heights.
   `missing` has a `Dielectric` without a thickness for it. Layers of known thickness have their volumes all the same.
+- **21.17** A finish without a density in `FabricationData::finishes` gets that of its kind, `SurfaceFinish::known_material`
+  (PV-BOARD-11.14), also with `typical_materials` off. `density_source` is then `typical` and the `provenance` of a total
+  of `finished` with it is assumed. The structural subtotal and `is_estimated` do not change. A finish of a kind without a
+  figure lacks its density. Nothing stands in for a thickness or a specific heat that the source does not give, so a finish
+  that is known by its name only has a density and no mass.
 
 ## Checked with
 
