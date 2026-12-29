@@ -393,12 +393,18 @@ impl Scene3dView {
         if clicked.is_some() && found == Err(MeasureError::Pending) {
             self.tools.measuring.clicks.forget();
         }
+        // A point does not name what it is on.
+        let surface =
+            (clicked.filter(|_| matches!(found, Ok(Some(Subject::Point(_)))))).and_then(|p| {
+                let on = self.feature_under(pass.rect, &pass.filter, p, FeatureFilter::All);
+                on.ok().flatten().map(|f| f.id)
+            });
         let (Some(session), mut stage) = self.measure_stage() else {
             return;
         };
         // One beside everything means nothing.
         if let Some(found) = found.transpose().filter(|_| clicked.is_some()) {
-            session.click(&mut stage, found);
+            session.click_on(&mut stage, found, surface);
         }
         session.hover(&mut stage, found);
     }
@@ -429,8 +435,12 @@ impl Scene3dView {
         let under_way = session.picture(self.annotations());
         let (picks, hovered) = (under_way.picks.to_vec(), under_way.hovered);
         let preview = under_way.preview.map(Result::<&_, _>::cloned);
+        let radius = under_way.radius.cloned();
         for pick in &picks {
             self.paint_subject(painter, pick, look.picked);
+        }
+        if let Some(radius) = radius {
+            self.paint_dimension(painter, rect, &radius, look.picked, &mut labels);
         }
         if let Some(hovered) = hovered {
             self.paint_subject(painter, &hovered, look.hovered);
@@ -547,6 +557,9 @@ impl Scene3dView {
                 let kind = look.word(SceneWord::Round(round.kind));
                 text = format!("{text}\n{kind} {}", round.value_text(unit));
             }
+        }
+        if let Some(radius) = measurement.radius_text(unit) {
+            text = format!("{text}\n{radius}");
         }
         let at = self.paint_lines(painter, rect, measurement, color);
         if let Some(at) = at.and_then(|p| self.seen(p)) {

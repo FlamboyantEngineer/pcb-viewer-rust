@@ -9,6 +9,12 @@ The 3D scenes, alignment and measuring are in the new crate `ecad-scene`, which 
 `ecad-egui` has the same types under their old paths, so no import changes. The tools of the 3D view have one
 protocol, and what it reports can grow without breaking a program.
 
+### The diameter of one pick
+
+In Measure mode one pick of a round edge or wall shows its diameter and radius, whatever is measured. `MeasureState::radius` and
+`MeasurePicture::radius` have it, `Measurement::radius_text` writes the radius, and `MeasureSession::click_on` takes the face
+that a picked point is on. See PV-MEAS-4.4 in [MEASURE.md](specs/MEASURE.md).
+
 ### Clearance and creepage
 
 `pcb_scene3d::spacing` finds the shortest clearance and the shortest creepage path between two nets in 3D: around slots, through

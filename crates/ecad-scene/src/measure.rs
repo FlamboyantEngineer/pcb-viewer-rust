@@ -743,6 +743,19 @@ impl Measurement {
         self.rounded().text(before, unit)
     }
 
+    /// The radius for a person, beside the diameter that [`Self::text`] writes: `R 1.6 mm`.
+    #[must_use]
+    pub fn radius_text(&self, unit: LengthUnit) -> Option<String> {
+        self.diameter()?;
+        let radius = Rounded {
+            unit: self.unit,
+            value: self.value,
+            tolerance: self.tolerance,
+            method: self.method,
+        };
+        Some(radius.text("R ", unit))
+    }
+
     /// [`Self::components`] for a person, with as many digits as the value has: `X 10  Y 3  Z -4`.
     #[must_use]
     pub fn components_text(&self, unit: LengthUnit) -> Option<String> {
@@ -885,6 +898,8 @@ mod tests {
         let hole = plain(Quantity::Radius, 1.607, 0.006);
         assert_eq!(hole.text(LengthUnit::Mm), "≈ Ø 3.21 mm");
         assert_eq!(hole.tolerance_text(LengthUnit::Mm), "± 0.02 mm");
+        let radius = hole.radius_text(LengthUnit::Mm);
+        assert_eq!(radius.as_deref(), Some("≈ R 1.607 mm"));
         let far = Measurement {
             detail: Detail::Length {
                 from: [0.0; 3],
@@ -898,5 +913,6 @@ mod tests {
         let parts = far.components_text(LengthUnit::Mm);
         assert_eq!(parts.as_deref(), Some("X 0.12  Y -0.25  Z 0"));
         assert_eq!(hole.components_text(LengthUnit::Mm), None);
+        assert_eq!(far.radius_text(LengthUnit::Mm), None);
     }
 }

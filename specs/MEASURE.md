@@ -89,6 +89,14 @@ Sources: `crates/pcb-scene3d/src/nearest.rs`, `measure.rs` and `measure/` in `cr
 - **4.3** Triangles that fit both a round and a flat-sided shape give `Ambiguous` until the host supplies
   the shape. A supplied shape without triangles or lines has a radius, but no clearance or area:
   `NoGeometry`.
+- **4.4** In Measure mode one pick of something round is enough, whatever the quantity is: a round edge or wall, its
+  middle, its axis or a point on it. `MeasureState::radius` has the radius of the last pick, and the picture has the
+  diameter and the radius in the color of the picks until the pick is dropped or the dimension is complete. The next pick goes
+  on as it does without it, and a radius to keep is a dimension of the quantity `Radius`. Something that is not round, or
+  `Ambiguous`, has none, and that is no problem to tell. Where a point was picked, a window of its own says with
+  `MeasureSession::click_on` which face or edge it is on.
+- **4.5** `Measurement::text` writes the diameter and `radius_text` the radius, each with the digits that its own tolerance
+  leaves. The picture has both.
 
 ## PV-MEAS-5 Angles
 

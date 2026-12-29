@@ -92,6 +92,35 @@ struct Preview {
     result: Result<Measurement, MeasureError>,
 }
 
+impl Preview {
+    /// The value of a query. What `last` has is kept while it holds.
+    fn of(stage: &mut MeasureStage<'_>, query: Query, last: Option<Self>) -> Self {
+        let generation = stage.scene.generation();
+        let known = last.filter(|p| p.query == query && p.result != Err(MeasureError::Pending));
+        let stamp = match known {
+            Some(preview) if preview.generation == generation => return preview,
+            Some(preview) => {
+                let stamp = Stamp::of(stage.scene, &query);
+                if preview.stamp == stamp {
+                    return Self {
+                        generation,
+                        ..preview
+                    };
+                }
+                stamp
+            }
+            None => Stamp::of(stage.scene, &query),
+        };
+        let result = stage.ask(&query, &stamp);
+        Self {
+            query,
+            generation,
+            stamp,
+            result,
+        }
+    }
+}
+
 /// What a dimension was worked out for.
 #[derive(Debug)]
 struct Made {
@@ -436,6 +465,10 @@ pub struct MeasureSession {
     /// Of the last pick, until the next one.
     refused: Option<MeasureError>,
     preview: Option<Preview>,
+    /// The face or edge that a point is on which was picked last.
+    surface: Option<FeatureId>,
+    /// Of the last pick. A session is small while there is none.
+    radius: Option<Box<Preview>>,
 }
 
 impl MeasureSession {
@@ -447,6 +480,7 @@ impl MeasureSession {
     #[doc(hidden)]
     pub fn features_changed(&mut self) {
         self.preview = None;
+        self.radius = None;
     }
 
     /// What was picked, what comes next and the value so far.
@@ -457,9 +491,14 @@ impl MeasureSession {
             hovered: self.hovered,
             preview: preview.and_then(|r| r.as_ref().ok()).cloned(),
             is_pending: matches!(preview, Some(Err(MeasureError::Pending))),
+            radius: self.radius().cloned(),
             problem: self.problem.or(self.refused),
             prompt: prompt(settings.quantity, settings.filter, self.picks.len()),
         }
+    }
+
+    fn radius(&self) -> Option<&Measurement> {
+        self.radius.as_ref().and_then(|p| p.result.as_ref().ok())
     }
 
     /// Takes a subject. The number is that of the dimension it completed, whose value may be
@@ -473,9 +512,22 @@ impl MeasureSession {
         stage: &mut MeasureStage<'_>,
         subject: Subject,
     ) -> Result<Option<u64>, MeasureError> {
+        self.pick_on(stage, subject, None)
+    }
+
+    fn pick_on(
+        &mut self,
+        stage: &mut MeasureStage<'_>,
+        subject: Subject,
+        surface: Option<FeatureId>,
+    ) -> Result<Option<u64>, MeasureError> {
         self.refresh(stage);
         let picked = self.try_pick(stage, subject);
         self.refuse(picked.as_ref().err().copied());
+        if picked.is_ok() {
+            self.surface = surface;
+            self.size_up(stage);
+        }
         picked
     }
 
@@ -537,6 +589,8 @@ impl MeasureSession {
     fn drop_picks(&mut self) {
         self.picks.clear();
         self.preview = None;
+        self.surface = None;
+        self.radius = None;
         self.refused = None;
     }
 
@@ -565,6 +619,7 @@ impl MeasureSession {
     /// with it. Picks that no longer hold, or that do not suit the quantity, are dropped.
     pub fn refresh(&mut self, stage: &mut MeasureStage<'_>) {
         stage.refresh(Some(self));
+        self.size_up(stage);
     }
 
     fn check_picks(&mut self, stage: &mut MeasureStage<'_>, is_new_scene: bool) {
@@ -595,6 +650,17 @@ impl MeasureSession {
     /// Takes a click on the subject that was found there, or why there is none. It does what [`Self::pick`]
     /// does, and [`Annotations::take_events`] then has what came of it, now or in a later frame.
     pub fn click(&mut self, stage: &mut MeasureStage<'_>, found: Result<Subject, MeasureError>) {
+        self.click_on(stage, found, None);
+    }
+
+    /// The same with the face or edge that a [`Subject::Point`] was found on, which the point does not name.
+    /// If that is round, [`MeasureState::radius`] has its radius.
+    pub fn click_on(
+        &mut self,
+        stage: &mut MeasureStage<'_>,
+        found: Result<Subject, MeasureError>,
+        surface: Option<FeatureId>,
+    ) {
         self.refresh(stage);
         let subject = match found {
             Ok(subject) => subject,
@@ -605,7 +671,7 @@ impl MeasureSession {
             }
         };
         let was_picked = stage.settings.quantity == Quantity::Area && self.picks.contains(&subject);
-        let picked = self.pick(stage, subject);
+        let picked = self.pick_on(stage, subject, surface);
         if picked.is_ok() {
             stage.dimensions.events.push(if was_picked {
                 MeasureEvent::Dropped(subject)
@@ -636,27 +702,23 @@ impl MeasureSession {
             self.preview = None;
             return;
         }
-        let generation = stage.scene.generation();
-        let known = (self.preview.as_mut())
-            .filter(|p| p.query == query && p.result != Err(MeasureError::Pending));
-        let is_known = known.is_some_and(|preview| {
-            if preview.generation != generation
-                && preview.stamp == Stamp::of(stage.scene, &preview.query)
-            {
-                preview.generation = generation;
-            }
-            preview.generation == generation
+        self.preview = Some(Preview::of(stage, query, self.preview.take()));
+    }
+
+    /// Works out how wide the last pick is, if it is round.
+    fn size_up(&mut self, stage: &mut MeasureStage<'_>) {
+        let round = self.picks.last().and_then(|pick| match pick {
+            Subject::Feature(id) | Subject::Axis(id) | Subject::Spot(id, _) => Some(*id),
+            Subject::Point(_) => self.surface,
+            Subject::Body(_) => None,
         });
-        if is_known {
-            return;
-        }
-        let stamp = Stamp::of(stage.scene, &query);
-        let result = stage.ask(&query, &stamp);
-        self.preview = Some(Preview {
-            query,
-            generation,
-            stamp,
-            result,
+        self.radius = round.map(|id| {
+            let query = Query::new(Quantity::Radius, [Subject::Feature(id)]);
+            Box::new(Preview::of(
+                stage,
+                query,
+                self.radius.take().map(|last| *last),
+            ))
         });
     }
 
@@ -669,6 +731,7 @@ impl MeasureSession {
             picks: &self.picks,
             hovered: self.hovered.filter(|h| !self.picks.contains(h)),
             preview: preview.map(|p| p.result.as_ref().map_err(|e| *e)),
+            radius: self.radius().filter(|m| !is_drawn(&m.query)),
         }
     }
 }
@@ -684,6 +747,8 @@ pub struct MeasurePicture<'a> {
     /// The value with what is under the pointer, or why there is none. `None` with too few subjects for one,
     /// and when a dimension shows the same.
     pub preview: Option<Result<&'a Measurement, MeasureError>>,
+    /// [`MeasureState::radius`], unless a dimension shows the same.
+    pub radius: Option<&'a Measurement>,
 }
 
 fn prompt(quantity: Quantity, filter: PickFilter, picks: usize) -> MeasurePrompt {
