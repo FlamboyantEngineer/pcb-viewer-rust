@@ -7,6 +7,7 @@ use std::sync::{Arc, Mutex, OnceLock, Weak};
 use egui_glow::glow::{self, HasContext as _};
 
 use super::{BufferKey, CpuMesh};
+use crate::field::gpu::Surface as GpuSurface;
 use crate::glsl::{ContextId, filled};
 
 /// A GL object of a dropped view, freed by the next paint on its context.
@@ -69,16 +70,7 @@ pub(crate) fn free_orphans(gl: &Arc<glow::Context>) {
 /// the next paint on their context.
 pub(super) struct Resident {
     context: ContextId,
-    // Held so the allocation, and with it the key's addresses, stays unique while the
-    // GL objects exist.
-    _vertices: Weak<[f32]>,
-    _indices: Weak<[u32]>,
-    pub vao: glow::VertexArray,
-    vbo: glow::Buffer,
-    pub ebo: glow::Buffer,
-    pub count: i32,
-    /// Bytes of both buffers.
-    size: usize,
+    pub surface: GpuSurface,
     /// The index buffer of the triangles' edges and its length, made when first drawn. `None` when the
     /// driver has no room for it.
     lines: OnceLock<Option<(glow::Buffer, i32)>>,
@@ -86,9 +78,9 @@ pub(super) struct Resident {
 
 impl Drop for Resident {
     fn drop(&mut self) {
-        let buffers = [self.vbo, self.ebo].into_iter();
+        let buffers = self.surface.buffers.iter().copied();
         let buffers = buffers.chain(self.lines().map(|(buffer, _)| buffer));
-        let array = std::iter::once(Orphan::Array(self.vao));
+        let array = std::iter::once(Orphan::Array(self.surface.vao));
         abandon(&self.context, array.chain(buffers.map(Orphan::Buffer)));
     }
 }
@@ -113,37 +105,21 @@ impl Resident {
 
     /// Uploads a mesh, for every view of this context. `None` when the driver refuses it.
     pub fn new(gl: &glow::Context, context: &ContextId, mesh: &CpuMesh) -> Option<Arc<Self>> {
-        let made = unsafe {
-            let vao = gl.create_vertex_array().ok()?;
-            gl.bind_vertex_array(Some(vao));
-            let vertices = bytemuck::cast_slice(&mesh.vertices);
-            let Some(vbo) = filled(gl, glow::ARRAY_BUFFER, vertices) else {
-                gl.delete_vertex_array(vao);
-                return None;
-            };
-            let triangles = bytemuck::cast_slice(&mesh.indices);
-            let Some(ebo) = filled(gl, glow::ELEMENT_ARRAY_BUFFER, triangles) else {
-                gl.delete_vertex_array(vao);
-                gl.delete_buffer(vbo);
-                return None;
-            };
-            gl.enable_vertex_attrib_array(0);
-            gl.vertex_attrib_pointer_f32(0, 3, glow::FLOAT, false, 24, 0);
+        let (vertices, indices) = (&mesh.vertices, &mesh.indices);
+        let surface = GpuSurface::new(gl, mesh, vertices, 24, Some(indices), indices.len())?;
+        // The normals, beside the positions.
+        unsafe {
+            gl.bind_vertex_array(Some(surface.vao));
+            gl.bind_buffer(glow::ARRAY_BUFFER, surface.buffers.first().copied());
             gl.enable_vertex_attrib_array(1);
             gl.vertex_attrib_pointer_f32(1, 3, glow::FLOAT, false, 24, 12);
             gl.bind_vertex_array(None);
-            Arc::new(Self {
-                context: context.clone(),
-                _vertices: Arc::downgrade(&mesh.vertices),
-                _indices: Arc::downgrade(&mesh.indices),
-                vao,
-                vbo,
-                ebo,
-                count: mesh.indices.len() as i32,
-                size: bytes_of(mesh),
-                lines: OnceLock::new(),
-            })
-        };
+        }
+        let made = Arc::new(Self {
+            context: context.clone(),
+            surface,
+            lines: OnceLock::new(),
+        });
         made.shelve(BufferKey::of(mesh));
         Some(made)
     }
@@ -170,7 +146,12 @@ impl Resident {
 
     /// Bytes on the GPU.
     pub fn size(&self) -> usize {
-        self.size + self.lines().map_or(0, |(_, n)| n as usize * 4)
+        self.surface.size + self.lines().map_or(0, |(_, n)| n as usize * 4)
+    }
+
+    /// The buffer of all its triangles.
+    pub fn triangles(&self) -> Option<glow::Buffer> {
+        self.surface.buffers.get(1).copied()
     }
 
     /// The buffer with the edges of its triangles and how many indices it has, once they are made.
@@ -209,13 +190,14 @@ pub(super) mod tests {
     pub fn pretend(context: &ContextId, mesh: &CpuMesh, n: u32) -> Arc<Resident> {
         let made = Arc::new(Resident {
             context: context.clone(),
-            _vertices: Arc::downgrade(&mesh.vertices),
-            _indices: Arc::downgrade(&mesh.indices),
-            vao: glow::NativeVertexArray(id(n)),
-            vbo: glow::NativeBuffer(id(n + 1)),
-            ebo: glow::NativeBuffer(id(n + 2)),
-            count: 3,
-            size: bytes_of(mesh),
+            surface: GpuSurface {
+                _vertices: Arc::downgrade(&mesh.vertices),
+                _indices: Arc::downgrade(&mesh.indices),
+                vao: glow::NativeVertexArray(id(n)),
+                buffers: [n + 1, n + 2].map(|n| glow::NativeBuffer(id(n))).into(),
+                count: 3,
+                size: bytes_of(mesh),
+            },
             lines: OnceLock::from(Some((glow::NativeBuffer(id(n + 3)), 6))),
         });
         made.shelve(BufferKey::of(mesh));

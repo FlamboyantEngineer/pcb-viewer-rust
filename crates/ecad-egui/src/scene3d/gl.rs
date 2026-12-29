@@ -467,8 +467,8 @@ impl Gpu {
             state.set(gl, at, &draw.setting);
             state.show(gl, batch.sides, draw.setting.is_mirrored);
             state.start_at(gl, at, batch.first);
-            state.bind(gl, mesh.vao);
-            let count = part.map_or(mesh.count, |(_, count)| count);
+            state.bind(gl, mesh.surface.vao);
+            let count = part.map_or(mesh.surface.count, |(_, count)| count);
             let mode = if has_lines {
                 glow::LINES
             } else {
@@ -482,7 +482,7 @@ impl Gpu {
                 gl.draw_elements_instanced(mode, count, glow::UNSIGNED_INT, 0, copies);
                 if part.is_some() {
                     // The vertex array remembers its index buffer: give it all triangles back.
-                    gl.bind_buffer(glow::ELEMENT_ARRAY_BUFFER, Some(mesh.ebo));
+                    gl.bind_buffer(glow::ELEMENT_ARRAY_BUFFER, mesh.triangles());
                 }
             }
         }
@@ -511,7 +511,7 @@ impl Gpu {
         let buffers = &self.buffers;
         let resident = |m: &CpuMesh| {
             let mesh = buffers.get(&BufferKey::of(m))?;
-            Some((mesh.vao, mesh.count))
+            Some((mesh.surface.vao, mesh.surface.count))
         };
         let (vp, density) = (&frame.eye.vp, fields.density);
         self.fields.paint(gl, &draws, vp, density, false, resident);

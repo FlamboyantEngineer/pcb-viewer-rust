@@ -41,9 +41,12 @@ pub(crate) struct FieldDraw<'a> {
 
 /// Vertices of a mesh with their buffers.
 pub(crate) struct Surface {
-    _vertices: Weak<[f32]>,
-    _indices: Weak<[u32]>,
+    // Held so the allocations, and with them the addresses in a [`BufferKey`], stay unique while the GL
+    // objects exist.
+    pub _vertices: Weak<[f32]>,
+    pub _indices: Weak<[u32]>,
     pub vao: glow::VertexArray,
+    /// That of the vertices, then that of the triangles if they have one.
     pub buffers: Vec<glow::Buffer>,
     pub count: i32,
     /// Bytes uploaded.
