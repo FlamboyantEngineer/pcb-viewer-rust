@@ -12,6 +12,7 @@ use crate::{Prim, Pt, TextFont, font, len, pt};
 use ecad_model::{
     Board,
     board::{BoardText, Graphic},
+    fabrication::DrawnText,
     geometry::{Contour, HAlign, Point, Polygon, Shape, Stroke, TextMetrics, VAlign},
 };
 use i_overlay::{
@@ -408,12 +409,20 @@ pub fn text_graphics(t: &BoardText) -> Vec<Graphic> {
 }
 
 /// The board with its texts turned into graphics by [`text_graphics`], such as for the areas of
-/// `ecad_model::statistics`. They come after the graphics of the board, as they are drawn.
+/// `ecad_model::statistics`. They come after the graphics of the board, as they are drawn. The board keeps the layer, the
+/// place and the height of each visible text in `FabricationData::drawn_texts`.
 #[must_use]
 pub fn with_drawn_text(board: &Board) -> Board {
     let mut board = board.clone();
     let texts = std::mem::take(&mut board.texts);
     board.graphics.extend(texts.iter().flat_map(text_graphics));
+    let is_drawn = |t: &&BoardText| t.text.visible && !t.text.text.trim().is_empty();
+    let drawn = texts.iter().filter(is_drawn).map(|t| DrawnText {
+        layer: t.layer,
+        position: t.text.position,
+        height: t.text.style.height,
+    });
+    board.fabrication.drawn_texts.extend(drawn);
     board
 }
 

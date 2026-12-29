@@ -22,6 +22,13 @@ areas of a board with their inverse, the drill list, the holes to plug with thei
 cores and prepregs. `ecad_draw::lettering::with_drawn_text` turns text into graphics so that it has an area too. The functions on
 negative planes are in `ecad_model::plane`; `ecad_draw::board` still has them. See [STATISTICS.md](specs/STATISTICS.md).
 
+`DetailedStatistics` has fifteen parts beyond these: the profile, copper pieces, local density, holes and vias, widths and clearances,
+annular rings, via protection, solder mask, legend, stack-up, via spans, mass, networks, pads and paste. `Measurements`
+measures one part alone. [STATISTICS.md](specs/STATISTICS.md) has the list.
+
+`Board` has the new field `fabrication`, for what a source states of its lands and holes. A program that lists all fields
+of a `Board` has to add it; `..Board::default()` does.
+
 ### STEP export
 
 `pcb_scene3d::export` (feature `step`) writes boards with their components as one STEP file: the plain shape, the copper of the

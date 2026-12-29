@@ -27,18 +27,48 @@
 //! `ecad_draw::lettering::with_drawn_text`. What is left out is in [`BoardStatistics::notes`].
 
 mod area;
+mod artwork;
+mod boxes;
+pub mod conductors;
+pub mod construction;
+pub mod copper;
+pub mod density;
+mod details;
+pub mod drilling;
+mod edges;
+mod fabric;
+mod figures;
 mod holes;
+pub mod legend;
+pub mod mask;
+pub mod mass;
+mod measure;
+pub mod networks;
+pub mod pads;
+pub mod paste;
+mod pieces;
+mod plating;
+pub mod profile;
+pub mod protection;
+pub mod rings;
+mod solids;
+pub mod spans;
+mod strokes;
+
+pub use artwork::{WidthSpread, WindowCoverage};
+pub use details::{DetailOptions, DetailedStatistics};
+pub use figures::{Distribution, Interval, LocalPeak, Located, Share, intervals, percent};
+pub use measure::Measurements;
 
 #[cfg(feature = "serde")]
 use serde::{Deserialize, Serialize};
 
-use crate::board::{Board, Graphic, ViaProtection};
-use crate::geometry::{Coord, Dash, Point};
+use crate::board::{Board, ViaProtection};
+use crate::geometry::{Coord, Point};
 use crate::layer::{DEFAULT_BOARD_THICKNESS, Layer, LayerSpan, Side, StackEntry, StackMaterial};
 use crate::stackup::DielectricKind;
-use crate::{Diagnostic, Owner, outline, plane};
+use crate::{Diagnostic, Owner};
 use area::Region;
-use holes::Bore;
 
 /// How [`BoardStatistics::with`] counts.
 #[derive(Debug, Clone, PartialEq)]
@@ -270,36 +300,36 @@ impl BoardStatistics {
 
     /// The statistics of a board as `options` say.
     pub fn with(board: &Board, options: &StatisticsOptions) -> Self {
-        let bores = holes::bores(board);
-        let mut counter = Counter::new(board, options, &bores);
-        let copper = board.copper_layers();
-        let mut outer = [Region::default(), Region::default()];
-        let surfaces = copper.into_iter().map(|layer| {
-            let metal = counter.copper(layer);
-            let face = counter.drilled_board(layer).map(|b| b.area());
-            let surface = metal.as_ref().map(|m| Surface::new(m.area(), face));
-            if let Some(side) = layer.side() {
-                outer[side as usize] = metal.unwrap_or_default();
-            }
+        Measurements::new(board, options).summary()
+    }
+}
+
+impl Measurements<'_> {
+    /// The areas, holes and layers of the board.
+    pub fn summary(&self) -> BoardStatistics {
+        let board = self.source;
+        let copper = self.copper_layers().into_iter().map(|layer| {
+            let face = self.drilled_board(layer).map(Region::area);
             CopperSurface {
                 layer,
                 name: board.layer_name(layer).into_owned(),
-                surface,
+                surface: self
+                    .copper_area(layer)
+                    .map(|m| Surface::new(m.area(), face)),
             }
         });
-        let copper = surfaces.collect();
-        let [top, bottom] = [Side::Top, Side::Bottom].map(|s| counter.side(s, &outer[s as usize]));
-        Self {
-            board_mm2: counter.board.as_ref().map(Region::area),
-            copper,
+        let [top, bottom] = [Side::Top, Side::Bottom].map(|s| self.side(s));
+        BoardStatistics {
+            board_mm2: self.board.as_ref().map(Region::area),
+            copper: copper.collect(),
             exposed_copper: [top.exposed, bottom.exposed],
             solder_mask: [top.mask, bottom.mask],
             silkscreen: [top.silkscreen, bottom.silkscreen],
-            drills: holes::drill_list(&bores),
-            to_plug: holes::to_plug(board, &bores),
+            drills: holes::drill_list(&self.bores),
+            to_plug: holes::to_plug(self),
             thickness: thickness(board),
             build: build(board),
-            notes: counter.notes,
+            notes: self.notes(),
         }
     }
 }
@@ -362,300 +392,5 @@ fn build(board: &Board) -> Build {
             })
             .collect(),
         assumed: stack.assumed,
-    }
-}
-
-/// The surfaces of one side.
-struct SideSurfaces {
-    exposed: Option<Surface>,
-    mask: Option<Surface>,
-    silkscreen: Option<Surface>,
-}
-
-/// Measures the layers of one board.
-struct Counter<'a> {
-    source: &'a Board,
-    options: &'a StatisticsOptions,
-    bores: &'a [Bore],
-    /// The board before drilling. `None` without an outline.
-    board: Option<Region>,
-    notes: Vec<Diagnostic>,
-}
-
-impl<'a> Counter<'a> {
-    fn new(source: &'a Board, options: &'a StatisticsOptions, bores: &'a [Bore]) -> Self {
-        let mut board = Region::default();
-        for piece in outline::board_polygons(&source.outlines, &source.cutouts) {
-            board.add(Region::polygon(&piece, options.tolerance));
-        }
-        Self {
-            source,
-            options,
-            bores,
-            board: (!board.is_empty()).then_some(board),
-            notes: Vec::new(),
-        }
-    }
-
-    /// Notes `count` objects of `layer` that are not measured as they are drawn.
-    fn note(&mut self, layer: Layer, count: usize, code: &str, message: &str) {
-        if count > 0 {
-            let note = Diagnostic::warning(format!("model.statistics.{code}"), message)
-                .on_layer(self.source.layer_name(layer))
-                .times(u32::try_from(count).unwrap_or(u32::MAX));
-            self.notes.push(note);
-        }
-    }
-
-    /// The board where `layer` exists: areas with a stack of their own may lack it.
-    fn board_on(&self, layer: Layer) -> Option<Region> {
-        let regions = &self.source.stack_regions;
-        let is_listed = layer.is_copper() || regions.iter().any(|r| r.contains_layer(layer));
-        let mut absent = Region::default();
-        for region in regions.iter().filter(|r| {
-            let has_copper = |e: &StackEntry| e.layer.is_some_and(Layer::is_copper);
-            is_listed && !r.contains_layer(layer) && r.layers.iter().any(has_copper)
-        }) {
-            absent.add(Region::polygon(&region.polygon, self.options.tolerance));
-        }
-        self.board.clone().map(|b| b.less(&absent))
-    }
-
-    /// The holes that satisfy `which`, or none when they are not to be taken out.
-    fn holes(&self, which: impl Fn(&Bore) -> bool) -> Region {
-        let mut holes = Region::default();
-        if self.options.subtract_holes {
-            for bore in self.bores.iter().filter(|b| which(b)) {
-                holes.add(Region::contour(&bore.contour, self.options.tolerance));
-            }
-        }
-        holes
-    }
-
-    fn drilled_board(&self, layer: Layer) -> Option<Region> {
-        let holes = self.holes(|b| b.opens(layer));
-        self.board_on(layer).map(|b| b.less(&holes))
-    }
-
-    fn graphic(&self, g: &Graphic) -> Region {
-        let tolerance = self.options.tolerance;
-        let mut out = Region::stroke(&g.shape, g.stroke.width, tolerance);
-        if g.filled {
-            out.add(Region::inside(&g.shape, tolerance));
-        }
-        out
-    }
-
-    /// The graphics of a layer in their order, over `drawn`. A clear one erases what came before it.
-    fn graphics(&self, layer: Layer, mut drawn: Region) -> Region {
-        let on_layer = |g: &&Graphic| g.layer == layer && g.keepout.is_none();
-        let graphics: Vec<&Graphic> = self.source.graphics.iter().filter(on_layer).collect();
-        for run in graphics.chunk_by(|a, b| a.clear == b.clear) {
-            let mut shapes = Region::default();
-            for graphic in run {
-                shapes.add(self.graphic(graphic));
-            }
-            if run.first().is_some_and(|g| g.clear) {
-                drawn.erase(&shapes);
-            } else {
-                drawn.add(shapes);
-            }
-        }
-        drawn
-    }
-
-    fn tracks(&self, layer: Layer) -> Region {
-        let mut out = Region::default();
-        for track in self.source.tracks.iter().filter(|t| t.layer == layer) {
-            out.add(Region::stroke(
-                &track.shape,
-                track.width,
-                self.options.tolerance,
-            ));
-        }
-        out
-    }
-
-    /// Zone fills, tracks and graphics of a layer.
-    fn artwork(&mut self, layer: Layer) -> Region {
-        self.note_artwork(layer);
-        let mut drawn = Region::default();
-        let zones = self.source.zones.iter();
-        for zone in zones.filter(|z| z.layer == layer && z.keepout.is_none()) {
-            for piece in &zone.fill {
-                drawn.add(Region::polygon(piece, self.options.tolerance));
-            }
-        }
-        drawn.add(self.tracks(layer));
-        self.graphics(layer, drawn)
-    }
-
-    fn note_artwork(&mut self, layer: Layer) {
-        let board = self.source;
-        let is_written = |t: &&crate::board::BoardText| {
-            t.layer == layer && t.text.visible && !t.text.text.trim().is_empty()
-        };
-        let texts = board.texts.iter().filter(is_written).count();
-        self.note(
-            layer,
-            texts,
-            "text",
-            "Text is not in the areas. Turn it into graphics first.",
-        );
-        let is_unfilled =
-            |z: &&crate::board::Zone| z.layer == layer && z.keepout.is_none() && z.fill.is_empty();
-        if !plane::is_negative_plane(board, layer) {
-            let zones = board.zones.iter().filter(is_unfilled).count();
-            self.note(
-                layer,
-                zones,
-                "unfilled-zone",
-                "A zone without a stored fill has no copper in the areas.",
-            );
-        }
-        let on_layer = |g: &&Graphic| g.layer == layer && g.keepout.is_none();
-        let is_hairline = |g: &&Graphic| g.stroke.width == 0 && !g.filled;
-        let drawn = || board.graphics.iter().filter(on_layer);
-        let hairlines = drawn().filter(is_hairline).count();
-        self.note(
-            layer,
-            hairlines,
-            "no-width",
-            "A line without a width has no area.",
-        );
-        let is_styled = |g: &&Graphic| {
-            g.stroke.width > 0 && (g.stroke.dash != Dash::Solid || g.stroke.has_endings())
-        };
-        let styled = drawn().filter(is_styled).count();
-        self.note(
-            layer,
-            styled,
-            "line-style",
-            "A dashed line counts as a continuous one, without the figures at its ends.",
-        );
-    }
-
-    /// The copper of a layer on the board. `None` for a plane without an edge.
-    fn copper(&mut self, layer: Layer) -> Option<Region> {
-        let tolerance = self.options.tolerance;
-        let board = self.board_on(layer);
-        let metal = if let Some(plane) = plane::negative_plane(self.source, layer) {
-            self.note_artwork(layer);
-            let mut metal = Region::default();
-            for &zone in &plane.zones {
-                let rings = plane::zone_area(&self.source.zones[zone]);
-                metal.add(Region::area_of(rings, tolerance));
-            }
-            if plane.zones.is_empty() {
-                metal = board.clone()?;
-            }
-            let mut removed = self.graphics(layer, Region::default());
-            removed.add(self.tracks(layer));
-            for antipad in &plane.antipads {
-                removed.add(Region::contour(antipad, tolerance));
-            }
-            metal.less(&removed)
-        } else {
-            let mut metal = self.artwork(layer);
-            for pad in &self.source.pads {
-                if let Some(copper) = pad.copper_on(layer) {
-                    for land in pad.placed_polygons(&copper, 0) {
-                        metal.add(Region::polygon(&land, tolerance));
-                    }
-                }
-            }
-            for via in &self.source.vias {
-                if let Some(land) = via.land_on(layer) {
-                    metal.add(Region::circle(via.position, land, tolerance));
-                }
-            }
-            metal
-        };
-        let metal = board.map_or(metal.clone(), |b| metal.within(&b));
-        Some(metal.less(&self.holes(|b| b.opens(layer))))
-    }
-
-    /// Whether the source has a layer, even an empty one.
-    fn has(&self, layer: Layer) -> bool {
-        let board = self.source;
-        board.layers.iter().any(|l| l.layer == layer)
-            || board.stackup.iter().any(|e| e.layer == Some(layer))
-            || board.graphics.iter().any(|g| g.layer == layer)
-            || board.zones.iter().any(|z| z.layer == layer)
-            || board.tracks.iter().any(|t| t.layer == layer)
-            || board.texts.iter().any(|t| t.layer == layer)
-    }
-
-    /// Everything drawn on the solder mask layer of a side, with the openings of pads and vias.
-    fn mask_artwork(&mut self, side: Side, copper: Layer) -> Region {
-        let tolerance = self.options.tolerance;
-        let mut drawn = self.artwork(Layer::SolderMask(side));
-        for pad in self.source.pads.iter().filter(|p| p.mask_open(side)) {
-            let margin = pad.mask_margin.unwrap_or(0);
-            for opening in pad.placed_polygons(&pad.mask_geometry(side), margin) {
-                drawn.add(Region::polygon(&opening, tolerance));
-            }
-        }
-        for via in &self.source.vias {
-            let is_open = via.span.contains(copper) && !via.protection.covered[side as usize];
-            if let Some(opening) = via.mask_opening(side).filter(|_| is_open) {
-                drawn.add(Region::circle(via.position, opening, tolerance));
-            }
-        }
-        drawn
-    }
-
-    /// What was drawn on a layer, or the rest of the board for a layer drawn the other way round.
-    fn turned(&self, layer: Layer, drawn: Region) -> Region {
-        if self.options.inverted.contains(&layer) {
-            self.board_on(layer).unwrap_or_default().less(&drawn)
-        } else {
-            drawn
-        }
-    }
-
-    /// The mask, the exposed copper and the silkscreen of a side with `metal` as its copper.
-    fn side(&mut self, side: Side, metal: &Region) -> SideSurfaces {
-        let copper = match side {
-            Side::Top => Layer::TOP_COPPER,
-            Side::Bottom => Layer::BOTTOM_COPPER,
-        };
-        let mask_layer = Layer::SolderMask(side);
-        let board = self.board_on(copper);
-        let opens_mask = self.source.pads.iter().any(|p| p.mask_open(side))
-            || (self.source.vias.iter()).any(|v| v.mask_opening(side).is_some());
-        let openings = (self.has(mask_layer) || opens_mask).then(|| {
-            let drawn = self.mask_artwork(side, copper);
-            self.turned(mask_layer, drawn)
-        });
-        // Mask runs over a plated hole that its artwork does not open, and over any hole closed before it. It cannot
-        // span an unplated one.
-        let mask = openings.as_ref().zip(board.as_ref()).map(|(open, board)| {
-            let bare = |b: &Bore| b.span.contains(copper) && !b.drill.plated;
-            let holes = self.holes(|b| bare(b) && b.protection.is_none());
-            board.clone().less(open).less(&holes)
-        });
-        // The face that is left: the drilled board, and the mask over holes.
-        let face = board.map(|board| {
-            let mut face = board.less(&self.holes(|b| b.opens(copper)));
-            face.add(mask.clone().unwrap_or_default());
-            face
-        });
-        let whole = face.as_ref().map(Region::area);
-        let silkscreen = Layer::Silkscreen(side);
-        let silkscreen = self.has(silkscreen).then(|| {
-            let drawn = self.artwork(silkscreen);
-            let ink = self.turned(silkscreen, drawn);
-            let ink = match &face {
-                Some(face) => ink.within(face),
-                None => ink.less(&self.holes(|b| b.opens(copper))),
-            };
-            Surface::new(ink.area(), whole)
-        });
-        SideSurfaces {
-            exposed: openings.map(|open| Surface::new(metal.within(&open).area(), whole)),
-            mask: mask.map(|m| Surface::new(m.area(), whole)),
-            silkscreen,
-        }
     }
 }

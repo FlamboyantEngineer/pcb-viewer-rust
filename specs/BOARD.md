@@ -270,3 +270,18 @@ files and `crates/ecad-model/tests`.
 - **12.3** On the bottom side mask, paste, corners, tapers, custom copper, holes, spans and texts are mirrored. An inner copper
   layer counts from the other side of the board, and `Board::layer_pairs` change places. `Board::flipped_layer` gives
   the other side of a layer; a layer without one stays.
+
+## PV-BOARD-13 Fabrication records
+
+- **13.1** `Board::fabrication` has what a source states beside the geometry: the function and the definition of a land
+  (`LandRecord`), and the function, the finished diameter and the file of a hole (`HoleRecord`). An owner has at most one record of
+  each kind.
+- **13.2** `Evidence` tells whether the plating or the span of a hole is stated, inferred by the reader or unknown.
+  `DiameterBasis` tells whether its diameter is that of the finished hole or of the drill. A hole without a record
+  is as the model says: its plating and span count as stated, and its diameter is that of the finished hole.
+- **13.3** `FabricationData::thickness` is the thickness that the source states, and `assumed_layers` are the layers of
+  the stack-up whose thickness the reader filled in. The detailed statistics take such a thickness as unknown, and
+  `Board::thickness` too when there are any, because it can be the sum with them. `BoardStatistics` uses the values as
+  they are. `drawn_texts` has the layer, place and height of each text that became graphics.
+- **13.4** `unstated` lists the functions of lands that the reader cannot tell from others.
+- **13.5** It is not saved when it is empty, and boards that were saved without it are read.

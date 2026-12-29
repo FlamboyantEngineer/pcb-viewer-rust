@@ -6,7 +6,7 @@ use ecad_model::geometry::{
     Contour, HAlign, Point, Shape, Size, Text, TextMetrics, TextStyle, VAlign, mm,
 };
 use ecad_model::layer::{Layer, Side};
-use ecad_model::statistics::BoardStatistics;
+use ecad_model::statistics::{BoardStatistics, DetailedStatistics};
 
 const SILK: Layer = Layer::Silkscreen(Side::Top);
 
@@ -103,4 +103,23 @@ fn monospaced_text_has_letters_without_a_font() {
     mono.text.style.font = Some("Courier New".into());
     mono.text.style.metrics = TextMetrics::Altium;
     assert!(ink(&board(vec![mono])) > 0.1);
+}
+
+/// PV-FONT-1.9, PV-STAT-18.5: strokes and texts come from one board, which keeps how many texts it had and their height.
+#[test]
+fn drawn_text_keeps_its_number_and_height() {
+    let mut small = text("R1");
+    small.text.style.height = mm(0.8);
+    let mut hidden = text("R2");
+    hidden.text.visible = false;
+    hidden.text.style.height = mm(0.5);
+    let board = with_drawn_text(&board(vec![text("U1"), small, hidden, text("  ")]));
+    let legend = DetailedStatistics::of(&board).legend;
+    let side = legend.sides[0].as_ref().expect("a silkscreen");
+    assert_eq!(side.text_count, Some(2));
+    let height = side.min_text_height_mm.as_ref().expect("a height");
+    assert!((height.value - 0.8).abs() < 1e-9);
+    assert_eq!(height.from, Point::from_mm(5.0, 5.0));
+    assert!(side.min_stroke_um.is_some(), "{side:?}");
+    assert!(legend.notes.iter().all(|n| !n.code.ends_with("drawn-text")));
 }
