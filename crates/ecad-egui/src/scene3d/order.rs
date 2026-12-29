@@ -11,7 +11,7 @@ use ecad_field::geometry::{dot, scaled, sub};
 
 use super::draw::{Boxes, Draw, Pass, Sides};
 use super::instance::join;
-use super::{CpuMesh, EMPTY_BOX};
+use super::{CpuMesh, EMPTY_BOX, extent};
 
 type Box3 = ([f32; 3], [f32; 3]);
 
@@ -92,17 +92,11 @@ impl Board {
     }
 
     /// Whether a box is wholly before or wholly behind the board. `None` when it is on both sides.
-    fn has_before(&self, (low, high): &Box3) -> Option<bool> {
-        let reach = |far: bool| {
-            let along = (0..3).map(|k| {
-                let v = if (self.up[k] > 0.0) == far { high } else { low };
-                self.up[k] * f64::from(v[k])
-            });
-            along.sum::<f64>()
-        };
-        if reach(false) >= self.middle {
+    fn has_before(&self, bounds: &Box3) -> Option<bool> {
+        let [from, to] = extent(bounds, self.up);
+        if from >= self.middle {
             Some(self.is_seen_from_above)
-        } else if reach(true) <= self.middle {
+        } else if to <= self.middle {
             Some(!self.is_seen_from_above)
         } else {
             None

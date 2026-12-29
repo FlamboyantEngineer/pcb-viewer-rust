@@ -184,6 +184,16 @@ pub fn join(b: &mut Box3, other: &Box3) {
     }
 }
 
+/// From where to where a box reaches along a direction, from the origin.
+pub fn extent((low, high): &Box3, along: V3) -> [f64; 2] {
+    [false, true].map(|far| {
+        (0..3).fold(0.0, |sum, k| {
+            let v = if (along[k] > 0.0) == far { high } else { low };
+            sum + along[k] * f64::from(v[k])
+        })
+    })
+}
+
 /// The box around the vertices.
 pub(super) fn exact(mesh: &CpuMesh, by: &[f32; 16]) -> Box3 {
     let mut out = EMPTY_BOX;
@@ -537,6 +547,17 @@ mod tests {
     use super::*;
     use pcb_scene3d::Material;
     use pcb_scene3d::mesh::{Mesh, circle};
+
+    #[test]
+    fn a_box_reaches_along_a_slanted_direction_from_one_corner_to_the_opposite() {
+        let along = [0.5, -2.0, 0.0];
+        let of = |[x, y, _]: [f64; 3]| 0.5 * x - 2.0 * y;
+        let (low, high) = ([1.0, 2.0, 3.0], [5.0, 3.0, 9.0]);
+        assert_eq!(
+            extent(&(low, high), along),
+            [of([1.0, 3.0, 3.0]), of([5.0, 2.0, 9.0])]
+        );
+    }
 
     /// PV-ASM-1.4
     #[test]
