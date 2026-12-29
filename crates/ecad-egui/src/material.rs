@@ -31,7 +31,7 @@
 //! [`material_legend`] beside the view.
 
 mod legend;
-mod look;
+pub(crate) mod look;
 mod view;
 
 pub(crate) use ecad_scene::internal::area_in_scene;
