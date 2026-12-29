@@ -1,11 +1,11 @@
 //! The side view of a stack-up.
 
-use ecad_draw::stackup::{LAYERS_KEY, StackOptions, TEXT_KEY, VIAS_KEY, side_view};
+use ecad_draw::stackup::{LAYERS_KEY, StackOptions, TEXT_KEY, VIAS_KEY, layer_color, side_view};
 use ecad_draw::{Bounds, Drawing, Item, Owner, Prim};
 use ecad_model::board::{Board, Via, ViaProtection};
 use ecad_model::geometry::{Point, mm};
 use ecad_model::layer::{Layer, LayerSpan};
-use ecad_model::stackup::{Stackup, TableOptions, summary, table, via_notes};
+use ecad_model::stackup::{Stackup, TableOptions, length_text, summary, table, via_notes};
 
 fn board() -> Board {
     let via = |from, to, filled| Via {
@@ -100,6 +100,18 @@ fn layers_lie_on_each_other_and_vias_reach_their_ends() {
     let buried = extent(&d, VIAS_KEY, Owner::Via(1));
     assert!((buried.max[1] - row(1).max[1]).abs() < 0.1);
     assert!((buried.min[1] - row(2).min[1]).abs() < 0.1);
+}
+
+/// PV-DRAW-8.1
+#[test]
+fn a_list_gets_the_colours_of_the_picture() {
+    let (d, stack) = (draw(&StackOptions::default()), board().stack());
+    let layers = d.layer(LAYERS_KEY).unwrap();
+    for (i, layer) in stack.layers.iter().enumerate() {
+        let mut items = layers.items.iter();
+        let band = items.find(|item| item.owner == Some(Owner::StackLayer(i)));
+        assert_eq!(band.unwrap().color, Some(layer_color(&layer.entry)));
+    }
 }
 
 /// PV-DRAW-8.2
@@ -226,4 +238,62 @@ fn an_empty_stack_and_too_many_vias_draw() {
     let texts = texts(&d);
     assert!(texts.iter().any(|(t, _)| t.starts_with("1 more make")));
     assert!(texts.iter().any(|(t, _)| t == "Hole 11.811 mil"));
+}
+
+fn compact(width: f32, max_vias: usize) -> Drawing {
+    draw(&StackOptions {
+        compact: Some(width),
+        max_vias,
+        ..StackOptions::default()
+    })
+}
+
+/// PV-DRAW-8.8
+#[test]
+fn a_compact_picture_keeps_its_width_and_one_line_for_each_layer() {
+    let stack = board().stack();
+    for width in [40.0, 60.0, 110.0] {
+        let d = compact(width, 4);
+        assert!((d.frame.size()[0] - width).abs() < 0.5, "{:?}", d.frame);
+        let texts = texts(&d);
+        assert_apart(&texts);
+        for (i, layer) in stack.layers.iter().enumerate() {
+            let band = extent(&d, LAYERS_KEY, Owner::StackLayer(i));
+            let words = extent(&d, TEXT_KEY, Owner::StackLayer(i));
+            assert!((band.center()[1] - words.center()[1]).abs() < 1.0);
+            if layer.entry.thickness > 0 {
+                let thickness = length_text(layer.entry.thickness, false);
+                assert!(texts.iter().any(|(t, _)| *t == thickness), "{thickness}");
+            }
+        }
+    }
+}
+
+/// PV-DRAW-8.8
+#[test]
+fn a_compact_picture_shortens_names_and_counts_vias_without_room() {
+    let mut stack = board().stack();
+    stack.layers[2].entry.name = "Signal layer of the front side".to_owned();
+    let options = StackOptions {
+        compact: Some(60.0),
+        ..StackOptions::default()
+    };
+    let d = side_view(&stack, &board().via_types(), &options);
+    let all = texts(&d);
+    assert!(
+        all.iter()
+            .any(|(t, _)| t.starts_with("Sig") && t.ends_with('…'))
+    );
+    assert!(all.iter().any(|(t, _)| t == "L1 to L4"));
+    assert!(all.iter().all(|(t, _)| !t.contains("more make")));
+    for (d, note) in [
+        (compact(60.0, 1), "1 more make of vias is not drawn"),
+        (compact(0.0, 4), "more makes of vias are not drawn"),
+    ] {
+        let all = texts(&d);
+        assert!(all.iter().any(|(t, _)| t.contains(note)), "{all:?}");
+        assert_apart(&all);
+    }
+    let odd = compact(f32::NAN, 0);
+    assert!(odd.frame.size()[0].is_finite() && !odd.frame.is_empty());
 }
