@@ -145,19 +145,15 @@ fn place_of(scene: &Scene3dData, side: &InterfaceSide) -> Option<usize> {
         component,
         feature,
     } = side.region;
-    let mut meshes = scene.meshes.iter();
     match (side.faces.first(), feature) {
-        (Some(face), _) => meshes.position(|m| m.id == face.mesh),
-        (None, Feature::Mesh(index)) => meshes.position(|m| {
-            m.id == MeshId {
-                instance,
-                component,
-                index,
-            }
+        (Some(face), _) => scene.mesh_index(face.mesh),
+        (None, Feature::Mesh(index)) => scene.mesh_index(MeshId {
+            instance,
+            component,
+            index,
         }),
-        (None, Feature::Layer(_) | Feature::Solid(_) | Feature::Face(_)) => {
-            meshes.position(|m| (m.id.instance, m.id.component) == (instance, component))
-        }
+        (None, Feature::Layer(_) | Feature::Solid(_) | Feature::Face(_)) => (scene.meshes.iter())
+            .position(|m| (m.id.instance, m.id.component) == (instance, component)),
     }
 }
 

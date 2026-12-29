@@ -20,8 +20,8 @@ use super::{
 use crate::field::pick::{Candidate, Picker};
 use crate::material::{
     Channel, Checked, CheckedInterface, ContactPatch, Cover, Interface, InterfaceSide, Link, Mark,
-    MaterialMap, MaterialView, Memory, Others, Part, RegionId, Sign, area_in_scene, colors,
-    interface_of, patch_step, period,
+    MaterialMap, MaterialView, Memory, Others, RegionId, Sign, area_in_scene, colors, interface_of,
+    patch_step, period,
 };
 use crate::plate::Plate;
 
@@ -288,7 +288,7 @@ impl MaterialFrame {
             &side.faces
         };
         for face in faces {
-            let mesh = scene.meshes.iter().position(|m| m.id == face.mesh);
+            let mesh = scene.mesh_index(face.mesh);
             let Some((mesh, all)) = mesh.and_then(|i| Some((i, scene.meshes.get(i)?))) else {
                 continue;
             };
@@ -629,12 +629,10 @@ impl Scene3dView {
         let map = self.values.materials.map.clone()?;
         let mut patches = Vec::new();
         if !frame.patches.is_empty() {
-            let index = self.data.index();
             let has_mesh = |id: RegionId| {
                 let region = frame.checked.shape(id);
                 let mut parts = region.into_iter().flat_map(|r| &r.parts);
-                let mesh = |p: &Part| self.data.meshes.get(*index.get(&p.mesh)?);
-                parts.any(|p| mesh(p).is_some_and(|m| shown.has(m)))
+                parts.any(|p| self.data.mesh(p.mesh).is_some_and(|m| shown.has(m)))
             };
             let all = frame.patches.iter();
             let all = all.filter_map(|i| Some((*i, map.interfaces.get(*i)?)));
@@ -822,7 +820,7 @@ mod tests {
     use super::super::{ViewPreset, m32};
     use super::*;
     use crate::canvas::fixture::Harness;
-    use crate::material::{Assignment, Feature, Material, Problem, Region};
+    use crate::material::{Assignment, Feature, Material, Part, Problem, Region};
 
     /// Two blocks of 10 x 10 x 2 mm on each other, and the square in which they touch as interface 7.
     fn stack() -> (Arc<Scene3dData>, Arc<MaterialMap>) {
