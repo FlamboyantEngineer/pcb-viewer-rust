@@ -123,7 +123,7 @@ macro_rules! forward {
 forward!(&V, Box<V>, Arc<V>);
 
 /// The box around points.
-fn hull(points: impl IntoIterator<Item = V3>) -> [V3; 2] {
+pub(crate) fn hull(points: impl IntoIterator<Item = V3>) -> [V3; 2] {
     let none = [[f64::INFINITY; 3], [f64::NEG_INFINITY; 3]];
     points.into_iter().fold(none, |[low, high], p| {
         [
