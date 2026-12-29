@@ -690,12 +690,9 @@ fn draw_negative_plane(
         );
     }
     for antipad in &plane.antipads {
-        clear(
-            dl,
-            Item::new(Prim::Fill {
-                rings: vec![contour_pts(antipad)],
-            }),
-        );
+        for prim in fill_prims(vec![contour_pts(antipad)]) {
+            clear(dl, Item::new(prim));
+        }
     }
     // Keep-outs restrict the plane; they are not removed copper (R4, AP16).
     for (i, z) in on(&by_layer.zones, &board.zones, layer) {
@@ -1052,5 +1049,55 @@ pub fn readable(rotation: f64, anchor: Anchor) -> (f32, Anchor) {
         (normalize_degrees(r - 180.0) as f32, anchor)
     } else {
         (r as f32, anchor)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use ecad_model::geometry::{Contour, Point};
+
+    use super::*;
+
+    /// PV-DRAW-1.9
+    #[test]
+    fn an_antipad_that_crosses_itself_is_cleared_all_over() {
+        let plane = Layer::Copper(1);
+        let square = [[-10.0, -10.0], [10.0, -10.0], [10.0, 10.0], [-10.0, 10.0]];
+        // The middle of the star is wound round twice.
+        let tip = |k: u32| (f64::from(k) * 144.0 + 90.0).to_radians().sin_cos();
+        let star: Vec<Point> = (0..5)
+            .map(|k| Point::from_mm(tip(k).1 * 4.0, tip(k).0 * 4.0))
+            .collect();
+        let whole = NegativePlane {
+            zones: Vec::new(),
+            antipads: vec![Contour::from_points(&star)],
+        };
+        let board = Board::default();
+        let mut drawn = DrawLayer::new("plane", "Plane", LayerKind::Copper, Rgba([255; 4]), true);
+        let area = [vec![square.to_vec()]];
+        draw_negative_plane(
+            &mut drawn,
+            &board,
+            &ByLayer::new(&board),
+            plane,
+            &whole,
+            &area,
+        );
+        let clear: Vec<_> = drawn.items.iter().filter(|i| i.clear).collect();
+        assert_ne!(clear.len(), 0);
+        for item in clear {
+            let Prim::Fill { rings } = &item.prim else {
+                panic!("{item:?}");
+            };
+            assert_eq!(crate::tess::resolve_fill(rings), None, "it is plain now");
+            // Both rules agree on its middle.
+            let crossed = rings.iter().map(|ring| {
+                let ends = ring.iter().zip(ring.iter().cycle().skip(1));
+                let up = ends.filter(|(a, b)| (a[1] > 0.0) != (b[1] > 0.0));
+                up.filter(|(a, b)| a[0] - a[1] * (b[0] - a[0]) / (b[1] - a[1]) > 0.0)
+                    .count()
+            });
+            assert_eq!(crossed.sum::<usize>() % 2, 1);
+        }
     }
 }
