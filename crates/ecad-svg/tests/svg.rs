@@ -1,7 +1,7 @@
 //! What the SVG documents must hold whatever draws them.
 
 use ecad_model::Board;
-use ecad_model::board::{BoardText, Component, Pad, PadShape, TextRole, Track, Via, ViaProtection};
+use ecad_model::board::{BoardText, Component, Pad, PadShape, TextRole, Track, Via};
 use ecad_model::geometry::{
     Contour, HAlign, Point, Shape, Size, Text, TextMetrics, TextStyle, VAlign, mm,
 };
@@ -15,16 +15,13 @@ fn p(x: f64, y: f64) -> Point {
 
 fn text(s: &str, at: Point) -> Text {
     Text {
-        text: s.into(),
-        position: at,
-        rotation: 0.0,
         style: TextStyle {
             height: mm(1.0),
             h_align: HAlign::Center,
             v_align: VAlign::Middle,
             ..TextStyle::default()
         },
-        visible: true,
+        ..Text::new(s, at)
     }
 }
 
@@ -51,36 +48,24 @@ fn board() -> Board {
         ..Pad::default()
     });
     b.tracks.push(Track {
-        layer: Layer::TOP_COPPER,
-        width: mm(0.25),
-        shape: Shape::Line {
-            start: p(5.0, 5.0),
-            end: p(15.0, 5.0),
-        },
         net: Some(gnd),
-        component: None,
-        id: None,
+        ..Track::new(
+            Layer::TOP_COPPER,
+            mm(0.25),
+            Shape::Line {
+                start: p(5.0, 5.0),
+                end: p(15.0, 5.0),
+            },
+        )
     });
     b.vias.push(Via {
-        position: p(15.0, 5.0),
-        diameter: mm(0.6),
-        drill: mm(0.3),
-        span: LayerSpan::THROUGH,
         net: Some(gnd),
-        mask: [ecad_model::board::ViaMask::Covered; 2],
-        layer_diameters: Vec::new(),
-        protection: ViaProtection::default(),
-        component: None,
-        id: None,
+        ..Via::new(p(15.0, 5.0), mm(0.6), mm(0.3))
     });
     b.texts.push(BoardText {
-        layer: Layer::Silkscreen(Side::Top),
-        text: text("R1", p(5.0, 7.0)),
         role: TextRole::Designator,
         component: Some(0),
-        knockout: false,
-        frame: None,
-        id: None,
+        ..BoardText::new(Layer::Silkscreen(Side::Top), text("R1", p(5.0, 7.0)))
     });
     b
 }
@@ -266,19 +251,17 @@ fn mask_ids(svg: &str) -> Vec<String> {
 
 fn square(x: f64, y: f64, s: f64, clear: bool) -> ecad_model::board::Graphic {
     ecad_model::board::Graphic {
-        layer: Layer::TOP_COPPER,
-        shape: Shape::Rect {
-            min: p(x, y),
-            max: p(x + s, y + s),
-            corner_radius: 0,
-        },
-        stroke: ecad_model::geometry::Stroke::default(),
         filled: true,
-        component: None,
-        net: None,
         clear,
-        keepout: None,
-        id: None,
+        ..ecad_model::board::Graphic::new(
+            Layer::TOP_COPPER,
+            Shape::Rect {
+                min: p(x, y),
+                max: p(x + s, y + s),
+                corner_radius: 0,
+            },
+            ecad_model::geometry::Stroke::default(),
+        )
     }
 }
 
@@ -308,7 +291,7 @@ fn clear_items_mask_earlier_items_instead_of_painting_the_page_colour() {
 /// DR20: Altium's backslash overbars apply to net identifiers only.
 #[test]
 fn backslash_overbars_only_on_net_identifiers() {
-    use ecad_model::schematic::{LabelKind, LabelShape, NetLabel};
+    use ecad_model::schematic::{LabelKind, NetLabel};
     use ecad_svg::SheetTheme;
     let mut note = text("C:\\x\\y", p(10.0, 10.0));
     note.style.font = Some("Arial".into());
@@ -319,14 +302,7 @@ fn backslash_overbars_only_on_net_identifiers() {
     name.style.metrics = TextMetrics::Altium;
     let sheet = Sheet {
         texts: vec![note],
-        labels: vec![NetLabel {
-            kind: LabelKind::Local,
-            shape: LabelShape::None,
-            text: name,
-            graphics: Vec::new(),
-            length: None,
-            parameters: std::collections::BTreeMap::new(),
-        }],
+        labels: vec![NetLabel::new(LabelKind::Local, name)],
         ..Sheet::default()
     };
     let svg = render_sheet(&sheet, &SheetTheme::altium());
@@ -610,19 +586,14 @@ fn reflected_outline_text_is_turned_over_about_its_anchor() {
     ] {
         t.style.mirrored = text_mirrored;
         let mut b = board();
-        b.texts = vec![BoardText {
-            layer: Layer::Silkscreen(if matches!(view, View::Top) {
+        b.texts = vec![BoardText::new(
+            Layer::Silkscreen(if matches!(view, View::Top) {
                 Side::Top
             } else {
                 Side::Bottom
             }),
-            text: t.clone(),
-            role: TextRole::Plain,
-            component: None,
-            knockout: false,
-            frame: None,
-            id: None,
-        }];
+            t.clone(),
+        )];
         let svg = render_board(
             &b,
             &PcbOptions {

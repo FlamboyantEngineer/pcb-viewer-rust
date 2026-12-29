@@ -37,15 +37,12 @@ fn board() -> (Board, NetId) {
 
 fn text(string: &str, font: Option<&str>) -> Text {
     Text {
-        text: string.into(),
-        position: Point::from_mm(30.0, 40.0),
-        rotation: 0.0,
         style: TextStyle {
             height: mm(2.0),
             font: font.map(str::to_owned),
             ..TextStyle::default()
         },
-        visible: true,
+        ..Text::new(string, Point::from_mm(30.0, 40.0))
     }
 }
 

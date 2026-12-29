@@ -14,18 +14,16 @@ fn p(x: f64, y: f64) -> Point {
 
 fn copper(shape: Shape, clear: bool) -> Graphic {
     Graphic {
-        layer: Layer::TOP_COPPER,
-        shape,
-        stroke: Stroke {
-            width: -1,
-            ..Stroke::default()
-        },
         filled: true,
-        component: None,
-        net: None,
         clear,
-        keepout: None,
-        id: None,
+        ..Graphic::new(
+            Layer::TOP_COPPER,
+            shape,
+            Stroke {
+                width: -1,
+                ..Stroke::default()
+            },
+        )
     }
 }
 
