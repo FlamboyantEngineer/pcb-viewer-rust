@@ -22,10 +22,10 @@ use crate::copper::Foil;
 use crate::drills::{Bore, encloses, is_through};
 use crate::edges::{Band, SAME_LINE, segments};
 use crate::feature::Revision;
-use crate::jobs::Watch;
+use crate::jobs::{self, Watch};
 use crate::levels::Levels;
 use crate::mesh::Xy;
-use crate::regions::{Section, is_built, run_jobs};
+use crate::regions::{Section, is_built};
 use crate::surface::{Region, bounds, clipped, combine, overlaps, wind};
 use crate::sweep::{Flat, sweep};
 use crate::{Builder, Overlay, Plate, SceneOptions};
@@ -923,7 +923,7 @@ impl Collector<'_> {
                 Some(Strip { band, slabs })
             })
             .collect();
-        let layouts = run_jobs(slabs.len(), |i| {
+        let layouts = jobs::run(slabs.len(), |i| {
             watch.try_step(|| layout(&b.fork(), section, i, &slabs, &shafts, &strips, watch))
         });
         let layouts: Vec<Layout> = layouts.into_iter().collect::<Option<_>>()?;

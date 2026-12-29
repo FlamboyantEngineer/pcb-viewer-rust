@@ -6,9 +6,8 @@ use i_overlay::core::overlay_rule::OverlayRule;
 
 use super::{Conductor, Contact, Role, Solid, region_area};
 use crate::edges::{SAME_LINE, segments, shared};
-use crate::jobs::Watch;
+use crate::jobs::{self, Watch};
 use crate::mesh::Xy;
-use crate::regions::run_jobs;
 use crate::surface::{Region, bounds, combine};
 use crate::sweep::{Flat, sweep};
 
@@ -67,7 +66,7 @@ pub(super) fn contacts(solids: &[Solid], watch: &Watch<'_>) -> Option<Vec<Contac
     let levels: Vec<_> = (faces.chunk_by(|a, b| b.0 - a.0 <= SAME_HEIGHT)).collect();
     let between = heights.len().saturating_sub(1);
     watch.expect(between + levels.len());
-    let found = run_jobs(between + levels.len(), |i| {
+    let found = jobs::run(between + levels.len(), |i| {
         watch.step(|| match i.checked_sub(between) {
             None => walls_between(&bodies, heights[i], heights[i + 1]),
             Some(level) => on_top(levels[level]),

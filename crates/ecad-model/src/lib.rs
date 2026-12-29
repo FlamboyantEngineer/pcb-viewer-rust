@@ -63,6 +63,7 @@ pub mod files;
 mod footprint;
 pub mod geometry;
 pub mod impedance;
+pub mod jobs;
 pub mod kicad;
 pub mod layer;
 pub mod length;
