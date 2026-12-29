@@ -3,11 +3,11 @@
 use std::cmp::Ordering;
 use std::collections::{BTreeMap, BinaryHeap, HashMap, HashSet};
 
-use super::delay::{DelayModel, heights_map};
+use super::delay::DelayModel;
 use super::near::{Near, half};
-use super::{LayerLength, MAX_STUB_PADS, NetLengths, PadToPad, Stub, pad_ref};
+use super::{LayerLength, MAX_STUB_PADS, NetLengths, PadToPad, Sets, Stub, pad_ref};
 use crate::board::{Board, FlatRegion, Track};
-use crate::geometry::{BBox, Coord, Point, Shape};
+use crate::geometry::{BBox, Coord, Point, Shape, arc_point};
 use crate::layer::{Layer, LayerSpan};
 
 /// End points within one micrometre on a layer share a node.
@@ -214,7 +214,7 @@ impl Graph {
         vias: &[usize],
     ) -> Self {
         let mut g = Graph::new(heights);
-        let z = heights_map(heights);
+        let z: HashMap<Layer, f64> = heights.iter().copied().collect();
         let via_ps = model.via_ps_per_nm();
         let layers_in = |span: LayerSpan| -> Vec<Layer> {
             heights
@@ -443,17 +443,12 @@ impl Graph {
         // Legs: track ends inside (or within half their width of) pad or via copper, vias
         // whose lands overlap a pad or another via.
         let mut near_pads = Near::new(pad_faces.iter().map(|(n, faces)| {
-            let mut bounds = BBox::EMPTY;
-            for p in faces.iter().flat_map(FlatRegion::rings).flatten() {
-                bounds.include(*p);
-            }
-            (g.nodes[*n].layer, bounds, 0.0)
+            let points = faces.iter().flat_map(FlatRegion::rings).flatten();
+            (g.nodes[*n].layer, points.copied().collect(), 0.0)
         }));
         let mut near_vias = Near::new(landings.iter().map(|at| {
             let node = g.nodes[at.node];
-            let mut bounds = BBox::EMPTY;
-            bounds.include(node.point);
-            (node.layer, bounds, node.half)
+            (node.layer, BBox::from_iter([node.point]), node.half)
         }));
         for n in ends {
             let Node {
@@ -887,9 +882,7 @@ impl Graph {
                 [false, false] => false,
             };
         }
-        for n in meets.into_keys() {
-            sets.0[n] = n;
-        }
+        sets.part(meets.into_keys());
         twice
     }
 
@@ -1015,30 +1008,6 @@ struct Path<'a> {
     ends: &'a [usize],
 }
 
-/// Nodes grouped by what joins them.
-pub(crate) struct Sets(Vec<usize>);
-
-impl Sets {
-    pub(crate) fn new(count: usize) -> Self {
-        Self((0..count).collect())
-    }
-
-    pub(crate) fn find(&mut self, mut n: usize) -> usize {
-        while self.0[n] != n {
-            self.0[n] = self.0[self.0[n]];
-            n = self.0[n];
-        }
-        n
-    }
-
-    /// Puts `a` and `b` in one group. `false` when they were in one already.
-    pub(crate) fn join(&mut self, a: usize, b: usize) -> bool {
-        let (a, b) = (self.find(a), self.find(b));
-        self.0[a.max(b)] = a.min(b);
-        a != b
-    }
-}
-
 fn round(v: f64) -> Coord {
     v.round() as Coord
 }
@@ -1089,14 +1058,6 @@ pub(crate) fn endpoints(shape: &Shape) -> (Point, Point) {
             (c, c)
         }
     }
-}
-
-fn arc_point(center: Point, radius: Coord, degrees: f64) -> Point {
-    let (s, c) = degrees.to_radians().sin_cos();
-    Point::from_f64(
-        center.x as f64 + radius as f64 * c,
-        center.y as f64 + radius as f64 * s,
-    )
 }
 
 /// The point of the centre line at the fraction `t` of its length.

@@ -8,7 +8,7 @@ use crate::iges::sew::{Edge, SewnFace, Shell};
 use crate::iges::surface::{Surface, frame};
 use crate::iges::write::{Body, Part};
 use crate::loaders::{LoadedModel, ModelError};
-use crate::math::{Mat4, apply, cross, length, sub};
+use crate::math::{Mat4, apply, cross, is_mirrored, length, sub};
 use crate::mesh::Mesh;
 use crate::union::{join, root};
 
@@ -44,10 +44,7 @@ pub(super) fn shapes(name: &str, model: &LoadedModel, by: &Mat4) -> Result<Shape
     let mut faces: Vec<SewnFace> = Vec::new();
     let mut group: Vec<usize> = Vec::new();
     // Mirrored triangles would look inward.
-    let is_mirrored = {
-        let axis = |k: usize| [by[k], by[k + 1], by[k + 2]];
-        crate::math::dot(cross(axis(0), axis(4)), axis(8)) < 0.0
-    };
+    let is_mirrored = is_mirrored(by);
     for mesh in &model.meshes {
         let color = model.materials.get(mesh.material).map(|m| {
             let [r, g, b, _] = m.color;

@@ -151,6 +151,12 @@ pub fn normal_transform(m: &Mat4) -> ([f64; 9], bool) {
     )
 }
 
+/// Whether a matrix turns a body into its mirror image, so that left becomes right.
+pub fn is_mirrored(m: &Mat4) -> bool {
+    let [x, y, z] = [0, 4, 8].map(|i| [m[i], m[i + 1], m[i + 2]]);
+    dot(cross(x, y), z) < 0.0
+}
+
 /// Inverse of a rotation-plus-translation matrix.
 pub fn rigid_inverse(m: &Mat4) -> Mat4 {
     let mut out = IDENTITY;
@@ -317,6 +323,15 @@ mod tests {
             apply(&rotate_y(90.0), [0.0, 0.0, 1.0]),
             [1.0, 0.0, 0.0]
         ));
+    }
+
+    #[test]
+    fn an_odd_number_of_negative_scales_mirrors() {
+        let turned = |x, y, z| mul(&rotate_x(200.0), &mul(&rotate_z(70.0), &scale(x, y, z)));
+        assert!(is_mirrored(&turned(-1.0, 2.0, 3.0)) && is_mirrored(&turned(-1.0, -1.0, -0.1)));
+        assert!(!is_mirrored(&turned(1.0, 2.0, 3.0)) && !is_mirrored(&turned(-1.0, 1.0, -1.0)));
+        // Nothing is left of a flat body to be mirrored.
+        assert!(!is_mirrored(&turned(-1.0, 0.0, 1.0)));
     }
 
     #[test]

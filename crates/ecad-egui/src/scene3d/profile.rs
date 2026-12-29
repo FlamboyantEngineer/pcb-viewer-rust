@@ -1,7 +1,5 @@
 //! The line of a profile and the scale bar over the 3D view.
 
-use std::sync::Arc;
-
 use egui::{Color32, Painter, Pos2, Rect, Shape, Stroke};
 
 use super::{Filter, Projection, Scene3dView};
@@ -38,7 +36,7 @@ impl Scene3dView {
         let mut runs: Vec<(bool, Vec<Pos2>)> = Vec::new();
         let mut before: Option<Pos2> = None;
         for (_, p) in places {
-            let Some(at) = self.project(p.point.map(|v| v as f32)) else {
+            let Some(at) = self.seen(p.point) else {
                 before = None;
                 continue;
             };
@@ -59,24 +57,19 @@ impl Scene3dView {
             }
         }
         for end in [points.first(), points.last()].into_iter().flatten() {
-            if let Some(at) = self.project(end.point.map(|v| v as f32)) {
+            if let Some(at) = self.seen(end.point) {
                 painter.circle(at, 3.0, Color32::WHITE, Stroke::new(1.0, Color32::BLACK));
             }
         }
         let Some(point) = mark.at.and_then(|i| points.get(i)) else {
             return;
         };
-        let Some(at) = self.project(point.point.map(|v| v as f32)) else {
+        let Some(at) = self.seen(point.point) else {
             return;
         };
-        let key = (self.pick_key(Rect::ZERO, shown, Pos2::ZERO), point.point);
-        let known = self.values.fields.on_profile.get(&key);
-        let seen = known.unwrap_or_else(|| {
-            let (frame, data) = (self.field_frame(1.0), Arc::clone(&self.data));
-            let seen = self.sees(&frame.candidates(&data, shown), point.point, 0.05);
-            self.values.fields.on_profile.put(key, seen)
-        });
-        let fill = if seen {
+        let place = vec![Some(point.point)];
+        let seen = self.places_seen(shown, place, 0.05, |f| &mut f.on_profile);
+        let fill = if seen == [true] {
             Color32::from_rgb(255, 214, 64)
         } else {
             Color32::TRANSPARENT

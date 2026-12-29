@@ -76,32 +76,20 @@ pub struct Outcome {
 
 /// Runs `request`.
 pub(crate) fn run(on: &BoardRenderer<'_>, request: &Request) -> Result<Outcome> {
+    /// The report of a check without its pictures, and those.
+    macro_rules! ran {
+        ($check:path, $kind:ident, $request:expr) => {{
+            let mut report = $check(on, $request)?;
+            let images = std::mem::take(&mut report.images);
+            (Report::$kind(report), images)
+        }};
+    }
     let (report, images) = match request {
-        Request::ReturnPath(r) => {
-            let mut report = return_path::return_path_in(on, r)?;
-            let images = std::mem::take(&mut report.images);
-            (Report::ReturnPath(report), images)
-        }
-        Request::Crosstalk(r) => {
-            let mut report = crosstalk::crosstalk_in(on, r)?;
-            let images = std::mem::take(&mut report.images);
-            (Report::Crosstalk(report), images)
-        }
-        Request::Edge(r) => {
-            let mut report = edge::edge_in(on, r)?;
-            let images = std::mem::take(&mut report.images);
-            (Report::Edge(report), images)
-        }
-        Request::Courtyards(r) => {
-            let mut report = courtyard::courtyards_in(on, r)?;
-            let images = std::mem::take(&mut report.images);
-            (Report::Courtyards(report), images)
-        }
-        Request::Keepouts(r) => {
-            let mut report = courtyard::keepouts_in(on, r)?;
-            let images = std::mem::take(&mut report.images);
-            (Report::Keepouts(report), images)
-        }
+        Request::ReturnPath(r) => ran!(return_path::return_path_in, ReturnPath, r),
+        Request::Crosstalk(r) => ran!(crosstalk::crosstalk_in, Crosstalk, r),
+        Request::Edge(r) => ran!(edge::edge_in, Edge, r),
+        Request::Courtyards(r) => ran!(courtyard::courtyards_in, Courtyards, r),
+        Request::Keepouts(r) => ran!(courtyard::keepouts_in, Keepouts, r),
         Request::Compare(r) => {
             let mut report = compare::compare_in(on, r)?;
             let image = std::mem::take(&mut report.image);

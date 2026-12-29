@@ -221,19 +221,21 @@ impl Gltf {
             8 + self.bin.len()
         };
         let total = 12 + 8 + text.len() + bin_chunk;
-        let mut out = Vec::with_capacity(total);
-        out.extend_from_slice(b"glTF");
-        out.extend_from_slice(&2u32.to_le_bytes());
-        out.extend_from_slice(&(total as u32).to_le_bytes());
-        out.extend_from_slice(&(text.len() as u32).to_le_bytes());
-        out.extend_from_slice(b"JSON");
-        out.extend_from_slice(&text);
+        let mut head = Vec::with_capacity(total - self.bin.len());
+        head.extend_from_slice(b"glTF");
+        head.extend_from_slice(&2u32.to_le_bytes());
+        head.extend_from_slice(&(total as u32).to_le_bytes());
+        head.extend_from_slice(&(text.len() as u32).to_le_bytes());
+        head.extend_from_slice(b"JSON");
+        head.extend_from_slice(&text);
         if !self.bin.is_empty() {
-            out.extend_from_slice(&(self.bin.len() as u32).to_le_bytes());
-            out.extend_from_slice(b"BIN\0");
-            out.extend_from_slice(&self.bin);
+            head.extend_from_slice(&(self.bin.len() as u32).to_le_bytes());
+            head.extend_from_slice(b"BIN\0");
         }
-        out
+        // In place, for the binary part can take most of the memory.
+        self.bin.reserve_exact(head.len());
+        self.bin.splice(0..0, head);
+        self.bin
     }
 }
 

@@ -96,6 +96,13 @@ impl Rgba {
         let [r, g, b, _] = self.0;
         Rgba([r, g, b, alpha])
     }
+
+    /// The same colour with `by` of 255 of its opacity, as ink on a layer that is see-through itself.
+    #[must_use]
+    pub const fn faded(self, by: u8) -> Self {
+        let alpha = self.0[3] as u16 * by as u16;
+        self.with_alpha(((alpha + 127) / 255) as u8)
+    }
 }
 
 impl From<Color> for Rgba {

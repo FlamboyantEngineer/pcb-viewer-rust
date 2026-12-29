@@ -1,14 +1,14 @@
 //! Copper near the board edge.
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::BTreeSet;
 
 use ecad_draw::board::board_area;
 use ecad_draw::{Bounds, Pt};
 use ecad_model::{Board, Layer};
 
 use super::axes::Points;
-use super::{Canvas, NetRef};
-use crate::capture::{check_choice, check_length, check_net_choice};
+use super::{Canvas, NetRef, distinct, most};
+use crate::capture::{check_choice, check_length, check_net_choice, copper_or};
 use crate::color::heat_color;
 use crate::dist::distance_to;
 use crate::raster::{ItemKind, board_mask_in, net_map_in};
@@ -126,15 +126,14 @@ pub(super) fn edge_in(on: &BoardRenderer<'_>, request: &EdgeRequest) -> Result<E
     // With the whole board in the frame, all that lies past the border is off the board.
     let whole = frame.shows(&extent);
     let scale = request.heat_scale_mm.unwrap_or(1.0);
-    let layers = request
-        .layers
-        .clone()
-        .unwrap_or_else(|| board.copper_layers());
-    // Per net and layer: (capped, distance, pixel); a measured edge beats a capped one.
-    let mut best: HashMap<(Option<usize>, Layer), (bool, f32, usize)> = HashMap::new();
+    let layers = distinct(copper_or(board, request.layers.as_ref()));
+    let mut nets: Vec<EdgeNet> = Vec::new();
     let mut heat: Option<Vec<Option<f32>>> = (!request.no_images).then(|| vec![None; frame.len()]);
-    for &l in &layers {
-        let map = net_map_in(d, &frame, l, request.kinds.as_deref());
+    for &layer in &layers {
+        let map = net_map_in(d, &frame, layer, request.kinds.as_deref());
+        // Per net, copper without one first: (capped, distance, pixel). A measured edge beats a
+        // capped one.
+        let mut best: Vec<Option<(bool, f32, usize)>> = vec![None; board.nets.len() + 1];
         for (i, &id) in map.ids.iter().enumerate() {
             if id == 0 {
                 continue;
@@ -154,7 +153,12 @@ pub(super) fn edge_in(on: &BoardRenderer<'_>, request: &EdgeRequest) -> Result<E
                 .min(frame.height - y) as f32;
             let capped = !whole && border < dist[i];
             let mm = (dist[i].min(border) - 0.5).max(0.0) * px;
-            let e = best.entry((net, l)).or_insert((capped, mm, i));
+            let place = net.map_or(0, |n| n + 1);
+            if place >= best.len() {
+                // An item can name a net that the board does not list.
+                best.resize(place + 1, None);
+            }
+            let e = best[place].get_or_insert((capped, mm, i));
             if (capped, mm) < (e.0, e.1) {
                 *e = (capped, mm, i);
             }
@@ -163,17 +167,17 @@ pub(super) fn edge_in(on: &BoardRenderer<'_>, request: &EdgeRequest) -> Result<E
                 *h = Some(h.map_or(mm, |v| v.min(mm)));
             }
         }
+        nets.extend(best.into_iter().enumerate().filter_map(|(place, best)| {
+            let (capped, min_mm, i) = best?;
+            Some(EdgeNet {
+                net: place.checked_sub(1).map(|n| NetRef::of(board, n)),
+                layer,
+                min_mm,
+                at: frame.pixel_center(i as u32 % frame.width, i as u32 / frame.width),
+                capped,
+            })
+        }));
     }
-    let mut nets: Vec<EdgeNet> = best
-        .into_iter()
-        .map(|((net, layer), (capped, mm, i))| EdgeNet {
-            net: net.map(|n| NetRef::of(board, n)),
-            layer,
-            min_mm: mm,
-            at: frame.pixel_center(i as u32 % frame.width, i as u32 / frame.width),
-            capped,
-        })
-        .collect();
     let key = |e: &EdgeNet| (e.layer, e.net.as_ref().map(|n| n.id));
     nets.sort_by(|a, b| {
         a.min_mm
@@ -181,11 +185,7 @@ pub(super) fn edge_in(on: &BoardRenderer<'_>, request: &EdgeRequest) -> Result<E
             .then_with(|| key(a).cmp(&key(b)))
     });
     let total = nets.len();
-    nets.truncate(if request.limit == 0 {
-        50
-    } else {
-        request.limit
-    });
+    nets.truncate(most(request.limit));
     let mut images = Vec::new();
     if let Some(heat) = heat {
         let mut c = Canvas::new(&frame, on.colors.outside);
@@ -293,5 +293,28 @@ mod tests {
         let (gnd, sig) = at([0.5, -1.0, 10.0, 12.0]);
         assert!(!gnd.capped && (gnd.min_mm - 1.0).abs() < 0.06, "{gnd:?}");
         assert!(sig.capped && sig.min_mm < 4.9, "{sig:?}");
+    }
+
+    /// PV-RAST-3.4: a layer named twice is reported once, and a net the board does not list has no
+    /// name.
+    #[test]
+    fn every_net_has_one_entry_for_a_layer() {
+        let mut b = slot_board();
+        b.tracks[0].net = Some(40);
+        let entries = |layers: Option<Vec<Layer>>| {
+            let request = EdgeRequest {
+                layers,
+                ..EdgeRequest::default()
+            };
+            edge(&b, &request).unwrap().nets
+        };
+        let all = entries(None);
+        let found = all.iter().map(|n| n.net.as_ref().map(|n| (n.id, &*n.name)));
+        assert_eq!(
+            found.collect::<Vec<_>>(),
+            [Some((0, "GND")), Some((40, ""))]
+        );
+        let (top, bottom) = (Layer::TOP_COPPER, Layer::BOTTOM_COPPER);
+        assert_eq!(entries(Some(vec![top, bottom, top])), all);
     }
 }

@@ -38,10 +38,7 @@ fn footprint() -> Board {
     let taper = PadShape::Trapezoid {
         delta: Size::new(0, mm(0.4)),
     };
-    let top = LayerSpan {
-        from: Layer::TOP_COPPER,
-        to: Layer::TOP_COPPER,
-    };
+    let top = LayerSpan::on(Layer::TOP_COPPER);
     let body = Model3d {
         source: ModelSource::Extruded {
             outline: wedge.clone(),

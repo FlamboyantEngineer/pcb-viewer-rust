@@ -99,7 +99,7 @@ impl<'a> Builder<'a> {
                 jobs.extend((0..stack.len()).map(Job::Surface));
                 jobs.extend([Job::Barrels, Job::EdgePlating, Job::Fills]);
             }
-            let made = run_jobs(jobs.len(), |i| {
+            let made = crate::jobs::run(jobs.len(), |i| {
                 let mut b = self.fork();
                 match jobs[i] {
                     Job::Body => b.body(stack, &bores, bands, area),
@@ -186,11 +186,4 @@ enum Job {
     EdgePlating,
     /// What fills or plugs holes.
     Fills,
-}
-
-/// `make(0..count)`, in index order, on up to [`crate::jobs::threads`] threads, so a section takes
-/// about as long as its slowest part (usually a plane layer) instead of the sum of its parts.
-pub(super) fn run_jobs<T: Send>(count: usize, make: impl Fn(usize) -> T + Sync) -> Vec<T> {
-    let order: Vec<_> = (0..count).collect();
-    crate::jobs::run_indexed(&order, crate::jobs::threads(), make)
 }

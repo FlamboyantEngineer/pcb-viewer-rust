@@ -62,9 +62,7 @@ pub(super) fn ink(color: Color32) -> Rgba {
 
 /// `color` with `alpha` of 255 of its opacity.
 pub(super) fn veil(color: Color32, alpha: u8) -> Rgba {
-    let color = ink(color);
-    let alpha = (u16::from(color.0[3]) * u16::from(alpha) + 127) / 255;
-    color.with_alpha(alpha as u8)
+    ink(color).faded(alpha)
 }
 
 #[cfg(test)]

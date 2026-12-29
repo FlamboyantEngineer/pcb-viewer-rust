@@ -9,6 +9,8 @@ mod fixture;
     reason = "a context of OpenGL is made and read by hand, and not all of it is used here"
 )]
 mod screen;
+#[path = "fixture/shown.rs"]
+mod shown;
 
 use std::collections::BTreeSet;
 use std::sync::Arc;
@@ -17,20 +19,21 @@ use ecad_egui::assembly::{AlignPicks, AlignStep, Feature, FeatureId, Features, P
 use ecad_egui::contact::clearances;
 use ecad_egui::material::{Assignment, Material, MaterialMap};
 use ecad_egui::measure::{BodyId, BodyPart, Quantity, Query, Subject};
-use ecad_egui::{Clip, InstanceLook, MeshId, Scene3dData, Scene3dEvents, Scene3dView, ViewPreset};
+use ecad_egui::{Clip, InstanceLook, MeshId, Scene3dData, Scene3dView, ViewPreset};
 use ecad_field::Plane;
 use ecad_model::Board;
 use ecad_model::board::{Component, Drill, Hole, Model3d, Pad, Track, ViaProtection};
 use ecad_model::geometry::{Color, Contour, Shape as Line, Size, mm};
 use ecad_model::layer::Layer;
-use egui::{Event, Modifiers, PointerButton, Pos2};
-use fixture::{Harness, p};
+use egui::Pos2;
+use fixture::p;
 use pcb_scene3d::SceneOptions;
 use pcb_scene3d::contact::Settings;
 use pcb_scene3d::loaders::{LoadedModel, ModelError, ModelLoader};
 use pcb_scene3d::mesh::Mesh;
 #[cfg(target_os = "linux")]
 use screen::{Api, Screen};
+use shown::Shown;
 
 const FADED: u32 = 1;
 const SOLID: u32 = 2;
@@ -131,20 +134,7 @@ fn materials(scene: &Scene3dData) -> Arc<MaterialMap> {
     })
 }
 
-struct Shown {
-    h: Harness,
-    view: Scene3dView,
-}
-
 impl Shown {
-    fn frame(&mut self) -> Scene3dEvents {
-        let mut events = Scene3dEvents::default();
-        let view = &mut self.view;
-        self.h
-            .frame_only(|ui| events = view.show(ui, &BTreeSet::new()));
-        events
-    }
-
     fn at(&self, place: [f32; 3]) -> Pos2 {
         self.view.project(place).unwrap()
     }
@@ -154,18 +144,8 @@ impl Shown {
         // The handles of what the last click has selected take the pointer.
         self.view.select_instance(None).unwrap();
         let pos = self.at(place);
-        self.h.hover(pos.x, pos.y);
-        self.frame();
-        let [_, end] = [true, false].map(|pressed| {
-            self.h.event(Event::PointerButton {
-                pos,
-                button: PointerButton::Primary,
-                pressed,
-                modifiers: Modifiers::NONE,
-            });
-            self.frame()
-        });
-        let hit = end.clicked.flatten();
+        self.press(pos);
+        let hit = self.release(pos).clicked.flatten();
         let hit = hit.unwrap_or_else(|| panic!("nothing at {place:?}"));
         (hit.mesh.instance, hit.component, hit.world[2], hit.cut_face)
     }
@@ -271,10 +251,7 @@ fn used(shown: &mut Shown) -> impl PartialEq + std::fmt::Debug + use<> {
 /// PV-V3D-7.3, PV-V3D-7.6
 #[test]
 fn a_faded_copy_of_a_board_is_used_as_the_opaque_one() {
-    let mut shown = Shown {
-        h: Harness::new(),
-        view: Scene3dView::new(Arc::new(scene())),
-    };
+    let mut shown = Shown::showing(Scene3dView::new(Arc::new(scene())));
     shown.view.set_assembly_editing(true);
     shown.view.camera.preset(ViewPreset::Top);
     shown.frame();

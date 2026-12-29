@@ -76,6 +76,19 @@ impl Point {
         (self.x.abs_diff(other.x) as f64).hypot(self.y.abs_diff(other.y) as f64)
     }
 
+    /// Euclidean distance to the nearest point of the segment from `a` to `b`, in nanometres.
+    pub fn distance_to_segment(self, a: Point, b: Point) -> f64 {
+        let (dx, dy) = (span(a.x, b.x), span(a.y, b.y));
+        let (px, py) = (span(a.x, self.x), span(a.y, self.y));
+        let square = dx * dx + dy * dy;
+        let t = if square > 0.0 {
+            ((px * dx + py * dy) / square).clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        (px - t * dx).hypot(py - t * dy)
+    }
+
     /// Rotates the point counter-clockwise by `degrees` around `center`. An angle that is not
     /// finite counts as 0.
     #[must_use]
@@ -147,7 +160,7 @@ pub(crate) fn span(from: Coord, to: Coord) -> f64 {
 }
 
 /// An angle as the model's helpers use it: one that is not finite counts as 0.
-pub(crate) fn finite_angle(degrees: f64) -> f64 {
+pub fn finite_angle(degrees: f64) -> f64 {
     if degrees.is_finite() { degrees } else { 0.0 }
 }
 
@@ -161,6 +174,22 @@ fn is_quarter_turn(degrees: f64) -> bool {
 pub fn normalize_degrees(degrees: f64) -> f64 {
     let a = finite_angle(degrees).rem_euclid(360.0);
     if a >= 360.0 { 0.0 } else { a }
+}
+
+/// How far two directions are apart, in degrees from 0 to 180: 359 and 1 are 2 apart. An angle that is not finite makes
+/// it 0.
+pub fn degrees_apart(a: f64, b: f64) -> f64 {
+    let turn = normalize_degrees(a - b);
+    turn.min(360.0 - turn)
+}
+
+/// The point of a circle at an angle.
+pub(crate) fn arc_point(center: Point, radius: Coord, degrees: f64) -> Point {
+    let (sin, cos) = degrees.to_radians().sin_cos();
+    Point::from_f64(
+        center.x as f64 + radius as f64 * cos,
+        center.y as f64 + radius as f64 * sin,
+    )
 }
 
 /// A 3D vector in nanometres, used for 3D model offsets.
@@ -300,6 +329,27 @@ impl BBox {
             self.include(other.min);
             self.include(other.max);
         }
+    }
+
+    /// Whether `p` is in the box or on its edge.
+    pub fn contains(&self, p: Point) -> bool {
+        (self.min.x..=self.max.x).contains(&p.x) && (self.min.y..=self.max.y).contains(&p.y)
+    }
+
+    /// Whether all of `other` is in the box or on its edge. [`BBox::EMPTY`] is in every box.
+    pub fn contains_box(&self, other: &BBox) -> bool {
+        self.min.x <= other.min.x
+            && self.min.y <= other.min.y
+            && self.max.x >= other.max.x
+            && self.max.y >= other.max.y
+    }
+
+    /// Whether the boxes overlap or touch.
+    pub fn meets(&self, other: &BBox) -> bool {
+        self.min.x <= other.max.x
+            && other.min.x <= self.max.x
+            && self.min.y <= other.max.y
+            && other.min.y <= self.max.y
     }
 
     /// Width of the box, zero when empty.
@@ -465,24 +515,25 @@ impl Contour {
     /// handedness, which reverses arc sweeps.
     #[must_use]
     pub fn mapped(&self, f: impl Fn(Point) -> Point, mirrored: bool) -> Contour {
-        self.mapped_dyn(&f, mirrored)
+        let mut out = self.clone();
+        out.move_points(&f, mirrored);
+        out
     }
 
-    fn mapped_dyn(&self, f: &dyn Fn(Point) -> Point, mirrored: bool) -> Contour {
-        Contour {
-            start: f(self.start),
-            segments: self
-                .segments
-                .iter()
-                .map(|s| match *s {
-                    PathSegment::Line { to } => PathSegment::Line { to: f(to) },
-                    PathSegment::Arc { center, to, sweep } => PathSegment::Arc {
-                        center: f(center),
-                        to: f(to),
-                        sweep: if mirrored { -sweep } else { sweep },
-                    },
-                })
-                .collect(),
+    /// [`Contour::mapped`] in place.
+    fn move_points(&mut self, f: &dyn Fn(Point) -> Point, mirrored: bool) {
+        self.start = f(self.start);
+        for segment in &mut self.segments {
+            match segment {
+                PathSegment::Line { to } => *to = f(*to),
+                PathSegment::Arc { center, to, sweep } => {
+                    *center = f(*center);
+                    *to = f(*to);
+                    if mirrored {
+                        *sweep = -*sweep;
+                    }
+                }
+            }
         }
     }
 
@@ -655,16 +706,7 @@ impl Contour {
 
     /// Moves every point by `delta`.
     pub fn translate(&mut self, delta: Point) {
-        self.start = self.start + delta;
-        for seg in &mut self.segments {
-            match seg {
-                PathSegment::Line { to } => *to = *to + delta,
-                PathSegment::Arc { center, to, .. } => {
-                    *center = *center + delta;
-                    *to = *to + delta;
-                }
-            }
-        }
+        self.move_points(&|p| p + delta, false);
     }
 }
 
@@ -999,6 +1041,29 @@ impl Polygon {
             holes: Vec::new(),
         }
     }
+
+    /// The outline, then the holes.
+    pub fn rings(&self) -> impl Iterator<Item = &Contour> {
+        std::iter::once(&self.outline).chain(&self.holes)
+    }
+
+    /// The outline, then the holes, to change them.
+    pub fn rings_mut(&mut self) -> impl Iterator<Item = &mut Contour> {
+        std::iter::once(&mut self.outline).chain(&mut self.holes)
+    }
+
+    /// The polygon with every point mapped through `f`, see [`Contour::mapped`].
+    #[must_use]
+    pub fn mapped(&self, f: impl Fn(Point) -> Point, mirrored: bool) -> Polygon {
+        let mut out = self.clone();
+        out.move_points(&f, mirrored);
+        out
+    }
+
+    /// [`Polygon::mapped`] in place.
+    pub(crate) fn move_points(&mut self, f: &dyn Fn(Point) -> Point, mirrored: bool) {
+        self.rings_mut().for_each(|r| r.move_points(f, mirrored));
+    }
 }
 
 /// A basic drawable shape.
@@ -1094,11 +1159,7 @@ impl Shape {
                 start_angle,
                 sweep,
             } => {
-                let (s, c) = finite_angle(*start_angle).to_radians().sin_cos();
-                let start = Point::from_f64(
-                    center.x as f64 + *radius as f64 * c,
-                    center.y as f64 + *radius as f64 * s,
-                );
+                let start = arc_point(*center, *radius, finite_angle(*start_angle));
                 let new_center = f(*center);
                 Shape::Arc {
                     center: new_center,
@@ -1133,16 +1194,17 @@ impl Shape {
                 let a = f(*min);
                 let b = f(*max);
                 if is_quarter_turn(rotation) {
+                    let BBox { min, max } = [a, b].into_iter().collect();
                     Shape::Rect {
-                        min: Point::new(a.x.min(b.x), a.y.min(b.y)),
-                        max: Point::new(a.x.max(b.x), a.y.max(b.y)),
+                        min,
+                        max,
                         corner_radius: *corner_radius,
                     }
                 } else if *corner_radius > 0 {
-                    let lo = Point::new(min.x.min(max.x), min.y.min(max.y));
-                    let hi = Point::new(min.x.max(max.x), min.y.max(max.y));
-                    let contour = Contour::rounded_rect(lo, hi, *corner_radius);
-                    Shape::Polygon(Polygon::simple(contour.mapped_dyn(f, mirrored)))
+                    let b = BBox::from_iter([*min, *max]);
+                    let mut contour = Contour::rounded_rect(b.min, b.max, *corner_radius);
+                    contour.move_points(f, mirrored);
+                    Shape::Polygon(Polygon::simple(contour))
                 } else {
                     let c = f(Point::new(max.x, min.y));
                     let d = f(Point::new(min.x, max.y));
@@ -1152,14 +1214,7 @@ impl Shape {
             Shape::Polyline { points } => Shape::Polyline {
                 points: points.iter().map(|p| f(*p)).collect(),
             },
-            Shape::Polygon(poly) => Shape::Polygon(Polygon {
-                outline: poly.outline.mapped_dyn(f, mirrored),
-                holes: poly
-                    .holes
-                    .iter()
-                    .map(|h| h.mapped_dyn(f, mirrored))
-                    .collect(),
-            }),
+            Shape::Polygon(poly) => Shape::Polygon(poly.mapped(f, mirrored)),
             Shape::Bezier { points } => Shape::Bezier {
                 points: points.map(f),
             },
@@ -1206,15 +1261,11 @@ impl Shape {
                 max,
                 corner_radius,
             } => {
-                let low = Point::new(min.x.min(max.x), min.y.min(max.y));
-                let high = Point::new(min.x.max(max.x), min.y.max(max.y));
-                vec![closed(&Contour::rounded_rect(low, high, *corner_radius))]
+                let b = BBox::from_iter([*min, *max]);
+                vec![closed(&Contour::rounded_rect(b.min, b.max, *corner_radius))]
             }
             Shape::Polyline { points } => vec![points.clone()],
-            Shape::Polygon(polygon) => std::iter::once(&polygon.outline)
-                .chain(&polygon.holes)
-                .map(closed)
-                .collect(),
+            Shape::Polygon(polygon) => polygon.rings().map(closed).collect(),
             Shape::Bezier { points } => {
                 vec![flatten_bezier(points, bezier_steps(points, tolerance))]
             }
@@ -1238,10 +1289,7 @@ impl Shape {
                 *max = *max + delta;
             }
             Shape::Polyline { points } => points.iter_mut().for_each(|p| *p = *p + delta),
-            Shape::Polygon(p) => {
-                p.outline.translate(delta);
-                p.holes.iter_mut().for_each(|h| h.translate(delta));
-            }
+            Shape::Polygon(p) => p.rings_mut().for_each(|ring| ring.translate(delta)),
             Shape::Bezier { points } => points.iter_mut().for_each(|p| *p = *p + delta),
         }
         s
@@ -1366,15 +1414,14 @@ impl Shape {
                 corner_radius,
             } => {
                 if *corner_radius > 0 && !same {
-                    let lo = Point::new(min.x.min(max.x), min.y.min(max.y));
-                    let hi = Point::new(min.x.max(max.x), min.y.max(max.y));
-                    let contour = Contour::rounded_rect(lo, hi, *corner_radius);
+                    let b = BBox::from_iter([*min, *max]);
+                    let contour = Contour::rounded_rect(b.min, b.max, *corner_radius);
                     return Shape::Polygon(Polygon::simple(contour.scaled(sx, sy, tolerance)));
                 }
-                let (a, b) = (sp(*min), sp(*max));
+                let BBox { min, max } = [sp(*min), sp(*max)].into_iter().collect();
                 Shape::Rect {
-                    min: Point::new(a.x.min(b.x), a.y.min(b.y)),
-                    max: Point::new(a.x.max(b.x), a.y.max(b.y)),
+                    min,
+                    max,
                     corner_radius: scale(*corner_radius, k),
                 }
             }
@@ -1767,6 +1814,18 @@ pub enum HAlign {
     Right,
 }
 
+impl HAlign {
+    /// The alignment of the text seen from the other side, or turned by half.
+    #[must_use]
+    pub fn flipped(self) -> Self {
+        match self {
+            Self::Left => Self::Right,
+            Self::Center => Self::Center,
+            Self::Right => Self::Left,
+        }
+    }
+}
+
 /// Vertical text alignment.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 #[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
@@ -1779,6 +1838,18 @@ pub enum VAlign {
     Middle,
     /// Anchor at the baseline/bottom.
     Bottom,
+}
+
+impl VAlign {
+    /// The alignment of the text upside down.
+    #[must_use]
+    pub fn flipped(self) -> Self {
+        match self {
+            Self::Top => Self::Bottom,
+            Self::Middle => Self::Middle,
+            Self::Bottom => Self::Top,
+        }
+    }
 }
 
 /// Font and placement of a piece of text.
@@ -1991,6 +2062,69 @@ impl Text {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_box_holds_its_edge_and_meets_what_touches_it() {
+        let boxed = |a: Coord, b: Coord| BBox::from_iter([Point::new(b, a), Point::new(a, b)]);
+        let b = boxed(0, 10);
+        assert!(b.contains(Point::new(0, 10)) && !b.contains(Point::new(11, 5)));
+        assert!(b.contains_box(&boxed(0, 10)) && b.contains_box(&BBox::EMPTY));
+        assert!(!b.contains_box(&boxed(5, 11)));
+        assert!(b.meets(&boxed(10, 20)) && boxed(-5, 0).meets(&b));
+        assert!(!b.meets(&boxed(11, 20)) && !b.meets(&BBox::EMPTY));
+        assert!(!BBox::EMPTY.contains(Point::ZERO));
+    }
+
+    #[test]
+    fn directions_beside_zero_are_close() {
+        for (a, b, apart) in [
+            (359.0, 1.0, 2.0),
+            (1.0, 359.0, 2.0),
+            (-90.0, 270.0, 0.0),
+            (0.0, 180.0, 180.0),
+            (10.0, 200.0, 170.0),
+            (f64::NAN, 5.0, 0.0),
+        ] {
+            assert_eq!(degrees_apart(a, b), apart, "{a} {b}");
+        }
+    }
+
+    #[test]
+    fn a_segment_is_nearest_at_an_end_or_between() {
+        let (a, b) = (Point::new(0, 0), Point::new(10, 0));
+        let to = |x, y| Point::new(x, y).distance_to_segment(a, b);
+        assert_eq!(
+            [to(5, 4), to(-3, 4), to(13, -4), to(7, 0)],
+            [4.0, 5.0, 5.0, 0.0]
+        );
+        assert_eq!(Point::new(3, 4).distance_to_segment(a, a), 5.0);
+    }
+
+    #[test]
+    fn a_polygon_is_mapped_with_its_holes() {
+        let area = Polygon {
+            outline: Contour::rect(Point::ZERO, Point::new(10, 10)),
+            holes: vec![Contour::circle(Point::new(5, 4), 2)],
+        };
+        let over = area.mapped(|p| Point::new(p.x, -p.y), true);
+        assert_eq!(over.rings().count(), 2);
+        assert_eq!(
+            over.outline.bbox(),
+            BBox::from_iter([Point::ZERO, Point::new(10, -10)])
+        );
+        let mut circle = Contour::circle(Point::new(5, -4), 2);
+        for segment in &mut circle.segments {
+            if let PathSegment::Arc { sweep, .. } = segment {
+                *sweep = -180.0;
+            }
+        }
+        assert_eq!(over.holes, [circle]);
+        let mut moved = area.clone();
+        moved
+            .rings_mut()
+            .for_each(|ring| ring.translate(Point::new(1, 2)));
+        assert_eq!(moved, area.mapped(|p| p + Point::new(1, 2), false));
+    }
 
     #[test]
     fn bbox_center_is_safe_on_empty_and_huge_boxes() {

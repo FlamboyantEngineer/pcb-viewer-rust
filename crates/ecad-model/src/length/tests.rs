@@ -17,10 +17,7 @@ fn smd(board: &mut Board, comp: usize, number: &str, at: Point, layer: Layer) ->
             width: mm(1.0),
             height: mm(1.0),
         },
-        copper: Some(LayerSpan {
-            from: layer,
-            to: layer,
-        }),
+        copper: Some(LayerSpan::on(layer)),
         net: Some(0),
         ..Default::default()
     });

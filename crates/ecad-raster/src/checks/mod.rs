@@ -149,6 +149,11 @@ pub(crate) fn is_unconnected_name(name: &str) -> bool {
     name.starts_with("unconnected-(")
 }
 
+/// How many entries a report with this `limit` has: 50 for `0`.
+fn most(limit: usize) -> usize {
+    if limit == 0 { 50 } else { limit }
+}
+
 /// `items` without repeats, in order.
 pub(crate) fn distinct<T: Copy + PartialEq>(items: Vec<T>) -> Vec<T> {
     let mut out: Vec<T> = Vec::with_capacity(items.len());

@@ -30,9 +30,11 @@ pub(super) struct Fields {
     /// The serials for which `picker` was last swept.
     picked_for: (u64, u64),
     last_probe: Remembered<PickKey, Option<Probe>>,
-    pins: Option<PinsSeen>,
-    /// Whether the place of a profile that is looked at is seen.
-    pub on_profile: Remembered<(PickKey, V3), bool>,
+    last_solid: Remembered<PickKey, Option<Probe>>,
+    /// Which pins and hotspots are seen, which setup markers, and the place of a profile looked at.
+    pins: PlacesSeen,
+    pub markers: PlacesSeen,
+    pub on_profile: PlacesSeen,
 }
 
 /// The surfaces with a field, and which meshes of the scene they are on.
@@ -42,8 +44,8 @@ struct Surfaces {
     covered: Arc<HashSet<usize>>,
 }
 
-/// Which pins are seen, and what that depends on.
-type PinsSeen = (PickKey, Vec<Pin>, Vec<bool>);
+/// Which of some places are seen ([`Scene3dView::places_seen`]).
+pub(super) type PlacesSeen = Remembered<(PickKey, Vec<Option<V3>>), Vec<bool>>;
 
 /// What is seen of the fields and through what is around them.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -71,7 +73,9 @@ impl Fields {
         self.serial += 1;
         self.bound = None;
         self.last_probe.forget();
-        self.pins = None;
+        self.last_solid.forget();
+        self.pins.forget();
+        self.markers.forget();
     }
 
     fn surfaces(&mut self, scene: &Scene3dData) -> &Surfaces {
@@ -284,7 +288,7 @@ thread_local! {
 }
 
 /// A pin on a surface seen at a low angle is hit a little beside its place, in millimetres.
-const NEAR: f64 = 0.02;
+pub(super) const NEAR: f64 = 0.02;
 
 impl Scene3dView {
     /// Shows fields on the scene, the last on top. Buffers of layers that are given again, or whose
@@ -379,17 +383,15 @@ impl Scene3dView {
 
     /// What a probe at a screen position of the last frame gives, also without the pointer there.
     pub fn probe_at(&mut self, at: Pos2) -> Option<Probe> {
-        let (rect, _) = self.picture.last;
-        let shown = self.filter();
-        rect.contains(at).then(|| self.probe(rect, &shown, at))?
+        let (rect, shown) = self.last_at(at)?;
+        self.probe(rect, &shown, at)
     }
 
     /// The visible surface at a screen position of the last frame, also when the view has no field:
     /// a place to trace from, for instance.
     pub fn surface_at(&mut self, at: Pos2) -> Option<Probe> {
-        let (rect, _) = self.picture.last;
-        let shown = self.filter();
-        rect.contains(at).then(|| self.surface(rect, &shown, at))?
+        let (rect, shown) = self.last_at(at)?;
+        self.surface(rect, &shown, at)
     }
 
     /// Whether a scene point is in the last picture with nothing before it, by the rules of
@@ -397,24 +399,22 @@ impl Scene3dView {
     /// fields. A point nearer or farther than what the camera draws is not in it. Says nothing about a
     /// surface at the point itself, which may be on a hidden layer.
     pub fn is_visible(&mut self, p: V3) -> bool {
-        self.visible_position(p, false).is_some()
-    }
-
-    /// The optional depth override affects only obstructions inside the camera frustum.
-    pub(super) fn visible_position(&mut self, p: V3, through_parts: bool) -> Option<Pos2> {
-        let (rect, m) = self.picture.last;
-        let at = p.map(|v| v as f32);
-        let row = |r: usize| m[r] * at[0] + m[4 + r] * at[1] + m[8 + r] * at[2] + m[12 + r];
-        let position = self
-            .project(at)
-            .filter(|q| row(2).abs() <= row(3) && rect.contains(*q))?;
-        if through_parts {
-            return Some(position);
+        if self.position_drawn(p).is_none() {
+            return false;
         }
         let (frame, shown) = (self.field_frame(1.0), self.filter());
         let data = Arc::clone(&self.data);
         self.sees(&frame.candidates(&data, &shown), p, NEAR)
-            .then_some(position)
+    }
+
+    /// Where a scene point is in the last picture, whatever is before it. One nearer or farther than
+    /// what the camera draws is not in it.
+    pub(super) fn position_drawn(&self, p: V3) -> Option<Pos2> {
+        let (rect, m) = self.picture.last;
+        let at = p.map(|v| v as f32);
+        let row = |r: usize| m[r] * at[0] + m[4 + r] * at[1] + m[8 + r] * at[2] + m[12 + r];
+        self.project(at)
+            .filter(|q| row(2).abs() <= row(3) && rect.contains(*q))
     }
 
     pub(super) fn field_frame(&mut self, density: f32) -> FieldFrame {
@@ -471,16 +471,21 @@ impl Scene3dView {
 
     /// The first surface of a frame at a point of the view.
     fn first(&mut self, frame: &FieldFrame, rect: Rect, shown: &Filter, at: Pos2) -> Option<Probe> {
-        let (origin, dir) = self.ray_at(rect, at);
         let data = Arc::clone(&self.data);
-        let candidates = frame.candidates(&data, shown);
-        let hit = probe(
-            self.picker(),
-            &candidates,
-            origin.map(f64::from),
-            dir.map(f64::from),
-        );
-        hit.map(|(_, probe)| probe.within(&data))
+        self.first_of(&frame.candidates(&data, shown), rect, at)
+    }
+
+    /// The first of the surfaces of a frame ([`FieldFrame::candidates`]) at a point of the view.
+    pub(super) fn first_of(
+        &mut self,
+        surfaces: &[Candidate<'_>],
+        rect: Rect,
+        at: Pos2,
+    ) -> Option<Probe> {
+        let (origin, dir) = self.ray_at(rect, at);
+        let (origin, dir) = (origin.map(f64::from), dir.map(f64::from));
+        let (_, probe) = probe(self.picker(), surfaces, origin, dir)?;
+        Some(probe.within(&self.data))
     }
 
     /// The scene without its fields, as if all of it were solid: for picking bodies, by the triangles
@@ -496,8 +501,13 @@ impl Scene3dView {
 
     /// The surface that is seen first at a point of the view when all of the scene is solid.
     pub(super) fn solid(&mut self, rect: Rect, shown: &Filter, at: Pos2) -> Option<Probe> {
+        let key = self.solid_key(rect, shown, at);
+        if let Some(probe) = self.values.fields.last_solid.get(&key) {
+            return probe;
+        }
         let frame = self.solid_frame();
-        self.first(&frame, rect, shown, at)
+        let probe = self.first(&frame, rect, shown, at);
+        self.values.fields.last_solid.put(key, probe)
     }
 
     pub(super) fn setting(&self) -> Setting {
@@ -528,26 +538,30 @@ impl Scene3dView {
         (sub(p, back), scaled(back, 1.0 / far), far)
     }
 
-    /// Whether each pin and each hotspot is seen: nothing nearer to the eye hides its place.
-    fn pins_seen(&mut self, shown: &Filter, places: &[Option<V3>]) -> Vec<bool> {
+    /// Whether each of some scene points is seen: nothing nearer to the eye than `near` millimetres before
+    /// it hides it. `None` is not. `kept` has the last answer to the same question.
+    pub(super) fn places_seen(
+        &mut self,
+        shown: &Filter,
+        places: Vec<Option<V3>>,
+        near: f64,
+        kept: fn(&mut Fields) -> &mut PlacesSeen,
+    ) -> Vec<bool> {
+        if places.iter().all(Option::is_none) {
+            return vec![false; places.len()];
+        }
         // Wherever on the screen they are.
-        let key = self.pick_key(Rect::ZERO, shown, Pos2::ZERO);
-        if let Some((last, pins, seen)) = &self.values.fields.pins
-            && *last == key
-            && pins.iter().eq(self.pins.iter().chain(&self.hotspots))
-        {
-            return seen.clone();
+        let key = (self.pick_key(Rect::ZERO, shown, Pos2::ZERO), places);
+        if let Some(seen) = kept(&mut self.values.fields).get(&key) {
+            return seen;
         }
         let frame = self.field_frame(1.0);
         let data = Arc::clone(&self.data);
         let surfaces = frame.candidates(&data, shown);
-        let places = places.iter();
-        let seen: Vec<bool> = places
-            .map(|p| p.is_some_and(|p| self.sees(&surfaces, p, NEAR)))
+        let seen = (key.1.iter())
+            .map(|p| p.is_some_and(|p| self.sees(&surfaces, p, near)))
             .collect();
-        let pins = self.pins.iter().chain(&self.hotspots).cloned().collect();
-        self.values.fields.pins = Some((key, pins, seen.clone()));
-        seen
+        kept(&mut self.values.fields).put(key, seen)
     }
 
     /// Where a pin is, while the surface it is on is part of the picture.
@@ -569,7 +583,7 @@ impl Scene3dView {
 
     /// Where a pin at a scene point is painted.
     fn pin_on_screen(&self, place: V3, rect: Rect) -> Option<Pos2> {
-        let at = self.project(place.map(|v| v as f32))?;
+        let at = self.seen(place)?;
         rect.contains(at).then_some(at)
     }
 
@@ -579,7 +593,7 @@ impl Scene3dView {
         }
         let all = self.pins.iter().chain(&self.hotspots);
         let places: Vec<_> = all.map(|p| self.pin_place(p, shown)).collect();
-        let seen = self.pins_seen(shown, &places);
+        let seen = self.places_seen(shown, places.clone(), NEAR, |f| &mut f.pins);
         let pins = self.pins.iter().map(|p| (p, pins::Look::Pin));
         let hotspots = self.hotspots.iter().map(|p| (p, pins::Look::Hotspot));
         for (((pin, look), seen), place) in pins.chain(hotspots).zip(seen).zip(places) {
@@ -617,7 +631,8 @@ mod tests {
     use pcb_scene3d::math::IDENTITY;
     use pcb_scene3d::mesh::Mesh;
 
-    use super::super::{ViewPreset, m32};
+    use super::super::fixture::frame;
+    use super::super::{Placement, SetupAnchor, SetupMarker, ViewPreset, m32};
     use super::*;
     use crate::canvas::fixture::Harness;
     use crate::field::ProfileMark;
@@ -741,5 +756,37 @@ mod tests {
         });
         assert_eq!(frame(&mut view), 1);
         assert_eq!(frame(&mut view), 0);
+
+        view.setup = (0..5_u8)
+            .map(|i| SetupMarker {
+                id: i.to_string(),
+                label: String::new(),
+                anchor: SetupAnchor::World([f64::from(i), 0.0, 0.0]),
+                color: egui::Color32::RED,
+                enabled: true,
+                selected: false,
+            })
+            .collect();
+        assert_eq!(frame(&mut view), 1);
+        assert_eq!(frame(&mut view), 0);
+        view.camera.yaw += 1.0;
+        assert_eq!(frame(&mut view), 2, "the profile and all markers");
+    }
+
+    /// PV-V3D-10.1
+    #[test]
+    fn a_placement_looks_once_at_what_is_under_the_pointer() {
+        let mut view = Scene3dView::new(scene());
+        view.camera.preset(ViewPreset::Top);
+        view.placement = Some(Placement::Surface);
+        let mut harness = Harness::new();
+        frame(&mut harness, &mut view);
+        let at = view.project([1.0, 2.0, 0.0]).unwrap();
+        harness.hover(at.x, at.y);
+        let before = LISTS.with(std::cell::Cell::get);
+        for _ in 0..3 {
+            assert!(frame(&mut harness, &mut view).preview.is_some());
+        }
+        assert_eq!(LISTS.with(std::cell::Cell::get) - before, 1);
     }
 }

@@ -5,7 +5,7 @@ use egui::{ComboBox, DragValue, Ui};
 
 use super::{Facing, SectionPlane, layer_heights};
 use crate::assembly::LengthUnit;
-use crate::scene3d::Scene3dData;
+use crate::scene3d::{Scene3dData, extent};
 use crate::words::{SectionWord as Word, decimals, say};
 
 /// Controls for a section of `scene`: which way it lies, its place, the layers it can snap to, the
@@ -109,21 +109,10 @@ pub fn section_controls(
 
 /// From where to where a scene reaches along an axis, with a little room.
 fn reach(scene: &Scene3dData, axis: V3) -> [f64; 2] {
-    let (low, high) = scene.bounds;
-    if low[0] > high[0] {
+    if scene.bounds.0[0] > scene.bounds.1[0] {
         return [-1e3, 1e3];
     }
-    let end = |far: bool| {
-        (0..3).fold(0.0, |sum, k| {
-            let v = if (axis[k] > 0.0) == far {
-                high[k]
-            } else {
-                low[k]
-            };
-            sum + axis[k] * f64::from(v)
-        })
-    };
-    let (from, to) = (end(false), end(true));
+    let [from, to] = extent(&scene.bounds, axis);
     let more = (to - from) * 0.1 + 0.1;
     [from - more, to + more]
 }

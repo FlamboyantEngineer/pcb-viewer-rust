@@ -1,10 +1,5 @@
 //! Turns the points of a report from board axes, in which the checks work, into those of the
 //! request ([`FrameSpec::y_down`](crate::FrameSpec::y_down)).
-#![expect(
-    clippy::unneeded_field_pattern,
-    reason = "every field is named, so that a new one does not compile until someone has \
-              decided whether it is a point"
-)]
 
 use ecad_draw::Pt;
 
@@ -61,238 +56,38 @@ impl Points for [Pt; 2] {
     }
 }
 
-impl Points for CompareReport {
-    fn turn(&mut self, on: &Frame) {
-        let Self {
-            frame: _,
-            a_mm2: _,
-            b_mm2: _,
-            both_mm2: _,
-            a_only_mm2: _,
-            b_only_mm2: _,
-            iou: _,
-            both_bounds,
-            image: _,
-        } = self;
-        both_bounds.turn(on);
-    }
+/// Implements [`Points`]: the fields with points in them first, then the others.
+macro_rules! points {
+    ($($report:ident { $($point:ident),+ } without { $($other:ident),+ })+) => {$(
+        #[expect(
+            clippy::unneeded_field_pattern,
+            reason = "every field is named, so that a new one does not compile until someone has \
+                      decided whether it is a point"
+        )]
+        impl Points for $report {
+            fn turn(&mut self, on: &Frame) {
+                let Self { $($point,)+ $($other: _,)+ } = self;
+                $($point.turn(on);)+
+            }
+        }
+    )+};
 }
 
-impl Points for CrosstalkReport {
-    fn turn(&mut self, on: &Frame) {
-        let Self {
-            frame: _,
-            layer_pairs: _,
-            not_checked: _,
-            pairs,
-            total: _,
-            images: _,
-        } = self;
-        pairs.turn(on);
-    }
-}
-
-impl Points for CrosstalkPair {
-    fn turn(&mut self, on: &Frame) {
-        let Self {
-            layer_a: _,
-            layer_b: _,
-            net_a: _,
-            net_b: _,
-            overlap_mm2: _,
-            bounds,
-            center,
-        } = self;
-        bounds.turn(on);
-        center.turn(on);
-    }
-}
-
-impl Points for EdgeReport {
-    fn turn(&mut self, on: &Frame) {
-        let Self {
-            frame: _,
-            heat_scale_mm: _,
-            nets,
-            total: _,
-            images: _,
-        } = self;
-        nets.turn(on);
-    }
-}
-
-impl Points for EdgeNet {
-    fn turn(&mut self, on: &Frame) {
-        let Self {
-            net: _,
-            layer: _,
-            min_mm: _,
-            at,
-            capped: _,
-        } = self;
-        at.turn(on);
-    }
-}
-
-impl Points for CourtyardReport {
-    fn turn(&mut self, on: &Frame) {
-        let Self {
-            frame: _,
-            components_checked: _,
-            without_courtyard: _,
-            hits,
-            total: _,
-            images: _,
-        } = self;
-        hits.turn(on);
-    }
-}
-
-impl Points for CourtyardHit {
-    fn turn(&mut self, on: &Frame) {
-        let Self {
-            component: _,
-            designator: _,
-            side: _,
-            layer: _,
-            net: _,
-            area_mm2: _,
-            center,
-        } = self;
-        center.turn(on);
-    }
-}
-
-impl Points for KeepoutReport {
-    fn turn(&mut self, on: &Frame) {
-        let Self {
-            frame: _,
-            keepouts: _,
-            hits,
-            total: _,
-            images: _,
-        } = self;
-        hits.turn(on);
-    }
-}
-
-impl Points for KeepoutHit {
-    fn turn(&mut self, on: &Frame) {
-        let Self {
-            zone: _,
-            graphic: _,
-            layer: _,
-            kind: _,
-            net: _,
-            area_mm2: _,
-            center,
-        } = self;
-        center.turn(on);
-    }
-}
-
-impl Points for ReturnPathReport {
-    fn turn(&mut self, on: &Frame) {
-        let Self {
-            frame: _,
-            not_checked: _,
-            reference_nets: _,
-            search_mm: _,
-            heat_scale_mm: _,
-            pairs,
-            vias,
-            images: _,
-        } = self;
-        pairs.turn(on);
-        vias.turn(on);
-    }
-}
-
-impl Points for LayerPair {
-    fn turn(&mut self, on: &Frame) {
-        let Self {
-            signal_layer: _,
-            reference_layer: _,
-            reference_nets: _,
-            nets: _,
-            routes,
-            image: _,
-        } = self;
-        routes.turn(on);
-    }
-}
-
-impl Points for Route {
-    fn turn(&mut self, on: &Frame) {
-        let Self {
-            net: _,
-            tracks: _,
-            start,
-            end,
-            length_mm: _,
-            covered_mm: _,
-            skipped_mm: _,
-            left,
-            right,
-            gaps,
-        } = self;
-        start.turn(on);
-        end.turn(on);
-        left.turn(on);
-        right.turn(on);
-        gaps.turn(on);
-    }
-}
-
-impl Points for SideStats {
-    fn turn(&mut self, on: &Frame) {
-        let Self {
-            min_mm: _,
-            mean_mm: _,
-            at,
-            capped: _,
-        } = self;
-        at.turn(on);
-    }
-}
-
-impl Points for Gap {
-    fn turn(&mut self, on: &Frame) {
-        let Self {
-            kind: _,
-            start,
-            end,
-            length_mm: _,
-        } = self;
-        start.turn(on);
-        end.turn(on);
-    }
-}
-
-impl Points for Stitch {
-    fn turn(&mut self, on: &Frame) {
-        let Self {
-            via: _,
-            net: _,
-            position,
-            layers: _,
-            layer_change: _,
-            nearest_return,
-        } = self;
-        position.turn(on);
-        nearest_return.turn(on);
-    }
-}
-
-impl Points for NearestReturn {
-    fn turn(&mut self, on: &Frame) {
-        let Self {
-            via: _,
-            pad: _,
-            net: _,
-            position,
-            distance_mm: _,
-        } = self;
-        position.turn(on);
-    }
+points! {
+    CompareReport { both_bounds } without { frame, a_mm2, b_mm2, both_mm2, a_only_mm2, b_only_mm2, iou, image }
+    CrosstalkReport { pairs } without { frame, layer_pairs, not_checked, total, images }
+    CrosstalkPair { bounds, center } without { layer_a, layer_b, net_a, net_b, overlap_mm2 }
+    EdgeReport { nets } without { frame, heat_scale_mm, total, images }
+    EdgeNet { at } without { net, layer, min_mm, capped }
+    CourtyardReport { hits } without { frame, components_checked, without_courtyard, total, images }
+    CourtyardHit { center } without { component, designator, side, layer, net, area_mm2 }
+    KeepoutReport { hits } without { frame, keepouts, total, images }
+    KeepoutHit { center } without { zone, graphic, layer, kind, net, area_mm2 }
+    ReturnPathReport { pairs, vias } without { frame, not_checked, reference_nets, search_mm, heat_scale_mm, images }
+    LayerPair { routes } without { signal_layer, reference_layer, reference_nets, nets, image }
+    Route { start, end, left, right, gaps } without { net, tracks, length_mm, covered_mm, skipped_mm }
+    SideStats { at } without { min_mm, mean_mm, capped }
+    Gap { start, end } without { kind, length_mm }
+    Stitch { position, nearest_return } without { via, net, layers, layer_change }
+    NearestReturn { position } without { via, pad, net, distance_mm }
 }

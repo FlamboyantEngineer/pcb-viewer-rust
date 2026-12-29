@@ -79,9 +79,9 @@ impl Plate {
         Rect::from_min_size(corner, self.rect.size())
     }
 
-    /// Moves it above the plates that are there already where it would lie on one, or below them where
-    /// the picture has no room above.
-    pub fn clear_of(&mut self, taken: &[Rect], picture: Rect) {
+    /// Moves it above the plates `taken` where it would lie on one, or below them where the picture has
+    /// no room above, and adds its place to them.
+    pub fn clear_of(mut self, taken: &mut Vec<Rect>, picture: Rect) -> Self {
         for is_up in [true, false] {
             let mut rect = self.rect;
             while let Some(other) = taken.iter().find(|r| r.intersects(rect)) {
@@ -94,9 +94,11 @@ impl Plate {
             }
             if rect.top() >= picture.top() && rect.bottom() <= picture.bottom() {
                 self.rect = rect;
-                return;
+                break;
             }
         }
+        taken.push(self.rect);
+        self
     }
 
     pub fn paint(self, painter: &Painter) {
@@ -134,11 +136,11 @@ mod tests {
             );
             let mut taken = Vec::new();
             for at in [pos2(290.0, 55.0), pos2(290.0, 55.0), pos2(99.0, 190.0)] {
-                let mut next = plate(at);
-                next.clear_of(&taken, picture);
+                let before = taken.clone();
+                let next = plate(at).clear_of(&mut taken, picture);
                 assert!(picture.contains_rect(next.rect), "{:?}", next.rect);
-                assert!(taken.iter().all(|r: &Rect| !r.intersects(next.rect)));
-                taken.push(next.rect);
+                assert!(before.iter().all(|r: &Rect| !r.intersects(next.rect)));
+                assert_eq!(taken.last(), Some(&next.rect));
             }
         });
         output.textures_delta.clear();

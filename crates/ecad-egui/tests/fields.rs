@@ -1,6 +1,8 @@
 //! Fields on surfaces: values against formulas, what hides what, and what is refused.
 
 mod fixture;
+#[path = "fixture/shown.rs"]
+mod shown;
 
 use std::collections::BTreeSet;
 use std::sync::Arc;
@@ -22,6 +24,7 @@ use ecad_model::layer::{Layer, LayerSpan, Side};
 use fixture::{Harness, p};
 use pcb_scene3d::loaders::NoModels;
 use pcb_scene3d::{SceneOptions, build_scene};
+use shown::Shown;
 
 /// Exact on any flat triangle.
 fn linear([x, y, z]: V3) -> f32 {
@@ -137,30 +140,14 @@ fn at_vertices(
     layer
 }
 
-struct Shown {
-    harness: Harness,
-    view: Scene3dView,
-}
-
 impl Shown {
     fn new(scene: Arc<Scene3dData>, layers: Vec<FieldLayer>) -> Self {
         let mut view = Scene3dView::new(scene);
         view.camera.preset(ViewPreset::Top);
         view.set_fields(layers.into_iter().map(Arc::new).collect());
-        let mut shown = Self {
-            harness: Harness::new(),
-            view,
-        };
+        let mut shown = Self::showing(view);
         shown.frame();
         shown
-    }
-
-    fn frame(&mut self) -> ecad_egui::Scene3dEvents {
-        let mut events = ecad_egui::Scene3dEvents::default();
-        let view = &mut self.view;
-        self.harness
-            .frame_only(|ui| events = view.show(ui, &BTreeSet::new()));
-        events
     }
 
     /// The probe where a scene point is on the screen.

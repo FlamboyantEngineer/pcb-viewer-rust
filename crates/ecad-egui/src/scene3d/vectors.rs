@@ -108,9 +108,8 @@ impl Scene3dView {
 
     /// The arrow or line at a screen position of the last frame, also without the pointer there.
     pub fn vector_at(&mut self, at: Pos2) -> Option<VectorProbe> {
-        let (rect, _) = self.picture.last;
-        let shown = self.filter();
-        rect.contains(at).then(|| self.vector(rect, &shown, at))?
+        let (rect, shown) = self.last_at(at)?;
+        self.vector(rect, &shown, at)
     }
 
     pub(super) fn vector_frame(&self, rect: Rect, shown: &Filter) -> VectorFrame {

@@ -3,12 +3,15 @@
 //! Like the board, everything is in sheet coordinates (Y-up, nanometres). Symbol graphics are
 //! already transformed by the symbol's placement, rotation and mirroring.
 
+use std::collections::hash_map::Entry;
 use std::collections::{BTreeMap, HashMap, HashSet};
 
 #[cfg(feature = "serde")]
 use serde::{Deserialize, Serialize};
 
-use crate::geometry::{BBox, Color, Coord, Fill, Point, Polygon, Shape, Size, Stroke, Text};
+use crate::geometry::{
+    BBox, Color, Coord, Fill, Point, Polygon, Shape, Size, Stroke, Text, finite_angle,
+};
 
 /// A whole schematic: one or more sheets.
 #[derive(Debug, Clone, PartialEq, Default)]
@@ -173,34 +176,51 @@ impl Default for NetRules {
 /// The path segment of a sheet that has neither an identifier nor a name.
 const UNNAMED_SHEET: &str = "?";
 
-/// Paths given out so far, each with the number to try next when it comes up again.
-#[derive(Default)]
-struct UniquePaths(HashMap<String, usize>);
+/// Tells equal names apart. Each name given out has the number to try next when it comes up again.
+///
+/// ```
+/// let mut names = ecad_model::schematic::UniqueNames::default();
+/// assert_eq!(["A", "A", "B", "A"].map(|n| names.name(n.into())), ["A", "A #2", "B", "A #3"]);
+/// assert!(!names.claim("B".into()));
+/// ```
+#[derive(Debug, Clone, Default)]
+pub struct UniqueNames(HashMap<String, usize>);
 
-impl UniquePaths {
-    /// `path`, or, when it is taken, the first free one of `path #2`, `path #3` and so on.
-    fn claim(&mut self, path: String) -> String {
-        let Some(&next) = self.0.get(&path) else {
-            self.0.insert(path.clone(), 2);
-            return path;
+impl UniqueNames {
+    /// `name`, or, when it is taken, the first free one of `name #2`, `name #3` and so on.
+    pub fn name(&mut self, name: String) -> String {
+        let Some(&next) = self.0.get(&name) else {
+            self.0.insert(name.clone(), 2);
+            return name;
         };
         let mut n = next;
         let free = loop {
-            let candidate = format!("{path} #{n}");
+            let candidate = format!("{name} #{n}");
             n += 1;
             if !self.0.contains_key(&candidate) {
                 break candidate;
             }
         };
-        self.0.insert(path, n);
+        self.0.insert(name, n);
         self.0.insert(free.clone(), 2);
         free
     }
 
-    /// The path of a further top-level sheet called `name`.
-    fn root(&mut self, name: &str) -> String {
-        self.claim(format!("/{}", segment(None, name)))
+    /// Takes a name as it is. `false` when it was taken before.
+    pub fn claim(&mut self, name: String) -> bool {
+        match self.0.entry(name) {
+            Entry::Occupied(_) => false,
+            Entry::Vacant(free) => {
+                free.insert(2);
+                true
+            }
+        }
     }
+}
+
+/// The path of a further top-level sheet called `name`.
+fn root_path(name: &str) -> String {
+    format!("/{}", segment(None, name))
 }
 
 /// The path segment of a sheet: its uid, otherwise its name. An empty one does not count, since
@@ -222,11 +242,6 @@ pub fn unit_letters(mut unit: u32) -> String {
         unit /= 26;
     }
     letters.iter().rev().collect()
-}
-
-/// `degrees`, or 0 when it is not finite.
-fn finite(degrees: f64) -> f64 {
-    if degrees.is_finite() { degrees } else { 0.0 }
 }
 
 /// One use of a sheet in the hierarchy.
@@ -460,7 +475,7 @@ impl Schematic {
         if self.expand_instances(65_536, 64 * 1024 * 1024, 8_000_000, allow_basename) {
             return Ok(());
         }
-        let mut paths = UniquePaths::default();
+        let mut paths = UniqueNames::default();
         self.instances = self
             .sheets
             .iter()
@@ -469,7 +484,7 @@ impl Schematic {
                 path: if sheet == 0 {
                     "/".into()
                 } else {
-                    paths.root(&s.name)
+                    paths.name(root_path(&s.name))
                 },
                 name: s.name.clone(),
                 sheet,
@@ -552,7 +567,7 @@ impl Schematic {
         let mut reached = vec![false; self.sheets.len()];
         reached[0] = true;
         let mut pending = 1..self.sheets.len();
-        let mut paths = UniquePaths::default();
+        let mut paths = UniqueNames::default();
         self.instances.push(SheetInstance {
             path: "/".to_owned(),
             name: self.sheets[0].name.clone(),
@@ -591,7 +606,7 @@ impl Schematic {
                 if !fits(self.instances.len(), len, sym.name.len()) {
                     return false;
                 }
-                let path = paths.claim(format!("{prefix}/{seg}"));
+                let path = paths.name(format!("{prefix}/{seg}"));
                 reached[child] = true;
                 self.instances.push(SheetInstance {
                     path,
@@ -615,7 +630,7 @@ impl Schematic {
                 }
                 reached[orphan] = true;
                 self.instances.push(SheetInstance {
-                    path: paths.root(&self.sheets[orphan].name),
+                    path: paths.name(root_path(&self.sheets[orphan].name)),
                     name: self.sheets[orphan].name.clone(),
                     sheet: orphan,
                     parent: None,
@@ -1247,13 +1262,13 @@ impl SchSymbol {
     /// assert_eq!(symbol.local_to_sheet(Point::from_mm(1.0, 2.0)), Point::from_mm(8.0, -1.0));
     /// ```
     pub fn local_to_sheet(&self, local: Point) -> Point {
-        self.position + self.mirrored(local.rotated(Point::ZERO, finite(self.rotation)))
+        self.position + self.mirrored(local.rotated(Point::ZERO, finite_angle(self.rotation)))
     }
 
     /// The inverse of [`SchSymbol::local_to_sheet`].
     pub fn sheet_to_local(&self, sheet: Point) -> Point {
         self.mirrored(sheet - self.position)
-            .rotated(Point::ZERO, -finite(self.rotation))
+            .rotated(Point::ZERO, -finite_angle(self.rotation))
     }
 
     fn mirrored(&self, Point { x, y }: Point) -> Point {
@@ -1265,13 +1280,13 @@ impl SchSymbol {
 
     /// Maps a direction in the library symbol, such as [`Pin::direction`], to the sheet. Degrees in `[0, 360)`.
     pub fn direction_to_sheet(&self, local: f64) -> f64 {
-        self.mirrored_direction(finite(local) + finite(self.rotation))
+        self.mirrored_direction(finite_angle(local) + finite_angle(self.rotation))
     }
 
     /// The inverse of [`SchSymbol::direction_to_sheet`].
     pub fn direction_to_local(&self, sheet: f64) -> f64 {
-        let turned = self.mirrored_direction(finite(sheet));
-        crate::geometry::normalize_degrees(turned - finite(self.rotation))
+        let turned = self.mirrored_direction(finite_angle(sheet));
+        crate::geometry::normalize_degrees(turned - finite_angle(self.rotation))
     }
 
     fn mirrored_direction(&self, angle: f64) -> f64 {
@@ -1608,7 +1623,7 @@ impl Pin {
 
     /// The inner end of the pin, where it meets the symbol body.
     pub fn body_end(&self) -> Point {
-        let (sin, cos) = finite(self.direction).to_radians().sin_cos();
+        let (sin, cos) = finite_angle(self.direction).to_radians().sin_cos();
         Point::from_f64(
             self.position.x as f64 + self.length as f64 * cos,
             self.position.y as f64 + self.length as f64 * sin,
@@ -1807,7 +1822,7 @@ impl NetLabel {
         }
         let mut text = self.text.clone();
         let anchor = text.position;
-        text.rotation = finite(text.rotation);
+        text.rotation = finite_angle(text.rotation);
         let angle = normalize_degrees(text.rotation);
         let offset = match self.kind {
             LabelKind::SheetPin => {

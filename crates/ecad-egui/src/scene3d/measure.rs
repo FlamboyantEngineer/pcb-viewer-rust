@@ -203,11 +203,9 @@ impl Scene3dView {
     /// Why the surface there has nothing to pick. [`MeasureError::Pending`] while the faces and edges
     /// of a large part are looked for, which goes on in each frame of the view in which this is asked.
     pub fn subject_at(&mut self, at: Pos2) -> Result<Option<Subject>, MeasureError> {
-        let (rect, _) = self.picture.last;
-        if !rect.contains(at) {
+        let Some((rect, shown)) = self.last_at(at) else {
             return Ok(None);
-        }
-        let shown = self.filter();
+        };
         self.subject_under(rect, &shown, at)
     }
 
@@ -648,8 +646,8 @@ fn write(
     labels: &mut Vec<Rect>,
 ) {
     let (text, beside) = ((text, look.text_size), at + vec2(10.0, -8.0));
-    let mut plate = Plate::new(painter, text, look.plate(), Align2::LEFT_BOTTOM, beside);
-    plate.clear_of(labels, painter.clip_rect());
-    labels.push(plate.rect);
-    plate.edged(color).paint(painter);
+    Plate::new(painter, text, look.plate(), Align2::LEFT_BOTTOM, beside)
+        .clear_of(labels, painter.clip_rect())
+        .edged(color)
+        .paint(painter);
 }

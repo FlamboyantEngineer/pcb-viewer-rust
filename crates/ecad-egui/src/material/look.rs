@@ -152,7 +152,7 @@ impl Sign {
 }
 
 /// Slanted lines over a rectangle. The painter has to clip to it.
-fn slanted(painter: &Painter, r: Rect, up: bool, every: f32, stroke: Stroke) {
+pub(crate) fn slanted(painter: &Painter, r: Rect, up: bool, every: f32, stroke: Stroke) {
     let mut x = r.left() - r.height();
     while x < r.right() {
         let (from, to) = if up {

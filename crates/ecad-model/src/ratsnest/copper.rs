@@ -7,7 +7,8 @@ use crate::Owner;
 use crate::board::{Board, Graphic, NetId, Pad, Via, Zone};
 use crate::geometry::{BBox, Contour, Point, Polygon, Shape, bezier_point, flatten_arc_into};
 use crate::layer::Layer;
-use crate::length::{Sets, endpoints, half};
+use crate::length::{endpoints, half};
+use crate::sets::Sets;
 
 /// Copper no further apart than this touches: coordinates are rounded in the source.
 const GAP: f64 = 1_000.0;
@@ -263,9 +264,7 @@ fn rings(shape: &Shape) -> (Vec<Vec<Point>>, bool) {
             max,
             corner_radius,
         } => {
-            let mut bounds = BBox::EMPTY;
-            bounds.include(*min);
-            bounds.include(*max);
+            let bounds = BBox::from_iter([*min, *max]);
             let contour = Contour::rounded_rect(bounds.min, bounds.max, *corner_radius);
             return (vec![contour.flatten(TOLERANCE)], true);
         }
@@ -275,10 +274,8 @@ fn rings(shape: &Shape) -> (Vec<Vec<Point>>, bool) {
 }
 
 fn polygon_rings(polygon: &Polygon) -> Vec<Vec<Point>> {
-    std::iter::once(&polygon.outline)
-        .chain(&polygon.holes)
-        .map(|ring| ring.flatten(TOLERANCE))
-        .collect()
+    let rings = polygon.rings();
+    rings.map(|ring| ring.flatten(TOLERANCE)).collect()
 }
 
 /// The centre line of a track or an arc.

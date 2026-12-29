@@ -48,7 +48,7 @@ impl Scene3dView {
         for side in self.sides() {
             left = clip_convex(&left, |p| inside(side, p));
         }
-        let points = left.iter().map(|p| self.project(p.map(|v| v as f32)));
+        let points = left.iter().map(|p| self.seen(*p));
         let points: Option<Vec<Pos2>> = points.collect();
         points.filter(|p| p.len() > 2).unwrap_or_default()
     }
@@ -63,7 +63,7 @@ impl Scene3dView {
     /// for drawing them and for finding them alike, so an end behind the eye takes nothing else away.
     pub(super) fn project_part(&self, [p, q]: [V3; 2]) -> Option<([Pos2; 2], [f64; 2])> {
         let part = part_within(&self.sides(), [p, q])?;
-        let [from, to] = part.map(|t| self.project(lerp(p, q, t).map(|v| v as f32)));
+        let [from, to] = part.map(|t| self.seen(lerp(p, q, t)));
         Some(([from?, to?], part))
     }
 
@@ -107,10 +107,7 @@ impl Scene3dView {
 
     /// Screen position of a point and its depth, for a place between two of them.
     fn seen_at(&self, p: V3) -> Option<(Pos2, f32)> {
-        let (_, m) = self.picture.last;
-        let q = p.map(|v| v as f32);
-        let w = m[3] * q[0] + m[7] * q[1] + m[11] * q[2] + m[15];
-        Some((self.project(q)?, w))
+        self.projected(p.map(|v| v as f32))
     }
 }
 

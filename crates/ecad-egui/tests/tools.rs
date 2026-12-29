@@ -2,6 +2,8 @@
 //! (`specs/ASSEMBLY.md` 3 and 7, `specs/MEASURE.md` 7).
 
 mod fixture;
+#[path = "fixture/shown.rs"]
+mod shown;
 
 use std::collections::BTreeSet;
 use std::sync::Arc;
@@ -18,9 +20,9 @@ use ecad_egui::scene3d::{Scene3dData, Scene3dEvents, Scene3dView};
 use ecad_egui::{HandlesOf, InstanceLook, NoHandles, PlaneEvent, PlaneGrip, PlaneHandle};
 use ecad_field::Plane;
 use egui::{Event, Key, Modifiers, Pos2, vec2};
-use fixture::Harness;
 use pcb_scene3d::Material;
 use pcb_scene3d::mesh::Mesh;
+use shown::Shown;
 
 const LEFT: u32 = 1;
 const RIGHT: u32 = 2;
@@ -45,11 +47,6 @@ fn level(features: &[Feature], up: f64) -> FeatureId {
     features.iter().find(is_level).unwrap().id
 }
 
-struct Shown {
-    harness: Harness,
-    view: Scene3dView,
-}
-
 impl Shown {
     /// The left block is selected.
     fn new() -> Self {
@@ -60,29 +57,13 @@ impl Shown {
         let mut view = Scene3dView::new(Arc::new(scene));
         view.set_assembly_editing(true);
         view.select_instance(Some(LEFT)).unwrap();
-        let mut shown = Self {
-            harness: Harness::new(),
-            view,
-        };
+        let mut shown = Self::showing(view);
         shown.frame();
         shown
     }
 
-    fn frame(&mut self) -> Scene3dEvents {
-        let mut events = Scene3dEvents::default();
-        (self.harness).frame_only(|ui| events = self.view.show(ui, &BTreeSet::new()));
-        events
-    }
-
     fn escape(&mut self) -> Scene3dEvents {
-        self.harness.event(Event::Key {
-            key: Key::Escape,
-            physical_key: None,
-            pressed: true,
-            repeat: false,
-            modifiers: Modifiers::NONE,
-        });
-        self.frame()
+        self.key(Key::Escape)
     }
 
     fn body(&self, instance: u32) -> Subject {
@@ -95,13 +76,8 @@ impl Shown {
     }
 
     fn drag(&mut self, at: Pos2) {
-        self.harness.hover(at.x, at.y);
-        self.frame();
-        self.harness.primary(at.x, at.y, true);
-        self.frame();
-        let to = at + vec2(15.0, 15.0);
-        self.harness.hover(to.x, to.y);
-        self.frame();
+        self.press(at);
+        self.move_to(at + vec2(15.0, 15.0));
     }
 
     fn tools(&self) -> [bool; 2] {

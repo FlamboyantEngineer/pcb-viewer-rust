@@ -4,6 +4,7 @@ use ecad_field::V3;
 use ecad_scene::internal::own_region;
 use egui::{Align2, Color32, Pos2, Stroke, vec2};
 
+use super::fields::NEAR;
 use super::view::Pass;
 use super::{
     FeatureFilter, Filter, HighlightedMesh, MeshHighlight, Scene3dEvents, Scene3dView, marks,
@@ -231,6 +232,8 @@ impl Scene3dView {
         markers: &mut Markers,
         ev: &mut Scene3dEvents,
     ) -> bool {
+        // Those in the picture, and for each its place unless it is drawn through what hides it.
+        let (mut found, mut places) = (Vec::new(), Vec::new());
         for i in 0..self.setup.len() {
             let anchor = self.setup[i].anchor;
             let Some(p) = anchor.resolve(self) else {
@@ -240,11 +243,16 @@ impl Scene3dView {
             let through_parts = self.show_selected_setup_through_parts && self.setup[i].selected;
             if self.setup[i].enabled
                 && anchor.shown(self, &pass.filter, p)
-                && let Some(at) = self.visible_position(p, through_parts)
+                && let Some(at) = self.position_drawn(p)
             {
-                markers.places.push((i, at));
+                found.push((i, at));
+                places.push((!through_parts).then_some(p));
             }
         }
+        let seen = self.places_seen(&pass.filter, places.clone(), NEAR, |f| &mut f.markers);
+        let asked = found.into_iter().zip(places.iter().zip(seen));
+        let shown = asked.filter(|(_, (place, seen))| place.is_none() || *seen);
+        markers.places = shown.map(|(found, _)| found).collect();
         if pass.is_captured || self.is_choosing() {
             return false;
         }
@@ -290,17 +298,16 @@ impl Scene3dView {
             if marker.selected || markers.hovered == Some(i) {
                 painter.circle_stroke(center, 9.0, Stroke::new(2.0, color));
                 if !marker.label.is_empty() {
-                    let mut plate = Plate::new(
+                    Plate::new(
                         &painter,
                         (marker.label.clone(), self.look.text_size),
                         [self.look.ink, self.look.ground],
                         Align2::LEFT_CENTER,
                         center + vec2(13.0, 0.0),
                     )
-                    .edged(color);
-                    plate.clear_of(&taken, pass.rect);
-                    taken.push(plate.rect);
-                    plate.paint(&painter);
+                    .clear_of(&mut taken, pass.rect)
+                    .edged(color)
+                    .paint(&painter);
                 }
             }
         }
@@ -313,7 +320,6 @@ impl Scene3dView {
 
 #[cfg(test)]
 mod tests {
-    use std::collections::BTreeSet;
     use std::sync::Arc;
 
     use ecad_field::{Plane, Transform};
@@ -323,6 +329,7 @@ mod tests {
     use super::*;
     use crate::assembly::Pose;
     use crate::canvas::fixture::Harness;
+    use crate::scene3d::fixture::frame;
     use crate::scene3d::{Clip, Scene3dData, ViewPreset};
 
     fn block(revision: u64) -> Arc<Scene3dData> {
@@ -341,12 +348,6 @@ mod tests {
             enabled: true,
             selected: false,
         }
-    }
-
-    fn frame(h: &mut Harness, view: &mut Scene3dView) -> Scene3dEvents {
-        let mut events = Scene3dEvents::default();
-        h.frame_only(|ui| events = view.show(ui, &BTreeSet::new()));
-        events
     }
 
     fn top(h: &mut Harness) -> (Scene3dView, Pos2) {
@@ -480,7 +481,7 @@ mod tests {
         };
         view.setup = vec![marker("inner", anchor), marker("other", anchor)];
         let click = |h: &mut Harness, view: &mut Scene3dView| {
-            let at = view.project(point.map(|v| v as f32)).unwrap();
+            let at = view.seen(point).unwrap();
             h.click(at.x, at.y);
             frame(h, view)
         };

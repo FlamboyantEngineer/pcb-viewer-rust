@@ -1,9 +1,10 @@
 //! Styled images and flat masks of chosen layers and nets, on one shared frame.
 
+use std::borrow::Cow;
 use std::collections::BTreeSet;
 
 use ecad_draw::board::HOLES_KEY;
-use ecad_draw::{DrawLayer, Drawing, LayerKind};
+use ecad_draw::{DrawLayer, LayerKind};
 use ecad_model::{Board, Layer, Side};
 
 use crate::color::fade;
@@ -137,6 +138,11 @@ pub(crate) fn capture_in(on: &BoardRenderer<'_>, request: &CaptureRequest) -> Re
     })
 }
 
+/// The `chosen` layers, or without a choice every copper layer.
+pub(crate) fn copper_or(board: &Board, chosen: Option<&Vec<Layer>>) -> Vec<Layer> {
+    chosen.map_or_else(|| board.copper_layers(), Clone::clone)
+}
+
 /// Refuses a filter that is there and lets nothing through: a caller that leaves a filter open
 /// leaves it out.
 pub(crate) fn check_choice<T>(field: &str, chosen: Option<&[T]>) -> Result<()> {
@@ -202,7 +208,7 @@ pub fn render_mask(board: &Board, frame: &Frame, spec: &ImageSpec) -> Mask {
 }
 
 pub(crate) fn mask_in(board: &Board, d: &BoardDrawing, frame: &Frame, spec: &ImageSpec) -> Mask {
-    let layers = spec.layers.clone().unwrap_or_else(|| board.copper_layers());
+    let layers = copper_or(board, spec.layers.as_ref());
     let nets = (!spec.nets.is_empty()).then_some(&spec.nets);
     let mut m = Mask::new(frame);
     for l in layers {
@@ -225,17 +231,17 @@ pub(crate) fn styled_in(d: &BoardDrawing, frame: &Frame, spec: &ImageSpec) -> Re
                 .as_ref()
                 .is_none_or(|kinds| kinds.contains(&ItemKind::of(it)))
     };
-    let mut layers: Vec<DrawLayer> = Vec::new();
-    let mut overlays: Vec<DrawLayer> = Vec::new();
+    let mut layers: Vec<Cow<'_, DrawLayer>> = Vec::new();
+    let mut overlays: Vec<Cow<'_, DrawLayer>> = Vec::new();
     for l in base.layers.iter().filter(|l| shown(l)) {
         if l.key == HOLES_KEY {
-            let mut holes = l.clone();
+            let mut holes = Cow::Borrowed(l);
             if let Some(ls) = &spec.layers
                 && !ls.contains(&Layer::Drill)
                 && ls.iter().any(|l| l.is_copper())
             {
                 let mut spans = d.spans.iter();
-                holes.items.retain(|_| {
+                holes.to_mut().items.retain(|_| {
                     spans
                         .next()
                         .is_some_and(|s| ls.iter().any(|&l| s.contains(l)))
@@ -245,7 +251,7 @@ pub(crate) fn styled_in(d: &BoardDrawing, frame: &Frame, spec: &ImageSpec) -> Re
             continue;
         }
         if (spec.nets.is_empty() && spec.kinds.is_none()) || spec.others == Others::Show {
-            layers.push(l.clone());
+            layers.push(Cow::Borrowed(l));
             continue;
         }
         let copper = l.kind == LayerKind::Copper;
@@ -264,15 +270,17 @@ pub(crate) fn styled_in(d: &BoardDrawing, frame: &Frame, spec: &ImageSpec) -> Re
             }
             dim.items.push(it);
         }
-        layers.push(dim);
+        layers.push(Cow::Owned(dim));
         if copper {
             // Repeat matching copper above every layer, keeping clear polarity in order.
-            let mut over = l.clone();
-            over.key = format!("{}#nets", l.key);
-            over.color = l.color.with_alpha(255);
-            over.items.retain(|it| it.clear || selected(it));
-            if over.items.iter().any(|it| !it.clear) {
-                overlays.push(over);
+            let items = l.items.iter().filter(|it| it.clear || selected(it));
+            let items: Vec<_> = items.cloned().collect();
+            if items.iter().any(|it| !it.clear) {
+                overlays.push(Cow::Owned(DrawLayer {
+                    color: l.color.with_alpha(255),
+                    items,
+                    ..l.emptied()
+                }));
             }
         }
     }
@@ -280,18 +288,7 @@ pub(crate) fn styled_in(d: &BoardDrawing, frame: &Frame, spec: &ImageSpec) -> Re
     let (tops, mut layers): (Vec<_>, Vec<_>) = layers.into_iter().partition(|l| l.layer.is_none());
     layers.extend(overlays);
     layers.extend(tops);
-    let d = Drawing {
-        targets: ecad_draw::SelectionTargets::default(),
-        layers,
-        frame: frame.bounds(),
-        background: base.background,
-        substrate: base.substrate.clone(),
-        substrate_regions: base.substrate_regions.clone(),
-        mirrored: frame.mirrored,
-        images: Vec::new(),
-    };
-    direct::render(&d, &base.images, frame)
-        .ok_or_else(|| Error::new(ErrorCode::RenderFailed, "The image has no pixels"))
+    direct::render(base, &layers, frame)
 }
 
 #[cfg(test)]

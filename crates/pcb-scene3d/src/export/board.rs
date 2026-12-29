@@ -2,7 +2,7 @@
 
 use std::collections::{BTreeSet, HashMap};
 
-use ecad_model::board::{Board, ModelFormat, ModelSource};
+use ecad_model::board::Board;
 use ecad_model::layer::{Layer, Side};
 use i_overlay::core::overlay_rule::OverlayRule;
 use i_overlay::mesh::float::outline::offset::OutlineOffset;
@@ -11,9 +11,10 @@ use i_overlay::mesh::float::style::{LineJoin, OutlineStyle};
 use super::prism::{Prism, Rgb, Shapes};
 use super::{BoardOptions, Copper, GroupId, LeftOut, StepAssembly};
 use crate::analysis::{self, AnalysisOptions, HoleRef, Role, Solid};
+use crate::copper::Foil;
 use crate::drills::is_through;
-use crate::loaders::{LoadedModel, MemoryModels, ModelError, read_bytes};
-use crate::math::{IDENTITY, Mat4, mul};
+use crate::loaders::{LoadedModel, MemoryModels, ModelKey, read_bytes};
+use crate::math::{IDENTITY, Mat4, is_mirrored, mul};
 use crate::mesh::{Xy, ring_area};
 use crate::surface::{Region, bounds, clipped, combine, overlaps};
 use crate::{Builder, SceneOptions, build_scene, linear_to_srgb, mat};
@@ -90,32 +91,43 @@ impl Bodies<'_> {
         }
     }
 
-    /// Adds a body for each shape of an area.
-    fn add(
-        &mut self,
+    /// A body for each shape of an area.
+    fn made(
         name: &str,
         region: &Region,
         slack: f64,
         [bottom, top]: [f64; 2],
         colors: [Rgb; 3],
-    ) {
+    ) -> Vec<Prism> {
         let [top_color, bottom_color, side_color] = colors;
-        for rings in opened(region).into_iter().filter(|shape| is_wide(shape)) {
-            self.shapes.prism(Prism {
-                name: name.to_owned(),
-                rings,
-                slack,
-                bottom,
-                top,
-                top_color,
-                bottom_color,
-                side_color,
-            });
+        let shapes = opened(region).into_iter().filter(|shape| is_wide(shape));
+        let bodies = shapes.map(|rings| Prism {
+            name: name.to_owned(),
+            rings,
+            slack,
+            bottom,
+            top,
+            top_color,
+            bottom_color,
+            side_color,
+        });
+        bodies.collect()
+    }
+
+    fn add(&mut self, bodies: impl IntoIterator<Item = Prism>) {
+        for body in bodies {
+            self.shapes.prism(body);
         }
     }
 
     /// Copper of an outer layer in two bodies: what the mask covers, in its colour, and what shows.
-    fn outer_copper(&mut self, name: &str, copper: &Region, heights: [f64; 2], mask: &Mask) {
+    fn outer_copper(
+        &self,
+        name: &str,
+        copper: &Region,
+        heights: [f64; 2],
+        mask: &Mask,
+    ) -> Vec<Prism> {
         let limits = copper.iter().filter_map(|shape| bounds(shape));
         let limits: Vec<[f64; 4]> = limits.collect();
         let is_near = |b: &[f64; 4]| limits.iter().any(|l| overlaps(l, b));
@@ -136,8 +148,9 @@ impl Bodies<'_> {
             Side::Bottom => (mat::BOTTOM_FINISH, mat::BOTTOM_COVERED_COPPER),
         };
         let [finish, relief, copper] = [finish, relief, mat::COPPER].map(|m| self.color(m));
-        self.add(name, &shown, SLACK, heights, [finish, finish, copper]);
-        self.add(name, &covered, SLACK, heights, [relief, relief, relief]);
+        let mut out = Self::made(name, &shown, SLACK, heights, [finish, finish, copper]);
+        out.extend(Self::made(name, &covered, SLACK, heights, [relief; 3]));
+        out
     }
 
     /// The board as one body for each of its stacks, and its outer copper on them.
@@ -168,7 +181,7 @@ impl Bodies<'_> {
                 self.face_color(Side::Bottom),
                 self.color(self.substrate()),
             ];
-            self.add("Board", &body, 0.0, heights, colors);
+            self.add(Self::made("Board", &body, 0.0, heights, colors));
             for foil in section.stack.iter().filter(|_| has_copper) {
                 let Some(side) = foil.face else { continue };
                 let areas = self.b.foil_areas(foil, &bores, &bands, &section.area);
@@ -176,7 +189,7 @@ impl Bodies<'_> {
                 let mask = self.mask(side, areas.windows);
                 let (a, b) = (levels.laminate(side), levels.copper(side));
                 let name = self.layer_name(foil.layer);
-                self.outer_copper(&name, &areas.metal, [a.min(b), a.max(b)], &mask);
+                self.add(self.outer_copper(&name, &areas.metal, [a.min(b), a.max(b)], &mask));
             }
         }
     }
@@ -220,17 +233,23 @@ impl Bodies<'_> {
             let mut masks: HashMap<Layer, Mask> = HashMap::new();
             for foil in &section.stack {
                 let Some(side) = foil.face else { continue };
-                if let Some(areas) = self.b.foil_areas(foil, &bores, &bands, &section.area) {
+                // Its openings alone, which need none of the copper: that is in the solids.
+                let bare = Foil {
+                    is_real: false,
+                    ..*foil
+                };
+                if let Some(areas) = self.b.foil_areas(&bare, &bores, &bands, &section.area) {
                     masks.insert(foil.layer, self.mask(side, areas.windows));
                 }
             }
-            for solid in by_region.remove(&section.index).unwrap_or_default() {
-                self.solid(solid, &masks);
-            }
+            let solids = by_region.remove(&section.index).unwrap_or_default();
+            let made = crate::jobs::run(solids.len(), |i| self.solid(&solids[i], &masks));
+            self.add(made.into_iter().flatten());
         }
     }
 
-    fn solid(&mut self, solid: Solid, masks: &HashMap<Layer, Mask>) {
+    /// The bodies of a solid.
+    fn solid(&self, solid: &Solid, masks: &HashMap<Layer, Mask>) -> Vec<Prism> {
         let board = self.b.board;
         let net = solid.net.and_then(|net| board.nets.get(net));
         let net = net.map_or("", |net| net.name.as_str());
@@ -244,11 +263,11 @@ impl Bodies<'_> {
             Role::Fill { .. } => "Fill".to_owned(),
         };
         let name = format!("{what} {net}");
+        let area = vec![solid.rings.clone()];
         let heights = [solid.bottom, solid.top];
         let mask = solid.layer.and_then(|layer| masks.get(&layer));
         if let (Role::Foil, Some(mask)) = (solid.role, mask) {
-            self.outer_copper(name.trim_end(), &vec![solid.rings], heights, mask);
-            return;
+            return self.outer_copper(name.trim_end(), &area, heights, mask);
         }
         let plain = self.color(match solid.role {
             Role::Dielectric => self.substrate(),
@@ -272,7 +291,7 @@ impl Bodies<'_> {
             Role::Dielectric | Role::Foil | Role::EdgePlating => SLACK,
             Role::HoleWall { .. } | Role::Cap | Role::Fill { .. } => 0.0,
         };
-        self.add(name.trim_end(), &vec![solid.rings], slack, heights, colors);
+        Self::made(name.trim_end(), &area, slack, heights, colors)
     }
 }
 
@@ -302,7 +321,7 @@ fn bodies(board: &Board, options: &BoardOptions) -> Shapes {
 }
 
 /// Whether a matrix only moves and turns.
-pub(super) fn is_rigid(m: &Mat4) -> bool {
+fn is_rigid(m: &Mat4) -> bool {
     let axes = [0, 4, 8].map(|k| [m[k], m[k + 1], m[k + 2]]);
     let is = |v: f64, wanted: f64| (v - wanted).abs() < 1e-6;
     let is_square = (0..3).all(|i| {
@@ -313,8 +332,7 @@ pub(super) fn is_rigid(m: &Mat4) -> bool {
             )
         })
     });
-    let is_mirrored = crate::math::dot(crate::math::cross(axes[0], axes[1]), axes[2]) < 0.0;
-    is_square && !is_mirrored && m.iter().all(|v| v.is_finite())
+    is_square && !is_mirrored(m) && m.iter().all(|v| v.is_finite())
 }
 
 impl StepAssembly {
@@ -355,6 +373,8 @@ impl StepAssembly {
         };
         let scene = build_scene(board, &scene);
         let mut left_out = Vec::new();
+        // The part of each model that is not scaled, or why there is none.
+        let mut parts = HashMap::new();
         for node in &scene.components {
             if options.hidden_components.contains(&node.component) {
                 continue;
@@ -362,6 +382,9 @@ impl StepAssembly {
             let component = &board.components[node.component];
             for model in &node.models {
                 let place = mul(&node.transform, &model.transform);
+                let source = &component.models_of(scene.model_set)[model.model];
+                let key = ModelKey::new(source);
+                let name = &component.footprint;
                 let added = if let Some(mesh) = &model.generated {
                     let mut mesh = mesh.clone();
                     let material = scene.materials[mesh.material].clone();
@@ -370,55 +393,33 @@ impl StepAssembly {
                         meshes: vec![mesh],
                         materials: vec![material],
                     };
-                    self.model(&component.footprint, &body, &IDENTITY)
-                        .map(|part| self.place(Some(group), &node.designator, part, &place))
-                } else {
-                    let source = &component.models_of(scene.model_set)[model.model];
-                    let own = |bytes: &[u8], format| {
-                        self.file(
-                            group,
-                            &component.footprint,
-                            &node.designator,
-                            &place,
-                            (bytes, format),
-                        )
-                    };
-                    files.try_load_with(source, own)
-                };
-                if let Err(reason) = added {
-                    let source = &component.models_of(scene.model_set)[model.model].source;
-                    left_out.push(LeftOut {
-                        component: node.designator.clone(),
-                        model: match source {
-                            ModelSource::Path { path } => path.clone(),
-                            ModelSource::Embedded { name, .. } => name.clone(),
-                            ModelSource::Extruded { .. } => String::new(),
-                        },
-                        reason,
+                    self.model(name, &body, &IDENTITY).map(|part| (part, place))
+                } else if is_rigid(&place) {
+                    let part = *parts.entry(key).or_insert_with(|| {
+                        files.try_load_with(source, |bytes, format| {
+                            self.model_file(name, bytes, format)
+                        })
                     });
+                    part.map(|part| (part, place))
+                } else {
+                    // As flat faces, for a place in an assembly only moves and turns.
+                    let part = files.try_load_with(source, |bytes, format| {
+                        self.model(name, &read_bytes(bytes, format)?, &place)
+                    });
+                    part.map(|part| (part, IDENTITY))
+                };
+                match added {
+                    Ok((part, place)) => {
+                        self.place(Some(group), &node.designator, part, &place);
+                    }
+                    Err(reason) => left_out.push(LeftOut {
+                        component: node.designator.clone(),
+                        model: key.map_or("", ModelKey::name).to_owned(),
+                        reason,
+                    }),
                 }
             }
         }
         left_out
-    }
-
-    /// Adds a model file to a group. A STEP file that is scaled goes in as flat faces, for a place in an assembly
-    /// only moves and turns.
-    fn file(
-        &mut self,
-        group: GroupId,
-        part_name: &str,
-        name: &str,
-        place: &Mat4,
-        (bytes, format): (&[u8], ModelFormat),
-    ) -> Result<(), ModelError> {
-        if is_rigid(place) {
-            let part = self.model_file(part_name, bytes, format)?;
-            self.place(Some(group), name, part, place);
-        } else {
-            let part = self.model(part_name, &read_bytes(bytes, format)?, place)?;
-            self.place(Some(group), name, part, &IDENTITY);
-        }
-        Ok(())
     }
 }

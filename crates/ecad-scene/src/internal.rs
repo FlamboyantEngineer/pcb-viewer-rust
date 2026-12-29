@@ -11,7 +11,7 @@ pub use crate::scene3d::clip::Equations;
 pub use crate::scene3d::cut::cutter::Cutter;
 pub use crate::scene3d::cut::{Cap, CutFrame, Cuts, Placed, Rank, SHADING, muted};
 pub use crate::scene3d::data::{EMPTY_BOX, grow, m32, normal_matrix, place_key};
-pub use crate::scene3d::instance::{corners, join, joined};
+pub use crate::scene3d::instance::{corners, extent, join, joined};
 pub use crate::scene3d::layers::{Filter, Looks, Shown};
 pub use crate::scene3d::picking::{BufferKey, Candidate, Picker, Spot};
 pub use crate::scene3d::raycast::{Seen, pick};

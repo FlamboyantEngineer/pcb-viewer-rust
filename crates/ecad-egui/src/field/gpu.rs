@@ -19,7 +19,9 @@ use super::SurfaceSamples;
 use super::edges::EdgeGpu;
 use super::kept::{Kept, ROOM, Source};
 use super::pick::Bound;
-use crate::glsl::{ContextId, Once, Program, Uniforms, filled, uniforms};
+use crate::glsl::{
+    ContextId, Once, Program, Uniforms, adopt, filled, paint_with, texel_texture, uniforms,
+};
 use crate::scene3d::{
     BufferKey, Clip, CpuMesh, Orphan, Scene3dData, Uploads, abandon, out_of_view,
 };
@@ -41,9 +43,12 @@ pub(crate) struct FieldDraw<'a> {
 
 /// Vertices of a mesh with their buffers.
 pub(crate) struct Surface {
-    _vertices: Weak<[f32]>,
-    _indices: Weak<[u32]>,
+    // Held so the allocations, and with them the addresses in a [`BufferKey`], stay unique while the GL
+    // objects exist.
+    pub _vertices: Weak<[f32]>,
+    pub _indices: Weak<[u32]>,
     pub vao: glow::VertexArray,
+    /// That of the vertices, then that of the triangles if they have one.
     pub buffers: Vec<glow::Buffer>,
     pub count: i32,
     /// Bytes uploaded.
@@ -420,13 +425,6 @@ impl Source for Numbers {
 }
 
 impl FieldGpu {
-    fn adopt(&mut self, context: ContextId) {
-        if self.context.as_ref() != Some(&context) {
-            *self = Self::default();
-            self.context = Some(context);
-        }
-    }
-
     /// Bytes of its own vertices, values and textures.
     pub fn size(&self) -> usize {
         let surfaces = self.shared.values().chain(self.apart.values());
@@ -562,7 +560,7 @@ impl FieldGpu {
         if self.context.is_none() && draws.is_empty() {
             return;
         }
-        self.adopt(ContextId::of(gl));
+        adopt(self, &ContextId::of(gl), |g| &mut g.context);
         self.sweep(gl, draws);
         if draws.is_empty() {
             return;
@@ -746,39 +744,31 @@ pub(crate) fn paint_flat(
     scale: Option<Arc<ColorScale>>,
     vp: [f32; 16],
 ) {
-    let (scene, bound, gpu) = (Arc::clone(scene), Arc::clone(bound), Arc::clone(gpu));
-    let ctx = painter.ctx().clone();
-    let density = ctx.pixels_per_point();
-    let paint = egui_glow::CallbackFn::new(move |_, painter| {
-        let Ok(mut gpu) = gpu.lock() else {
-            return;
-        };
-        crate::scene3d::free_orphans(painter.gl());
-        let draws: Vec<_> = (order.iter())
-            .filter_map(|&i| {
-                let b = bound.get(i)?;
-                Some(FieldDraw {
-                    mesh: b.surface(&scene)?,
-                    samples: &b.part().samples,
-                    scale: scale.as_deref().unwrap_or(b.layer.scale()),
-                    lift: (0.0, 0.0),
-                    first: false,
-                    clip: None,
-                    inspect: b.layer.inspect,
-                })
-            })
-            .collect();
-        let before = gpu.is_unavailable();
-        gpu.paint(painter.gl(), &draws, &vp, density, true, |_| None);
-        // The host asked before the frame was painted.
-        if gpu.is_unavailable() != before {
-            ctx.request_repaint();
-        }
-    });
-    painter.add(egui::PaintCallback {
+    let (scene, bound) = (Arc::clone(scene), Arc::clone(bound));
+    let density = painter.ctx().pixels_per_point();
+    paint_with(
+        painter,
         rect,
-        callback: Arc::new(paint),
-    });
+        gpu,
+        FieldGpu::is_unavailable,
+        move |gpu, gl| {
+            let draws: Vec<_> = (order.iter())
+                .filter_map(|&i| {
+                    let b = bound.get(i)?;
+                    Some(FieldDraw {
+                        mesh: b.surface(&scene)?,
+                        samples: &b.part().samples,
+                        scale: scale.as_deref().unwrap_or(b.layer.scale()),
+                        lift: (0.0, 0.0),
+                        first: false,
+                        clip: None,
+                        inspect: b.layer.inspect,
+                    })
+                })
+                .collect();
+            gpu.paint(gl, &draws, &vp, density, true, |_| None);
+        },
+    );
 }
 
 /// Those that can be seen. The others keep their buffers, so that panning uploads nothing.
@@ -854,17 +844,7 @@ pub(crate) fn texture(
     bytes: Option<&[u8]>,
 ) -> Option<glow::Texture> {
     unsafe {
-        let t = gl.create_texture().ok()?;
-        gl.active_texture(glow::TEXTURE0);
-        gl.bind_texture(glow::TEXTURE_2D, Some(t));
-        for (name, value) in [
-            (glow::TEXTURE_MIN_FILTER, glow::NEAREST),
-            (glow::TEXTURE_MAG_FILTER, glow::NEAREST),
-            (glow::TEXTURE_WRAP_S, glow::CLAMP_TO_EDGE),
-            (glow::TEXTURE_WRAP_T, glow::CLAMP_TO_EDGE),
-        ] {
-            gl.tex_parameter_i32(glow::TEXTURE_2D, name, value as i32);
-        }
+        let t = texel_texture(gl)?;
         // egui leaves its own row alignment and size behind.
         gl.pixel_store_i32(glow::UNPACK_ALIGNMENT, 1);
         while gl.get_error() != glow::NO_ERROR {}
