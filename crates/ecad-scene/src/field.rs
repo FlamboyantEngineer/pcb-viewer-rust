@@ -26,6 +26,7 @@
 //! # Ok::<(), ecad_field::FieldError>(())
 //! ```
 
+mod cells;
 mod diagnostics;
 mod difference;
 mod footprint;
@@ -38,6 +39,7 @@ mod sampler;
 mod surface;
 pub mod vectors;
 
+pub use cells::CellSurface;
 pub use diagnostics::{Inspect, LayerGap, LayerGaps, LayerPlaces, MarkChoice, SampleMarks};
 pub use difference::{Compared, Difference, DifferenceError};
 pub use footprint::Footprint;

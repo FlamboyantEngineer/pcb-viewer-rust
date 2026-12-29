@@ -31,6 +31,24 @@ modules in those files, and `field-viewer --verify` for the pixels.
   hot spots and profiles are written and read, with names in snake_case. A sample without a value has its
   reason and the number 0. What is read passes the checks of the constructors: data that they refuse is
   an error. A moment of a `Cycle` is written as its numbers.
+- **1.10** `CellMesh` indexes 1 to 250,000 rectangular cells. Each has a world centre in
+  millimetres, three right-handed orthonormal axes and three positive full lengths. The list
+  position is the cell ID. Cells may differ in size and orientation. Overlapping interiors,
+  invalid transforms and lengths below coordinate resolution are errors. Checking the index
+  allows 256 candidate box pairs per cell on average.
+- **1.11** The only association of a `CellField` is one constant sample per cell. A coordinate
+  query returns the lowest cell ID on a shared boundary, even when masked. Outside the cells
+  it has no ID and no value. `cell_at` lets a host read its higher precision values by the
+  same ID. A field requires matching revision, sample count, finite numbers, a quantity ID,
+  a name and a unit label (empty for dimensionless quantities). Vectors use world axes.
+  `local_vectors` turns local values once when binding them. Arrows use those same values.
+  Hosts reject unknown archive layouts before passing cells to this typed interface.
+- **1.12** `CellSurface` clips scene triangles to cell boxes and `FieldPlane::cells` clips a
+  section to the same boxes. The original cell ID on each triangle selects its displayed
+  value and its probe reading, including partial contacts. Holes have no triangles. The
+  surface retains its registration and may be reused for another frame of that mesh.
+  A changed revision or placement prevents reuse. Clipping is bounded to 1,048,576 output
+  triangles per surface or section and 16,777,216 clipping operations per mesh.
 
 ## PV-FIELD-2 Colour scale
 

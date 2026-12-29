@@ -13,6 +13,7 @@
 //! - [`cycle`]: numbers that swing, kept once for all moments of a cycle.
 //! - [`arrows`]: vectors at points to arrows to draw.
 //! - [`trace`]: lines that follow a vector field, and paths a host has.
+//! - [`cells`]: values in nonuniform, oriented rectangular cells.
 //! - [`volume`]: values in space, and their slices on a plane.
 //! - [`contour`]: lines of equal value on a grid.
 //! - [`cut`]: where a plane cuts a mesh, and the faces it leaves.
@@ -41,6 +42,7 @@
 )]
 
 pub mod arrows;
+pub mod cells;
 mod chain;
 pub mod compare;
 pub mod contour;
@@ -63,6 +65,7 @@ pub mod trace;
 pub mod volume;
 
 pub use arrows::{Arrow, ArrowLength, ArrowStyle, Arrows, Basis, Surface};
+pub use cells::{CellField, CellMesh, Cuboid};
 pub use compare::{CompareError, Compatible, Coverage, FrameMatch, Registered, Stated};
 pub use contour::{Contour, Contours, contours};
 pub use cut::{CutLine, cut_faces, cut_lines, join_lines};
