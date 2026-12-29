@@ -140,7 +140,7 @@ fn rect_ring(b: &Bounds) -> Vec<Pt> {
 }
 
 fn add_trace(mesh: &mut Mesh2, prim: &Prim, ink: Rgba, pen: f32, more: f32) {
-    let fill = ink.with_alpha(((u16::from(ink.0[3]) * 0x47 + 127) / 255) as u8);
+    let fill = ink.faded(0x47);
     match prim {
         Prim::Fill { rings } => {
             mesh.fill(rings, fill);

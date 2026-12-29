@@ -111,15 +111,13 @@ impl DrawingView {
             };
             let at = self.camera.to_screen(rect, l.center);
             for line in label.lines(smallest, largest) {
+                let font = FontId::monospace(line.size * scale);
+                let text = painter.layout_no_wrap(line.text.to_owned(), font, Color32::PLACEHOLDER);
                 // A shadow keeps the text readable on copper of any colour.
                 for (offset, color) in [(0.8, Color32::BLACK), (0.0, Color32::WHITE)] {
-                    painter.text(
-                        at + vec2(offset, offset + line.below * scale),
-                        Align2::CENTER_CENTER,
-                        line.text,
-                        FontId::monospace(line.size * scale),
-                        color,
-                    );
+                    let middle = at + vec2(offset, offset + line.below * scale);
+                    let place = Align2::CENTER_CENTER.anchor_size(middle, text.size());
+                    painter.galley(place.min, Arc::clone(&text), color);
                 }
             }
         }

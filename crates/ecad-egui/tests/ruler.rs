@@ -148,6 +148,28 @@ fn keys_held_let_go_of_places_and_keep_to_a_direction() {
     );
 }
 
+/// PV-V2D-5.2: a pointer at rest takes what is there now.
+#[test]
+fn what_is_under_a_resting_pointer_follows_the_layers_and_the_zoom() {
+    let mut shown = Shown::new(Ruler::Distance);
+    shown.hover([3.0, 3.0]);
+    shown.frame();
+    assert!(shown.writes("Centre"), "{:?}", shown.texts);
+    let before = shown.view.visible.clone();
+    for on in shown.view.visible.values_mut() {
+        *on = false;
+    }
+    shown.frame();
+    assert!(!shown.writes("Centre"), "{:?}", shown.texts);
+    shown.view.visible = before;
+    shown.frame();
+    assert!(shown.writes("Centre"), "{:?}", shown.texts);
+    // The place under the pointer is now one beside everything.
+    shown.view.camera.center[0] += 100.0;
+    shown.frame();
+    assert!(!shown.writes("Centre"), "{:?}", shown.texts);
+}
+
 /// PV-V2D-5.4
 #[test]
 fn a_clearance_is_from_edge_to_edge() {

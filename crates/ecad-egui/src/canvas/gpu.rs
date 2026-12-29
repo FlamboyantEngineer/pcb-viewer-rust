@@ -17,7 +17,7 @@ use ecad_draw::tess::{Mesh2, resolve_fill};
 use ecad_draw::{Item, Prim, Rgba, TextFont};
 use egui::{Color32, Rect};
 
-use super::Tint;
+use super::{Tint, c32};
 use crate::camera::Camera2d;
 use crate::glsl::ContextId;
 
@@ -192,10 +192,7 @@ impl GpuMesh {
             let (color, net) = if it.clear {
                 (Color32::TRANSPARENT, CLEAR)
             } else if planar {
-                let ink = it.color.map_or(layer_color, |ink| {
-                    let alpha = u16::from(ink.0[3]) * u16::from(layer_color.0[3]);
-                    ink.with_alpha(((alpha + 127) / 255) as u8)
-                });
+                let ink = (it.color).map_or(layer_color, |ink| ink.faded(layer_color.0[3]));
                 (c32(ink), net_of(it))
             } else {
                 (c32(base), net_of(it))
@@ -240,11 +237,6 @@ impl GpuMesh {
 fn net_of(it: &Item) -> f32 {
     // Net ids beyond 2^24 lose precision in a float; no board has that many nets.
     it.net.map_or(NO_NET, |n| n as f32)
-}
-
-fn c32(c: Rgba) -> Color32 {
-    let [r, g, b, a] = c.0;
-    Color32::from_rgba_unmultiplied(r, g, b, a)
 }
 
 /// Whether a layer item goes into the GPU layer mesh: everything but outline-font text and
@@ -422,11 +414,12 @@ fn target_for<'a, T>(
 mod gl {
     //! OpenGL calls. glow's calls are `unsafe` because they talk to the driver directly.
 
-    use super::{
-        AtomicBool, Draw, GpuMesh, GpuVertex, HashMap, Run, SharedTarget, Weak, target_for,
-    };
+    use super::{Draw, GpuMesh, GpuVertex, HashMap, NetMask, Run, SharedTarget, Weak, target_for};
     use egui_glow::glow::{self, HasContext as _};
+    use std::collections::hash_map::Entry;
     use std::sync::Arc;
+
+    use crate::glsl::{Once, Program, filled, texel_texture, uniforms};
 
     const INK_VS: &str = r"
 in vec2 a_pos;
@@ -497,9 +490,21 @@ void main() {
         count: i32,
     }
 
+    uniforms!(InkUniforms {
+        center,
+        scale,
+        only,
+        nets,
+        nets_width,
+        nets_len,
+        alpha,
+        dim,
+    });
+    uniforms!(CompositeUniforms { alpha, dim, layer });
+
     struct Programs {
-        ink: glow::Program,
-        composite: glow::Program,
+        ink: Program<InkUniforms>,
+        composite: Program<CompositeUniforms>,
         /// An empty vertex array for the attribute-less composite triangle.
         empty: glow::VertexArray,
     }
@@ -514,13 +519,21 @@ void main() {
         texture: glow::Texture,
     }
 
+    /// The table of a [`NetMask`] on the GPU.
+    struct Nets {
+        mask: u64,
+        texture: glow::Texture,
+        /// Texels in a row.
+        width: i32,
+        len: i32,
+    }
+
     #[derive(Default)]
     pub(super) struct Gpu2d {
-        programs: Option<Programs>,
-        failed: bool,
+        programs: Once<Programs>,
         buffers: HashMap<u64, Uploaded>,
         targets: Vec<SharedTarget<Target>>,
-        nets: Option<(u64, glow::Texture, i32, i32)>,
+        nets: Option<Nets>,
     }
 
     // SAFETY: raw GL handles are plain integers or JS objects owned by the one GL context; they are
@@ -570,8 +583,7 @@ void main() {
     /// behind, when the driver refuses it.
     unsafe fn make_target(gl: &glow::Context, size: (i32, i32)) -> Option<Target> {
         unsafe {
-            let texture = gl.create_texture().ok()?;
-            gl.bind_texture(glow::TEXTURE_2D, Some(texture));
+            let texture = texel_texture(gl)?;
             gl.tex_image_2d(
                 glow::TEXTURE_2D,
                 0,
@@ -583,14 +595,6 @@ void main() {
                 glow::UNSIGNED_BYTE,
                 glow::PixelUnpackData::Slice(None),
             );
-            for (p, v) in [
-                (glow::TEXTURE_MIN_FILTER, glow::NEAREST),
-                (glow::TEXTURE_MAG_FILTER, glow::NEAREST),
-                (glow::TEXTURE_WRAP_S, glow::CLAMP_TO_EDGE),
-                (glow::TEXTURE_WRAP_T, glow::CLAMP_TO_EDGE),
-            ] {
-                gl.tex_parameter_i32(glow::TEXTURE_2D, p, v as i32);
-            }
             gl.bind_texture(glow::TEXTURE_2D, None);
             let Ok(resolve) = gl.create_framebuffer() else {
                 gl.delete_texture(texture);
@@ -668,49 +672,111 @@ void main() {
         }
     }
 
-    impl Gpu2d {
-        fn programs(&mut self, gl: &glow::Context) -> Option<&Programs> {
-            if self.failed {
-                return None;
-            }
-            if self.programs.is_none() {
-                let ink = crate::glsl::compile(
-                    gl,
-                    "2D",
-                    INK_VS,
-                    &format!("{TINT}{INK_FS}"),
-                    &["a_pos", "a_color", "a_net"],
-                );
-                let composite = crate::glsl::compile(
-                    gl,
-                    "2D",
-                    COMPOSITE_VS,
-                    &format!("{TINT}{COMPOSITE_FS}"),
-                    &[],
-                );
-                let empty = unsafe { gl.create_vertex_array().ok() };
-                let (Some(ink), Some(composite), Some(empty)) = (ink, composite, empty) else {
-                    // Free the parts that were made: they are never used.
+    impl Programs {
+        fn new(gl: &glow::Context) -> Option<Self> {
+            let ink_fs = format!("{TINT}{INK_FS}");
+            let of_ink = ["a_pos", "a_color", "a_net"];
+            let ink = Program::<InkUniforms>::new(gl, "2D", [INK_VS, &ink_fs], &of_ink);
+            let composite_fs = format!("{TINT}{COMPOSITE_FS}");
+            let composite =
+                Program::<CompositeUniforms>::new(gl, "2D", [COMPOSITE_VS, &composite_fs], &[]);
+            let empty = unsafe { gl.create_vertex_array().ok() };
+            match (ink, composite, empty) {
+                (Some(ink), Some(composite), Some(empty)) => Some(Self {
+                    ink,
+                    composite,
+                    empty,
+                }),
+                // The parts that were made are never used.
+                (ink, composite, empty) => {
+                    let programs = [ink.map(|p| p.handle), composite.map(|p| p.handle)];
                     unsafe {
-                        ink.into_iter()
-                            .chain(composite)
-                            .for_each(|p| gl.delete_program(p));
+                        for program in programs.into_iter().flatten() {
+                            gl.delete_program(program);
+                        }
                         if let Some(vao) = empty {
                             gl.delete_vertex_array(vao);
                         }
                     }
-                    self.failed = true;
+                    None
+                }
+            }
+        }
+    }
+
+    impl Uploaded {
+        fn new(gl: &glow::Context, mesh: &Arc<GpuMesh>) -> Option<Self> {
+            unsafe {
+                let vao = gl.create_vertex_array().ok()?;
+                gl.bind_vertex_array(Some(vao));
+                let lists: [(u32, &[u8]); 2] = [
+                    (glow::ARRAY_BUFFER, bytemuck::cast_slice(&mesh.vertices)),
+                    (
+                        glow::ELEMENT_ARRAY_BUFFER,
+                        bytemuck::cast_slice(&mesh.indices),
+                    ),
+                ];
+                let made = lists.map(|(target, bytes)| filled(gl, target, bytes));
+                let [Some(vbo), Some(ebo)] = made else {
+                    for buffer in made.into_iter().flatten() {
+                        gl.delete_buffer(buffer);
+                    }
+                    gl.delete_vertex_array(vao);
                     return None;
                 };
-                self.programs = Some(Programs {
-                    ink,
-                    composite,
-                    empty,
-                });
+                let stride = size_of::<GpuVertex>() as i32;
+                gl.enable_vertex_attrib_array(0);
+                gl.vertex_attrib_pointer_f32(0, 2, glow::FLOAT, false, stride, 0);
+                gl.enable_vertex_attrib_array(1);
+                gl.vertex_attrib_pointer_f32(1, 4, glow::UNSIGNED_BYTE, true, stride, 8);
+                gl.enable_vertex_attrib_array(2);
+                gl.vertex_attrib_pointer_f32(2, 1, glow::FLOAT, false, stride, 12);
+                gl.bind_vertex_array(None);
+                gl.bind_buffer(glow::ARRAY_BUFFER, None);
+                Some(Self {
+                    mesh: Arc::downgrade(mesh),
+                    vao,
+                    vbo,
+                    ebo,
+                    count: mesh.indices.len() as i32,
+                })
             }
-            self.programs.as_ref()
         }
+    }
 
+    impl Nets {
+        fn new(gl: &glow::Context, mask: &NetMask) -> Option<Self> {
+            let len = mask.table.len();
+            let width = len.clamp(1, 2048);
+            let height = len.div_ceil(width).max(1);
+            let mut data = mask.table.clone();
+            data.resize(width * height, 0);
+            let texture = texel_texture(gl)?;
+            unsafe {
+                gl.pixel_store_i32(glow::UNPACK_ALIGNMENT, 1);
+                gl.tex_image_2d(
+                    glow::TEXTURE_2D,
+                    0,
+                    glow::R8 as i32,
+                    width as i32,
+                    height as i32,
+                    0,
+                    glow::RED,
+                    glow::UNSIGNED_BYTE,
+                    glow::PixelUnpackData::Slice(Some(&data)),
+                );
+                gl.pixel_store_i32(glow::UNPACK_ALIGNMENT, 4);
+            }
+            Some(Self {
+                mask: mask.id,
+                texture,
+                width: width as i32,
+                len: len as i32,
+            })
+        }
+    }
+
+    impl Gpu2d {
         /// [`Self::sweep`] from outside a 2D paint. The offscreen targets, the largest objects of all,
         /// go with the last view that used them, and all of them when no mesh is left.
         pub(super) fn sweep_all(&mut self, gl: &glow::Context) {
@@ -740,118 +806,32 @@ void main() {
             });
         }
 
+        /// The buffers of `mesh`.
         fn upload(
-            &mut self,
+            buffers: &mut HashMap<u64, Uploaded>,
             gl: &glow::Context,
             mesh: &Arc<GpuMesh>,
         ) -> Option<(glow::VertexArray, i32)> {
-            if let Some(up) = self.buffers.get(&mesh.id) {
-                return Some((up.vao, up.count));
-            }
-            unsafe {
-                let vao = gl.create_vertex_array().ok()?;
-                let (vbo, ebo) = match (gl.create_buffer(), gl.create_buffer()) {
-                    (Ok(vbo), Ok(ebo)) => (vbo, ebo),
-                    (vbo, ebo) => {
-                        vbo.into_iter().chain(ebo).for_each(|b| gl.delete_buffer(b));
-                        gl.delete_vertex_array(vao);
-                        return None;
-                    }
-                };
-                gl.bind_vertex_array(Some(vao));
-                gl.bind_buffer(glow::ARRAY_BUFFER, Some(vbo));
-                gl.buffer_data_u8_slice(
-                    glow::ARRAY_BUFFER,
-                    bytemuck::cast_slice(&mesh.vertices),
-                    glow::STATIC_DRAW,
-                );
-                gl.bind_buffer(glow::ELEMENT_ARRAY_BUFFER, Some(ebo));
-                gl.buffer_data_u8_slice(
-                    glow::ELEMENT_ARRAY_BUFFER,
-                    bytemuck::cast_slice(&mesh.indices),
-                    glow::STATIC_DRAW,
-                );
-                let stride = size_of::<GpuVertex>() as i32;
-                gl.enable_vertex_attrib_array(0);
-                gl.vertex_attrib_pointer_f32(0, 2, glow::FLOAT, false, stride, 0);
-                gl.enable_vertex_attrib_array(1);
-                gl.vertex_attrib_pointer_f32(1, 4, glow::UNSIGNED_BYTE, true, stride, 8);
-                gl.enable_vertex_attrib_array(2);
-                gl.vertex_attrib_pointer_f32(2, 1, glow::FLOAT, false, stride, 12);
-                gl.bind_vertex_array(None);
-                gl.bind_buffer(glow::ARRAY_BUFFER, None);
-                let count = mesh.indices.len() as i32;
-                self.buffers.insert(
-                    mesh.id,
-                    Uploaded {
-                        mesh: Arc::downgrade(mesh),
-                        vao,
-                        vbo,
-                        ebo,
-                        count,
-                    },
-                );
-                Some((vao, count))
-            }
+            let up = match buffers.entry(mesh.id) {
+                Entry::Occupied(known) => known.into_mut(),
+                Entry::Vacant(place) => place.insert(Uploaded::new(gl, mesh)?),
+            };
+            Some((up.vao, up.count))
         }
 
-        /// Uploads the highlighted-net table; returns its width and length.
-        fn nets(
-            &mut self,
+        /// The table of `mask`, in place of the one before.
+        fn table<'a>(
+            nets: &'a mut Option<Nets>,
             gl: &glow::Context,
-            mask: &super::NetMask,
-        ) -> Option<(glow::Texture, i32, i32)> {
-            if let Some((id, tex, w, len)) = self.nets
-                && id == mask.id
-            {
-                return Some((tex, w, len));
-            }
-            unsafe {
-                if let Some((_, tex, _, _)) = self.nets.take() {
-                    gl.delete_texture(tex);
+            mask: &NetMask,
+        ) -> Option<&'a Nets> {
+            if nets.as_ref().is_none_or(|n| n.mask != mask.id) {
+                if let Some(old) = nets.take() {
+                    unsafe { gl.delete_texture(old.texture) };
                 }
-                let len = mask.table.len();
-                let width = len.clamp(1, 2048);
-                let height = len.div_ceil(width).max(1);
-                let mut data = mask.table.clone();
-                data.resize(width * height, 0);
-                let tex = gl.create_texture().ok()?;
-                gl.bind_texture(glow::TEXTURE_2D, Some(tex));
-                gl.pixel_store_i32(glow::UNPACK_ALIGNMENT, 1);
-                gl.tex_image_2d(
-                    glow::TEXTURE_2D,
-                    0,
-                    glow::R8 as i32,
-                    width as i32,
-                    height as i32,
-                    0,
-                    glow::RED,
-                    glow::UNSIGNED_BYTE,
-                    glow::PixelUnpackData::Slice(Some(&data)),
-                );
-                for p in [glow::TEXTURE_MIN_FILTER, glow::TEXTURE_MAG_FILTER] {
-                    gl.tex_parameter_i32(glow::TEXTURE_2D, p, glow::NEAREST as i32);
-                }
-                gl.pixel_store_i32(glow::UNPACK_ALIGNMENT, 4);
-                self.nets = Some((mask.id, tex, width as i32, len as i32));
-                Some((tex, width as i32, len as i32))
+                *nets = Nets::new(gl, mask);
             }
-        }
-
-        /// The offscreen target for `size` pixels, shared by the views of that size.
-        fn target(
-            &mut self,
-            gl: &glow::Context,
-            view: &Arc<AtomicBool>,
-            size: (i32, i32),
-        ) -> Option<&Target> {
-            target_for(
-                &mut self.targets,
-                view,
-                size,
-                || unsafe { make_target(gl, size) },
-                |t| unsafe { delete_target(gl, t) },
-            )
+            nets.as_ref()
         }
 
         /// Draws `draw`; `false` when this context refuses the layer shaders or another
@@ -867,15 +847,15 @@ void main() {
             }
             self.sweep(gl);
             crate::scene3d::free_orphans(gl);
-            let Some(programs) = self.programs(gl) else {
+            let Some(programs) = self.programs.get_or(|| Programs::new(gl)) else {
                 return false;
             };
-            let (ink, composite, empty) = (programs.ink, programs.composite, programs.empty);
-            let Some((vao, count)) = self.upload(gl, &draw.mesh) else {
+            let (ink, composite) = (&programs.ink, &programs.composite);
+            let Some((vao, count)) = Self::upload(&mut self.buffers, gl, &draw.mesh) else {
                 return false;
             };
             let nets = match &draw.only {
-                Some(mask) => match self.nets(gl, mask) {
+                Some(mask) => match Self::table(&mut self.nets, gl, mask) {
                     Some(n) => Some(n),
                     None => return false,
                 },
@@ -884,25 +864,25 @@ void main() {
             let (alpha, dim) = tint_uniforms(draw.tint);
             let identity = (1.0, [0.0, 0.0, 0.0, 1.0]);
             unsafe {
-                gl.use_program(Some(ink));
-                let loc = |n: &str| gl.get_uniform_location(ink, n);
-                gl.uniform_2_f32(loc("u_center").as_ref(), draw.center[0], draw.center[1]);
-                gl.uniform_2_f32(loc("u_scale").as_ref(), draw.scale[0], draw.scale[1]);
-                gl.uniform_1_i32(loc("u_only").as_ref(), i32::from(nets.is_some()));
-                gl.uniform_1_i32(loc("u_nets").as_ref(), 0);
-                if let Some((tex, width, len)) = nets {
+                gl.use_program(Some(ink.handle));
+                let at = &ink.at;
+                gl.uniform_2_f32(at.center.as_ref(), draw.center[0], draw.center[1]);
+                gl.uniform_2_f32(at.scale.as_ref(), draw.scale[0], draw.scale[1]);
+                gl.uniform_1_i32(at.only.as_ref(), i32::from(nets.is_some()));
+                gl.uniform_1_i32(at.nets.as_ref(), 0);
+                if let Some(nets) = nets {
                     gl.active_texture(glow::TEXTURE0);
-                    gl.bind_texture(glow::TEXTURE_2D, Some(tex));
-                    gl.uniform_1_i32(loc("u_nets_width").as_ref(), width);
-                    gl.uniform_1_i32(loc("u_nets_len").as_ref(), len);
+                    gl.bind_texture(glow::TEXTURE_2D, Some(nets.texture));
+                    gl.uniform_1_i32(at.nets_width.as_ref(), nets.width);
+                    gl.uniform_1_i32(at.nets_len.as_ref(), nets.len);
                 }
                 let (a, d) = if draw.mesh.planar {
                     identity
                 } else {
                     (alpha, dim)
                 };
-                gl.uniform_1_f32(loc("u_alpha").as_ref(), a);
-                gl.uniform_4_f32_slice(loc("u_dim").as_ref(), &d);
+                gl.uniform_1_f32(at.alpha.as_ref(), a);
+                gl.uniform_4_f32_slice(at.dim.as_ref(), &d);
 
                 if !draw.mesh.planar {
                     // Straight onto the screen, blended like egui's own meshes.
@@ -915,7 +895,14 @@ void main() {
                 let vp = info.viewport_in_pixels();
                 let size = (vp.width_px.max(1), vp.height_px.max(1));
                 let into = host_framebuffer(gl);
-                let Some(t) = self.target(gl, &draw.failed, size) else {
+                let target = target_for(
+                    &mut self.targets,
+                    &draw.failed,
+                    size,
+                    || make_target(gl, size),
+                    |t| delete_target(gl, t),
+                );
+                let Some(t) = target else {
                     gl.bind_framebuffer(glow::FRAMEBUFFER, into);
                     return false;
                 };
@@ -929,7 +916,7 @@ void main() {
                 gl.stencil_mask(0xff);
                 gl.clear_stencil(0);
                 gl.clear(glow::COLOR_BUFFER_BIT | glow::STENCIL_BUFFER_BIT);
-                gl.use_program(Some(ink));
+                gl.use_program(Some(ink.handle));
                 gl.bind_vertex_array(Some(vao));
                 draw_runs(gl, &draw.mesh.runs);
                 gl.bind_vertex_array(None);
@@ -954,14 +941,14 @@ void main() {
                 gl.viewport(vp.left_px, vp.from_bottom_px, vp.width_px, vp.height_px);
                 gl.enable(glow::SCISSOR_TEST);
                 gl.enable(glow::BLEND);
-                gl.use_program(Some(composite));
-                let loc = |n: &str| gl.get_uniform_location(composite, n);
-                gl.uniform_1_f32(loc("u_alpha").as_ref(), alpha);
-                gl.uniform_4_f32_slice(loc("u_dim").as_ref(), &dim);
-                gl.uniform_1_i32(loc("u_layer").as_ref(), 0);
+                gl.use_program(Some(composite.handle));
+                let at = &composite.at;
+                gl.uniform_1_f32(at.alpha.as_ref(), alpha);
+                gl.uniform_4_f32_slice(at.dim.as_ref(), &dim);
+                gl.uniform_1_i32(at.layer.as_ref(), 0);
                 gl.active_texture(glow::TEXTURE0);
                 gl.bind_texture(glow::TEXTURE_2D, Some(texture));
-                gl.bind_vertex_array(Some(empty));
+                gl.bind_vertex_array(Some(programs.empty));
                 gl.draw_arrays(glow::TRIANGLES, 0, 3);
                 gl.bind_vertex_array(None);
                 gl.bind_texture(glow::TEXTURE_2D, None);

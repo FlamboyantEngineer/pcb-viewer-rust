@@ -298,17 +298,16 @@ impl Scene3dView {
             if marker.selected || markers.hovered == Some(i) {
                 painter.circle_stroke(center, 9.0, Stroke::new(2.0, color));
                 if !marker.label.is_empty() {
-                    let mut plate = Plate::new(
+                    Plate::new(
                         &painter,
                         (marker.label.clone(), self.look.text_size),
                         [self.look.ink, self.look.ground],
                         Align2::LEFT_CENTER,
                         center + vec2(13.0, 0.0),
                     )
-                    .edged(color);
-                    plate.clear_of(&taken, pass.rect);
-                    taken.push(plate.rect);
-                    plate.paint(&painter);
+                    .clear_of(&mut taken, pass.rect)
+                    .edged(color)
+                    .paint(&painter);
                 }
             }
         }

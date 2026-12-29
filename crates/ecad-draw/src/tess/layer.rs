@@ -120,10 +120,7 @@ impl Mesh2 {
                 erase(&mut slots, &std::mem::take(&mut clearing));
             }
             // Authored ink has the same group opacity as its layer.
-            let color = item.color.map_or(layer.color, |ink| {
-                let alpha = u16::from(ink.0[3]) * u16::from(layer.color.0[3]);
-                ink.with_alpha(((alpha + 127) / 255) as u8)
-            });
+            let color = (item.color).map_or(layer.color, |ink| ink.faded(layer.color.0[3]));
             let on = pick(item);
             let mut rings = Vec::new();
             contours(&item.prim, &mut rings);

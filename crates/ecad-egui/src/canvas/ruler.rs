@@ -15,8 +15,8 @@ use super::DrawingView;
 use crate::assembly::LengthUnit;
 use crate::navigation;
 use crate::plate::Plate;
-use crate::scene3d::SceneWord;
 use crate::scene3d::clicks::PickClicks;
+use crate::scene3d::{Remembered, SceneWord};
 use crate::words::{ViewWord, decimals, say};
 
 /// How near the pointer has to be to a place that it takes, in points.
@@ -129,8 +129,12 @@ enum Pick {
     Object(Object, Bounds),
 }
 
+/// What the answer of [`DrawingView::find`] depends on beside the drawing: what is measured, the place, the
+/// zoom, the visible layers and the layer to prefer.
+type Sought = (Ruler, Pt, f32, u64, Option<String>);
+
 /// What a view keeps for measuring.
-#[derive(Debug, Default)]
+#[derive(Default)]
 pub(super) struct Measuring {
     is_on: bool,
     first: Option<Pick>,
@@ -138,6 +142,8 @@ pub(super) struct Measuring {
     dimensions: Vec<Dimension>,
     last_id: u64,
     clicks: PickClicks,
+    /// What was last found under the pointer.
+    last: Remembered<Sought, Option<Pick>>,
     /// The last clearance that was worked out.
     known: Option<([Object; 2], Option<Gap>)>,
     /// Whether a text field had the focus in the frame before. Escape takes it away before the view is shown.
@@ -225,13 +231,15 @@ impl DrawingView {
         }
     }
 
-    /// Escape and the pointer while measuring. Gives the number of the dimension that a click completed.
+    /// Escape and the pointer while measuring. `visibility` stands for the layers that are visible. Gives the
+    /// number of the dimension that a click completed.
     pub(super) fn measure_input(
         &mut self,
         ui: &Ui,
         rect: Rect,
         response: &Response,
         pointer: Option<Pos2>,
+        visibility: u64,
     ) -> Option<u64> {
         let is_typing = ui.ctx().text_edit_focused();
         let was_typing = std::mem::replace(&mut self.measuring.was_typing, is_typing);
@@ -254,7 +262,8 @@ impl DrawingView {
         }
         let at = clicked.or(pointer.filter(|_| !response.dragged()));
         let modifiers = ui.input(|i| i.modifiers);
-        self.measuring.hovered = at.and_then(|at| self.pick_at(rect, at, modifiers));
+        self.measuring.hovered =
+            at.and_then(|at| self.pick_at(self.camera.to_world(rect, at), modifiers, visibility));
         self.know_gap();
         clicked?;
         if self.first_pick().is_none() {
@@ -270,30 +279,49 @@ impl DrawingView {
         Some(self.measuring.last_id)
     }
 
-    fn pick_at(&self, rect: Rect, at: Pos2, modifiers: Modifiers) -> Option<Pick> {
-        let p = self.camera.to_world(rect, at);
-        let shown = |layer: &DrawLayer| self.is_visible(&layer.key);
-        let first = self.first_pick();
-        if self.ruler == Ruler::Clearance {
-            let prefer = match first {
-                Some(Pick::Object(object, _)) => Some(object.layer.as_str()),
-                _ => self.active_layer.as_deref(),
-            };
-            let near = NEAR / self.camera.scale;
-            let object = (self.drawing).object_at(&self.item_bounds, p, near, prefer, &shown)?;
-            let around = self.drawing.object_bounds(&object)?;
-            return Some(Pick::Object(object, around));
-        }
-        let mut place = if modifiers.command || modifiers.ctrl {
-            Place::free(p)
+    fn pick_at(&mut self, p: Pt, modifiers: Modifiers, visibility: u64) -> Option<Pick> {
+        let is_free = modifiers.command || modifiers.ctrl;
+        let found = if self.ruler == Ruler::Distance && is_free {
+            Some(Pick::Place(Place::free(p)))
         } else {
-            let reach = REACH / self.camera.scale;
-            (self.drawing).place_near(&self.item_bounds, p, reach, &shown)
+            self.find(p, visibility)
         };
-        if let Some(Pick::Place(from)) = first.filter(|_| modifiers.shift) {
-            place = Place::free(turned(from.at, place.at));
+        match (found, self.first_pick()) {
+            (Some(Pick::Place(place)), Some(Pick::Place(from))) if modifiers.shift => {
+                Some(Pick::Place(Place::free(turned(from.at, place.at))))
+            }
+            (found, _) => found,
         }
-        Some(Pick::Place(place))
+    }
+
+    /// The place or object near `p`. It goes through the whole drawing, so the last answer is kept for a
+    /// pointer at rest.
+    fn find(&mut self, p: Pt, visibility: u64) -> Option<Pick> {
+        let scale = self.camera.scale;
+        let prefer = match (self.ruler, self.first_pick()) {
+            (Ruler::Distance, _) => None,
+            (Ruler::Clearance, Some(Pick::Object(object, _))) => Some(object.layer.clone()),
+            (Ruler::Clearance, _) => self.active_layer.clone(),
+        };
+        let key = (self.ruler, p, scale, visibility, prefer);
+        if let Some(known) = self.measuring.last.get(&key) {
+            return known;
+        }
+        let shown = |layer: &DrawLayer| self.is_visible(&layer.key);
+        let (drawing, bounds) = (&self.drawing, &self.item_bounds);
+        let found = match self.ruler {
+            Ruler::Distance => {
+                let place = drawing.place_near(bounds, p, REACH / scale, &shown);
+                Some(Pick::Place(place))
+            }
+            Ruler::Clearance => drawing
+                .object_at(bounds, p, NEAR / scale, key.4.as_deref(), &shown)
+                .and_then(|object| {
+                    let around = drawing.object_bounds(&object)?;
+                    Some(Pick::Object(object, around))
+                }),
+        };
+        self.measuring.last.put(key, found)
     }
 
     /// Works out the clearance between what was picked and what is under the pointer, once for each pair.
@@ -314,6 +342,7 @@ impl DrawingView {
     /// Drops what is not as it was in the drawing before: a dimension is never drawn between things that moved.
     pub(super) fn check_dimensions(&mut self) {
         let mut measuring = std::mem::take(&mut self.measuring);
+        measuring.last.forget();
         measuring.known = None;
         measuring.hovered = None;
         measuring.first = measuring.first.filter(|pick| self.is_there(pick));
@@ -348,7 +377,7 @@ impl DrawingView {
         }
     }
 
-    /// Draws the dimensions, what was picked and what a click would pick.
+    /// Draws the ways over the board.
     pub(super) fn paint_routes(&self, painter: &Painter, rect: Rect) {
         let place = |[x, y, _]: [f64; 3]| self.camera.to_screen(rect, [x as f32, y as f32]);
         let seen = if self.camera.mirrored {
@@ -369,6 +398,7 @@ impl DrawingView {
         }
     }
 
+    /// Draws the dimensions, what was picked and what a click would pick.
     pub(super) fn paint_ruler(&self, painter: &Painter, rect: Rect) {
         let look = &self.look;
         let mut labels = Vec::new();
@@ -498,9 +528,8 @@ fn write(
     edge: Option<Color32>,
     labels: &mut Vec<Rect>,
 ) {
-    let mut plate = Plate::new(painter, text, [Color32::WHITE, SHADE], anchor, at);
-    plate.clear_of(labels, painter.clip_rect());
-    labels.push(plate.rect);
+    let mut plate = Plate::new(painter, text, [Color32::WHITE, SHADE], anchor, at)
+        .clear_of(labels, painter.clip_rect());
     if let Some(edge) = edge {
         plate = plate.edged(edge);
     }
