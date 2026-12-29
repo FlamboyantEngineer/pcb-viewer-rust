@@ -1,6 +1,7 @@
 //! Where an instance is, and the units and steps it is moved in.
 
 use ecad_field::geometry::{V3, add, dot, length, scaled};
+use ecad_field::phasor::sin_cos;
 use ecad_field::{FieldError, Transform};
 
 /// How far the axes of a placement may be from length 1 and from square.
@@ -22,22 +23,6 @@ pub struct Pose {
     pub position: V3,
     /// Rx, Ry and Rz, degrees.
     pub rotation: V3,
-}
-
-/// Sine and cosine of an angle in degrees, exact at the quarter turns.
-fn sin_cos(degrees: f64) -> (f64, f64) {
-    let turn = degrees.rem_euclid(360.0);
-    let quarter = turn / 90.0;
-    if quarter.fract() == 0.0 {
-        match quarter as i32 {
-            1 => (1.0, 0.0),
-            2 => (0.0, -1.0),
-            3 => (-1.0, 0.0),
-            _ => (0.0, 1.0),
-        }
-    } else {
-        turn.to_radians().sin_cos()
-    }
 }
 
 /// The turn by an angle in degrees about an axis of length 1 through the origin.
@@ -377,6 +362,18 @@ mod tests {
             ..pose
         };
         assert!(broken.transform().is_err());
+    }
+
+    /// PV-ASM-1.2: opposite turns have the same digits.
+    #[test]
+    fn half_a_turn_more_only_changes_the_signs() {
+        for degrees in 0..180 {
+            let turned = |by: f64| *rotation([0.0, 0.0, 1.0], f64::from(degrees) + by).matrix();
+            let (here, there) = (turned(0.0), turned(180.0));
+            for i in [0, 1, 4, 5] {
+                assert_eq!(here[i], -there[i], "{degrees}");
+            }
+        }
     }
 
     /// PV-ASM-1.3
