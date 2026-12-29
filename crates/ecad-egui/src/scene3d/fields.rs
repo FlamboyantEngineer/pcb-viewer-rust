@@ -269,14 +269,7 @@ impl FieldFrame {
             });
         let own = self.fields.bound.iter().filter(|b| b.is_own());
         let own = own.filter(|b| Self::shows(b, data, shown));
-        let own = own.filter_map(|b| {
-            Some(Candidate {
-                mesh: b.surface(data)?,
-                clip: b.clip(data, self.cut.clip.as_ref()),
-                cut_face: false,
-                parts: vec![b],
-            })
-        });
+        let own = own.filter_map(|b| b.candidate(data, self.cut.clip.as_ref()));
         faces.chain(scene).chain(own).collect()
     }
 }

@@ -5,7 +5,7 @@ use ecad_field::{ColorScale, Ink};
 use egui::{Color32, ColorImage, Rect};
 
 use super::view::AWAY;
-use crate::field::pick::{Bound, Candidate, Picker, probe};
+use crate::field::pick::{Bound, Picker, probe};
 use crate::field::{Inspect, SurfaceSamples};
 use crate::scene3d::Scene3dData;
 
@@ -64,23 +64,17 @@ pub(super) fn picture(
     let mut pixels = vec![Color32::TRANSPARENT; size[0] * size[1]];
     let alpha = (scale.opacity() * 255.0).round() as u8;
     for b in bound {
-        let Some(mesh) = b.surface(scene) else {
+        let Some(on) = b.candidate(scene, None) else {
             continue;
         };
         let samples = &b.part().samples;
-        let on = Candidate {
-            mesh,
-            clip: None,
-            cut_face: false,
-            parts: vec![b],
-        };
         for (n, pixel) in pixels.iter_mut().enumerate() {
             let at = [n % size[0], n / size[0]];
             let p = place([0, 1].map(|j| (at[j] as f32 + 0.5) / size[j] as f32));
             let reading = if let SurfaceSamples::Grid { .. } = samples {
                 // The samples themselves, whose edge is that of the surface: a volume can take long
                 // to answer.
-                samples.read(mesh, 0, [0.0; 3], p, scale).0
+                samples.read(on.mesh, 0, [0.0; 3], p, scale).0
             } else {
                 let hit = probe(picker, [&on], add(p, scaled(up, AWAY)), scaled(up, -1.0));
                 let Some((_, probe)) = hit else {

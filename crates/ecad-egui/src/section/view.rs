@@ -274,14 +274,8 @@ impl SectionView {
             cut_face: true,
             parts: Vec::new(),
         });
-        let field = self.bound.iter().filter_map(|b| {
-            Some(Candidate {
-                mesh: b.surface(section.scene)?,
-                clip: None,
-                cut_face: false,
-                parts: vec![b],
-            })
-        });
+        let bound = self.bound.iter();
+        let field = bound.filter_map(|b| b.candidate(section.scene, None));
         let hit = probe(&mut self.picker, faces.chain(field), from, scaled(n, -1.0));
         hit.map(|(_, probe)| probe.within(section.scene))
     }

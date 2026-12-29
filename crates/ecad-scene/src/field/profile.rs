@@ -8,7 +8,7 @@ use ecad_field::{
     FieldError, FieldInfo, ProfilePoint, Spacing, Stats, V3, Volume, VolumeHit, profile,
 };
 
-use super::pick::{Bound, Candidate, bind, bind_planes, probe, read};
+use super::pick::{Bound, bind, bind_planes, probe, read};
 use super::places::is_same_surface;
 use super::{FieldLayer, FieldPlane, Probe, SampleId};
 use crate::scene3d::picking::{Picker, Spot};
@@ -140,7 +140,9 @@ impl FieldLayer {
             return Err(FieldError::Range);
         }
         let bound = bind(scene, &[self.switched_on()]);
-        let surfaces: Vec<_> = candidates(scene, clip, &bound).collect();
+        let surfaces: Vec<_> = (bound.iter())
+            .filter_map(|b| b.candidate(scene, clip))
+            .collect();
         let mut picker = Picker::default();
         let mut on = Vec::new();
         profile_with(path, spacing, |p| {
@@ -202,22 +204,6 @@ impl ProfilePlaces {
     }
 }
 
-/// The surfaces that carry the layer.
-fn candidates<'a>(
-    scene: &'a Scene3dData,
-    clip: Option<&'a Clip>,
-    bound: &'a [Bound],
-) -> impl Iterator<Item = Candidate<'a>> {
-    bound.iter().filter_map(move |b| {
-        Some(Candidate {
-            mesh: b.surface(scene)?,
-            clip: b.clip(scene, clip),
-            cut_face: false,
-            parts: vec![b],
-        })
-    })
-}
-
 impl FieldPlane {
     /// The values along `path`, whose points are moved into the plane. A slice asks its volume, so
     /// the values do not depend on how finely it is drawn.
@@ -240,8 +226,8 @@ impl FieldPlane {
         let down = scaled(plane.normal(), -1.0);
         Profile::read(self.info(), &path, spacing, |p| {
             let start = add(p, scaled(down, -1.0));
-            let (_, probe) = probe(&mut picker, candidates(scene, None, &bound), start, down)?;
-            Some(probe)
+            let surfaces = bound.iter().filter_map(|b| b.candidate(scene, None));
+            probe(&mut picker, surfaces, start, down).map(|(_, probe)| probe)
         })
     }
 }
