@@ -1,6 +1,6 @@
 //! Clip surface triangles to occupied boxes. Carry the original cell ID into every fragment.
 
-use super::{CellMesh, Cuboid};
+use super::{CellMesh, Cuboid, Tree};
 use crate::geometry::{add, around, cross, dot, length, scaled, sub};
 use crate::{FieldError, Plane, V3, plane_box};
 
@@ -27,64 +27,82 @@ impl Budget {
     }
 }
 
-impl Cuboid {
-    // Split a convex polygon on each side in turn. The pieces cut off are disjoint.
+impl ClipCell for Cuboid {
+    fn tolerance(&self) -> f64 {
+        self.roundoff()
+    }
+
+    fn planes(&self) -> impl Iterator<Item = (V3, V3, f64)> {
+        (0..3).flat_map(move |k| {
+            [-1., 1.].map(|sign| {
+                (
+                    self.center_mm,
+                    scaled(self.axes[k], sign),
+                    self.size_mm[k] * 0.5,
+                )
+            })
+        })
+    }
+}
+
+/// Clip on outward planes in coordinates relative to a nearby point. Subtracting
+/// two large world-space offsets can lose a thin layer completely.
+pub(crate) trait ClipCell {
+    // Independent traces can meet on a subpatch. Keep its boundary when
+    // emitting the lower ID, so only that patch can be marked ambiguous.
+    const PARTITION_TRACES: bool = false;
+    fn tolerance(&self) -> f64;
+    fn planes(&self) -> impl Iterator<Item = (V3, V3, f64)>;
+
     fn clip(&self, mut polygon: Vec<V3>, mut outside: Option<&mut Vec<Vec<V3>>>) -> Vec<V3> {
-        let tolerance = self.roundoff();
+        let tolerance = self.tolerance();
         let mut inside = Vec::new();
-        for axis in 0..3 {
-            for side in [-1.0, 1.0] {
-                let half = self.size_mm[axis] * 0.5;
-                let distance = |p| {
-                    let d = side * dot(sub(p, self.center_mm), self.axes[axis]) - half;
-                    if d.abs() <= tolerance { 0.0 } else { d }
-                };
-                let mut cut = Vec::new();
-                let mut a = polygon[polygon.len() - 1];
-                let mut da = distance(a);
-                inside.clear();
-                for &b in &polygon {
-                    let db = distance(b);
-                    if da * db < 0.0 {
-                        let at = add(a, scaled(sub(b, a), da / (da - db)));
-                        inside.push(at);
-                        if outside.is_some() {
-                            cut.push(at);
-                        }
+        for (origin, normal, offset) in self.planes() {
+            let distance = |p| {
+                let d = dot(normal, sub(p, origin)) - offset;
+                if d.abs() <= tolerance { 0.0 } else { d }
+            };
+            let mut cut = Vec::new();
+            let mut a = polygon[polygon.len() - 1];
+            let mut da = distance(a);
+            inside.clear();
+            for &b in &polygon {
+                let db = distance(b);
+                if da * db < 0.0 {
+                    let at = add(a, scaled(sub(b, a), da / (da - db)));
+                    inside.push(at);
+                    if outside.is_some() {
+                        cut.push(at);
                     }
-                    if db <= 0.0 {
-                        inside.push(b);
-                    }
-                    if db >= 0.0 && outside.is_some() {
-                        cut.push(b);
-                    }
-                    a = b;
-                    da = db;
                 }
-                if let Some(parts) = &mut outside
-                    && cut.len() >= 3
-                    && cut.iter().any(|&v| distance(v) > tolerance)
-                {
-                    parts.push(cut);
+                if db <= 0.0 {
+                    inside.push(b);
                 }
-                if inside.len() < 3 {
-                    return Vec::new();
+                if db >= 0.0 && outside.is_some() {
+                    cut.push(b);
                 }
-                std::mem::swap(&mut polygon, &mut inside);
+                a = b;
+                da = db;
             }
+            if let Some(parts) = &mut outside
+                && cut.len() >= 3
+                && cut.iter().any(|&v| distance(v) > tolerance)
+            {
+                parts.push(cut);
+            }
+            if inside.len() < 3 {
+                return Vec::new();
+            }
+            std::mem::swap(&mut polygon, &mut inside);
         }
         polygon
     }
 
     fn on_face(&self, polygon: &[V3]) -> bool {
-        let tolerance = self.roundoff();
-        (0..3).any(|k| {
-            [-0.5, 0.5].into_iter().any(|sign| {
-                polygon.iter().all(|&p| {
-                    (dot(sub(p, self.center_mm), self.axes[k]) - self.size_mm[k] * sign).abs()
-                        <= tolerance
-                })
-            })
+        self.planes().any(|(origin, normal, offset)| {
+            polygon
+                .iter()
+                .all(|&p| (dot(normal, sub(p, origin)) - offset).abs() <= self.tolerance())
         })
     }
 }
@@ -101,7 +119,8 @@ impl CellMesh {
         triangles: impl IntoIterator<Item = [V3; 3]>,
     ) -> Result<Vec<CellTriangle>, FieldError> {
         let mut out = Vec::new();
-        self.polygons(
+        self.0.tree.polygons(
+            |i| self.cells()[i],
             triangles,
             |_| true,
             |i, part| {
@@ -132,15 +151,30 @@ impl CellMesh {
         visible: impl Fn(usize) -> bool,
         visit: impl FnMut(usize, &[V3]),
     ) -> Result<(), FieldError> {
-        let Some(([x, y], [u, v])) = plane_box(self.0.nodes[0].bounds, plane) else {
+        self.0
+            .tree
+            .sections(|i| self.cells()[i], plane, visible, visit)
+    }
+}
+
+impl Tree {
+    pub(crate) fn sections<C: ClipCell>(
+        &self,
+        shape: impl Fn(usize) -> C,
+        plane: &Plane,
+        visible: impl Fn(usize) -> bool,
+        visit: impl FnMut(usize, &[V3]),
+    ) -> Result<(), FieldError> {
+        let Some(([x, y], [u, v])) = plane_box(self.bounds(), plane) else {
             return Ok(());
         };
         let rectangle = [[x, y], [u, y], [u, v], [x, v]].map(|p| plane.point(p));
-        self.polygons([rectangle], visible, visit)
+        self.polygons(shape, [rectangle], visible, visit)
     }
 
-    fn polygons<const N: usize>(
+    fn polygons<C: ClipCell, const N: usize>(
         &self,
+        shape: impl Fn(usize) -> C,
         polygons: impl IntoIterator<Item = [V3; N]>,
         visible: impl Fn(usize) -> bool,
         mut visit: impl FnMut(usize, &[V3]),
@@ -152,9 +186,9 @@ impl CellMesh {
             if !polygon.as_flattened().iter().all(|f| f.is_finite()) {
                 return Err(FieldError::Transform);
             }
-            for i in self.0.candidates(around(polygon)).filter(|&i| visible(i)) {
+            for i in self.candidates(around(polygon)).filter(|&i| visible(i)) {
                 budget.take()?;
-                let cell = &self.cells()[i];
+                let cell = shape(i);
                 let polygon = cell.clip(polygon.to_vec(), None);
                 if polygon.is_empty() {
                     continue;
@@ -165,18 +199,32 @@ impl CellMesh {
                 // A contact may cover only part of a face. Remove earlier cells from this
                 // polygon before triangulating, so opaque and translucent paint agree.
                 if on_face {
-                    for j in self.0.candidates(bounds).filter(|&j| j < i && visible(j)) {
+                    for j in self
+                        .candidates(bounds)
+                        .filter(|&j| j != i && (j < i || C::PARTITION_TRACES) && visible(j))
+                    {
                         if parts.is_empty() {
                             break;
                         }
-                        let other = &self.cells()[j];
+                        let other = shape(j);
                         let mut remaining = Vec::new();
                         for part in parts {
                             budget.take()?;
-                            if other.on_face(&part) {
+                            if !other.on_face(&part) {
+                                remaining.push(part);
+                            } else if j < i {
                                 other.clip(part, Some(&mut remaining));
                             } else {
-                                remaining.push(part);
+                                let before = remaining.len();
+                                let common = other.clip(part.clone(), Some(&mut remaining));
+                                if common.is_empty() {
+                                    // A neighbour sharing only an edge must not
+                                    // introduce artificial lines across this face.
+                                    remaining.truncate(before);
+                                    remaining.push(part);
+                                } else {
+                                    remaining.push(common);
+                                }
                             }
                         }
                         parts = remaining;

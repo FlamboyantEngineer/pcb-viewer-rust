@@ -49,6 +49,22 @@ modules in those files, and `field-viewer --verify` for the pixels.
   surface retains its registration and may be reused for another frame of that mesh.
   A changed revision or placement prevents reuse. Clipping is bounded to 1,048,576 output
   triangles per surface or section and 16,777,216 clipping operations per mesh.
+- **1.13** `elements::ElementMesh` shares the spatial index, limits and section clipper of
+  1.10-1.12. It accepts up to eight nodes per allowed element, in world mm. The array index
+  identifies the original element. The host assigns the physical region. A tet starts at
+  its reference origin with three positively oriented edges. A wedge or hex starts with the
+  positive bottom ring and then corresponding top nodes. The convex sides must be planar.
+  Reject invalid connectivity, overlaps, inverted or collapsed elements and maps without
+  a positive Jacobian certificate. Unused coordinates must also be finite.
+- **1.14** `ElementField` has one constant sample per element or one sample per numerical
+  node with linear tet, wedge or trilinear hex shape functions. A point must pass the
+  outward plane and inverse reference map tests. A missing active sample makes the result
+  unavailable. Vector values are in world axes. A read retains the parent element ID.
+- **1.15** Distinct node IDs remain independent at the same world coordinates. A shared
+  point has one nodal value only where the contributing node IDs and weights agree.
+  Otherwise, and on a boundary between element constants, the result has no sample or
+  value until an explicit side or visibility filter leaves one trace. The host owns the
+  mesh generator, contact law, solver and archive.
 
 ## PV-FIELD-2 Colour scale
 

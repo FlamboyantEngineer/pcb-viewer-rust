@@ -160,3 +160,61 @@ fn mismatched_revisions_and_bad_side_ids_are_rejected_before_indexing() {
     ));
     assert!(pick::bind(&changed, &shown.layers).is_empty());
 }
+
+#[test]
+fn parent_shape_functions_supply_the_pick_even_on_unsampled_sides() {
+    use ecad_field::elements::{Association, Connectivity, Element, ElementMesh};
+    let scene = Scene3dData::default();
+    let element = Element {
+        region: TAG.body,
+        connectivity: Connectivity::Hex([0, 1, 2, 3, 4, 5, 6, 7]),
+    };
+    let nodes = (0..2)
+        .flat_map(|z| [[0., 0.], [1., 0.], [1., 1.], [0., 1.]].map(|[x, y]| [x, y, f64::from(z)]))
+        .collect();
+    let mesh = ElementMesh::new(scene.revision(), nodes, vec![element]).unwrap();
+    let options = Options {
+        limit: 0,
+        ..Options::default()
+    };
+    let geometry = ElementInspection::mesh(&scene, &mesh, &[TAG], &options).unwrap();
+    assert_eq!((geometry.shown_sides, geometry.total_sides), (0, 6));
+    assert!(geometry.legend().is_none());
+    let scale = ColorScale::linear(0., 1.).unwrap();
+    // x*y*z differs from linear interpolation across a rendered diagonal.
+    let samples = Samples::new(vec![0., 0., 0., 0., 0., 0., 1., 0.]);
+    let info = FieldInfo {
+        id: "shape".into(),
+        name: "Shape function".into(),
+        ..FieldInfo::default()
+    };
+    let field = mesh
+        .field(scene.revision(), info, Association::Vertex, samples)
+        .unwrap();
+    let mut view = ElementInspection::new(&scene, &field, &[TAG], &options, &scale).unwrap();
+    let top = probe(&scene, &pick::bind(&scene, &view.layers), [0.25, 0.5, 2.]).unwrap();
+    let hit = view.hit(&top).unwrap();
+    assert_eq!(
+        (hit.location.element, hit.location.region, hit.face),
+        (0, TAG.body, Some(1))
+    );
+    assert_eq!(hit.reading, Reading::Value(0.125));
+    assert_eq!(top.reading, hit.reading);
+    assert_eq!(top.sample, Some(SampleId::Cell(0)));
+    let plane = Plane::across([0., 0., 0.5], [0., 0., 1.]).unwrap();
+    view.section(&scene, Some(plane)).unwrap();
+    let cut = probe(
+        &scene,
+        &pick::bind_planes(&scene, &view.planes),
+        [0.25, 0.5, 2.],
+    )
+    .unwrap();
+    assert_eq!(view.hit(&cut).unwrap().reading, Reading::Value(0.0625));
+    assert_eq!(cut.reading, Reading::Value(0.0625));
+    view.section(&scene, None).unwrap();
+    assert!(view.hit(&cut).is_none());
+    assert_eq!(view.hit(&top).unwrap(), hit);
+    assert!(
+        ElementInspection::mesh(&scene, &mesh, &[CellTag { body: 0, ..TAG }], &options).is_err()
+    );
+}

@@ -1,7 +1,7 @@
 //! Discontinuous fields on nonuniform, independently oriented rectangular cells.
 //! Cell IDs are positions in the host's list, also for a masked cell. A hole needs no entry.
 
-mod clip;
+pub(crate) mod clip;
 pub use clip::{CellTriangle, MAX_TRIANGLES};
 
 #[cfg(test)]
@@ -120,12 +120,44 @@ struct Node {
 #[derive(Debug)]
 struct Index {
     cells: Vec<Cuboid>,
-    nodes: Vec<Node>,
+    tree: Tree,
     spacing: f64,
     revision: u64,
 }
 
-impl Index {
+/// Shared spatial index for oriented cuboids and connected elements.
+#[derive(Debug)]
+pub(crate) struct Tree {
+    nodes: Vec<Node>,
+}
+
+impl Tree {
+    pub(crate) fn new(
+        boxes: &[[V3; 2]],
+        mut overlap: impl FnMut(usize, usize) -> bool,
+    ) -> Result<Self, FieldError> {
+        let n = boxes.len();
+        let mut tree = Self {
+            nodes: Vec::with_capacity(2 * n - 1),
+        };
+        tree.build(&mut (0..n).collect::<Vec<_>>(), boxes);
+        // Bound separating-axis tests even for long thin diagonal regions.
+        let mut remaining = n * 256;
+        for (i, &bounds) in boxes.iter().enumerate() {
+            for j in tree.candidates(bounds).filter(|&j| j < i) {
+                remaining = remaining.checked_sub(1).ok_or(FieldError::Size)?;
+                if overlap(i, j) {
+                    return Err(FieldError::Range);
+                }
+            }
+        }
+        Ok(tree)
+    }
+
+    pub(crate) fn bounds(&self) -> [V3; 2] {
+        self.nodes[0].bounds
+    }
+
     fn build(&mut self, ids: &mut [usize], boxes: &[[V3; 2]]) {
         let bounds = around(ids.iter().flat_map(|&i| boxes[i]));
         let start = self.nodes.len();
@@ -139,7 +171,7 @@ impl Index {
             let axis = (0..3)
                 .max_by(|&i, &j| span[i].total_cmp(&span[j]))
                 .unwrap_or(0);
-            let coord = |i: usize| self.cells[i].center_mm[axis];
+            let coord = |i: usize| f64::midpoint(boxes[i][0][axis], boxes[i][1][axis]);
             let mid = ids.len() / 2;
             ids.select_nth_unstable_by(mid, |&i, &j| coord(i).total_cmp(&coord(j)).then(i.cmp(&j)));
             let (left, right) = ids.split_at_mut(mid);
@@ -149,7 +181,7 @@ impl Index {
         }
     }
 
-    fn candidates(&self, [lo, hi]: [V3; 2]) -> impl Iterator<Item = usize> {
+    pub(crate) fn candidates(&self, [lo, hi]: [V3; 2]) -> impl Iterator<Item = usize> {
         let mut cursor = 0;
         std::iter::from_fn(move || {
             loop {
@@ -189,24 +221,13 @@ impl CellMesh {
             .iter()
             .flat_map(|c| c.size_mm)
             .fold(f64::INFINITY, f64::min);
-        let mut index = Index {
+        let tree = Tree::new(&boxes, |i, j| cells[i].overlaps(&cells[j]))?;
+        let index = Index {
             cells,
-            nodes: Vec::with_capacity(2 * n - 1),
+            tree,
             spacing,
             revision,
         };
-        index.build(&mut (0..n).collect::<Vec<_>>(), &boxes);
-        // Rotated, long, thin cells can have many overlapping scene boxes. Limit the work
-        // before a malformed archive can force a quadratic number of separating-axis tests.
-        let mut remaining = n * 256;
-        for (i, &bounds) in boxes.iter().enumerate() {
-            for j in index.candidates(bounds).filter(|&j| j < i) {
-                remaining = remaining.checked_sub(1).ok_or(FieldError::Size)?;
-                if index.cells[i].overlaps(&index.cells[j]) {
-                    return Err(FieldError::Range);
-                }
-            }
-        }
         Ok(Self(Arc::new(index)))
     }
 
@@ -224,6 +245,7 @@ impl CellMesh {
     /// The lowest ID wins on a shared face, edge or corner. Nothing is extrapolated.
     pub fn cell_at(&self, p: V3) -> Option<usize> {
         self.0
+            .tree
             .candidates([p, p])
             .filter(|&i| self.0.cells[i].contains(p))
             .min()
@@ -245,20 +267,7 @@ impl CellMesh {
             return Err(FieldError::Revision);
         }
         FieldError::check_length(self.cells().len(), samples.len())?;
-        let valid = |s: &str| !s.trim().is_empty() && !s.contains(char::is_control);
-        let frame = info.frame;
-        if !valid(&info.id)
-            || !valid(&info.name)
-            || !(info.unit.is_empty() || valid(&info.unit))
-            || ![frame.time, frame.frequency, frame.phase]
-                .into_iter()
-                .flatten()
-                .all(f64::is_finite)
-            || !samples.values().iter().all(Value::is_finite)
-            || samples.iter().any(|r| r.validity() == Validity::NotFinite)
-        {
-            return Err(FieldError::Range);
-        }
+        validate_samples(&info, &samples)?;
         Ok(CellField {
             mesh: self.clone(),
             info,
@@ -319,7 +328,7 @@ impl CellField<[f32; 3]> {
 
 impl<T: Value> Volume<T> for CellField<T> {
     fn bounds(&self) -> [V3; 2] {
-        self.mesh.0.nodes[0].bounds
+        self.mesh.0.tree.bounds()
     }
 
     fn sample(&self, p: V3) -> VolumeHit<T> {
@@ -340,4 +349,25 @@ impl<T: Value> Volume<T> for CellField<T> {
     fn interpolation(&self) -> Interpolation {
         Interpolation::Nearest
     }
+}
+
+pub(crate) fn validate_samples<T: Value>(
+    info: &FieldInfo,
+    samples: &Samples<T>,
+) -> Result<(), FieldError> {
+    let valid = |s: &str| !s.trim().is_empty() && !s.contains(char::is_control);
+    let frame = info.frame;
+    if !valid(&info.id)
+        || !valid(&info.name)
+        || !(info.unit.is_empty() || valid(&info.unit))
+        || ![frame.time, frame.frequency, frame.phase]
+            .into_iter()
+            .flatten()
+            .all(f64::is_finite)
+        || !samples.values().iter().all(Value::is_finite)
+        || samples.iter().any(|r| r.validity() == Validity::NotFinite)
+    {
+        return Err(FieldError::Range);
+    }
+    Ok(())
 }
