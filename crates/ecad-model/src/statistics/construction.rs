@@ -5,7 +5,8 @@ use serde::{Deserialize, Serialize};
 
 use super::area::Region;
 use super::measure::note;
-use super::{DetailOptions, Measurements, percent};
+use super::solids::missing_dielectrics;
+use super::{DetailOptions, Measurements, Provenance, percent};
 use crate::Diagnostic;
 use crate::geometry::Coord;
 use crate::layer::{Side, StackEntry, StackMaterial};
@@ -15,7 +16,8 @@ use crate::stackup::{DielectricKind, same_material};
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 #[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
 pub struct LayerThickness {
-    /// All of them together. `None` when the thickness of one is unknown, or when there is none.
+    /// All of them together. `None` when the thickness of one is unknown, when there is none, and for dielectrics when
+    /// the stack-up leaves one out.
     pub total_um: Option<f64>,
     /// The thinnest one with a known thickness.
     pub minimum_um: Option<f64>,
@@ -23,6 +25,9 @@ pub struct LayerThickness {
     pub maximum_um: Option<f64>,
     /// Layers without a known thickness.
     pub unknown: usize,
+    /// Those with a known thickness together. A partial sum when [`Self::unknown`] is not 0. `None` when none is known.
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub known_um: Option<f64>,
 }
 
 /// How many layers have a figure, and how it is known.
@@ -93,8 +98,20 @@ pub struct StackStatistics {
     pub copper: LayerThickness,
     /// The dielectric layers.
     pub dielectric: LayerThickness,
-    /// Copper, dielectrics, adhesives and stiffeners together. `None` when the thickness of one is unknown.
+    /// Copper, dielectrics, adhesives and stiffeners together. `None` when the thickness of one is unknown, or a
+    /// dielectric is [missing](Self::missing_dielectrics).
     pub structural_mm: Option<f64>,
+    /// The same layers as far as the source gives their thickness. A partial sum when
+    /// [`Self::structural_without_thickness`] or [`Self::missing_dielectrics`] is not 0. `None` when it gives none.
+    pub known_structural_mm: Option<f64>,
+    /// Copper, dielectrics, adhesives and stiffeners whose thickness the source does not give.
+    pub structural_without_thickness: usize,
+    /// Places where two copper layers follow each other without a dielectric between them. The source leaves one out
+    /// there, so every sum over the stack-up is partial.
+    pub missing_dielectrics: usize,
+    /// An estimate of [`Self::structural_mm`] with the usual thicknesses that the reader put. `None` when it put none, or
+    /// when a layer has no thickness even so.
+    pub estimated_structural_mm: Option<f64>,
     /// [`Self::structural_mm`] with every solder mask, coverlay and silkscreen that has a thickness.
     pub coated_mm: Option<f64>,
     /// The coatings with a thickness on top and at the bottom. `None` where no coating of that side has one.
@@ -149,8 +166,12 @@ pub struct ConstructionStatistics {
     /// Copper layers of the board, also without a stack-up.
     pub copper_layers: usize,
     /// The thickness that the source states for the whole board. `None` when it cannot be told from the usual 1.6 mm
-    /// that a reader assumes, or can be a sum with thicknesses that it assumed.
+    /// that a reader assumes, or can be a sum that lacks a layer or has an assumed one.
     pub declared_mm: Option<f64>,
+    /// How [`Self::declared_mm`] is known: `Stated` in the records of the reader, or `Inferred` from
+    /// [`Board::thickness`](crate::Board::thickness), which can also be the sum of the layers. `Unavailable` without one,
+    /// and in a file from before this was told.
+    pub declared_provenance: Provenance,
     /// [`Self::declared_mm`] against [`StackStatistics::structural_mm`] of the main stack-up.
     pub declared_to_structural: Option<ThicknessDifference>,
     /// [`Self::declared_mm`] against [`StackStatistics::coated_mm`] of the main stack-up.
@@ -222,6 +243,7 @@ impl LayerThickness {
             minimum_um: known().min().map(micrometres),
             maximum_um: known().max().map(micrometres),
             unknown: thicknesses.len() - known().count(),
+            known_um: total(known().map(Some)).map(micrometres),
         }
     }
 }
@@ -297,13 +319,19 @@ fn stack_statistics(rows: &[Row<'_>]) -> StackStatistics {
     let thicknesses = |material| of(material).map(|r| r.thickness).collect();
     let copper: Vec<Option<Coord>> = thicknesses(StackMaterial::Copper);
     let dielectric: Vec<Option<Coord>> = thicknesses(StackMaterial::Dielectric);
+    let dielectrics_um = LayerThickness::of(&dielectric);
     let mut different: Vec<Coord> = copper.iter().copied().flatten().collect();
     different.sort_unstable();
     // Each value is compared with the thinnest of its group, so that a row of small steps does not become one.
     different.dedup_by(|next, first| *next - *first <= ROUNDING);
 
-    let structural = rows.iter().filter(|r| r.entry.material.structural());
-    let structural = total(structural.map(|r| r.thickness));
+    let solid = || rows.iter().filter(|r| r.entry.material.structural());
+    let gaps = missing_dielectrics(rows.iter().map(|r| r.entry));
+    let structural = total(solid().map(|r| r.thickness)).filter(|_| gaps == 0);
+    let known = solid().filter_map(|r| r.thickness);
+    let put = solid().map(|r| Some(r.entry.thickness).filter(|&t| t > 0));
+    let estimated = total(put).filter(|_| gaps == 0 && solid().any(|r| r.is_assumed));
+    let millimetres = |t: Coord| t as f64 / 1e6;
     let coatings = || rows.iter().filter(|r| is_coating(r.entry.material));
     let coated: Coord = coatings().filter_map(|r| r.thickness).sum();
 
@@ -372,9 +400,16 @@ fn stack_statistics(rows: &[Row<'_>]) -> StackStatistics {
         dielectrics_without_material: unnamed,
         copper_thicknesses: (!different.is_empty()).then_some(different.len()),
         copper: LayerThickness::of(&copper),
-        dielectric: LayerThickness::of(&dielectric),
-        structural_mm: structural.map(|t| t as f64 / 1e6),
-        coated_mm: structural.map(|t| t.saturating_add(coated) as f64 / 1e6),
+        dielectric: LayerThickness {
+            total_um: dielectrics_um.total_um.filter(|_| gaps == 0),
+            ..dielectrics_um
+        },
+        structural_mm: structural.map(millimetres),
+        known_structural_mm: total(known.map(Some)).map(millimetres),
+        structural_without_thickness: solid().filter(|r| r.thickness.is_none()).count(),
+        missing_dielectrics: gaps,
+        estimated_structural_mm: estimated.map(millimetres),
+        coated_mm: structural.map(|t| millimetres(t.saturating_add(coated))),
         coating_um: coating.map(|t| t.map(micrometres)),
         coatings_without_thickness: without,
         maximum_opposing_difference_um: differences.map(f64::abs).reduce(f64::max),
@@ -449,15 +484,13 @@ impl ConstructionStatistics {
             ));
         }
 
-        let is_whole = has_stack && source.fabrication.assumed_layers.is_empty();
-        let with_stack = || Some(source.thickness).filter(|&t| t > 0 && is_whole);
-        let declared = measured.stated_thickness().or_else(with_stack);
-        let declared = declared.map(|t| t as f64 / 1e6);
+        let found = measured.declared_thickness();
+        let declared = found.map(|(t, _)| t as f64 / 1e6);
         if declared.is_none() {
             notes.push(note(
                 "declared-thickness",
-                "The source states no thickness of the board, or one that cannot be told from the usual 1.6 mm or the sum \
-                 of usual layers that a reader assumes.",
+                "The source states no thickness of the board, or one that cannot be told from the usual 1.6 mm that a \
+                 reader assumes, or from a sum that lacks a layer or has an assumed one.",
             ));
         }
         let against = |calculated: fn(&StackStatistics) -> Option<f64>| {
@@ -481,9 +514,19 @@ impl ConstructionStatistics {
         let regions: Vec<RegionConstruction> = regions.collect();
 
         let stacks = || stack.iter().chain(regions.iter().map(|r| &r.stack));
-        let missing: [(usize, &str, &str); 3] = [
+        let missing: [(usize, &str, &str); 4] = [
             (
-                stacks().filter(|s| s.structural_mm.is_none()).count(),
+                stacks().map(|s| s.missing_dielectrics).sum(),
+                "missing-dielectric",
+                "The stack-up lists no dielectric between two copper layers, so the sums over it are partial.",
+            ),
+            (
+                stacks()
+                    .filter(|s| {
+                        let is_open = s.structural_mm.is_none() && s.missing_dielectrics == 0;
+                        s.structural_without_thickness > 0 || is_open
+                    })
+                    .count(),
                 "layer-thickness",
                 "The source does not give the thickness of a layer of a stack-up, so the sums over it are unknown.",
             ),
@@ -504,6 +547,7 @@ impl ConstructionStatistics {
         Self {
             copper_layers,
             declared_mm: declared,
+            declared_provenance: found.map_or(Provenance::Unavailable, |f| f.1),
             declared_to_structural: to_structural,
             declared_to_coated: to_coated,
             stack,

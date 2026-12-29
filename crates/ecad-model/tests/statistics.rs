@@ -11,7 +11,8 @@ use ecad_model::geometry::{Contour, Dash, Point, Polygon, Shape, Size, Stroke, T
 use ecad_model::layer::{Layer, LayerInfo, LayerSpan, Side, StackEntry, StackMaterial};
 use ecad_model::stackup::{DielectricKind, Stackup};
 use ecad_model::statistics::{
-    BoardStatistics, BuildPart, StatisticsOptions, Surface, ThicknessSource, both_sides,
+    BoardStatistics, BuildPart, DetailOptions, FinishedThickness, HolesToPlug, Measurements,
+    Provenance, StatisticsOptions, Surface, ThicknessSource, both_sides,
 };
 use ecad_model::{Board, Owner};
 
@@ -477,6 +478,248 @@ fn the_thickness_says_where_it_comes_from() {
     assert_eq!(of(&b), (mm(1.6), ThicknessSource::Assumed));
 }
 
+fn entries(stack: Stackup) -> Vec<StackEntry> {
+    stack.layers.into_iter().map(|l| l.entry).collect()
+}
+
+fn thickness(b: &Board) -> FinishedThickness {
+    BoardStatistics::of(b).thickness
+}
+
+/// PV-STAT-5.4: 1.6 mm that the source declares is stated, and 1.6 mm that a reader put is assumed.
+#[test]
+fn a_declared_usual_thickness_is_told_from_the_default() {
+    let mut b = board(2);
+    let of = |b: &Board| {
+        let t = thickness(b);
+        (t.value, t.source, t.provenance, t.declared, t.estimate)
+    };
+    let (usual, assumed) = (mm(1.6), Provenance::Assumed);
+    let expected = (usual, ThicknessSource::Assumed, assumed, None, Some(usual));
+    assert_eq!(of(&b), expected);
+    b.thickness = 0;
+    assert_eq!(of(&b), expected);
+    b.fabrication.thickness = Some(usual);
+    let stated = Provenance::Stated;
+    let expected = (usual, ThicknessSource::Board, stated, Some(usual), None);
+    assert_eq!(of(&b), expected);
+    // Another thickness is no fallback, but no record says that the source states it.
+    b.fabrication.thickness = None;
+    b.thickness = mm(0.8);
+    let inferred = Provenance::Inferred;
+    let expected = (
+        mm(0.8),
+        ThicknessSource::Board,
+        inferred,
+        Some(mm(0.8)),
+        None,
+    );
+    assert_eq!(of(&b), expected);
+}
+
+/// PV-STAT-5.1, 5.4: a sum with a thickness that the reader put is an estimate, and gives way to a declared one.
+#[test]
+fn a_sum_with_an_assumed_dielectric_is_an_estimate() {
+    use Provenance::{Assumed, Stated, Unavailable};
+    let mut b = board(2);
+    b.stackup = entries(Stackup::standard(2, mm(1.6)));
+    let sum: i64 = b.stackup.iter().map(|e| e.thickness).sum();
+    let core = b.stackup[3].thickness;
+    b.thickness = sum;
+    b.fabrication.assumed_layers = vec![3];
+    let t = thickness(&b);
+    assert_eq!((t.value, t.source), (sum, ThicknessSource::Assumed));
+    assert_eq!(t.provenance, Assumed);
+    assert_eq!((t.declared, t.stackup), (None, None));
+    assert_eq!((t.partial, t.estimate), (Some(sum - core), Some(sum)));
+    assert_eq!(t.layers_without_thickness, 1);
+    let build = BoardStatistics::of(&b).build;
+    let how: Vec<_> = build
+        .layers
+        .iter()
+        .map(|l| l.thickness_provenance)
+        .collect();
+    let expected = [
+        Unavailable,
+        Stated,
+        Stated,
+        Assumed,
+        Stated,
+        Stated,
+        Unavailable,
+    ];
+    assert_eq!(how, expected);
+    // The declared thickness is better, and the estimate stays beside it.
+    b.fabrication.thickness = Some(mm(1.55));
+    let t = thickness(&b);
+    assert_eq!((t.value, t.source), (mm(1.55), ThicknessSource::Board));
+    assert_eq!((t.provenance, t.estimate), (Stated, Some(sum)));
+    // An assumed solder mask is left out, and the source gives all of the structure.
+    b.fabrication.thickness = None;
+    b.fabrication.assumed_layers = vec![1];
+    let t = thickness(&b);
+    let rest = sum - b.stackup[1].thickness;
+    assert_eq!(
+        (t.provenance, t.stackup, t.estimate),
+        (Stated, Some(rest), None)
+    );
+    assert_eq!((t.declared, t.layers_without_thickness), (None, 1));
+}
+
+/// PV-STAT-5.1: usual thicknesses of the solder masks alone do not put the stack-up in doubt.
+#[test]
+fn an_assumed_mask_leaves_the_structure_known() {
+    let mut b = board(2);
+    b.stackup = entries(Stackup::standard(2, mm(1.22)));
+    b.fabrication.assumed_layers = vec![1, 5];
+    b.fabrication.thickness = Some(mm(1.6));
+    let t = thickness(&b);
+    assert_eq!((t.value, t.source), (mm(1.2), ThicknessSource::Stackup));
+    assert_eq!((t.stackup, t.declared), (Some(mm(1.2)), Some(mm(1.6))));
+    assert_eq!((t.partial, t.layers_without_thickness), (None, 2));
+}
+
+/// PV-STAT-5.4: the declared thickness and that of a complete stack-up are both there when they differ.
+#[test]
+fn a_declared_thickness_stands_beside_that_of_the_stackup() {
+    let mut b = board(2);
+    b.stackup = entries(Stackup::standard(2, mm(1.5)));
+    b.fabrication.thickness = Some(mm(1.6));
+    let t = thickness(&b);
+    assert_eq!((t.value, t.source), (mm(1.5), ThicknessSource::Stackup));
+    assert_eq!((t.declared, t.stackup), (Some(mm(1.6)), Some(mm(1.5))));
+    let stated = Provenance::Stated;
+    assert_eq!((t.provenance, t.declared_provenance), (stated, stated));
+    assert_eq!((t.partial, t.estimate), (None, None));
+    let measured = Measurements::new(&b, &StatisticsOptions::default());
+    let details = measured.construction(&DetailOptions::default());
+    assert_eq!(details.declared_mm, Some(1.6));
+    // The masks of 10 µm are not structural.
+    let difference = details.declared_to_structural.unwrap();
+    assert!((difference.difference_um - 120.0).abs() < 1e-6);
+}
+
+/// PV-STAT-5.5, 4.2: the sum of a stack-up that lacks a layer is partial. It is neither declared nor an estimate, and no
+/// hole has it as its depth.
+#[test]
+fn a_sum_that_lacks_a_layer_is_partial() {
+    let mut b = board(2);
+    b.stackup = entries(Stackup::standard(2, mm(1.6)));
+    b.stackup[3].thickness = 0;
+    // Two foils of 35 µm and two masks of 10 µm, as a reader adds them up.
+    b.thickness = 90_000;
+    let mut via = Via::new(at(1.0, 5.0), mm(0.6), mm(0.3));
+    via.protection.filled = true;
+    b.vias.push(via);
+    let s = BoardStatistics::of(&b);
+    let t = s.thickness;
+    assert_eq!((t.value, t.source), (90_000, ThicknessSource::Assumed));
+    assert_eq!((t.partial, t.layers_without_thickness), (Some(90_000), 1));
+    assert_eq!((t.declared, t.stackup, t.estimate), (None, None, None));
+    let plug = s.to_plug.unwrap();
+    assert_eq!((plug.holes[0].depth, plug.volume_mm3), (None, None));
+    let measured = Measurements::new(&b, &StatisticsOptions::default());
+    let drilling = measured.drilling(&DetailOptions::default());
+    assert_eq!((drilling.unknown_depth, drilling.depth_mm), (1, None));
+}
+
+/// PV-STAT-4.5: the volume of holes with a known depth is apart from estimates and from holes without a depth.
+#[test]
+fn estimated_plugs_are_apart_from_known_ones() {
+    let mut b = board(4);
+    let filled = ViaProtection {
+        filled: true,
+        ..ViaProtection::default()
+    };
+    let inner = |a, b| LayerSpan {
+        from: Layer::Copper(a),
+        to: Layer::Copper(b),
+    };
+    let via = |x: f64, span| Via {
+        span,
+        protection: filled,
+        ..Via::new(at(x, 5.0), mm(0.6), mm(0.3))
+    };
+    b.vias = vec![via(1.0, LayerSpan::THROUGH), via(3.0, inner(1, 2))];
+    let plug = |b: &Board| BoardStatistics::of(b).to_plug.unwrap();
+    let close = |found: Option<f64>, depth: f64| {
+        let found = found.unwrap();
+        assert!((found - disc(0.3) * depth).abs() < 1e-9, "{found}");
+    };
+    // No stack-up: the usual thickness for the through hole and nothing for the buried one.
+    let p = plug(&b);
+    let how: Vec<_> = p.holes.iter().map(|h| h.provenance).collect();
+    assert_eq!(how, [Provenance::Assumed, Provenance::Unavailable]);
+    assert_eq!((p.volume_mm3, p.known_volume_mm3), (None, None));
+    assert_eq!(
+        (p.provenance, p.unknown_depth),
+        (Provenance::Unavailable, 1)
+    );
+    close(p.estimated_volume_mm3, 1.6);
+    let notes = BoardStatistics::of(&b).notes;
+    let note = notes
+        .iter()
+        .find(|n| n.code == "model.statistics.plug-depth");
+    assert_eq!(note.and_then(|n| n.count), Some(1));
+
+    // The reader put the upper prepreg: only the through hole passes it.
+    b.stackup = entries(Stackup::standard(4, mm(1.6)));
+    b.thickness = mm(1.6);
+    b.fabrication.assumed_layers = vec![3];
+    let core = 70_000 + b.stackup[5].thickness;
+    let p = plug(&b);
+    let how: Vec<_> = p.holes.iter().map(|h| h.provenance).collect();
+    assert_eq!(how, [Provenance::Assumed, Provenance::Stated]);
+    assert_eq!((p.provenance, p.unknown_depth), (Provenance::Assumed, 0));
+    let core = core as f64 / 1e6;
+    close(p.known_volume_mm3, core);
+    close(p.estimated_volume_mm3, 1.58);
+    close(p.volume_mm3, 1.58 + core);
+
+    // All of it is stated.
+    b.fabrication.assumed_layers.clear();
+    let p = plug(&b);
+    assert_eq!(p.provenance, Provenance::Stated);
+    assert_eq!(
+        (p.known_volume_mm3, p.estimated_volume_mm3),
+        (p.volume_mm3, None)
+    );
+}
+
+/// PV-STAT-4.5: a plug in a hole whose layers the reader only took for granted is an estimate.
+#[test]
+fn a_plug_with_an_assumed_span_is_an_estimate() {
+    use ecad_model::fabrication::{Evidence, HoleRecord};
+    let mut b = board(4);
+    b.stackup = entries(Stackup::standard(4, mm(1.6)));
+    b.holes.push(Hole {
+        position: at(5.0, 5.0),
+        drill: Drill {
+            diameter: mm(0.3),
+            plated: true,
+            ..Drill::default()
+        },
+        protection: ViaProtection {
+            filled: true,
+            ..ViaProtection::default()
+        },
+        ..Hole::default()
+    });
+    for (evidence, expected) in [
+        (Evidence::Stated, Provenance::Stated),
+        (Evidence::Inferred, Provenance::Inferred),
+        (Evidence::Unknown, Provenance::Assumed),
+    ] {
+        b.fabrication.holes = vec![HoleRecord {
+            span: evidence,
+            ..HoleRecord::new(Owner::Hole(0))
+        }];
+        let plug = BoardStatistics::of(&b).to_plug.unwrap();
+        assert_eq!(plug.holes[0].depth, Some(mm(1.58)));
+        assert_eq!(plug.provenance, expected);
+    }
+}
+
 /// PV-STAT-5.2, 5.3: each layer of the build is a foil, clad copper, a core, a prepreg or a coating.
 #[test]
 fn the_build_tells_foils_cores_and_prepregs() {
@@ -565,6 +808,55 @@ fn statistics_are_saved_as_json() {
     assert_eq!(serde_json::from_str::<BoardStatistics>(&json).unwrap(), s);
 }
 
+/// PV-STAT-6.2: a file from before provenance was told is read, and says that it is not told.
+#[cfg(feature = "serde")]
+#[test]
+fn an_older_file_is_read() {
+    let old = r#"{"value":1600000,"source":"board"}"#;
+    let read: FinishedThickness = serde_json::from_str(old).unwrap();
+    assert_eq!((read.value, read.source), (mm(1.6), ThicknessSource::Board));
+    assert_eq!((read.declared, read.stackup), (None, None));
+    assert_eq!(read.provenance, Provenance::Unavailable);
+
+    let mut b = board(2);
+    b.vias.push(Via::new(at(1.0, 5.0), mm(0.6), mm(0.3)));
+    b.vias[0].protection.filled = true;
+    let now = BoardStatistics::of(&b);
+    let mut old = serde_json::to_value(&now).unwrap();
+    old["thickness"] = serde_json::json!({"value": 1_600_000, "source": "assumed"});
+    let mut drop = |at: &str, key: &str| {
+        let part = old.pointer_mut(at).unwrap().as_object_mut().unwrap();
+        assert!(part.remove(key).is_some(), "{at} {key}");
+    };
+    for key in [
+        "provenance",
+        "known_volume_mm3",
+        "estimated_volume_mm3",
+        "unknown_depth",
+    ] {
+        drop("/to_plug", key);
+    }
+    drop("/to_plug/holes/0", "provenance");
+    drop("/build/layers/2", "thickness_provenance");
+    let read: BoardStatistics = serde_json::from_value(old).unwrap();
+    let plug = read.to_plug.unwrap();
+    assert_eq!(plug.volume_mm3, now.to_plug.unwrap().volume_mm3);
+    assert_eq!(plug.holes[0].provenance, Provenance::Unavailable);
+}
+
+/// PV-STAT-6.2: an older file did not count what is unknown, so its counts are 0 beside a hole without a depth.
+#[cfg(feature = "serde")]
+#[test]
+fn an_older_file_has_no_count_of_unknown_depths() {
+    let old = r#"{"holes":[{"owner":"via-0","position":{"x":0,"y":0},"diameter":300000,"slot_length":null,
+        "span":{"from":{"kind":"copper","index":0},"to":{"kind":"copper","index":1}},
+        "protection":{"filled":true,"capped":false,"plugged":[false,false],"covered":[false,false]},
+        "depth":null,"volume_mm3":null}],"volume_mm3":null}"#;
+    let read: HolesToPlug = serde_json::from_str(old).unwrap();
+    assert_eq!((read.holes[0].depth, read.unknown_depth), (None, 0));
+    assert_eq!(read.provenance, Provenance::Unavailable);
+}
+
 /// PV-BOARD-13.1, 13.5: the records of a source are saved with the board, and a board without any is read.
 #[cfg(feature = "serde")]
 #[test]
@@ -585,4 +877,20 @@ fn fabrication_records_are_saved() {
         });
     let saved = serde_json::to_string(&board).unwrap();
     assert_eq!(serde_json::from_str::<Board>(&saved).unwrap(), board);
+}
+
+/// PV-STAT-5.6: a stack-up with nothing between two copper layers is not complete, so its sum is a part of the board.
+#[test]
+fn a_missing_dielectric_leaves_the_thickness_partial() {
+    let mut b = board(2);
+    b.stackup = entries(Stackup::standard(2, mm(1.6)));
+    let whole = thickness(&b);
+    assert_eq!((whole.missing_dielectrics, whole.partial), (0, None));
+    let core = b.stackup.remove(3).thickness;
+    b.thickness = mm(1.2);
+    let t = thickness(&b);
+    assert_eq!((t.value, t.source), (mm(1.2), ThicknessSource::Board));
+    assert_eq!(t.missing_dielectrics, 1);
+    let rest = whole.stackup.map(|sum| sum - core);
+    assert_eq!((t.stackup, t.partial), (None, rest));
 }

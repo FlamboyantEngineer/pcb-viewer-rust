@@ -4,6 +4,7 @@
 use serde::{Deserialize, Serialize};
 
 use crate::Owner;
+use crate::fabrication::Evidence;
 use crate::geometry::Point;
 use crate::layer::Layer;
 
@@ -172,6 +173,129 @@ impl Share {
     }
 }
 
+/// How well a figure is founded. The weakest input decides.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Default)]
+#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
+#[cfg_attr(feature = "serde", serde(rename_all = "snake_case"))]
+pub enum Provenance {
+    /// The source states it, or it follows from the geometry and figures that the source states.
+    Stated,
+    /// The reader concluded it from something else in the source, such as a file name.
+    Inferred,
+    /// The source does not say it, and the reader or this crate took the usual value. It is an estimate.
+    Assumed,
+    /// Nothing gives it, so there is no value.
+    #[default]
+    Unavailable,
+}
+
+impl Provenance {
+    /// The provenance of a figure that needs both.
+    #[must_use]
+    pub fn and(self, other: Self) -> Self {
+        self.max(other)
+    }
+}
+
+impl From<Evidence> for Provenance {
+    /// A value of the model whose evidence is [`Evidence::Unknown`] is the usual one.
+    fn from(evidence: Evidence) -> Self {
+        match evidence {
+            Evidence::Stated => Self::Stated,
+            Evidence::Inferred => Self::Inferred,
+            Evidence::Unknown => Self::Assumed,
+        }
+    }
+}
+
+/// What the smallest value of a search that stops at a reach is worth.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Default)]
+#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
+#[cfg_attr(feature = "serde", serde(rename_all = "snake_case"))]
+#[non_exhaustive]
+pub enum MinimumState {
+    /// It was found, and nothing that is known is nearer or narrower.
+    Exact,
+    /// Nothing lies within the reach, so the smallest is above the reach. A value beside this was found further away,
+    /// and a smaller one can lie between the reach and it.
+    LowerBound,
+    /// There is no value, because the geometry, the nets or the plating that it needs are not known.
+    MissingGeometry,
+    /// There is no value, because there are no two things to measure between.
+    NoPair,
+    /// Not recorded, as in statistics that were saved before this was.
+    #[default]
+    Unrecorded,
+}
+
+/// How far a search went, and what it left out of a minimum and a distribution.
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
+#[cfg_attr(feature = "serde", serde(default))]
+#[non_exhaustive]
+pub struct Completeness {
+    /// What the minimum is worth.
+    pub state: MinimumState,
+    /// The reach that was used, millimetres. A value of exactly this is measured. `None` where the search has no end.
+    pub reach_mm: Option<f64>,
+    /// How many samples or objects have a value. The field that holds this says which of the two are counted.
+    pub measured: usize,
+    /// How many have none, because nothing is within the reach of them. 0 when there is no pair at all.
+    pub beyond_reach: usize,
+    /// How many objects or layers are left out, because what they need is not known.
+    pub unknown: usize,
+}
+
+impl Completeness {
+    /// Whether the distribution has a value of everything that there is to measure.
+    pub fn is_complete(&self) -> bool {
+        self.state != MinimumState::Unrecorded && self.beyond_reach == 0 && self.unknown == 0
+    }
+
+    /// Of a search with or without a minimum. `beyond_reach` is 0 when there is no pair at all.
+    pub(super) fn of(
+        reach_mm: Option<f64>,
+        has_minimum: bool,
+        measured: usize,
+        beyond_reach: usize,
+    ) -> Self {
+        let state = if has_minimum {
+            MinimumState::Exact
+        } else if beyond_reach > 0 {
+            MinimumState::LowerBound
+        } else {
+            MinimumState::NoPair
+        };
+        Self {
+            state,
+            reach_mm,
+            measured,
+            beyond_reach,
+            unknown: 0,
+        }
+    }
+
+    /// The same with `unknown` more things that cannot be measured.
+    pub(super) fn leaving_out(mut self, unknown: usize) -> Self {
+        self.unknown += unknown;
+        if self.state == MinimumState::NoPair && self.unknown > 0 {
+            self.state = MinimumState::MissingGeometry;
+        }
+        self
+    }
+
+    /// That of the smallest value of both.
+    pub(super) fn and(self, other: Self) -> Self {
+        Self {
+            state: self.state.min(other.state),
+            reach_mm: self.reach_mm.or(other.reach_mm),
+            measured: self.measured + other.measured,
+            beyond_reach: self.beyond_reach + other.beyond_reach,
+            unknown: self.unknown + other.unknown,
+        }
+    }
+}
+
 /// A measured value and where it was measured. The field that holds it names the unit.
 #[derive(Debug, Clone, PartialEq)]
 #[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
@@ -232,6 +356,19 @@ mod tests {
         assert_eq!((d.p5, d.median, d.p95), (1.0, 1.0, 3.0));
         assert!((d.std_dev - 0.75_f64.sqrt()).abs() < 1e-12);
         assert_eq!(Distribution::weighted([(1.0, 0.0)]), None);
+    }
+
+    /// PV-STAT-7.9: the weakest input decides how well a figure is founded.
+    #[test]
+    fn the_weakest_input_decides_the_provenance() {
+        let stated = Provenance::from(Evidence::Stated);
+        let assumed = Provenance::from(Evidence::Unknown);
+        assert_eq!(stated.and(assumed), Provenance::Assumed);
+        assert_eq!(Provenance::Inferred.and(stated), Provenance::Inferred);
+        assert_eq!(
+            assumed.and(Provenance::Unavailable),
+            Provenance::Unavailable
+        );
     }
 
     /// PV-STAT-7.2: intervals keep the start and not the end, and small values are in the first.

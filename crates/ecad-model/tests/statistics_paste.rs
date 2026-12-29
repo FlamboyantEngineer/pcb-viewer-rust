@@ -8,7 +8,9 @@ use ecad_model::fabrication::{LandFunction, LandRecord};
 use ecad_model::geometry::{Contour, Point, Polygon, Shape, Size, Stroke, mm};
 use ecad_model::layer::{Layer, LayerInfo, LayerSpan, Side};
 use ecad_model::statistics::paste::{PasteSide, PasteStatistics};
-use ecad_model::statistics::{DetailOptions, Located, Measurements, StatisticsOptions};
+use ecad_model::statistics::{
+    DetailOptions, Located, Measurements, MinimumState, StatisticsOptions,
+};
 use ecad_model::{Board, Diagnostic, Owner};
 
 const TOP: Layer = Layer::TOP_COPPER;
@@ -377,4 +379,59 @@ fn a_land_with_several_holes_is_a_surface_pad() {
     b.holes.push(hole(at(6.0, 4.0), drill));
     let pads = top(&b).pads.expect("pads");
     assert_eq!((pads.surface_pads, pads.without_paste), (1, 1));
+}
+
+/// PV-STAT-7.10, 24.8: apertures wider than the reach are told from none.
+#[test]
+fn an_aperture_wider_than_the_reach_is_a_lower_bound() {
+    let mut b = board();
+    b.graphics.push(area(PASTE, rect(2.0, 1.0, 8.0, 8.0)));
+    let side = |b: &Board| of(b).sides[0].clone().expect("paste on top");
+    let widths = side(&b).aperture_widths;
+    assert_eq!(widths.completeness.state, MinimumState::LowerBound);
+    assert_eq!(widths.narrowest_um, None);
+    b.graphics.push(area(PASTE, rect(12.0, 1.0, 2.0, 2.0)));
+    let widths = side(&b).aperture_widths;
+    assert_eq!(widths.completeness.state, MinimumState::Exact);
+    assert!(widths.completeness.beyond_reach > 0);
+}
+
+/// PV-STAT-24.9: the areas alone are those of the whole, with the notes on what has no area.
+#[test]
+fn the_paste_of_each_face_is_measured_alone() {
+    let mut b = board();
+    b.graphics.push(area(PASTE, rect(5.0, 3.0, 4.0, 2.0)));
+    let drill = Drill {
+        diameter: mm(1.0),
+        ..Drill::default()
+    };
+    b.holes.push(hole(at(7.0, 4.0), drill));
+    let hairline = Graphic {
+        filled: false,
+        ..area(PASTE, rect(1.0, 1.0, 1.0, 1.0))
+    };
+    b.graphics.push(Graphic {
+        stroke: Stroke {
+            width: 0,
+            ..Stroke::default()
+        },
+        ..hairline
+    });
+    let alone = |b: &Board| Measurements::new(b, &StatisticsOptions::default()).paste_surfaces();
+    let found = alone(&b);
+    let surface = found.sides[0].expect("paste on top");
+    close(surface.covered_mm2, 8.0 - PI / 4.0);
+    close(surface.uncovered_mm2.expect("a face"), 192.0);
+    let whole = top(&b);
+    assert_eq!(surface.covered_mm2, whole.covered_mm2);
+    assert_eq!(surface.uncovered_mm2, whole.uncovered_mm2);
+    assert_eq!(found.sides[1], None);
+    assert_eq!(
+        codes(&found.notes),
+        [("model.statistics.no-width", Some(1))]
+    );
+    b.outlines.clear();
+    let surface = alone(&b).sides[0].expect("paste on top");
+    close(surface.covered_mm2, 8.0 - PI / 4.0);
+    assert_eq!(surface.uncovered_mm2, None);
 }

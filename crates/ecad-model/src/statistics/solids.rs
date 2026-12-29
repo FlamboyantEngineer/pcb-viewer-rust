@@ -2,10 +2,9 @@
 
 use super::Measurements;
 use super::area::{Moments, Region};
-use super::holes::Bore;
+use super::holes::{Bore, Opening};
 use super::measure::millimetres;
 use crate::board::{Board, EdgeContour, PlatedEdge, StackRegion};
-use crate::fabrication::DiameterBasis;
 use crate::geometry::{Coord, Point, Polygon, Shape};
 use crate::layer::{Layer, LayerSpan, StackEntry, StackMaterial};
 
@@ -125,7 +124,7 @@ pub(super) struct Slab<'a> {
     /// Its thickness, millimetres. `None` when the source has none, also where the reader put one.
     pub thickness: Option<f64>,
     /// The heights of its lower and its upper face over the middle of the board, millimetres. `None` when a layer
-    /// that lies between has no known thickness.
+    /// that lies between has no known thickness. Solder paste is not on a bare board and lifts nothing.
     pub heights: Option<[f64; 2]>,
     /// The next copper layers above and below, within the same stack.
     pub beside: [Option<Layer>; 2],
@@ -171,12 +170,21 @@ fn slabs(
     let mm = |t: Coord| t as f64 / 1e6;
     let is_body = |e: &StackEntry| e.material.structural();
     let mut listed = entries.iter().enumerate();
-    let is_placed = listed.all(|(i, e)| !is_body(e) || known(i).is_some());
+    let is_placed =
+        listed.all(|(i, e)| !is_body(e) || known(i).is_some()) && missing_dielectrics(entries) == 0;
     let body = entries.iter().filter(|e| is_body(e));
     let half = mm(body.map(|e| e.thickness).sum::<Coord>()) / 2.0;
     let first = entries.iter().position(is_body).unwrap_or(entries.len());
     let last = entries.iter().rposition(is_body).unwrap_or(0);
-    let coats = entries.iter().take(first).map(|e| mm(e.thickness.max(0)));
+    let is_paste = |e: &StackEntry| e.material == StackMaterial::SolderPaste;
+    let rise = |e: &StackEntry| {
+        if is_paste(e) {
+            0.0
+        } else {
+            mm(e.thickness.max(0))
+        }
+    };
+    let coats = entries.iter().take(first).map(rise);
     let mut height = top.map_or(half, mm) + coats.sum::<f64>();
     let copper = |e: &StackEntry| e.layer.filter(|l| l.is_copper());
     let is_filler = |e: &&StackEntry| is_body(e) && e.material != StackMaterial::Copper;
@@ -185,18 +193,30 @@ fn slabs(
         let is_inside = index > first && index < last;
         let high = height;
         if is_body(entry) || !is_inside {
-            height -= mm(entry.thickness.max(0));
+            height -= rise(entry);
         }
         let (above, below) = (&entries[..index], &entries[index + 1..]);
         let neighbours = [
             above.iter().rev().find(|e| is_body(e)),
             below.iter().find(|e| is_body(e)),
         ];
+        // A coating over another one needs the thickness of that.
+        let carrier = if index < first {
+            index + 1..first
+        } else {
+            last + 1..index
+        };
+        let mut carriers = entries
+            .iter()
+            .enumerate()
+            .take(carrier.end)
+            .skip(carrier.start);
+        let is_carried = carriers.all(|(i, e)| is_paste(e) || known(i).is_some());
         out.push(Slab {
             index,
             entry,
             thickness: known(index).map(mm),
-            heights: is_placed.then_some([height, high]),
+            heights: (is_placed && is_carried).then_some([height, high]),
             beside: [
                 above.iter().rev().find_map(copper),
                 below.iter().find_map(copper),
@@ -210,6 +230,23 @@ fn slabs(
 /// Whether a stack-up lists copper, so that it is one of the source.
 pub(super) fn has_stack(entries: &[StackEntry]) -> bool {
     entries.iter().any(|e| e.material == StackMaterial::Copper)
+}
+
+/// How often two copper layers of a stack-up follow each other with no dielectric, film or cover between them. The source
+/// leaves something out there. Two rows of one layer are a foil and what is plated on it.
+pub(super) fn missing_dielectrics<'a>(entries: impl IntoIterator<Item = &'a StackEntry>) -> usize {
+    let mut count = 0;
+    let mut above: Option<Option<Layer>> = None;
+    for entry in entries {
+        if entry.material == StackMaterial::Copper {
+            let is_same = above.is_some_and(|l| l.is_some() && l == entry.layer);
+            count += usize::from(above.is_some() && !is_same);
+            above = Some(entry.layer);
+        } else if entry.material.structural() || entry.material == StackMaterial::Coverlay {
+            above = None;
+        }
+    }
+    count
 }
 
 /// The areas with a stack of their own that replaces that of the board.
@@ -254,9 +291,9 @@ impl Measurements<'_> {
 
 /// The cross-section of a hole, from the wall of the laminate to its opening.
 pub(super) struct Wall {
-    /// What is cut from the laminate.
+    /// What is cut from the laminate. At the size that the source gives when that before plating is unknown.
     pub outer: Region,
-    /// What stays open inside the plating. `None` when neither the finished size nor the plating is known.
+    /// What stays open inside the plating. `None` when the finished size is unknown.
     pub inner: Option<Region>,
     /// Whether the copper between the two is known. It is nothing in an unplated hole, and unknown where nothing says
     /// whether the hole is plated.
@@ -264,9 +301,12 @@ pub(super) struct Wall {
 }
 
 impl Measurements<'_> {
-    /// A hole that is wider by `more` nanometres on every side.
+    /// A hole at another width, nanometres wider or narrower than the source gives it by twice `more`.
     fn widened(&self, bore: &Bore, more: Coord) -> Region {
         let tolerance = self.options.tolerance;
+        if more == 0 {
+            return self.hole(bore);
+        }
         if bore.drill.slot_length.is_none() {
             let diameter = bore.drill.diameter.saturating_add(more.saturating_mul(2));
             return Region::circle(bore.center, diameter, tolerance);
@@ -281,38 +321,40 @@ impl Measurements<'_> {
         hole.merged()
     }
 
-    /// The plating of a hole. A diameter is that of the finished hole, as everywhere in the model, unless the record of
-    /// the hole says that it is the tool.
+    /// The area of one of the openings of a hole.
+    fn opened(&self, bore: &Bore, opening: Opening) -> Region {
+        let width = (opening.width * 1e6).round() as Coord;
+        self.widened(bore, (width - bore.drill.diameter) / 2)
+    }
+
+    /// The finished opening of a hole, and what a film of this thickness on its wall leaves of it. `None` when its size is
+    /// unknown.
+    pub(super) fn film(&self, bore: &Bore, thickness: Coord) -> Option<[Region; 2]> {
+        let finished = self.finished(bore)?;
+        let width = finished.width - 2.0 * thickness as f64 / 1e6;
+        let left = if width > 0.0 {
+            self.opened(bore, Opening { width, ..finished })
+        } else {
+            Region::default()
+        };
+        Some([self.opened(bore, finished), left])
+    }
+
+    /// The plating of a hole: what is between [`Self::drilled`] and [`Self::finished`].
     pub(super) fn wall(&self, bore: &Bore) -> Wall {
-        let hole = self.hole(bore);
-        let record = self.hole_record(bore.owner);
-        let is_plated = self.hole_plating(bore);
-        if is_plated != Some(true) {
-            let is_known = is_plated.is_some();
-            let is_tool = record.is_some_and(|r| r.basis == DiameterBasis::Drilled);
-            return Wall {
-                outer: hole.clone(),
-                inner: (is_known || !is_tool).then_some(hole),
-                is_known,
-            };
-        }
-        let width = bore.drill.diameter;
-        let finished = record.and_then(|r| r.finished);
-        let finished = finished.filter(|&f| f > 0 && f < width);
-        let is_tool = record.is_some_and(|r| r.basis == DiameterBasis::Drilled);
-        let plating = self.source.plating.hole_wall.filter(|&t| t > 0);
-        if is_tool || finished.is_some() {
-            let plating = finished.map(|f| (width - f) / 2).or(plating);
-            return Wall {
-                outer: hole,
-                inner: plating.map(|t| self.widened(bore, -t)),
-                is_known: plating.is_some(),
-            };
-        }
+        let (drilled, finished) = (self.drilled(bore), self.finished(bore));
+        let is_known = match self.hole_plating(bore) {
+            None => false,
+            Some(false) => true,
+            // Equal sizes say nothing of the copper that is there.
+            Some(true) => drilled
+                .zip(finished)
+                .is_some_and(|(d, f)| d.width > f.width),
+        };
         Wall {
-            outer: plating.map_or_else(|| hole.clone(), |t| self.widened(bore, t)),
-            inner: Some(hole),
-            is_known: plating.is_some(),
+            outer: drilled.map_or_else(|| self.hole(bore), |o| self.opened(bore, o)),
+            inner: finished.map(|o| self.opened(bore, o)),
+            is_known,
         }
     }
 }

@@ -15,8 +15,8 @@ pub struct DetailOptions {
     /// The step between two samples along a boundary, millimetres. The narrowest places are found between samples too.
     /// The default is 0.1, also for a value that is not above 0.
     pub sample_mm: f64,
-    /// Widths and gaps from this on are not measured, millimetres. The default is 5, also for a value that
-    /// is not above 0.
+    /// Widths and gaps above this are not measured, millimetres. One of exactly this is. The default is 5, also for a
+    /// value that is not above 0.
     pub reach_mm: f64,
     /// The sides of the square windows for local values, millimetres. The defaults are 5 and 25.
     pub windows_mm: Vec<f64>,
@@ -61,9 +61,16 @@ impl DetailOptions {
     }
 
     /// [`reach_mm`](Self::reach_mm), at most a metre. The default stands for a value that is not above 0.
-    pub(super) fn reach(&self) -> f64 {
+    pub(super) fn stated_reach(&self) -> f64 {
         let usable = Some(self.reach_mm).filter(|r| *r > 0.0);
         usable.unwrap_or(5.0).min(1000.0)
+    }
+
+    /// How far to search: 0.25 µm beyond the reach, or a millionth of it. The corners of the areas of a board of half a
+    /// metre are rounded to as much, and that must not decide whether a value of exactly the reach is found.
+    pub(super) fn reach(&self) -> f64 {
+        let reach = self.stated_reach();
+        reach + (reach * 1e-6).max(2.5e-4)
     }
 }
 
@@ -213,5 +220,10 @@ impl Measurements<'_> {
     /// Openings of the paste stencil and what they cover.
     pub fn paste(&self, options: &DetailOptions) -> super::paste::PasteStatistics {
         super::paste::PasteStatistics::of(self, options)
+    }
+
+    /// The paste on each face alone. That is what [`Self::paste`] says of it, for a small part of the work.
+    pub fn paste_surfaces(&self) -> super::paste::PasteSurfaces {
+        super::paste::PasteSurfaces::of(self)
     }
 }

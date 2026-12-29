@@ -4,11 +4,13 @@
 
 use std::f64::consts::PI;
 
-use ecad_model::board::{Drill, Graphic, Hole, NetId, Pad, PadShape, Track, Via};
+use ecad_model::board::{
+    Drill, EdgeContour, Graphic, Hole, NetId, Pad, PadShape, PlatedEdge, Track, Via,
+};
 use ecad_model::fabrication::{Evidence, HoleRecord, LandRecord};
 use ecad_model::geometry::{Contour, Point, Polygon, Shape, Size, Stroke, mm};
 use ecad_model::layer::{Layer, LayerSpan};
-use ecad_model::statistics::copper::{CopperLayer, CopperStatistics};
+use ecad_model::statistics::copper::{CopperIslands, CopperLayer, CopperStatistics};
 use ecad_model::statistics::{DetailOptions, Measurements, StatisticsOptions};
 use ecad_model::{Board, Owner};
 
@@ -163,6 +165,83 @@ fn only_a_hole_to_another_layer_joins() {
     let islands = top(&b).islands.expect("known lands");
     assert_eq!(islands.count, 1);
     close(islands.total_mm2, 4.0 - PI * 0.0625);
+}
+
+/// PV-STAT-11.4, 11.11: copper that only an uncertain hole joins is reported apart from islands, whatever its nets are.
+#[test]
+fn an_uncertain_hole_makes_an_uncertain_island() {
+    for nets in [[None; 2], [Some(0); 2], [Some(0), Some(1)]] {
+        let mut b = board();
+        b.pads.push(Pad::default());
+        for (layer, net) in [TOP, Layer::BOTTOM_COPPER].into_iter().zip(nets) {
+            b.graphics.push(Graphic {
+                layer,
+                net,
+                ..area(1.0, 1.0, 2.0, 2.0)
+            });
+        }
+        b.holes.push(hole(2.0, 2.0, true));
+        let islands = |b: &Board| {
+            let layers = statistics(b).layers.into_iter();
+            let counts = layers.map(|l| {
+                let count = |i: Option<CopperIslands>| i.expect("known lands").count;
+                assert_eq!(l.undecided_regions, count(l.uncertain_islands.clone()));
+                (count(l.islands), count(l.uncertain_islands))
+            });
+            counts.collect::<Vec<_>>()
+        };
+        assert_eq!(islands(&b), [(0, 0); 2]);
+        b.holes[0].drill.plated = false;
+        assert_eq!(islands(&b), [(1, 0); 2]);
+        b.fabrication.holes.push(HoleRecord::new(Owner::Hole(0)));
+        for usual in [true, false] {
+            b.holes[0].drill.plated = usual;
+            assert_eq!(islands(&b), [(0, 1); 2]);
+            let island = top(&b).uncertain_islands.expect("known lands");
+            close(island.total_mm2, 4.0 - PI * 0.0625);
+        }
+        // A finished diameter below that of the tool shows the plating.
+        b.holes[0].drill.plated = true;
+        b.fabrication.holes[0].finished = Some(mm(0.4));
+        assert_eq!(islands(&b), [(0, 0); 2]);
+    }
+}
+
+/// PV-STAT-11.4, 11.11: a back drill takes the wall that joins a piece, a plated edge joins one, and unknown layers make
+/// it uncertain.
+#[test]
+fn islands_follow_the_joins_of_the_networks() {
+    let mut b = Board::new(4);
+    b.outlines = board().outlines;
+    b.pads.push(Pad::default());
+    b.graphics.push(area(1.0, 1.0, 2.0, 2.0));
+    b.holes.push(hole(2.0, 2.0, true));
+    let counts = |b: &Board| {
+        let layer = top(b);
+        (layer.islands.map(|i| i.count), layer.undecided_regions)
+    };
+    assert_eq!(counts(&b), (Some(0), 0));
+    b.fabrication.holes.push(HoleRecord {
+        plating: Evidence::Stated,
+        ..HoleRecord::new(Owner::Hole(0))
+    });
+    assert_eq!(counts(&b), (Some(0), 1));
+    b.fabrication.holes.clear();
+    b.holes.push(Hole {
+        span: Some(LayerSpan { from: TOP, to: TOP }),
+        ..hole(2.0, 2.0, false)
+    });
+    b.holes[1].drill.diameter = mm(0.7);
+    assert_eq!(counts(&b), (Some(1), 0));
+    b.graphics.push(area(1.0, 0.0, 1.0, 1.5));
+    b.plated_edges.push(PlatedEdge {
+        contour: EdgeContour::Outline(0),
+        part: Some([at(0.5, 0.0), at(3.0, 0.0)]),
+        net: None,
+        span: LayerSpan::THROUGH,
+        thickness: None,
+    });
+    assert_eq!(counts(&b), (Some(0), 0));
 }
 
 /// PV-STAT-11.5: artwork alone does not tell an island from a pad, and records of lands do.

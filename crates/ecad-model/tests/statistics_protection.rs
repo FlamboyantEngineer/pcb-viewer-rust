@@ -11,8 +11,9 @@ use ecad_model::fabrication::{
 };
 use ecad_model::geometry::{Contour, Point, Shape, Size, Stroke, mm};
 use ecad_model::layer::{Layer, LayerInfo, LayerSpan, Side, StackEntry, StackMaterial};
+use ecad_model::statistics::mass::MassPart;
 use ecad_model::statistics::protection::{ArtworkCounts, ProtectionStatistics, SideCount};
-use ecad_model::statistics::{DetailOptions, Measurements, StatisticsOptions};
+use ecad_model::statistics::{DetailOptions, Measurements, Provenance, StatisticsOptions};
 use ecad_model::{Board, Owner};
 
 const TOP: Layer = Layer::TOP_COPPER;
@@ -452,20 +453,171 @@ fn fill_and_caps_have_a_volume_where_their_size_is_known() {
         record.basis = DiameterBasis::Drilled;
     }
     let s = protection(&b);
-    // 0.3 mm less two walls, 1 mm deep.
+    // 0.3 mm less two walls, 1 mm deep, of which the caps take 0.04 mm.
     let area = PI * 0.01;
     let row = &s.fills[0];
     assert_eq!(row.material, Some(HoleFill::Insulating));
     assert_eq!((row.vias, row.unknown), (3, 1));
-    close(row.volume_mm3.unwrap(), 2.0 * area);
-    close(s.fill_mm3.unwrap(), 2.0 * area);
+    close(row.volume_mm3.unwrap(), 2.0 * area * 0.96);
+    close(s.fill_mm3.unwrap(), 2.0 * area * 0.96);
     close(s.cap_mm2.unwrap(), 4.0 * area);
     close(s.cap_mm3.unwrap(), 4.0 * area * 0.02);
     assert_eq!(s.unknown_caps, 1);
-    close(s.fill_mm3_per_cm2.unwrap(), area);
+    close(s.fill_mm3_per_cm2.unwrap(), area * 0.96);
     let small = s.local_fill_mm3[0];
     assert_eq!(small.window_mm, 5.0);
-    close(small.peak_per_cm2, 8.0 * area);
+    close(small.peak_per_cm2, 8.0 * area * 0.96);
+}
+
+/// A board of 1.2 mm with two foils of 0.1 mm, caps of 0.05 mm and one via of 0.4 mm in the middle.
+fn closed_via(protection: ViaProtection) -> Board {
+    let entry = |layer, material, thickness| StackEntry {
+        layer,
+        material,
+        thickness: mm(thickness),
+        ..StackEntry::default()
+    };
+    let mut b = board(2);
+    b.stackup = vec![
+        entry(Some(TOP), StackMaterial::Copper, 0.1),
+        entry(None, StackMaterial::Dielectric, 1.0),
+        entry(Some(BOTTOM), StackMaterial::Copper, 0.1),
+    ];
+    b.plating = Plating {
+        hole_wall: Some(mm(0.02)),
+        cap: Some(mm(0.05)),
+        fill: Some(HoleFill::Insulating),
+        ..Plating::default()
+    };
+    b.vias.push(Via {
+        protection,
+        ..Via::new(at(10.0, 5.0), mm(0.8), mm(0.4))
+    });
+    b
+}
+
+/// The volume of the fill in the material totals.
+fn fill_of_the_board(b: &Board) -> Option<f64> {
+    let measured = Measurements::new(b, &StatisticsOptions::default());
+    let mass = measured.mass(&DetailOptions::default());
+    let mut rows = mass.materials.iter();
+    rows.find(|m| m.part == MassPart::HoleFill)?.volume_mm3
+}
+
+/// PV-STAT-16.6, 16.9, 21.13: caps take their thickness from the depth of the fill, in every figure and in the mass.
+#[test]
+fn flush_caps_shorten_the_fill() {
+    let near = |a: Option<f64>, b: f64| {
+        let a = a.expect("a value");
+        assert!((a - b).abs() < 1e-5, "{a} is not {b}");
+    };
+    let filled = ViaProtection {
+        filled: true,
+        ..ViaProtection::default()
+    };
+    let both = ViaProtection {
+        capped: true,
+        ..filled
+    };
+    let area = PI * 0.04;
+    let mut b = closed_via(both);
+    let s = protection(&b);
+    near(s.fill_mm3, 0.13823);
+    near(s.fill_mm3, area * 1.1);
+    near(s.fills[0].volume_mm3, area * 1.1);
+    near(s.fills[0].capacity_mm3, area * 1.2);
+    near(s.fills[0].cap_mm3, area * 0.1);
+    near(s.capacity_mm3, area * 1.2);
+    near(s.cap_mm3, area * 0.1);
+    assert_eq!((s.residual_void_mm3, s.unknown_residual), (Some(0.0), 0));
+    // 2 cm² of board, and a window of 5 mm around the via.
+    near(s.fill_mm3_per_cm2, area * 1.1 / 2.0);
+    near(Some(s.local_fill_mm3[0].peak_per_cm2), area * 1.1 * 4.0);
+    near(fill_of_the_board(&b), area * 1.1);
+
+    // Without caps the fill goes from face to face.
+    b.vias[0].protection = filled;
+    let s = protection(&b);
+    near(s.fill_mm3, area * 1.2);
+    assert_eq!((s.cap_mm3, s.fills[0].cap_mm3), (Some(0.0), Some(0.0)));
+    near(fill_of_the_board(&b), area * 1.2);
+
+    // Caps over nothing leave the room between them open.
+    b.vias[0].protection = ViaProtection {
+        filled: false,
+        ..both
+    };
+    let s = protection(&b);
+    assert_eq!(s.fill_mm3, Some(0.0));
+    near(s.residual_void_mm3, area * 1.1);
+    assert_eq!(fill_of_the_board(&b), None);
+}
+
+/// PV-STAT-16.9, 21.13: where the thickness of a cap or the finished size is not stated the fill is unknown in both
+/// reports, and not the whole room.
+#[test]
+fn an_unknown_cap_leaves_the_fill_unknown() {
+    let both = ViaProtection {
+        filled: true,
+        capped: true,
+        ..ViaProtection::default()
+    };
+    let area = PI * 0.04;
+    let mut b = closed_via(both);
+    for cap in [None, Some(0)] {
+        b.plating.cap = cap;
+        let s = protection(&b);
+        assert_eq!((s.fill_mm3, s.fills[0].volume_mm3), (None, None));
+        assert_eq!((s.fills[0].unknown, s.unknown_caps), (1, 0));
+        assert_eq!((s.cap_mm3, s.fills[0].cap_mm3), (None, None));
+        close(s.fills[0].capacity_mm3.unwrap(), area * 1.2);
+        close(s.cap_mm2.unwrap(), area * 2.0);
+        assert_eq!(s.fill_mm3_per_cm2, None);
+        assert!(has_note(&s, "fill-volume") && has_note(&s, "cap-thickness"));
+        assert_eq!(fill_of_the_board(&b), None);
+    }
+    b.plating.cap = Some(mm(0.05));
+    b.fabrication.holes = vec![HoleRecord::new(Owner::Via(0))];
+    assert_eq!(protection(&b).capacity_mm3, None);
+    assert_eq!(fill_of_the_board(&b), None);
+    // The depth of a plug is not stated.
+    b.fabrication.holes.clear();
+    b.vias[0].protection = ViaProtection {
+        plugged: [true, false],
+        ..ViaProtection::default()
+    };
+    let s = protection(&b);
+    close(s.capacity_mm3.unwrap(), area * 1.2);
+    assert_eq!((s.residual_void_mm3, s.unknown_residual), (None, 1));
+}
+
+/// PV-STAT-16.10: a back drill takes the cap and the fill of its end away.
+#[test]
+fn a_back_drill_takes_fill_and_cap_away() {
+    let mut b = closed_via(ViaProtection {
+        filled: true,
+        capped: true,
+        ..ViaProtection::default()
+    });
+    b.holes.push(Hole {
+        position: at(10.0, 5.0),
+        drill: Drill {
+            diameter: mm(0.7),
+            ..Drill::default()
+        },
+        span: Some(LayerSpan {
+            from: BOTTOM,
+            to: BOTTOM,
+        }),
+        ..Hole::default()
+    });
+    // The upper foil is left, with one cap in it.
+    let s = protection(&b);
+    let area = PI * 0.04;
+    close(s.fill_mm3.unwrap(), area * 0.05);
+    close(s.cap_mm2.unwrap(), area);
+    close(s.cap_mm3.unwrap(), area * 0.05);
+    close(fill_of_the_board(&b).unwrap(), area * 0.05);
 }
 
 /// PV-STAT-16.7: no statement on closing is not the same as no fill.
@@ -502,4 +654,105 @@ fn empty_boards_do_not_panic() {
         let read: ProtectionStatistics = serde_json::from_str(&json).unwrap();
         assert_eq!(read, s);
     }
+}
+
+/// A filled via of 0.3 mm through a board of 1.2 mm between its faces.
+fn filled_via(capped: bool) -> Board {
+    let mut b = board(2);
+    let entry = |layer, material, thickness| StackEntry {
+        layer,
+        material,
+        thickness: mm(thickness),
+        ..StackEntry::default()
+    };
+    b.stackup = vec![
+        entry(Some(TOP), StackMaterial::Copper, 0.1),
+        entry(None, StackMaterial::Dielectric, 1.0),
+        entry(Some(BOTTOM), StackMaterial::Copper, 0.1),
+    ];
+    b.vias.push(via(
+        10.0,
+        ViaProtection {
+            filled: true,
+            capped,
+            ..ViaProtection::default()
+        },
+    ));
+    b
+}
+
+/// PV-STAT-16.7: caps that the hole has no room for have an unknown volume.
+#[test]
+fn caps_are_no_larger_than_the_bore() {
+    let mut b = filled_via(true);
+    b.plating.cap = Some(mm(0.6));
+    let s = protection(&b);
+    let room = PI * 0.0225 * 1.2;
+    close(s.capacity_mm3.unwrap(), room);
+    close(s.cap_mm3.unwrap(), room);
+    close(s.fill_mm3.unwrap(), 0.0);
+    b.plating.cap = Some(mm(0.7));
+    let s = protection(&b);
+    assert_eq!((s.cap_mm3, s.fill_mm3), (None, None));
+    close(s.capacity_mm3.unwrap(), room);
+    assert!(has_note(&s, "cap-thickness") && has_note(&s, "fill-volume"));
+    let measured = Measurements::new(&b, &StatisticsOptions::default());
+    let mass = measured.mass(&DetailOptions::default());
+    assert_eq!(mass.copper.interconnects_mm3, None);
+    assert!(mass.notes.iter().any(|n| n.code == "model.statistics.cap"));
+}
+
+/// PV-STAT-16.10: nothing is left to fill in a barrel that is drilled away, whatever its size was.
+#[test]
+fn no_fill_is_left_in_a_hole_drilled_away() {
+    let mut b = filled_via(false);
+    b.fabrication.holes = vec![HoleRecord {
+        plating: Evidence::Stated,
+        span: Evidence::Stated,
+        ..HoleRecord::new(Owner::Via(0))
+    }];
+    // By name, since a wider hole of the same layers would be the same opening.
+    b.fabrication.holes.push(HoleRecord {
+        plating: Evidence::Stated,
+        span: Evidence::Stated,
+        basis: DiameterBasis::Finished,
+        function: Some(HoleFunction::BackDrill),
+        ..HoleRecord::new(Owner::Hole(0))
+    });
+    b.holes.push(Hole {
+        position: at(10.0, 5.0),
+        drill: Drill {
+            diameter: mm(0.7),
+            ..Drill::default()
+        },
+        span: Some(LayerSpan::THROUGH),
+        ..Hole::default()
+    });
+    let s = protection(&b);
+    assert_eq!((s.fills[0].unknown, s.fills[0].volume_mm3), (0, Some(0.0)));
+    assert_eq!((s.fill_mm3, s.capacity_mm3), (Some(0.0), Some(0.0)));
+    assert!(!has_note(&s, "fill-volume"));
+    let measured = Measurements::new(&b, &StatisticsOptions::default());
+    let mass = measured.mass(&DetailOptions::default());
+    assert!(mass.missing.iter().all(|m| m.part != MassPart::HoleFill));
+}
+
+/// PV-STAT-16.11: fill and room are as well known as the depths behind them.
+#[test]
+fn fill_says_how_its_depth_is_known() {
+    let mut b = filled_via(false);
+    let known = |b: &Board| {
+        let s = protection(b);
+        assert_eq!(s.fills[0].depth_provenance, s.depth_provenance);
+        s.depth_provenance
+    };
+    assert_eq!(known(&b), Provenance::Stated);
+    b.stackup.clear();
+    // The usual thickness gives no depth.
+    assert_eq!(known(&b), Provenance::Unavailable);
+    b.thickness = mm(1.2);
+    assert_eq!(known(&b), Provenance::Inferred);
+    close(protection(&b).fill_mm3.unwrap(), PI * 0.0225 * 1.2);
+    b.fabrication.thickness = Some(mm(1.2));
+    assert_eq!(known(&b), Provenance::Stated);
 }

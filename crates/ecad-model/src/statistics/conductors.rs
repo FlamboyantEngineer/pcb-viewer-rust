@@ -1,17 +1,23 @@
 //! Widths of conductors and copper, and clearances.
 
+use std::collections::BTreeSet;
+
 #[cfg(feature = "serde")]
 use serde::{Deserialize, Serialize};
 
 use super::area::{Region, Xy, point};
-use super::edges::{Edges, Gap, Width, runs_by};
+use super::edges::{Edges, Gap, Width, has_space, runs_by};
+use super::fabric::{Fabric, Union};
 use super::figures::least;
 use super::holes::Bore;
 use super::measure::{Feature, millimetres, note};
-use super::pieces::{LayerPieces, are_apart, filled, is_plated};
+use super::pieces::{LayerPieces, are_apart, filled};
 use super::strokes::Conductors;
-use super::{DetailOptions, Distribution, Interval, Located, Measurements, intervals};
+use super::{
+    Completeness, DetailOptions, Distribution, Interval, Located, Measurements, intervals,
+};
 use crate::board::NetId;
+use crate::fabrication::HoleFunction;
 use crate::layer::Layer;
 use crate::{Diagnostic, Owner};
 
@@ -25,6 +31,8 @@ pub struct ConductorStatistics {
     pub layers: Vec<ConductorLayer>,
     /// The smallest value of each measurement over all layers.
     pub limits: ConductorLimits,
+    /// What each of these is worth.
+    pub limit_completeness: LimitCompleteness,
     /// What is left out or unknown, and why.
     pub notes: Vec<Diagnostic>,
 }
@@ -42,8 +50,42 @@ pub struct Spread {
     /// millimetres where the field says so, and else the count.
     pub intervals_um: Vec<Interval>,
     /// Objects without a value, because nothing is across from them within [`DetailOptions::reach_mm`]. For
-    /// [`ConductorLayer::net_clearance`] they are samples.
+    /// [`ConductorLayer::net_clearance`] they are samples. 0 for the width and the gap along a boundary, whose samples are
+    /// in `completeness`.
     pub beyond_reach: usize,
+    /// What the smallest value is worth, and what the values leave out. It counts what the values are of: samples of
+    /// boundary, pieces, holes or conductors. For necks what is beyond reach are samples of the width.
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub completeness: Completeness,
+}
+
+/// What the smallest values of a board are worth: the same as [`ConductorLimits`] over all layers. A layer whose copper is
+/// unknown counts as one unknown thing, and so does one without what the measurement needs, such as an outline.
+#[derive(Debug, Clone, PartialEq, Default)]
+#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
+#[cfg_attr(feature = "serde", serde(default))]
+#[non_exhaustive]
+pub struct LimitCompleteness {
+    /// Of [`ConductorLimits::nominal_um`].
+    pub nominal: Completeness,
+    /// Of [`ConductorLimits::width_um`].
+    pub width: Completeness,
+    /// Of [`ConductorLimits::neck_um`].
+    pub neck: Completeness,
+    /// Of [`ConductorLimits::gap_um`].
+    pub gap: Completeness,
+    /// Of [`ConductorLimits::piece_gap_um`].
+    pub piece_gap: Completeness,
+    /// Of [`ConductorLimits::net_clearance_um`].
+    pub net_clearance: Completeness,
+    /// Of [`ConductorLimits::to_edge_um`].
+    pub to_edge: Completeness,
+    /// Of [`ConductorLimits::to_cutout_um`].
+    pub to_cutout: Completeness,
+    /// Of [`ConductorLimits::to_unplated_hole_um`].
+    pub to_unplated_hole: Completeness,
+    /// Of [`ConductorLimits::to_plated_hole_um`].
+    pub to_plated_hole: Completeness,
 }
 
 /// The smallest value of each measurement of a board.
@@ -107,9 +149,16 @@ pub struct ConductorLayer {
     pub to_cutout: Option<Spread>,
     /// The shortest way from the wall of each unplated hole to copper.
     pub to_unplated_hole: Spread,
-    /// The shortest way from the wall of each plated hole to copper that does not belong to it.
+    /// The shortest way from the wall of each plated hole to copper that does not belong to it. A hole with nearer copper
+    /// of which this is not known is in [`Self::uncertain_to_plated_hole`] instead, and counts as unknown here.
     pub to_plated_hole: Spread,
-    /// Holes that are in neither of the two, because their plating or their own copper is not known.
+    /// The shortest way from the wall of each plated hole to copper that may belong to it: only a hole of unknown plating
+    /// or layers joins the two. It is no clearance when that hole does. Empty in statistics that were saved without it.
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub uncertain_to_plated_hole: Spread,
+    /// Holes that are in none of these, because their plating, their layers or their own copper are not known, or whether
+    /// a back drill took their wall away on this layer. A hole of unknown layers counts on each layer. One that is known to
+    /// be plated or unplated is unknown only among the holes of that kind.
     pub undecided_holes: usize,
 }
 
@@ -122,6 +171,7 @@ impl ConductorStatistics {
             starts: &options.width_intervals_um,
             step: options.sample(),
             reach: options.reach(),
+            stated_reach: options.stated_reach(),
             outer: measured
                 .board
                 .as_ref()
@@ -158,13 +208,22 @@ impl ConductorStatistics {
         }
         let undecided: usize = layers.iter().map(|l| l.undecided_holes).sum();
         if undecided > 0 {
-            let message = "A hole of unknown plating, or a plated one that touches no copper and has no net, is in no \
-                           clearance. It counts once for each layer.";
+            let message = "A hole of unknown plating or layers, a plated one that touches no copper and has no net, or one \
+                           under a back drill of unknown layers is in no clearance. It counts once for each layer.";
             let times = u32::try_from(undecided).unwrap_or(u32::MAX);
             notes.push(note("hole-undecided", message).times(times));
         }
+        let uncertain = layers.iter().map(|l| &l.uncertain_to_plated_hole);
+        let uncertain: usize = uncertain.map(|s| s.completeness.measured).sum();
+        if uncertain > 0 {
+            let message = "Only a hole of unknown plating or layers joins a plated hole to the copper beside it, so it is \
+                           not known whether the way between them is a clearance.";
+            let times = u32::try_from(uncertain).unwrap_or(u32::MAX);
+            notes.push(note("uncertain-clearance", message).times(times));
+        }
         Self {
             limits: limits(&layers),
+            limit_completeness: limit_completeness(measured, &layers),
             layers,
             notes,
         }
@@ -199,6 +258,36 @@ fn limits(layers: &[ConductorLayer]) -> ConductorLimits {
     }
 }
 
+fn limit_completeness(measured: &Measurements<'_>, layers: &[ConductorLayer]) -> LimitCompleteness {
+    let none = Completeness::of(None, false, 0, 0);
+    let over = |of: fn(&ConductorLayer) -> Option<&Spread>| {
+        let all = layers.iter().map(|layer| {
+            let is_bare = || {
+                let pieces = measured.pieces().get(&layer.layer);
+                pieces.is_some_and(|p| p.regions.is_empty())
+            };
+            match of(layer) {
+                Some(spread) => spread.completeness,
+                None if is_bare() => none,
+                None => none.leaving_out(1),
+            }
+        });
+        all.fold(none, Completeness::and)
+    };
+    LimitCompleteness {
+        nominal: over(|l| l.nominal.as_ref()),
+        width: over(|l| Some(&l.width)),
+        neck: over(|l| Some(&l.neck)),
+        gap: over(|l| Some(&l.gap)),
+        piece_gap: over(|l| Some(&l.piece_gap)),
+        net_clearance: over(|l| l.net_clearance.as_ref()),
+        to_edge: over(|l| l.to_edge.as_ref()),
+        to_cutout: over(|l| l.to_cutout.as_ref()),
+        to_unplated_hole: over(|l| Some(&l.to_unplated_hole)),
+        to_plated_hole: over(|l| Some(&l.to_plated_hole)),
+    }
+}
+
 /// A hole and the copper that belongs to it.
 struct Drilled<'a> {
     bore: &'a Bore,
@@ -206,41 +295,63 @@ struct Drilled<'a> {
     /// `None` when it is not known.
     plated: Option<bool>,
     nets: Vec<NetId>,
-    /// The numbers of the [conductors](LayerPieces::conductors) that its wall touches.
-    conductors: Vec<usize>,
+    /// The networks of the copper that its wall surely ends at, by confirmed joins, and of all that it touches, with
+    /// every uncertain join as one.
+    networks: [BTreeSet<usize>; 2],
 }
 
 fn holes<'a>(measured: &'a Measurements<'_>) -> Vec<Drilled<'a>> {
+    let fabric = measured.fabric();
     let bores = measured.bores.iter().enumerate();
     bores
         .map(|(i, bore)| {
-            let mut nets: Vec<NetId> = bore.owner.net(measured.source).into_iter().collect();
-            let is_named = !nets.is_empty();
-            let mut conductors = Vec::new();
-            for layer in measured.pieces().values() {
-                for &piece in layer.touched.get(i).into_iter().flatten() {
-                    conductors.push(layer.conductors[piece]);
-                    if !is_named {
-                        nets.extend(&layer.nets[piece]);
-                    }
-                }
+            let mut nets: Vec<NetId> = measured.hole_net(bore).into_iter().collect();
+            let is_named = !nets.is_empty() || bore.conflicts.net;
+            let barrel = fabric.barrel(i).and_then(|b| fabric.barrels.get(b));
+            let mut touched = Vec::new();
+            for (layer, own) in barrel.into_iter().flat_map(|b| &b.layers) {
+                touched.extend(own);
+                let pieces = measured.pieces().get(layer).filter(|_| !is_named);
+                let own = pieces.map(|p| own.iter().filter_map(|&n| p.nets.get(n - p.first)));
+                nets.extend(own.into_iter().flatten().flatten());
             }
+            let joined = barrel.into_iter().flat_map(|b| &b.joined).copied();
             Drilled {
                 bore,
                 region: measured.hole(bore),
-                plated: is_plated(measured, i),
+                // The tool of a back drill leaves no copper on its wall.
+                plated: if measured.hole_function(bore) == Some(HoleFunction::BackDrill) {
+                    Some(false)
+                } else {
+                    measured.hole_plating(bore)
+                },
                 nets,
-                conductors,
+                networks: [
+                    fabric.confirmed.networks_of(joined),
+                    fabric.possible.networks_of(touched),
+                ],
             }
         })
         .collect()
 }
 
 impl Drilled<'_> {
-    /// Whether a piece of copper is not this hole's own: by the nets of both, or else because nothing joins them.
-    fn is_apart(&self, pieces: &LayerPieces, piece: usize) -> bool {
-        are_apart(&self.nets, &pieces.nets[piece])
-            .unwrap_or_else(|| !self.conductors.contains(&pieces.conductors[piece]))
+    /// Whether a piece of copper is not this hole's own: by the nets of both, or else because nothing joins them. `None`
+    /// when only an uncertain join does.
+    fn is_apart(&self, fabric: &Fabric, pieces: &LayerPieces, piece: usize) -> Option<bool> {
+        let by_net = are_apart(&self.nets, &pieces.nets[piece]);
+        by_net.or_else(|| {
+            let joins = |union: &Union, own: &BTreeSet<usize>| {
+                let network = union.network(pieces.first + piece);
+                network.is_some_and(|n| own.contains(&n))
+            };
+            let [confirmed, possible] = &self.networks;
+            if joins(&fabric.confirmed, confirmed) {
+                Some(false)
+            } else {
+                (!joins(&fabric.possible, possible)).then_some(true)
+            }
+        })
     }
 }
 
@@ -285,6 +396,8 @@ struct Finder<'a> {
     starts: &'a [f64],
     step: f64,
     reach: f64,
+    /// The reach that is asked for, which `reach` is a hair above.
+    stated_reach: f64,
     outer: Option<Edges>,
     inner: Option<Edges>,
     holes: Vec<Drilled<'a>>,
@@ -305,22 +418,38 @@ fn gap_of(width: &Width) -> Gap {
     }
 }
 
+/// Whether any two pieces are known to belong to different nets.
+fn has_apart(pieces: &LayerPieces) -> bool {
+    // Most often all are of one net.
+    let mut named = pieces.nets.iter().filter(|n| !n.is_empty());
+    let first = named.next().map_or(&[][..], Vec::as_slice);
+    if first.len() == 1 && named.all(|nets| nets.contains(&first[0])) {
+        return false;
+    }
+    let count = pieces.nets.len();
+    (0..count).any(|a| (0..a).any(|b| pieces.differ(a, b)))
+}
+
 impl Finder<'_> {
     fn layer(&self, layer: Layer, conductors: &Conductors) -> ConductorLayer {
+        // Without an edge the copper of a plane is unknown.
+        let is_unknown = !self.measured.pieces().contains_key(&layer);
+        let none = self.none(usize::from(is_unknown));
         let mut out = ConductorLayer {
             layer,
             name: self.measured.source.layer_name(layer).into_owned(),
             nominal: (!conductors.is_unknown).then(|| self.nominal(layer, conductors)),
-            width: self.none(),
-            neck: self.none(),
-            piece_width: self.none(),
-            gap: self.none(),
-            piece_gap: self.none(),
+            width: none.clone(),
+            neck: none.clone(),
+            piece_width: none.clone(),
+            gap: none.clone(),
+            piece_gap: none.clone(),
             net_clearance: None,
             to_edge: None,
             to_cutout: None,
-            to_unplated_hole: self.none(),
-            to_plated_hole: self.none(),
+            to_unplated_hole: none.clone(),
+            to_plated_hole: none.clone(),
+            uncertain_to_plated_hole: none,
             undecided_holes: 0,
         };
         if let Some(pieces) = self.measured.pieces().get(&layer) {
@@ -336,7 +465,8 @@ impl Finder<'_> {
                 let edges = edges.as_ref()?;
                 let ways = pieces.regions.iter();
                 let ways = ways.map(|r| edges.from_area(r, self.reach, |_| true));
-                Some(self.of_objects(&sheet, ways.map(|gap| (gap, None))))
+                let ways = ways.map(|gap| (gap, None));
+                Some(self.of_objects(&sheet, ways, || !edges.is_empty()))
             };
             out.to_edge = to_board(&self.outer);
             out.to_cutout = to_board(&self.inner);
@@ -345,11 +475,17 @@ impl Finder<'_> {
         out
     }
 
-    fn none(&self) -> Spread {
+    /// Nothing measured, because there is nothing or because `unknown` things are not known.
+    fn none(&self, unknown: usize) -> Spread {
         Spread {
             intervals_um: intervals([], self.starts),
+            completeness: self.completeness(false, 0, 0).leaving_out(unknown),
             ..Spread::default()
         }
+    }
+
+    fn completeness(&self, has_least: bool, measured: usize, beyond: usize) -> Completeness {
+        Completeness::of(Some(self.stated_reach), has_least, measured, beyond)
     }
 
     /// Values in millimetres with their weights, and the smallest of all, which can be another one.
@@ -365,6 +501,7 @@ impl Finder<'_> {
         }
         let in_um = values.iter().map(|&(v, weight)| (micrometres(v), weight));
         Spread {
+            completeness: self.completeness(least.is_some(), values.len(), beyond_reach),
             spread_um: spread,
             least_um: least,
             intervals_um: intervals(in_um, self.starts),
@@ -372,11 +509,13 @@ impl Finder<'_> {
         }
     }
 
-    /// The spread of one value for each object, with the hole it is of.
+    /// The spread of one value for each object, with the hole it is of. `has_pair` tells whether one of them has something
+    /// to measure to at any distance, and is only asked when none has it within the reach.
     fn of_objects(
         &self,
         sheet: &Sheet<'_>,
         ways: impl IntoIterator<Item = (Option<Gap>, Option<Owner>)>,
+        has_pair: impl FnOnce() -> bool,
     ) -> Spread {
         let mut beyond = 0;
         let mut values = Vec::new();
@@ -392,7 +531,11 @@ impl Finder<'_> {
             }
         }
         let least = best.map(|(gap, owner)| sheet.located(gap, owner));
-        self.measurement(&values, least, beyond)
+        let mut out = self.measurement(&values, least, beyond);
+        if best.is_none() && beyond > 0 && !has_pair() {
+            out.completeness = self.completeness(false, 0, 0);
+        }
+        out
     }
 
     fn nominal(&self, layer: Layer, conductors: &Conductors) -> Spread {
@@ -414,6 +557,8 @@ impl Finder<'_> {
         });
         Spread {
             spread_um: Distribution::weighted(widths.iter().map(|&(v, w)| (micrometres(v), w))),
+            // The pen has its width whatever the reach is.
+            completeness: Completeness::of(None, !own.is_empty(), own.len(), 0),
             ..self.measurement(&widths, least(narrowest), 0)
         }
     }
@@ -445,11 +590,22 @@ impl Finder<'_> {
         let plated = self.holes.iter().filter(|h| h.plated != Some(false));
         let solid = filled(&pieces.regions, plated.map(|h| &h.region));
         let edges = Edges::new(solid.iter().enumerate());
-        let (widths, necks) = edges.widths_and_necks(self.step, self.reach);
-        let (widths, necks) = (self.real(widths), self.real(necks));
+        let (all, necks) = edges.widths_and_necks(self.step, self.reach);
+        let beyond = all.count_beyond();
+        let mut is_wide = vec![false; pieces.regions.len()];
+        for place in &all.beyond {
+            is_wide[place.tag] = true;
+        }
+        let (widths, necks) = (self.real(all.found), self.real(necks));
         out.width = self.sampled(sheet, &widths);
+        let settle = |spread: &mut Spread, beyond: usize| {
+            let (has_least, measured) = (spread.least_um.is_some(), spread.completeness.measured);
+            spread.completeness = self.completeness(has_least, measured, beyond);
+        };
+        settle(&mut out.width, beyond);
         let necks = necks.iter().map(|w| (Some(gap_of(w)), None));
-        out.neck = self.of_objects(sheet, necks);
+        out.neck = self.of_objects(sheet, necks, || true);
+        settle(&mut out.neck, beyond);
         let mut narrowest = vec![None::<Gap>; pieces.regions.len()];
         for width in &widths {
             let best = &mut narrowest[width.tags[0]];
@@ -457,14 +613,21 @@ impl Finder<'_> {
                 *best = Some(gap_of(width));
             }
         }
-        out.piece_width = self.of_objects(sheet, narrowest.into_iter().map(|g| (g, None)));
+        let is_beyond = |(best, is_wide): &(&Option<Gap>, bool)| best.is_none() && *is_wide;
+        let beyond = narrowest.iter().zip(is_wide).filter(is_beyond).count();
+        let narrowest = narrowest.into_iter().map(|g| (g, None));
+        // A piece like a triangle has no width at all.
+        out.piece_width = self.of_objects(sheet, narrowest, || false);
+        settle(&mut out.piece_width, beyond);
     }
 
     fn gaps(&self, out: &mut ConductorLayer, sheet: &Sheet<'_>) {
         let pieces = sheet.pieces;
         let solid = filled(&pieces.regions, self.holes.iter().map(|h| &h.region));
         let edges = Edges::new(solid.iter().enumerate());
-        let gaps = self.real(edges.gaps(self.step, self.reach));
+        let gaps = edges.gaps(self.step, self.reach);
+        let beyond = gaps.count_beyond();
+        let gaps = self.real(gaps.found);
         // A gap to another piece that was found already bounds the shortest way there.
         let mut limits = vec![self.reach; solid.len()];
         for gap in gaps.iter().filter(|g| g.tags[0] != g.tags[1]) {
@@ -478,7 +641,8 @@ impl Finder<'_> {
             .map(|(i, (region, limit))| edges.from_area(region, limit, |tag| tag != i))
             .collect();
         out.gap = self.sampled(sheet, &gaps);
-        out.piece_gap = self.of_objects(sheet, between.iter().map(|g| (*g, None)));
+        let has_pair = || solid.len() > 1;
+        out.piece_gap = self.of_objects(sheet, between.iter().map(|g| (*g, None)), has_pair);
         // The way from piece to piece is exact, and a gap in a notch can still be smaller.
         let of_pieces = out.piece_gap.least_um.clone();
         if let Some(least) = least(out.gap.least_um.take().into_iter().chain(of_pieces)) {
@@ -487,6 +651,10 @@ impl Finder<'_> {
             }
             out.gap.least_um = Some(least);
         }
+        let has_gap = out.gap.least_um.is_some();
+        let faces_open = !has_gap && !has_pair() && !solid.iter().any(has_space);
+        let beyond = if faces_open { 0 } else { beyond };
+        out.gap.completeness = self.completeness(has_gap, out.gap.completeness.measured, beyond);
         if pieces.nets.iter().any(|n| !n.is_empty()) {
             out.net_clearance = Some(self.net_clearance(sheet, (&solid, &edges), &between));
         }
@@ -545,7 +713,13 @@ impl Finder<'_> {
             }
         }
         let least = best.map(|gap| sheet.located(gap, None));
-        self.measurement(&values, least, beyond)
+        let mut out = self.measurement(&values, least, beyond);
+        if best.is_none() && beyond > 0 && !has_apart(pieces) {
+            out.completeness = self.completeness(false, 0, 0);
+        }
+        let unnamed = pieces.nets.iter().filter(|n| n.is_empty()).count();
+        out.completeness = out.completeness.leaving_out(unnamed);
+        out
     }
 
     fn way_from_hole(
@@ -573,19 +747,32 @@ impl Finder<'_> {
 
     fn to_holes(&self, out: &mut ConductorLayer, sheet: &Sheet<'_>) {
         let pieces = sheet.pieces;
-        let mut found = [Vec::new(), Vec::new()];
-        for hole in self
-            .holes
-            .iter()
-            .filter(|h| h.bore.span.contains(out.layer))
-        {
-            let is_known =
-                |plated: &bool| !plated || !hole.nets.is_empty() || !hole.conductors.is_empty();
-            let Some(plated) = hole.plated.filter(is_known) else {
+        let fabric = self.measured.fabric();
+        let [mut unplated, mut plated, mut uncertain] = [const { Vec::new() }; 3];
+        let mut plated_holes = Vec::new();
+        let drills = &self.measured.back_drills;
+        // The holes that are in no clearance, by whether they may be unplated and plated.
+        let mut left_out = [0_usize; 2];
+        for hole in &self.holes {
+            let span = self.measured.hole_span(hole.bore);
+            // Nobody knows whether a hole of unknown layers is on this one.
+            if span.is_some_and(|s| !s.contains(out.layer)) {
+                continue;
+            }
+            let is_removed = drills.remove(hole.bore, out.layer);
+            if is_removed == Some(true) {
+                continue;
+            }
+            let is_joined = !hole.nets.is_empty() || !hole.networks[0].is_empty();
+            let is_known = |plated: &bool| !plated || is_joined && is_removed.is_some();
+            let Some(is_plated) = hole.plated.filter(|p| span.is_some() && is_known(p)) else {
                 out.undecided_holes += 1;
+                left_out[0] += usize::from(hole.plated != Some(true));
+                left_out[1] += usize::from(hole.plated != Some(false));
                 continue;
             };
-            let counts = |piece: usize| !plated || hole.is_apart(pieces, piece);
+            let is_apart = |piece: usize| hole.is_apart(fabric, pieces, piece);
+            let counts = |piece: usize| !is_plated || is_apart(piece) != Some(false);
             let center: Xy = millimetres(hole.bore.center);
             // Copper over a hole that a cap closes, or that is not taken out, is no distance away.
             let over = pieces.edges.around(center).filter(|&p| counts(p));
@@ -598,11 +785,32 @@ impl Finder<'_> {
                 }),
                 None => self.way_from_hole(pieces, hole, counts),
             };
-            found[usize::from(plated)].push((way, Some(hole.bore.owner)));
+            let owner = Some(hole.bore.owner);
+            if !is_plated {
+                unplated.push((way, owner));
+            } else if way.is_some_and(|gap| is_apart(gap.tag).is_none()) {
+                uncertain.push((way, owner));
+            } else {
+                plated.push((way, owner));
+                plated_holes.push(hole);
+            }
         }
-        let [unplated, plated] = found;
-        out.to_unplated_hole = self.of_objects(sheet, unplated);
-        out.to_plated_hole = self.of_objects(sheet, plated);
+        let count = pieces.regions.len();
+        let doubtful = uncertain.len();
+        out.to_unplated_hole = self.of_objects(sheet, unplated, || count > 0);
+        out.to_plated_hole = self.of_objects(sheet, plated, || {
+            let mut holes = plated_holes.iter();
+            let is_own = |hole: &Drilled<'_>, piece| hole.is_apart(fabric, pieces, piece);
+            holes.any(|hole| (0..count).any(|piece| is_own(hole, piece) != Some(false)))
+        });
+        out.uncertain_to_plated_hole = self.of_objects(sheet, uncertain, || true);
+        if count > 0 {
+            left_out[1] += doubtful;
+            let spreads = [&mut out.to_unplated_hole, &mut out.to_plated_hole];
+            for (spread, unknown) in spreads.into_iter().zip(left_out) {
+                spread.completeness = spread.completeness.leaving_out(unknown);
+            }
+        }
     }
 }
 

@@ -36,3 +36,6 @@ Sources: `crates/ecad-model/src/statistics/paste.rs`, `artwork.rs` and `measure.
   pads are not counted as pads without paste. `pads` is `None`, with the note `unknown-lands`, when the outer copper has
   graphics and no identified land. Without an outline the rest of the face and the percentages are `None`, with the note
   `no-outline`.
+- **24.8** `aperture_widths` has a `completeness` (PV-STAT-7.10) that counts samples. Without an aperture there is no pair.
+- **24.9** `Measurements::paste_surfaces` gives `covered_mm2` and `uncovered_mm2` of 24.2 alone, with the notes on objects of
+  the paste layers that have no area. It looks at no aperture and no pad.

@@ -10,9 +10,9 @@ use super::artwork::{
     Pieces, WidthSpread, WindowCoverage, Windows, distance, located, micrometres, overlap_pieces,
     place_in,
 };
-use super::edges::{Edges, Gap};
+use super::edges::{Edges, Gap, Width, Widths, has_space};
 use super::measure::{Land, millimetres, note, outer_layer};
-use super::{DetailOptions, Distribution, Located, Measurements};
+use super::{DetailOptions, Distribution, Located, Measurements, MinimumState};
 use crate::board::NetId;
 use crate::fabrication::{LandDefinition, LandFunction};
 use crate::geometry::Contour;
@@ -165,7 +165,7 @@ fn of_side(
         ..MaskSide::default()
     };
     let masked = measured.masked_board(side);
-    out.web_widths = webs(measured, side, drawn, masked.as_ref(), options);
+    out.web_widths = webs(measured, side, (drawn, &openings), masked.as_ref(), options);
     // The samples of round openings can miss the place where two are nearest.
     let nearest = pieces.spacing(layer, options);
     let sampled = out.web_widths.narrowest_um.as_ref().map(|l| l.value);
@@ -178,11 +178,17 @@ fn of_side(
             None => !measured.unspanned_holes(side).merged().contains(middle),
         };
         if is_mask {
+            // Further away than the reach, an opening can still have a narrower web between two of its own edges.
+            let is_near = nearest.value <= options.reach() * 1e3;
+            if is_near || !pieces.all.iter().any(has_space) {
+                out.web_widths.completeness.state = MinimumState::Exact;
+            }
             out.web_widths.narrowest_um = Some(nearest);
         }
     }
-    if let Some(board) = &board {
-        let profile = Edges::new([(0, board)]);
+    // Where an area with a stack of its own begins the board goes on, so that is no edge.
+    if let Some(whole) = &measured.board {
+        let profile = Edges::new([(0, whole)]);
         let reach = options.reach();
         let to_profile = |areas: &Pieces| areas.shortest(&profile, reach, |_, _| true);
         out.min_opening_to_profile_um = to_profile(&pieces).map(|(_, g)| distance(&g, layer));
@@ -191,8 +197,8 @@ fn of_side(
         out.min_mask_to_profile_um = nearest.map(|(_, g)| distance(&g, layer));
     }
     areas(measured, side, &mut out);
-    if let Some(board) = &board {
-        for windows in Windows::over(board, options) {
+    if let Some((whole, board)) = measured.board.as_ref().zip(board.as_ref()) {
+        for windows in Windows::over(whole, board, options) {
             out.opening_windows.push(windows.coverage(&openings, layer));
             let shown = measured.exposed(side);
             if let Some(shown) = shown.filter(|_| out.exposed_copper_mm2.is_some()) {
@@ -232,11 +238,12 @@ fn of_side(
     Some(out)
 }
 
-/// The mask between openings. Nothing is a web that the edge of the board or a hole without mask interrupts.
+/// The mask between openings, which are given as drawn and on the board. Nothing is a web that the edge of the board or a
+/// hole without mask interrupts.
 fn webs(
     measured: &Measurements<'_>,
     side: Side,
-    drawn: &Region,
+    (drawn, openings): (&Region, &Region),
     board: Option<&Region>,
     options: &DetailOptions,
 ) -> WidthSpread {
@@ -248,14 +255,20 @@ fn webs(
     });
     let holes = measured.unspanned_holes(side).merged();
     let edges = Edges::new([(0, drawn), (1, &outside), (1, &holes)]);
-    let found = edges.gaps(options.sample(), options.reach());
+    let Widths { found, mut beyond } = edges.gaps(options.sample(), options.reach());
     let between = found.into_iter().filter(|w| w.tags == [0, 0]);
     // Between openings beside the board, or at both edges of a cut-out, there is a gap and no mask.
     let between = between.filter(|w| {
         let middle = [0, 1].map(|k| f64::midpoint(w.from[k], w.to[k]));
         board.is_none_or(|b| b.contains(middle))
     });
-    WidthSpread::of(between, Layer::SolderMask(side), options)
+    let is_shown = |p: Xy| board.is_none_or(|b| b.contains(p));
+    beyond.retain(|b| b.tag == 0 && is_shown(b.from));
+    let found: Vec<Width> = between.collect();
+    if found.is_empty() && !has_space(openings) {
+        beyond.clear();
+    }
+    WidthSpread::of(Widths { found, beyond }, Layer::SolderMask(side), options)
 }
 
 /// What the mask covers and what it shows. The five areas and the open holes make up the board.

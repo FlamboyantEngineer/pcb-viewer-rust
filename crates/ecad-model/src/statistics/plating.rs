@@ -6,10 +6,11 @@ use std::collections::{BTreeMap, HashMap};
 
 use super::Measurements;
 use super::area::{Moments, Region, Xy};
+use super::back_drills::Part;
 use super::boxes::Boxes;
 use super::edges::nearest_on;
-use super::holes::Bore;
-use super::solids::{self, Slab, Solid};
+use super::holes::{Bore, row_of};
+use super::solids::{self, Solid};
 use crate::board::PlatedEdge;
 use crate::layer::{Layer, LayerSpan, StackMaterial};
 
@@ -183,7 +184,7 @@ impl Plated {
     }
 
     /// The known walls and edges, by the layers that they pass.
-    fn groups(&self, measured: &Measurements<'_>) -> Vec<Group> {
+    fn groups(&mut self, measured: &Measurements<'_>) -> Vec<Group> {
         let mut places: HashMap<(LayerSpan, Vec<LayerSpan>), usize> = HashMap::new();
         let mut groups: Vec<Group> = Vec::new();
         for (i, bore) in measured.bores.iter().enumerate() {
@@ -192,14 +193,24 @@ impl Plated {
             let Some(inner) = wall.inner.filter(|_| wall.is_known) else {
                 continue;
             };
+            let drilled = measured.back_drilled().hole(bore);
+            if drilled.is_some_and(|d| d.cut.is_none()) {
+                self.unknown_wall(i);
+                continue;
+            }
             let metal = wall.outer.less(&inner);
             if metal.is_empty() {
                 continue;
             }
-            let place = places.entry((bore.span, removed.clone()));
+            // Its wall may pass other layers than the usual ones.
+            let Some(span) = measured.hole_span(bore) else {
+                self.unknown_wall(i);
+                continue;
+            };
+            let place = places.entry((span, removed.clone()));
             let place = *place.or_insert_with(|| {
                 groups.push(Group {
-                    span: bore.span,
+                    span,
                     removed,
                     items: Vec::new(),
                     metal: Region::default(),
@@ -219,6 +230,13 @@ impl Plated {
             metal: band.clone(),
         }));
         groups
+    }
+
+    /// The layers of a hole are unknown, or what back drills left of its wall.
+    fn unknown_wall(&mut self, hole: usize) {
+        if let Some(hole) = self.holes.get_mut(hole) {
+            hole.wall = None;
+        }
     }
 
     fn item(&mut self, item: Item) -> Option<&mut Option<Solid>> {
@@ -299,40 +317,52 @@ impl Plated {
         let slabs = measured.slabs(section.region);
         let cap = measured.source.plating.cap.filter(|&t| t > 0);
         let cap = cap.map(|t| t as f64 / 1e6);
-        let mut groups: Vec<Group> = Vec::new();
+        // By the part of the board and the ends that have a cap.
+        let mut groups: Vec<((Part, [bool; 2]), Group)> = Vec::new();
         for (i, bore) in measured.bores.iter().enumerate() {
             if !bore.protection.capped {
                 continue;
             }
-            let Some(inner) = measured.wall(bore).inner.filter(|_| cap.is_some()) else {
+            let inside = measured.inside(bore);
+            if inside.cap_volume() == Some(0.0) {
+                continue;
+            }
+            let is_known = inside.cap_volume().is_some();
+            let place = inside.part.zip(inside.caps).filter(|_| is_known);
+            let Some((key, inner)) = place.zip(measured.wall(bore).inner) else {
                 if let Some(hole) = self.holes.get_mut(i) {
                     hole.cap = None;
                 }
                 continue;
             };
-            if let Some(group) = groups.iter_mut().find(|g| g.span == bore.span) {
+            let new = || {
+                let group = Group {
+                    span: key.0.layers,
+                    removed: Vec::new(),
+                    items: Vec::new(),
+                    metal: Region::default(),
+                };
+                (key, group)
+            };
+            if let Some((_, group)) = row_of(&mut groups, |(k, _)| *k == key, new) {
                 group.items.push(Item::Hole(i));
                 group.metal.add(inner);
-            } else {
-                groups.push(Group {
-                    span: bore.span,
-                    removed: Vec::new(),
-                    items: vec![Item::Hole(i)],
-                    metal: inner,
-                });
             }
         }
-        for group in &groups {
+        for ((part, caps), group) in &groups {
             let area = section.clip(&group.metal);
             let filed = filed(measured, &group.items);
-            let faces = hole_faces(&slabs, group.span);
+            let faces = part.faces(&slabs);
             for (item, flat) in group.parts(measured, &filed, &area, self.origin) {
                 let part = cap.map(|t| {
                     // Without heights the volume is known all the same.
                     let [low, high] = faces.unwrap_or([0.0, t]);
-                    let mut both = Solid::prism(flat, [low, low + t]);
-                    both.add(&Solid::prism(flat, [high - t, high]), 1.0);
-                    both
+                    let ends = [[high - t, high], [low, low + t]];
+                    let mut sum = Solid::default();
+                    for (end, is_there) in ends.into_iter().zip(caps) {
+                        sum.add(&Solid::prism(flat, end), f64::from(*is_there));
+                    }
+                    sum
                 });
                 let Item::Hole(i) = item else {
                     continue;
@@ -343,15 +373,6 @@ impl Plated {
             }
         }
     }
-}
-
-/// The heights of the outer faces of the copper at the two ends of a hole, the lower one first.
-pub(super) fn hole_faces(slabs: &[Slab<'_>], span: LayerSpan) -> Option<[f64; 2]> {
-    let is_copper = |s: &&Slab<'_>| s.entry.material == StackMaterial::Copper && s.is_passed(span);
-    let mut joined = slabs.iter().filter(is_copper).filter_map(|s| s.heights);
-    let first = joined.next()?;
-    let last = joined.next_back().unwrap_or(first);
-    Some([last[0], first[1]])
 }
 
 /// The areas with a stack of their own, after the rest of the board.

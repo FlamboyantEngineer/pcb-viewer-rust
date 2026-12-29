@@ -33,6 +33,9 @@ Sources: `crates/ecad-model/src/statistics/legend.rs`, `artwork.rs` and `measure
   - `on_cutouts`: with the cut-outs inside the outer edge of the board
   - `beyond_board`: beside the outer edge
 
+  An area with a stack of its own that lacks the outer copper layer is a part of the board, so ink there is in neither of
+  the last two, nor is its border an edge for 18.6. It is not ink on the face either (1.7).
+
   Each has its area, its share of `drawn_mm2` in percent and its connected pieces with a place in each, the largest first.
   Pieces of 0.000001 mm² or less are rounding and left out.
 - **18.8** `clear_mm2` is the area of the ink on the board less the openings and the holes of 18.7.
@@ -40,3 +43,4 @@ Sources: `crates/ecad-model/src/statistics/legend.rs`, `artwork.rs` and `measure
   what concerns openings is `None`, with the note `no-mask`. Without an outline what concerns the profile and `clear_mm2`
   are `None`, with the note `no-outline`, and so is the whole side for a layer that is drawn the other way round, with the
   note `inverted-layer`. A share is `None` when there is no ink.
+- **18.10** `ink_widths` has a `completeness` (PV-STAT-7.10) that counts samples. Without ink there is no pair.

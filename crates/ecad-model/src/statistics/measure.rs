@@ -6,11 +6,14 @@ use std::sync::OnceLock;
 
 use super::area::{Region, Xy};
 use super::artwork::Pieces;
+use super::back_drills::BackDrilled;
 use super::boxes::Boxes;
+use super::fabric::Fabric;
 use super::holes::{self, BackDrills, Bore};
 use super::pieces::LayerPieces;
 use super::plating::Plated;
-use super::{StatisticsOptions, Surface, solids};
+use super::protection::Openings;
+use super::{Provenance, StackSums, StatisticsOptions, Surface, solids};
 use crate::board::{Board, BoardText, FlatRegion, Graphic, NetId, StackRegion, Zone};
 use crate::fabrication::{Flash, HoleRecord, LandDefinition, LandFunction, LandRecord};
 use crate::geometry::{Coord, Dash, Point};
@@ -72,15 +75,19 @@ pub struct Measurements<'a> {
     drilled: BTreeMap<Layer, OnceLock<Option<Region>>>,
     layers: BTreeMap<Layer, Kept>,
     openings: [OnceLock<Option<Region>>; 2],
+    filed_openings: [OnceLock<Option<Openings>>; 2],
     masks: [OnceLock<Option<Region>>; 2],
     exposed: [OnceLock<Option<Region>>; 2],
     legends: [OnceLock<Option<Region>>; 2],
     stencils: [OnceLock<Option<Region>>; 2],
-    records: BTreeMap<Owner, &'a HoleRecord>,
+    /// The records of the holes. Objects that describe one hole share what they say together.
+    records: BTreeMap<Owner, HoleRecord>,
     pieces: OnceLock<BTreeMap<Layer, LayerPieces>>,
+    fabric: OnceLock<Fabric>,
     /// The boxes of the holes as round ones, by their number in `bores`.
     filed_bores: OnceLock<Boxes>,
     plated: OnceLock<Plated>,
+    back_drilled: OnceLock<BackDrilled>,
 }
 
 impl std::fmt::Debug for Measurements<'_> {
@@ -109,28 +116,46 @@ impl<'a> Measurements<'a> {
         let layers = source.copper_layers();
         let outer = [Side::Top, Side::Bottom].map(outer_layer);
         let drilled = layers.iter().copied().chain(outer);
-        let records = source.fabrication.holes.iter();
-        let bores = holes::bores(source);
+        let (mut bores, records) = holes::bores(source);
         let regions = solids::regional_stacks(source);
-        Self {
+        let regions: Vec<_> = regions.map(|(_, r)| (r, r.flattened())).collect();
+        for bore in bores.iter_mut().filter(|b| b.protection.capped) {
+            let stacks = regions
+                .iter()
+                .filter(|(_, a)| a.contains_point(bore.center));
+            // An area with a stack of its own can lack the outer layers.
+            let is_there = |l: &Layer| {
+                bore.span.contains(*l) && stacks.clone().all(|(r, _)| r.contains_layer(*l))
+            };
+            let passed = || layers.iter().copied().filter(is_there);
+            if let Some(ends) = passed().next().zip(passed().next_back()) {
+                bore.ends = ends.into();
+            }
+        }
+        let mut out = Self {
             source,
             options: options.clone(),
-            back_drills: BackDrills::of(&bores),
+            back_drills: BackDrills::default(),
             bores,
-            regions: regions.map(|(_, r)| (r, r.flattened())).collect(),
+            regions,
             board: (!board.is_empty()).then(|| board.merged()),
             drilled: drilled.map(|l| (l, OnceLock::new())).collect(),
             layers: layers.into_iter().map(|l| (l, Kept::default())).collect(),
             openings: Default::default(),
+            filed_openings: Default::default(),
             masks: Default::default(),
             exposed: Default::default(),
             legends: Default::default(),
             stencils: Default::default(),
-            records: records.map(|r| (r.owner, r)).collect(),
+            records,
             pieces: OnceLock::new(),
+            fabric: OnceLock::new(),
             filed_bores: OnceLock::new(),
             plated: OnceLock::new(),
-        }
+            back_drilled: OnceLock::new(),
+        };
+        out.back_drills = BackDrills::of(&out);
+        out
     }
 
     /// The board that is measured.
@@ -146,15 +171,24 @@ impl<'a> Measurements<'a> {
         Some(entry.thickness).filter(|&t| t > 0 && !is_assumed)
     }
 
-    /// The thickness that the source states for the board. Readers put the usual one where theirs has none, and the sum
-    /// of the layers where it has these, so the usual one and a sum with assumed layers prove nothing without
-    /// [`FabricationData::thickness`](crate::fabrication::FabricationData::thickness).
-    pub(super) fn stated_thickness(&self) -> Option<Coord> {
-        let is_whole = self.source.fabrication.assumed_layers.is_empty();
-        let is_stated = |t: &Coord| *t > 0 && *t != DEFAULT_BOARD_THICKNESS && is_whole;
-        let of_board = || Some(self.source.thickness).filter(is_stated);
-        let recorded = self.source.fabrication.thickness.filter(|t| *t > 0);
-        recorded.or_else(of_board)
+    /// The thickness that the source declares for the board, and how that is known. Only
+    /// [`FabricationData::thickness`](crate::fabrication::FabricationData::thickness) states one. Readers put the usual
+    /// one in [`Board::thickness`] where their source has none, or the sum of the layers, so a sum that lacks a layer or
+    /// has an assumed one proves nothing, nor does the usual thickness unless a complete stack-up is about as thick.
+    pub(super) fn declared_thickness(&self) -> Option<(Coord, Provenance)> {
+        let source = self.source;
+        if let Some(stated) = source.fabrication.thickness.filter(|&t| t > 0) {
+            return Some((stated, Provenance::Stated));
+        }
+        let stack = StackSums::of(self);
+        let is_proof = if source.thickness == DEFAULT_BOARD_THICKNESS {
+            stack.is_about(source.thickness)
+        } else {
+            !stack.is_partial(source.thickness)
+        };
+        let has_assumed = !source.fabrication.assumed_layers.is_empty();
+        (source.thickness > 0 && is_proof && !has_assumed)
+            .then_some((source.thickness, Provenance::Inferred))
     }
 
     /// The copper layers from top to bottom.
@@ -531,6 +565,11 @@ impl<'a> Measurements<'a> {
         self.pieces.get_or_init(|| LayerPieces::all(self))
     }
 
+    /// The copper of all layers as pieces, and which of them holes and plated edges join.
+    pub(super) fn fabric(&self) -> &Fabric {
+        self.fabric.get_or_init(|| Fabric::new(self))
+    }
+
     /// The lands of a layer that the board or the records of its reader identify: pads, vias and flashes.
     pub(super) fn lands(&self, layer: Layer) -> &[Land] {
         self.layers.get(&layer).map_or(&[], |kept| {
@@ -652,8 +691,16 @@ impl<'a> Measurements<'a> {
         self.openings[side as usize].get_or_init(measure).as_ref()
     }
 
+    /// The same openings filed by place, to ask what they leave of a hole or land.
+    pub(super) fn filed_openings(&self, side: Side) -> Option<&Openings> {
+        let measure = || self.openings(side).map(Openings::new);
+        self.filed_openings[side as usize]
+            .get_or_init(measure)
+            .as_ref()
+    }
+
     /// The areas whose own stack has no solder mask on this side, while that of the board has one.
-    fn unmasked(&self, side: Side) -> Region {
+    pub(super) fn unmasked(&self, side: Side) -> Region {
         let mask = Layer::SolderMask(side);
         let mut out = Region::default();
         if !self.source.stackup.iter().any(|e| e.layer == Some(mask)) {
@@ -785,6 +832,11 @@ impl<'a> Measurements<'a> {
         self.plated.get_or_init(|| Plated::of(self))
     }
 
+    /// What back drills leave of the plated holes under them.
+    pub(super) fn back_drilled(&self) -> &BackDrilled {
+        self.back_drilled.get_or_init(|| BackDrilled::of(self))
+    }
+
     /// The numbers of the holes that satisfy `which` and come near a box in millimetres.
     fn holes_near<'s>(
         &'s self,
@@ -832,8 +884,8 @@ impl<'a> Measurements<'a> {
     }
 
     /// What the reader noted of a hole.
-    pub(super) fn hole_record(&self, owner: Owner) -> Option<&'a HoleRecord> {
-        self.records.get(&owner).copied()
+    pub(super) fn hole_record(&self, owner: Owner) -> Option<&HoleRecord> {
+        self.records.get(&owner)
     }
 }
 

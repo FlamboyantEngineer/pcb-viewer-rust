@@ -293,6 +293,34 @@ impl Region {
         shapes.map(|shape| self.some(vec![shape.clone()]))
     }
 
+    /// The area cut into tiles of at most `most` edges, so that a question on one place asks only what is near it. A tile
+    /// of a micrometre is not cut further.
+    pub fn tiles(self, most: usize) -> Vec<Self> {
+        let mut out = Vec::new();
+        let mut open = vec![self];
+        while let Some(area) = open.pop() {
+            let [left, low, right, high] = area.bounds();
+            let is_flat = right - left > high - low;
+            if area.edges().count() <= most || (right - left).max(high - low) <= 1e-3 {
+                out.push(area);
+                continue;
+            }
+            let halves = if is_flat {
+                let middle = f64::midpoint(left, right);
+                [[left, low, middle, high], [middle, low, right, high]]
+            } else {
+                let middle = f64::midpoint(low, high);
+                [[left, low, right, middle], [left, middle, right, high]]
+            };
+            let halves = halves.map(|[a, b, c, d]| {
+                let half = Self::one(vec![[a, b], [c, b], [c, d], [a, d]]);
+                area.within(&half)
+            });
+            open.extend(halves.into_iter().filter(|h| !h.is_empty()));
+        }
+        out
+    }
+
     /// The holes of the shapes, each as an area of its own.
     pub fn cavities(&self) -> Vec<Self> {
         let holes = self.shapes.iter().flat_map(|shape| shape.iter().skip(1));

@@ -6,21 +6,28 @@ use std::collections::BTreeMap;
 use serde::{Deserialize, Serialize};
 
 use super::area::{Moments, Region};
-use super::holes::{Bore, row_of};
+use super::back_drills::Part;
+use super::holes::Bore;
+use super::inside::Inside;
 use super::measure::{note, outer_layer};
-use super::plating::{Plated, Section, hole_faces};
+use super::plating::{Plated, Section};
+use super::protection::{Cover, Openings};
 use super::solids::{self, Slab, Solid};
-use super::{DetailOptions, Measurements, percent};
-use crate::board::HoleFill;
+use super::{DetailOptions, Measurements, Provenance, percent};
+use crate::board::{HoleFill, PlatedEdge};
 use crate::fabrication::HoleFunction;
+use crate::geometry::{Coord, Shape};
 use crate::layer::{Layer, LayerSpan, Side, StackEntry, StackMaterial};
-use crate::stackup::{DielectricKind, ViaKind};
+use crate::stackup::{DielectricKind, FinishKind, MaterialProperties, SurfaceFinish, ViaKind};
 use crate::{Diagnostic, Owner};
 
 /// The density of copper, grams per cubic centimetre.
 pub const COPPER_DENSITY_G_CM3: f64 = 8.96;
 /// The specific heat of copper at room temperature, joules per gram kelvin.
 pub const COPPER_SPECIFIC_HEAT_J_GK: f64 = 0.385;
+
+/// Square millimetres. A coating of a smaller area is what rounding leaves of none.
+const NO_AREA: f64 = 1e-9;
 
 /// What a part of a finished board is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Default)]
@@ -45,14 +52,14 @@ pub enum MassPart {
     Coverlay,
     /// What closes filled holes.
     HoleFill,
-    /// The ink of the silkscreen. It is in no total.
+    /// The ink of the silkscreen. Of the totals only [`MassStatistics::finished`] has it.
     Silkscreen,
-    /// The surface finish on exposed copper. It is in no total.
+    /// The surface finish on exposed copper. Of the totals only [`MassStatistics::finished`] has it.
     SurfaceFinish,
 }
 
 impl MassPart {
-    /// Whether it is in the totals.
+    /// Whether it is in the structural subtotal: all but silkscreen and surface finish.
     pub fn is_counted(self) -> bool {
         !matches!(self, Self::Silkscreen | Self::SurfaceFinish)
     }
@@ -232,11 +239,78 @@ pub struct VolumeShare {
     pub percent: Option<f64>,
 }
 
+/// The quantities of a coating by itself or of the finished board. What is known is there also when a part is unknown.
+#[derive(Debug, Clone, PartialEq, Default)]
+#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
+#[cfg_attr(feature = "serde", serde(default))]
+#[non_exhaustive]
+pub struct MassTotals {
+    /// The volume. `None` when that of one part is unknown.
+    pub volume_mm3: Option<f64>,
+    /// The volume of the parts that have a known one.
+    pub known_volume_mm3: f64,
+    /// The mass and how it lies. `None` when the volume or the density of one part is unknown.
+    pub whole: Option<MassProperties>,
+    /// The same of all parts with a known mass. `None` when there is none.
+    pub known: Option<MassProperties>,
+    /// The heat that warms it by one kelvin, joules. `None` when the mass or the specific heat of one part is unknown.
+    pub heat_capacity_j_k: Option<f64>,
+    /// The same of the parts of which it is known, joules per kelvin.
+    pub known_heat_capacity_j_k: f64,
+    /// How [`whole`](Self::whole) is known. It is assumed with a typical density, inferred with holes whose plating or
+    /// span the reader concluded, and assumed with those where it took the usual one. The constants of copper are no
+    /// assumption.
+    pub provenance: Provenance,
+}
+
+/// A figure that the mass or the heat capacity of a part needs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
+#[cfg_attr(feature = "serde", serde(rename_all = "snake_case"))]
+#[non_exhaustive]
+pub enum MassFigure {
+    /// The area of a layer, or of some of what is on it.
+    Area,
+    /// The thickness of a layer.
+    Thickness,
+    /// The volume of what is in holes or on edges.
+    Volume,
+    /// The density.
+    Density,
+    /// The specific heat.
+    SpecificHeat,
+}
+
+/// A part that is on the board and lacks figures.
+#[derive(Debug, Clone, PartialEq, Default)]
+#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
+#[cfg_attr(feature = "serde", serde(default))]
+#[non_exhaustive]
+pub struct MissingFigures {
+    /// What it is.
+    pub part: MassPart,
+    /// The area with a stack of its own, as in [`LayerMass::stack_region`].
+    pub stack_region: Option<usize>,
+    /// Its place in the stack. `None` for what the stack-up does not list.
+    pub stack_entry: Option<usize>,
+    /// The logical layer. `None` for what is in holes and on edges, and where the source names none.
+    pub layer: Option<Layer>,
+    /// Its name in the source.
+    pub name: String,
+    /// The material in the words of the source.
+    pub substance: String,
+    /// Its area. `None` when it is unknown or the part is no layer.
+    pub area_mm2: Option<f64>,
+    /// What is unknown of it.
+    pub figures: Vec<MassFigure>,
+}
+
 /// Material quantities, mass, inertia and heat capacity.
 ///
-/// The totals are those of copper, dielectrics, films, stiffeners, solder mask and coverlay, with what closes holes.
-/// Silkscreen and surface finish have rows of their own and are in no total, as they do not count in the finished
-/// thickness.
+/// The totals beside [`finished`](Self::finished) are the structural subtotal: copper, dielectrics, films, stiffeners,
+/// solder mask and coverlay, with what closes holes. Silkscreen and surface finish do not count in it, as they do not in
+/// the finished thickness. They are in [`finished`](Self::finished), and by themselves in [`legend`](Self::legend),
+/// [`surface_finish`](Self::surface_finish) and [`plated_finish`](Self::plated_finish).
 #[derive(Debug, Clone, PartialEq, Default)]
 #[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
 #[cfg_attr(feature = "serde", serde(default))]
@@ -250,20 +324,21 @@ pub struct MassStatistics {
     pub interconnects: Vec<InterconnectCopper>,
     /// All copper.
     pub copper: CopperMass,
-    /// The volume of the finished board. `None` when that of one part is unknown.
+    /// The volume of the structural subtotal. `None` when that of one part is unknown.
     pub volume_mm3: Option<f64>,
-    /// The volume of all parts that have a known one.
+    /// The volume of all its parts that have a known one.
     pub known_volume_mm3: f64,
-    /// The mass of the finished board and how it lies. `None` when the volume or the density of one part is unknown.
+    /// The mass of the structural subtotal and how it lies. `None` when the volume or the density of one part is
+    /// unknown.
     pub whole: Option<MassProperties>,
     /// The same of all parts with a known mass. `None` when there is none.
     pub known: Option<MassProperties>,
-    /// The share of copper in the mass. `None` when the mass of the board is unknown.
+    /// The share of copper in the mass of [`whole`](Self::whole). `None` when that is unknown.
     pub copper_mass_percent: Option<f64>,
     /// The share of dielectrics, bonding films and what fills the space beside inner copper.
     pub dielectric_mass_percent: Option<f64>,
-    /// The heat that warms the whole board by one kelvin, joules. `None` when the mass or the specific heat of one part
-    /// is unknown.
+    /// The heat that warms the structural subtotal by one kelvin, joules. `None` when the mass or the specific heat of
+    /// one part is unknown.
     pub heat_capacity_j_k: Option<f64>,
     /// The same of the parts of which it is known.
     pub known_heat_capacity_j_k: f64,
@@ -273,6 +348,19 @@ pub struct MassStatistics {
     pub without_specific_heat: VolumeShare,
     /// Whether a density is a published one for a material of that name and not one of the source.
     pub is_estimated: bool,
+    /// The ink of the silkscreen. `None` when the board has none.
+    pub legend: Option<MassTotals>,
+    /// The surface finish on the exposed copper of the two sides. `None` when the source names none. What lies on the
+    /// walls of holes and on plated edges is in [`plated_finish`](Self::plated_finish).
+    pub surface_finish: Option<MassTotals>,
+    /// The surface finish on the plated walls of open holes and on plated edges, cubic millimetres and grams. `None` when
+    /// there is none. Its totals are `None` when nothing says whether a hole is open, or how much is on its wall.
+    pub plated_finish: Option<MassTotals>,
+    /// The finished board: the structural subtotal with silkscreen and surface finish, and with solder mask that the
+    /// stack-up does not list.
+    pub finished: MassTotals,
+    /// The parts that leave [`finished`](Self::finished) incomplete, and what each lacks.
+    pub missing: Vec<MissingFigures>,
     /// What is left out or unknown, and why.
     pub notes: Vec<Diagnostic>,
 }
@@ -286,7 +374,15 @@ impl MassStatistics {
         } else {
             work.missing("stack-up", 1);
             work.bare_layers();
+            let board = Section {
+                region: None,
+                area: measured.board.clone(),
+            };
+            work.unlisted_coatings(&board, &[]);
+            work.surface_finish(&[]);
+            work.plated_finish(&[]);
         }
+        work.unmeasured_ink();
         work.finish()
     }
 }
@@ -298,26 +394,42 @@ struct Figures {
     specific_heat: Option<f64>,
 }
 
+impl Figures {
+    fn missing(&self) -> impl Iterator<Item = MassFigure> {
+        let density = self.density.is_none().then_some(MassFigure::Density);
+        let heat = self.specific_heat.is_none();
+        density
+            .into_iter()
+            .chain(heat.then_some(MassFigure::SpecificHeat))
+    }
+}
+
 const COPPER: Figures = Figures {
     density: Some((COPPER_DENSITY_G_CM3, DensitySource::Copper)),
     specific_heat: Some(COPPER_SPECIFIC_HEAT_J_GK),
 };
 
-fn figures(entry: &StackEntry, options: &DetailOptions) -> Figures {
+/// What the source states of a material.
+fn properties_of(properties: &MaterialProperties) -> Figures {
     let is_usable = |v: &f64| v.is_finite() && *v > 0.0;
-    let stated = entry.properties.density_g_cm3.filter(is_usable);
+    let density = properties.density_g_cm3.filter(is_usable);
+    let mut names = properties.other.iter();
+    let heat = names.find_map(|(name, value)| specific_heat(name, value));
+    Figures {
+        density: density.map(|v| (v, DensitySource::Stated)),
+        specific_heat: heat.filter(is_usable),
+    }
+}
+
+fn figures(entry: &StackEntry, options: &DetailOptions) -> Figures {
+    let stated = properties_of(&entry.properties);
     let typical = || {
         let known = entry.known_material().filter(|_| options.typical_materials);
         known.and_then(|m| m.properties.density_g_cm3)
     };
-    let mut names = entry.properties.other.iter();
     let own = Figures {
-        density: stated
-            .map(|v| (v, DensitySource::Stated))
-            .or_else(|| typical().map(|v| (v, DensitySource::Typical))),
-        specific_heat: names
-            .find_map(|(name, value)| specific_heat(name, value))
-            .filter(is_usable),
+        density: (stated.density).or_else(|| typical().map(|v| (v, DensitySource::Typical))),
+        ..stated
     };
     if entry.material != StackMaterial::Copper {
         return own;
@@ -368,16 +480,66 @@ struct Piece {
     figures: Figures,
 }
 
-/// Filled holes with one span that are closed in one way.
+/// What the parts of a total have together.
+#[derive(Default)]
+struct Sums {
+    volume: f64,
+    /// The volume without a density, and that without a specific heat.
+    open: f64,
+    cold: f64,
+    /// Volumes times densities, so that its volume is the mass in grams.
+    mass: Solid,
+    heat: f64,
+    /// Whether all volumes are known.
+    is_complete: bool,
+    is_placed: bool,
+    is_estimated: bool,
+}
+
+impl Sums {
+    fn is_open(&self) -> bool {
+        self.open > self.volume * 1e-12
+    }
+
+    fn is_cold(&self) -> bool {
+        self.cold > self.volume * 1e-12
+    }
+
+    fn is_dense(&self) -> bool {
+        self.is_complete && !self.is_open() && self.mass.volume > 0.0
+    }
+
+    fn is_warm(&self) -> bool {
+        self.is_dense() && !self.is_cold()
+    }
+}
+
+/// Filled holes of one part and depth of the board that are closed in one way.
 struct Filling {
-    span: LayerSpan,
-    is_capped: bool,
-    count: usize,
-    /// Whether the opening of one is unknown.
-    is_unknown: bool,
+    part: Part,
+    /// What is in the first of them. The depths and caps of the others are the same.
+    inside: Inside,
     inner: Region,
-    /// Whether they are counted already, in another section.
-    is_counted: bool,
+}
+
+/// Holes of one part and depth of the board whose walls have the finish of one side.
+struct Film {
+    side: Side,
+    part: Part,
+    depth: Option<f64>,
+    /// How the depth is known.
+    provenance: Provenance,
+    /// Their finished openings, and what the finish leaves of these.
+    openings: [Region; 2],
+}
+
+/// The surface finish on a wall.
+#[derive(Clone, Copy)]
+enum WallFinish {
+    None,
+    /// That of this side.
+    Of(Side),
+    Unknown,
 }
 
 /// Copper of one kind outside the layers.
@@ -395,11 +557,17 @@ struct Work<'a, 'b> {
     /// What plating adds. All moments are about its origin.
     plated: &'b Plated,
     fillings: Vec<Filling>,
+    /// Filled holes whose fill has an unknown volume.
+    unknown_fills: usize,
     interconnects: BTreeMap<InterconnectKind, Interconnect>,
-    /// What holes and plated edges cut from the laminate, by span.
-    cuts: Vec<(LayerSpan, Region)>,
+    /// What holes and plated edges cut from the laminate, by the part of the board that they go through.
+    cuts: Vec<(Part, Region)>,
     pieces: Vec<Piece>,
     missing: BTreeMap<&'static str, u32>,
+    /// What is on the board and in no row.
+    gaps: Vec<MissingFigures>,
+    /// How the depths are known that stand in for unknown heights.
+    depths: Provenance,
     out: MassStatistics,
 }
 
@@ -410,10 +578,13 @@ impl<'a, 'b> Work<'a, 'b> {
             options,
             plated: measured.plated(),
             fillings: Vec::new(),
+            unknown_fills: 0,
             interconnects: BTreeMap::new(),
             cuts: Vec::new(),
             pieces: Vec::new(),
             missing: BTreeMap::new(),
+            gaps: Vec::new(),
+            depths: Provenance::Stated,
             out: MassStatistics::default(),
         }
     }
@@ -458,15 +629,50 @@ impl<'a, 'b> Work<'a, 'b> {
             .filter_map(|s| s.entry.layer)
             .collect();
         let copper = self.measured.copper_layers().into_iter();
-        let absent = copper.filter(|l| !listed.contains(l)).count();
-        self.missing("copper-layer", absent);
+        for layer in copper.filter(|l| !listed.contains(l)) {
+            self.missing("copper-layer", 1);
+            let area = self.measured.copper_area(layer);
+            self.gaps.push(MissingFigures {
+                part: MassPart::Copper,
+                layer: Some(layer),
+                name: self.measured.source.layer_name(layer).into_owned(),
+                area_mm2: area.map(Region::area),
+                figures: vec![MassFigure::Thickness],
+                ..MissingFigures::default()
+            });
+        }
         let is_uniform = sections.len() == 1;
         for (number, (section, slabs)) in sections.iter().zip(&slabs).enumerate() {
+            self.missing_dielectric(section, slabs);
             self.section((number, section), slabs, is_uniform);
+            self.unlisted_coatings(section, slabs);
         }
-        self.surface_finish();
+        if self.unknown_fills > 0 {
+            self.pieces.push(self.fill(None, true));
+            self.missing("fill", self.unknown_fills);
+        }
+        self.surface_finish(&slabs);
+        self.plated_finish(&slabs);
         if self.measured.board.is_none() {
             self.missing("outline", 1);
+        }
+    }
+
+    /// Copper layers that lie on each other in the stack-up: the source leaves out what is between them.
+    fn missing_dielectric(&mut self, section: &Section, slabs: &[Slab<'_>]) {
+        let count = solids::missing_dielectrics(slabs.iter().map(|s| s.entry));
+        if count > 0 {
+            self.missing("missing-dielectric", count);
+            self.gaps.push(MissingFigures {
+                part: MassPart::Dielectric,
+                stack_region: section.region,
+                figures: vec![
+                    MassFigure::Thickness,
+                    MassFigure::Density,
+                    MassFigure::SpecificHeat,
+                ],
+                ..MissingFigures::default()
+            });
         }
     }
 
@@ -475,32 +681,45 @@ impl<'a, 'b> Work<'a, 'b> {
         let measured = self.measured;
         for (bore, copper) in measured.bores.iter().zip(&self.plated.holes) {
             let wall = measured.wall(bore);
-            self.cut(bore.span, wall.outer);
+            let drill = measured.back_drilled().drill(bore).and_then(|d| d.part);
+            let part = drill.unwrap_or(bore.span.into());
+            self.cut(part, wall.outer);
             if measured.hole_plating(bore) != Some(false) {
                 self.interconnect(kind(measured, bore), copper.wall);
             }
             let protection = bore.protection;
-            if protection.capped {
+            let inside = measured.inside(bore);
+            // A back drill can take the caps away.
+            if protection.capped && inside.caps != Some([false; 2]) {
                 self.interconnect(InterconnectKind::Cap, copper.cap);
             }
             if !protection.filled {
                 self.missing("plug", usize::from(protection.plugged.contains(&true)));
                 continue;
             }
-            let key = (bore.span, protection.capped);
-            let is_same = |f: &Filling| (f.span, f.is_capped) == key;
-            let new = || Filling {
-                span: bore.span,
-                is_capped: protection.capped,
-                count: 0,
-                is_unknown: false,
-                inner: Region::default(),
-                is_counted: false,
+            // Nothing is left of a barrel that back drills took away whole.
+            if inside.depth == Some(0.0) {
+                continue;
+            }
+            let known = inside.fill().and(inside.part).zip(wall.inner);
+            let Some((part, inner)) = known else {
+                self.unknown_fills += 1;
+                continue;
             };
-            if let Some(filling) = row_of(&mut self.fillings, is_same, new) {
-                filling.count += 1;
-                filling.is_unknown |= wall.inner.is_none();
-                filling.inner.add(wall.inner.unwrap_or_default());
+            let is_same = |f: &Filling| {
+                (f.part, f.inside.caps, f.inside.depth) == (part, inside.caps, inside.depth)
+            };
+            let at = self.fillings.iter().position(is_same);
+            if let Some(filling) = at.and_then(|i| self.fillings.get_mut(i)) {
+                filling.inner.add(inner);
+                let known = &mut filling.inside.depth_provenance;
+                *known = known.and(inside.depth_provenance);
+            } else {
+                self.fillings.push(Filling {
+                    part,
+                    inside,
+                    inner,
+                });
             }
         }
     }
@@ -514,11 +733,11 @@ impl<'a, 'b> Work<'a, 'b> {
         }
     }
 
-    fn cut(&mut self, span: LayerSpan, area: Region) {
-        if let Some((_, cut)) = self.cuts.iter_mut().find(|(s, _)| *s == span) {
+    fn cut(&mut self, part: Part, area: Region) {
+        if let Some((_, cut)) = self.cuts.iter_mut().find(|(p, _)| *p == part) {
             cut.add(area);
         } else {
-            self.cuts.push((span, area));
+            self.cuts.push((part, area));
         }
     }
 
@@ -526,7 +745,7 @@ impl<'a, 'b> Work<'a, 'b> {
     fn edges(&mut self) {
         let edges = self.measured.source.plated_edges.iter();
         for ((edge, band), copper) in edges.zip(&self.plated.bands).zip(&self.plated.edges) {
-            self.cut(edge.span, band.clone());
+            self.cut(edge.span.into(), band.clone());
             self.interconnect(InterconnectKind::Edge, *copper);
         }
     }
@@ -562,7 +781,7 @@ impl<'a, 'b> Work<'a, 'b> {
                 self.layer(section, slab, part_of(material), area, None);
                 continue;
             }
-            let passes: Vec<bool> = self.cuts.iter().map(|(s, _)| slab.is_passed(*s)).collect();
+            let passes: Vec<bool> = self.cuts.iter().map(|(p, _)| p.passes(slab)).collect();
             let known = boards.iter().find(|(key, _)| *key == passes);
             let board = if let Some((_, board)) = known {
                 *board
@@ -591,6 +810,14 @@ impl<'a, 'b> Work<'a, 'b> {
         self.fill_holes(section, slabs);
     }
 
+    /// The ink on the board.
+    fn ink(&self, side: Side) -> Option<Region> {
+        let measured = self.measured;
+        let layer = Layer::Silkscreen(side);
+        let ink = measured.turned(layer, measured.artwork(layer))?;
+        Some(ink.within(&measured.face(side)?))
+    }
+
     /// Solder mask, coverlay and silkscreen. They have an area only where a layer of the artwork stands for them.
     fn coating(
         &self,
@@ -617,10 +844,7 @@ impl<'a, 'b> Work<'a, 'b> {
                     area.clone().less(measured.openings(side)?).less(&bare)
                 }
             }
-            layer @ Layer::Silkscreen(side) => {
-                let ink = measured.turned(layer, measured.artwork(layer))?;
-                ink.within(&measured.face(side)?).within(area)
-            }
+            Layer::Silkscreen(side) => self.ink(side)?.within(area),
             _ => return None,
         };
         Some(self.moments(&region))
@@ -681,57 +905,99 @@ impl<'a, 'b> Work<'a, 'b> {
 
     /// What fills the holes of a section, between their caps.
     fn fill_holes(&mut self, section: &Section, slabs: &[Slab<'_>]) {
-        let plating = self.measured.source.plating;
-        let cap = plating.cap.filter(|&t| t > 0).map(|t| t as f64 / 1e6);
-        let mut unknown = 0;
-        for filling in &mut self.fillings {
-            let is_new = !filling.is_counted;
+        let mut depths = self.depths;
+        for filling in &self.fillings {
             let area = section.clip(&filling.inner);
-            if area.is_empty() && !(filling.is_unknown && is_new) {
+            if area.is_empty() {
                 continue;
             }
-            filling.is_counted = true;
-            let ends = hole_faces(slabs, filling.span).filter(|_| !filling.is_unknown);
-            let inside = match (ends, filling.is_capped, cap) {
-                (Some(ends), false, _) => Some(ends),
-                (Some([low, high]), true, Some(t)) => Some([low + t, high - t]),
-                _ => None,
-            };
-            let inside = inside.filter(|[low, high]| low < high);
-            if inside.is_none() && is_new {
-                unknown += filling.count;
+            let faces = filling.part.faces(slabs);
+            // Without heights the volume is known all the same.
+            let ends = faces.or(filling.inside.depth.map(|d| [0.0, d]));
+            if faces.is_none() && ends.is_some() {
+                depths = depths.and(filling.inside.depth_provenance);
             }
-            let substance = match plating.fill {
-                Some(HoleFill::Insulating) => "insulating",
-                Some(HoleFill::Conductive) => "conductive",
-                None => "",
-            };
+            let filled = ends.and_then(|ends| filling.inside.filled_between(ends));
             let flat = area.merged().moments(self.plated.origin);
-            self.pieces.push(Piece {
-                part: MassPart::HoleFill,
-                substance: substance.to_owned(),
-                has_area: false,
-                area: None,
-                solid: inside.map(|z| Solid::prism(flat, z)),
-                is_placed: true,
-                figures: Figures::default(),
-            });
+            let solid = filled.map(|z| Solid::prism(flat, z));
+            self.pieces.push(self.fill(solid, faces.is_some()));
         }
-        self.missing("fill", unknown);
+        self.depths = depths;
+    }
+
+    fn fill(&self, solid: Option<Solid>, is_placed: bool) -> Piece {
+        let substance = match self.measured.source.plating.fill {
+            Some(HoleFill::Insulating) => "insulating",
+            Some(HoleFill::Conductive) => "conductive",
+            None => "",
+        };
+        Piece {
+            part: MassPart::HoleFill,
+            substance: substance.to_owned(),
+            has_area: false,
+            area: None,
+            solid,
+            is_placed,
+            figures: Figures::default(),
+        }
+    }
+
+    /// The finish that the source names for each side.
+    fn finishes(&self) -> [Option<SurfaceFinish>; 2] {
+        self.measured.source.stack().finish.map(|finish| {
+            let finish = finish.filter(|f| !is_bare(&f.name))?;
+            let thickness = finish.thickness.filter(|&t| t > 0);
+            Some(SurfaceFinish {
+                thickness,
+                ..finish
+            })
+        })
     }
 
     /// The finish on the exposed copper of each side, where the source names one.
-    fn surface_finish(&mut self) {
+    fn surface_finish(&mut self, slabs: &[Vec<Slab<'_>>]) {
         let board = self.measured.source;
-        for side in [Side::Top, Side::Bottom] {
-            let Some(finish) = &board.finish_layers[side as usize] else {
+        for (side, finish) in [Side::Top, Side::Bottom].into_iter().zip(self.finishes()) {
+            let Some(finish) = finish else {
                 continue;
             };
             let layer = outer_layer(side);
             let copper = self.measured.copper_area(layer);
-            let open = copper.and(self.measured.exposed(side));
-            let area = open.map(|open| open.moments(self.plated.origin).area);
-            let thickness = finish.thickness.filter(|&t| t > 0).map(|t| t as f64 / 1e6);
+            // Without copper there is nothing to finish, also where nothing is known of the mask.
+            let bare = copper.filter(|c| c.is_empty());
+            let open = bare.or_else(|| copper.and(self.measured.exposed(side)));
+            // With the holes left in the areas there is no copper in them all the same.
+            let drilled = open.filter(|_| !self.measured.options.subtract_holes);
+            let drilled = drilled.map(|open| {
+                let holes = self.measured.all_holes(|b| b.opens(layer));
+                open.clone().less(&holes)
+            });
+            let open = drilled.as_ref().or(open);
+            let area = open.map(|open| self.moments(open).area);
+            let thickness = finish.thickness.map(|t| t as f64 / 1e6);
+            // It lies on the outer face of the copper, at the height that has in each area.
+            let mut is_placed = !slabs.is_empty();
+            let solid = open.zip(thickness).map(|(open, t)| {
+                if slabs.is_empty() {
+                    return Solid::prism(self.moments(open), [0.0, t]);
+                }
+                let mut solid = Solid::default();
+                for (section, slabs) in self.plated.sections.iter().zip(slabs) {
+                    let own = section.clip(open);
+                    let foil = slabs.iter().find(|s| s.entry.layer == Some(layer));
+                    let heights = foil.and_then(|s| s.heights);
+                    is_placed &= heights.is_some() || own.is_empty();
+                    let [low, high] = heights.unwrap_or_default();
+                    let faces = match side {
+                        Side::Top => [high, high + t],
+                        Side::Bottom => [low - t, low],
+                    };
+                    solid.add(&Solid::prism(self.moments(&own), faces), 1.0);
+                }
+                solid
+            });
+            let figures = properties_of(&board.fabrication.finishes[side as usize]);
+            let volume = solid.map(|s| s.volume);
             self.out.layers.push(LayerMass {
                 layer: Some(layer),
                 name: finish.name.clone(),
@@ -739,24 +1005,318 @@ impl<'a, 'b> Work<'a, 'b> {
                 substance: finish.material.clone(),
                 thickness_um: thickness.map(|t| t * 1e3),
                 area_mm2: area,
-                volume_mm3: area.zip(thickness).map(|(a, t)| a * t),
+                volume_mm3: volume,
+                density_g_cm3: figures.density.map(|(v, _)| v),
+                density_source: figures.density.map(|(_, from)| from),
+                specific_heat_j_gk: figures.specific_heat,
+                mass_g: volume.zip(figures.density).map(|(v, (d, _))| v * d * 1e-3),
+                center_mm: solid.filter(|_| is_placed).and_then(|s| self.center(&s)),
                 ..LayerMass::default()
             });
             self.pieces.push(Piece {
                 part: MassPart::SurfaceFinish,
-                substance: finish.material.clone(),
+                substance: finish.material,
                 has_area: true,
                 area,
-                solid: area.zip(thickness).map(|(area, t)| {
-                    let flat = Moments {
-                        area,
-                        ..Moments::default()
-                    };
-                    Solid::prism(flat, [0.0, t])
-                }),
-                is_placed: false,
-                figures: Figures::default(),
+                solid,
+                is_placed,
+                figures,
             });
+        }
+    }
+
+    /// Whether each end of a plated hole is open when the finish comes. `None` where nothing shows it. An end inside the
+    /// board is closed, and one that a back drill made is open.
+    fn open_ends(&self, bore: &Bore, masks: &[Option<[&Openings; 2]>; 2]) -> [Option<bool>; 2] {
+        let measured = self.measured;
+        let protection = bore.protection;
+        if bore.conflicts.protection {
+            return [None; 2];
+        }
+        if protection.filled {
+            return [Some(false); 2];
+        }
+        let inside = measured.inside(bore);
+        let (Some(part), Some(caps)) = (inside.part, inside.caps) else {
+            return [None; 2];
+        };
+        let drilled = measured.back_drilled().hole(bore);
+        let Some(cut) = drilled.map_or(Some([false; 2]), |hole| hole.cut) else {
+            return [None; 2];
+        };
+        let record = measured.hole_record(bore.owner);
+        [Side::Top, Side::Bottom].map(|side| {
+            let s = side as usize;
+            if caps[s] || protection.covered[s] || protection.plugged[s] {
+                Some(false)
+            } else if cut[s] {
+                Some(true)
+            } else if !part.layers.contains(outer_layer(side)) {
+                Some(false)
+            } else if let Some(mask) = &masks[s] {
+                let hole = measured.hole(bore);
+                Some(mask.iter().any(|m| m.cover(&hole) != Cover::Covered))
+            } else {
+                record.and_then(|r| r.tented).map(|tented| !tented[s])
+            }
+        })
+    }
+
+    /// The finish on a wall between ends that are open or not. It comes in at each open end, so that both have to have the
+    /// same one.
+    fn finish_between(
+        &self,
+        ends: [Option<bool>; 2],
+        finishes: &[Option<SurfaceFinish>; 2],
+    ) -> WallFinish {
+        let properties = &self.measured.source.fabrication.finishes;
+        let sides = [Side::Top, Side::Bottom].into_iter();
+        let mut sides = sides.filter(|&s| ends[s as usize] != Some(false));
+        let of = |side: Side| (&finishes[side as usize], &properties[side as usize]);
+        let Some(first) = sides.next() else {
+            return WallFinish::None;
+        };
+        let second = sides.next();
+        let is_named = |side: Side| finishes[side as usize].is_some();
+        if !is_named(first) && !second.is_some_and(is_named) {
+            return WallFinish::None;
+        }
+        let is_same = second.is_none_or(|second| of(first) == of(second));
+        let thickness = finishes[first as usize].as_ref().and_then(|f| f.thickness);
+        if is_same && thickness.is_some() && ends.contains(&Some(true)) {
+            WallFinish::Of(first)
+        } else {
+            WallFinish::Unknown
+        }
+    }
+
+    /// The finish on the plated walls of open holes and on plated edges.
+    fn plated_finish(&mut self, slabs: &[Vec<Slab<'_>>]) {
+        let measured = self.measured;
+        let finishes = self.finishes();
+        if finishes.iter().all(Option::is_none) {
+            return;
+        }
+        let mut unknown = 0;
+        // One sum for each side, and whether its heights are known.
+        let mut sums = [(Solid::default(), true); 2];
+        for film in self.films(&finishes, &mut unknown) {
+            let (sum, is_placed) = &mut sums[film.side as usize];
+            for (section, slabs) in self.plated.sections.iter().zip(slabs) {
+                let [open, left] = film.openings.each_ref().map(|region| {
+                    let own = section.clip(region);
+                    own.merged().moments(self.plated.origin)
+                });
+                if open.area <= 0.0 {
+                    continue;
+                }
+                let faces = film.part.faces(slabs);
+                *is_placed &= faces.is_some();
+                if faces.is_none() && film.depth.is_some() {
+                    self.depths = self.depths.and(film.provenance);
+                }
+                // Without heights the volume is known all the same.
+                match faces.or(film.depth.map(|d| [0.0, d])) {
+                    Some(faces) => sum.add(&Solid::prism(open.plus(left, -1.0), faces), 1.0),
+                    None => unknown += 1,
+                }
+            }
+        }
+        for edge in &measured.source.plated_edges {
+            let ends = [Side::Top, Side::Bottom].map(|s| edge.span.contains(outer_layer(s)));
+            // Inner copper on an edge has the finish of both sides.
+            let ends = if ends == [false; 2] { [true; 2] } else { ends };
+            match self.finish_between(ends.map(Some), &finishes) {
+                WallFinish::None => {}
+                WallFinish::Unknown => unknown += 1,
+                WallFinish::Of(side) => {
+                    let finish = finishes[side as usize].as_ref();
+                    let thickness = finish.and_then(|f| f.thickness).unwrap_or_default();
+                    match self.edge_finish(edge, thickness, slabs) {
+                        Some(solid) => sums[side as usize].0.add(&solid, 1.0),
+                        None => unknown += 1,
+                    }
+                }
+            }
+        }
+        let fabrication = &measured.source.fabrication;
+        for ((side, finish), (solid, is_placed)) in finishes.iter().enumerate().zip(sums) {
+            if let Some(finish) = finish.as_ref().filter(|_| solid.volume > 0.0) {
+                self.pieces.push(Piece {
+                    part: MassPart::SurfaceFinish,
+                    substance: finish.material.clone(),
+                    has_area: false,
+                    area: None,
+                    solid: Some(solid),
+                    is_placed,
+                    figures: properties_of(&fabrication.finishes[side]),
+                });
+            }
+        }
+        if unknown > 0 {
+            self.missing("wall-finish", unknown);
+            let named = finishes.iter().position(Option::is_some).unwrap_or(0);
+            let finish = finishes[named].as_ref();
+            self.pieces.push(Piece {
+                part: MassPart::SurfaceFinish,
+                substance: finish.map(|f| f.material.clone()).unwrap_or_default(),
+                has_area: false,
+                area: None,
+                solid: None,
+                is_placed: false,
+                figures: properties_of(&fabrication.finishes[named]),
+            });
+        }
+    }
+
+    /// The holes with finish on their walls. `unknown` counts those that may have some, and of which too little is known.
+    fn films(&self, finishes: &[Option<SurfaceFinish>; 2], unknown: &mut usize) -> Vec<Film> {
+        let measured = self.measured;
+        let sides = [Side::Top, Side::Bottom];
+        let unmasked = sides.map(|s| Openings::new(&measured.unmasked(s)));
+        let masks = sides.map(|s| Some([measured.filed_openings(s)?, &unmasked[s as usize]]));
+        let mut films: Vec<Film> = Vec::new();
+        for bore in &measured.bores {
+            let is_plated = measured.hole_plating(bore);
+            let inside = measured.inside(bore);
+            if is_plated == Some(false) || inside.depth == Some(0.0) || measured.is_back_drill(bore)
+            {
+                continue;
+            }
+            let side = match self.finish_between(self.open_ends(bore, &masks), finishes) {
+                WallFinish::None => continue,
+                WallFinish::Of(side) => Some(side),
+                WallFinish::Unknown => None,
+            };
+            // How deep a plug goes is unknown, and what it covers too. Without a stack-up no wall has a place.
+            let is_known = is_plated.is_some()
+                && !bore.protection.plugged.contains(&true)
+                && !self.plated.sections.is_empty();
+            let finish = side.and_then(|s| finishes[s as usize].as_ref());
+            let openings = finish
+                .and_then(|f| f.thickness)
+                .and_then(|t| measured.film(bore, t))
+                .filter(|_| is_known);
+            let (Some(side), Some(part), Some(openings)) = (side, inside.part, openings) else {
+                *unknown += 1;
+                continue;
+            };
+            let key = (side, part, inside.depth);
+            let same = films.iter_mut().find(|f| (f.side, f.part, f.depth) == key);
+            if let Some(film) = same {
+                film.provenance = film.provenance.and(inside.depth_provenance);
+                for (all, own) in film.openings.iter_mut().zip(openings) {
+                    all.add(own);
+                }
+            } else {
+                films.push(Film {
+                    side,
+                    part,
+                    depth: inside.depth,
+                    provenance: inside.depth_provenance,
+                    openings,
+                });
+            }
+        }
+        films
+    }
+
+    /// The finish on a plated edge. It lies outside the outline, on the copper that ends there.
+    fn edge_finish(
+        &self,
+        edge: &PlatedEdge,
+        thickness: Coord,
+        slabs: &[Vec<Slab<'_>>],
+    ) -> Option<Solid> {
+        let measured = self.measured;
+        let tolerance = measured.options.tolerance;
+        let width = thickness.saturating_mul(2);
+        let path = solids::edge_path(measured, edge)?;
+        let holes = measured.all_holes(|b| b.drill.plated);
+        let band = Region::stroke(&path, width, tolerance);
+        let mut rest = band.less(measured.board.as_ref()?).less(&holes).merged();
+        let mut sum = Solid::default();
+        // The areas with a stack of their own come first, with the finish beside them, and the board has the rest.
+        for (section, slabs) in self.plated.sections.iter().zip(slabs).rev() {
+            let region = section
+                .region
+                .and_then(|i| measured.source.stack_regions.get(i));
+            let own = region.map_or_else(
+                || rest.clone(),
+                |r| {
+                    let mut near = Region::polygon(&r.polygon, tolerance);
+                    let border = Shape::Polygon(r.polygon.clone());
+                    near.add(Region::stroke(&border, width, tolerance));
+                    rest.within(&near)
+                },
+            );
+            if own.is_empty() {
+                continue;
+            }
+            let faces = Part::from(edge.span).faces(slabs)?;
+            sum.add(&Solid::prism(self.moments(&own), faces), 1.0);
+            rest = rest.less(&own);
+        }
+        (!slabs.is_empty()).then_some(sum)
+    }
+
+    /// Solder mask and silkscreen that the board has and the stack-up of a section does not list.
+    fn unlisted_coatings(&mut self, section: &Section, slabs: &[Slab<'_>]) {
+        let measured = self.measured;
+        for side in [Side::Top, Side::Bottom] {
+            for (layer, part) in [
+                (Layer::SolderMask(side), MassPart::SolderMask),
+                (Layer::Silkscreen(side), MassPart::Silkscreen),
+            ] {
+                // An entry without a layer can be the coating of either side.
+                let is_it = |s: &Slab<'_>| match s.entry.layer {
+                    Some(own) => own == layer,
+                    None => match s.entry.material {
+                        StackMaterial::Coverlay => part == MassPart::SolderMask,
+                        material => !material.structural() && part_of(material) == part,
+                    },
+                };
+                if !measured.has(layer) || slabs.iter().any(is_it) {
+                    continue;
+                }
+                let region = match part {
+                    MassPart::SolderMask => measured.mask_area(side).cloned(),
+                    _ => self.ink(side),
+                };
+                let area = region.map(|r| section.clip(&r).area());
+                if area.is_none_or(|a| a > NO_AREA) {
+                    self.gaps.push(MissingFigures {
+                        part,
+                        stack_region: section.region,
+                        layer: Some(layer),
+                        name: measured.source.layer_name(layer).into_owned(),
+                        area_mm2: area,
+                        figures: vec![
+                            MassFigure::Thickness,
+                            MassFigure::Density,
+                            MassFigure::SpecificHeat,
+                        ],
+                        ..MissingFigures::default()
+                    });
+                }
+            }
+        }
+    }
+
+    /// Texts of the silkscreen that have no area.
+    fn unmeasured_ink(&mut self) {
+        let board = self.measured.source;
+        for layer in [Side::Top, Side::Bottom].map(Layer::Silkscreen) {
+            let notes = self.measured.artwork_notes(layer);
+            if notes.iter().any(|n| n.code == "model.statistics.text") {
+                self.gaps.push(MissingFigures {
+                    part: MassPart::Silkscreen,
+                    layer: Some(layer),
+                    name: board.layer_name(layer).into_owned(),
+                    figures: vec![MassFigure::Area],
+                    ..MissingFigures::default()
+                });
+            }
         }
     }
 
@@ -843,6 +1403,116 @@ impl<'a, 'b> Work<'a, 'b> {
         self.out.materials = rows.into_values().collect();
     }
 
+    /// The sums over the parts that `is_in` picks.
+    fn sums(&self, is_in: impl Fn(&Piece) -> bool) -> Sums {
+        let mut out = Sums {
+            is_complete: true,
+            is_placed: true,
+            ..Sums::default()
+        };
+        for piece in self.pieces.iter().filter(|p| is_in(p)) {
+            let Some(solid) = &piece.solid else {
+                // A coating that covers nothing is not there.
+                let is_there = piece.part.is_counted() || piece.area.is_none_or(|a| a > NO_AREA);
+                out.is_complete &= !is_there;
+                continue;
+            };
+            out.volume += solid.volume;
+            if let Some((density, from)) = piece.figures.density {
+                out.mass.add(solid, density * 1e-3);
+                let grams = solid.volume * density * 1e-3;
+                out.heat += grams * piece.figures.specific_heat.unwrap_or(0.0);
+                out.is_placed &= piece.is_placed;
+                out.is_estimated |= from == DensitySource::Typical;
+            } else {
+                out.open += solid.volume;
+            }
+            if piece.figures.specific_heat.is_none() {
+                out.cold += solid.volume;
+            }
+        }
+        out
+    }
+
+    fn totals(&self, sums: &Sums, known: Provenance) -> MassTotals {
+        let whole = sums
+            .is_dense()
+            .then(|| self.properties(&sums.mass, sums.is_placed));
+        let estimate = if sums.is_estimated {
+            Provenance::Assumed
+        } else {
+            Provenance::Stated
+        };
+        MassTotals {
+            volume_mm3: sums.is_complete.then_some(sums.volume),
+            known_volume_mm3: sums.volume,
+            provenance: match whole {
+                Some(_) => known.and(estimate),
+                None => Provenance::Unavailable,
+            },
+            whole,
+            known: (sums.mass.volume > 0.0).then(|| self.properties(&sums.mass, sums.is_placed)),
+            heat_capacity_j_k: sums.is_warm().then_some(sums.heat),
+            known_heat_capacity_j_k: sums.heat,
+        }
+    }
+
+    /// A coating by itself. `None` when the board has none.
+    fn coating_totals(&self, part: MassPart) -> Option<MassTotals> {
+        let is_open = self.gaps.iter().any(|g| g.part == part);
+        let is_it = |p: &Piece| p.part == part && p.has_area;
+        let mut pieces = self.pieces.iter().filter(|p| is_it(p));
+        let is_there = is_open || pieces.any(|p| p.area.is_none_or(|a| a > NO_AREA));
+        let mut sums = self.sums(is_it);
+        sums.is_complete &= !is_open;
+        is_there.then(|| self.totals(&sums, Provenance::Stated))
+    }
+
+    /// How the plating and the spans of the holes are known, with the depths that the heights of the layers do not give.
+    fn hole_provenance(&self) -> Provenance {
+        let measured = self.measured;
+        measured.bores.iter().fold(self.depths, |known, b| {
+            let plating = measured.plating_provenance(b);
+            known.and(plating).and(measured.span_provenance(b))
+        })
+    }
+
+    /// What the parts of the board lack, layers first.
+    fn missing_figures(&mut self) -> Vec<MissingFigures> {
+        let mut out: Vec<MissingFigures> = self.out.layers.iter().filter_map(lacking).collect();
+        for piece in self.pieces.iter().filter(|p| !p.has_area) {
+            let mut figures = Vec::new();
+            let volume = piece.solid.map(|s| s.volume);
+            if volume.is_none() {
+                figures.push(MassFigure::Volume);
+            }
+            if volume.is_none_or(|v| v > 0.0) {
+                figures.extend(piece.figures.missing());
+            }
+            if !figures.is_empty() {
+                out.push(MissingFigures {
+                    part: piece.part,
+                    substance: piece.substance.clone(),
+                    figures,
+                    ..MissingFigures::default()
+                });
+            }
+        }
+        out.append(&mut self.gaps);
+        if self.missing.contains_key("plug") {
+            out.push(MissingFigures {
+                part: MassPart::HoleFill,
+                figures: vec![
+                    MassFigure::Volume,
+                    MassFigure::Density,
+                    MassFigure::SpecificHeat,
+                ],
+                ..MissingFigures::default()
+            });
+        }
+        out
+    }
+
     fn finish(mut self) -> MassStatistics {
         let layers = self.pieces.iter().filter(|p| p.part == MassPart::Copper);
         let layers = layers
@@ -852,46 +1522,25 @@ impl<'a, 'b> Work<'a, 'b> {
         let is_listed = has_stack && !self.missing.contains_key("copper-layer");
         self.interconnects();
         self.materials();
-        let counted = || self.pieces.iter().filter(|p| p.part.is_counted());
-        let (mut volume, mut open, mut cold) = (0.0, 0.0, 0.0);
-        let (mut mass, mut heat) = (Solid::default(), 0.0);
-        let (mut by_copper, mut by_dielectric) = (0.0, 0.0);
-        let (mut is_complete, mut is_placed) = (is_listed, true);
-        let mut is_estimated = false;
-        for piece in counted() {
-            let Some(solid) = &piece.solid else {
-                is_complete = false;
-                continue;
-            };
-            volume += solid.volume;
-            if let Some((density, from)) = piece.figures.density {
-                let grams = solid.volume * density * 1e-3;
-                mass.add(solid, density * 1e-3);
-                heat += grams * piece.figures.specific_heat.unwrap_or(0.0);
-                is_placed &= piece.is_placed;
-                is_estimated |= from == DensitySource::Typical;
-                match piece.part {
-                    MassPart::Copper => by_copper += grams,
-                    MassPart::Dielectric | MassPart::Adhesive | MassPart::GapFill => {
-                        by_dielectric += grams;
-                    }
-                    _ => {}
-                }
-            } else {
-                open += solid.volume;
-            }
-            if piece.figures.specific_heat.is_none() {
-                cold += solid.volume;
-            }
-        }
+        let mut body = self.sums(|p| p.part.is_counted());
         // A plug of unknown depth is a part of unknown volume.
-        is_complete &= !self.missing.contains_key("plug") && self.measured.board.is_some();
-        let is_dense = is_complete && open <= volume * 1e-12 && mass.volume > 0.0;
-        let whole = is_dense.then(|| self.properties(&mass, is_placed));
-        let known = (mass.volume > 0.0).then(|| self.properties(&mass, is_placed));
+        body.is_complete &=
+            is_listed && !self.missing.contains_key("plug") && self.measured.board.is_some();
+        body.is_complete &= !self.missing.contains_key("missing-dielectric");
+        let mut all = self.sums(|_| true);
+        all.is_complete &= body.is_complete && self.gaps.is_empty();
+        let known = self.hole_provenance();
+        let structure = self.totals(&body, known);
+        let finished = self.totals(&all, known);
+        let legend = self.coating_totals(MassPart::Silkscreen);
+        let surface_finish = self.coating_totals(MassPart::SurfaceFinish);
+        let on_walls = |p: &Piece| p.part == MassPart::SurfaceFinish && !p.has_area;
+        let plated_finish = self.pieces.iter().any(on_walls);
+        let plated_finish = plated_finish.then(|| self.totals(&self.sums(on_walls), known));
+        let missing = self.missing_figures();
         let share = |part: f64| VolumeShare {
             volume_mm3: part,
-            percent: percent(part, volume),
+            percent: percent(part, body.volume),
         };
         let plated = self.out.interconnects.iter().map(|i| i.volume_mm3);
         let plated = plated.sum::<Option<f64>>().filter(|_| is_listed);
@@ -905,21 +1554,44 @@ impl<'a, 'b> Work<'a, 'b> {
             volume_mm3: layers.zip(plated).map(|(a, b)| a + b),
             mass_g: copper_g.filter(|_| is_listed),
         };
-        let mass_share = |part| whole.as_ref().and_then(|w| percent(part, w.mass_g));
-        let notes = self.notes(open > volume * 1e-12, cold > volume * 1e-12);
+        let mass_share = |is_in: fn(MassPart) -> bool| {
+            let whole = structure.whole.as_ref()?;
+            percent(self.sums(|p| is_in(p.part)).mass.volume, whole.mass_g)
+        };
+        let is_dielectric = |part| {
+            matches!(
+                part,
+                MassPart::Dielectric | MassPart::Adhesive | MassPart::GapFill
+            )
+        };
+        let is_coating = |m: &&MissingFigures| {
+            let is_unlisted = m.part == MassPart::SolderMask && m.stack_entry.is_none();
+            !m.part.is_counted() || is_unlisted
+        };
+        let mut notes = self.notes(body.is_open(), body.is_cold());
+        let open_coatings = missing.iter().filter(is_coating).count();
+        if open_coatings > 0 {
+            let count = u32::try_from(open_coatings).unwrap_or(u32::MAX);
+            notes.push(note("coating", sentence("coating")).times(count));
+        }
         MassStatistics {
             copper,
-            volume_mm3: is_complete.then_some(volume),
-            known_volume_mm3: volume,
-            copper_mass_percent: mass_share(by_copper),
-            dielectric_mass_percent: mass_share(by_dielectric),
-            heat_capacity_j_k: (is_dense && cold <= volume * 1e-12).then_some(heat),
-            known_heat_capacity_j_k: heat,
-            without_density: share(open),
-            without_specific_heat: share(cold),
-            is_estimated,
-            whole,
-            known,
+            copper_mass_percent: mass_share(|part| part == MassPart::Copper),
+            dielectric_mass_percent: mass_share(is_dielectric),
+            volume_mm3: structure.volume_mm3,
+            known_volume_mm3: structure.known_volume_mm3,
+            whole: structure.whole,
+            known: structure.known,
+            heat_capacity_j_k: structure.heat_capacity_j_k,
+            known_heat_capacity_j_k: structure.known_heat_capacity_j_k,
+            without_density: share(body.open),
+            without_specific_heat: share(body.cold),
+            is_estimated: body.is_estimated,
+            legend,
+            surface_finish,
+            plated_finish,
+            finished,
+            missing,
             notes,
             ..self.out
         }
@@ -959,16 +1631,71 @@ fn sentence(code: &str) -> &'static str {
              layer is that they pass."
         }
         "edge-plating" => "The thickness or the place of the copper on a plated edge is unknown.",
-        "cap" => "The thickness of the copper over a capped hole is unknown.",
-        "fill" => "The room in a filled hole is unknown.",
+        "cap" => {
+            "The thickness of the copper over a capped hole is unknown, or more than the hole has room for."
+        }
+        "fill" => {
+            "The size or the depth of a filled hole, or the thickness of its caps, is unknown, and so is its fill."
+        }
         "plug" => "The depth of a plug in a hole is unknown.",
         "density" => "Materials without a density have no mass.",
         "specific-heat" => "Materials without a specific heat have no heat capacity.",
         "gap-fill" => {
             "What fills the space beside inner copper is counted by itself: its share of glass and resin is unknown."
         }
-        _ => "Silkscreen and surface finish are in no total.",
+        "coating" => {
+            "A coating that is on the board lacks its area, thickness, density or specific heat, so the totals of the \
+             finished board are not complete."
+        }
+        "missing-dielectric" => {
+            "Copper layers follow each other in the stack-up with nothing between them, so a dielectric is missing."
+        }
+        "wall-finish" => {
+            "The surface finish in a plated hole or on a plated edge is unknown: whether the hole is open to it, how \
+             thick it is, or how large the wall."
+        }
+        _ => "Silkscreen and surface finish count in the totals of the finished board only.",
     }
+}
+
+/// What a layer lacks. `None` when nothing is missing or the layer is empty.
+fn lacking(row: &LayerMass) -> Option<MissingFigures> {
+    let is_empty = match row.volume_mm3 {
+        Some(volume) => volume <= 0.0,
+        None => !row.part.is_counted() && row.area_mm2.is_some_and(|a| a <= NO_AREA),
+    };
+    let is_open = |figure: Option<f64>| figure.is_none();
+    // Copper has its constants also where a board without a stack-up gives no row with them.
+    let is_other = row.part != MassPart::Copper;
+    let figures = [
+        (MassFigure::Area, is_open(row.area_mm2)),
+        (MassFigure::Thickness, is_open(row.thickness_um)),
+        (MassFigure::Density, is_other && is_open(row.density_g_cm3)),
+        (
+            MassFigure::SpecificHeat,
+            is_other && is_open(row.specific_heat_j_gk),
+        ),
+    ];
+    let missing = figures.into_iter().filter(|(_, is_missing)| *is_missing);
+    let figures: Vec<MassFigure> = missing.map(|(figure, _)| figure).collect();
+    (!is_empty && !figures.is_empty()).then(|| MissingFigures {
+        part: row.part,
+        stack_region: row.stack_region,
+        stack_entry: row.entry,
+        layer: row.layer,
+        name: row.name.clone(),
+        substance: row.substance.clone(),
+        area_mm2: row.area_mm2,
+        figures,
+    })
+}
+
+/// Whether the name of a finish says that there is none.
+fn is_bare(name: &str) -> bool {
+    let is_copper = FinishKind::of(name) == FinishKind::Copper;
+    let name = name.trim().to_ascii_lowercase();
+    // OSP looks like bare copper and is a film on it.
+    name == "none" || is_copper && !name.contains("osp")
 }
 
 fn part_of(material: StackMaterial) -> MassPart {
@@ -1008,29 +1735,20 @@ fn filler(slabs: &[Slab<'_>], at: usize, options: &DetailOptions) -> (String, Fi
 
 /// What a plated hole is for.
 fn kind(measured: &Measurements<'_>, bore: &Bore) -> InterconnectKind {
-    let by_span = |kind| match kind {
-        ViaKind::Through => InterconnectKind::ThroughVia,
-        ViaKind::Blind => InterconnectKind::BlindVia,
-        ViaKind::Buried => InterconnectKind::BuriedVia,
-        ViaKind::Micro => InterconnectKind::Microvia,
-    };
-    let board = measured.source;
-    match bore.owner {
-        Owner::Pad(_) => return InterconnectKind::ComponentHole,
-        Owner::Via(i) => {
-            if let Some(via) = board.vias.get(i) {
-                return by_span(board.via_kind(via));
-            }
-        }
-        _ => {}
-    }
-    let function = measured.hole_record(bore.owner).and_then(|r| r.function);
+    let function = measured.hole_function(bore);
+    // Only a via ends inside the board.
+    let is_via =
+        || measured.is_via(bore) || (function.is_none() && bore.span != LayerSpan::THROUGH);
     match function {
-        Some(HoleFunction::Microvia) => InterconnectKind::Microvia,
-        Some(HoleFunction::Via) => by_span(ViaKind::of_span(bore.span)),
+        _ if matches!(bore.owner, Owner::Pad(_)) => InterconnectKind::ComponentHole,
+        _ if measured.is_microvia(bore) => InterconnectKind::Microvia,
+        _ if is_via() => match ViaKind::of_span(bore.span) {
+            ViaKind::Through => InterconnectKind::ThroughVia,
+            ViaKind::Blind => InterconnectKind::BlindVia,
+            ViaKind::Buried => InterconnectKind::BuriedVia,
+            ViaKind::Micro => InterconnectKind::Microvia,
+        },
         Some(HoleFunction::Component | HoleFunction::PressFit) => InterconnectKind::ComponentHole,
-        // Only a via ends inside the board.
-        None if bore.span != LayerSpan::THROUGH => by_span(ViaKind::of_span(bore.span)),
         _ => InterconnectKind::OtherHole,
     }
 }

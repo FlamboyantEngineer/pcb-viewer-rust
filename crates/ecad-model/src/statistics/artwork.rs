@@ -5,9 +5,11 @@
 use serde::{Deserialize, Serialize};
 
 use super::area::{Region, Xy, point};
-use super::edges::{Edges, Gap, Grid, Width};
+use super::edges::{Edges, Gap, Grid, Width, Widths};
 use super::measure::outer_layer;
-use super::{DetailOptions, Distribution, Interval, Located, Measurements, figures, intervals};
+use super::{
+    Completeness, DetailOptions, Distribution, Interval, Located, Measurements, figures, intervals,
+};
 use crate::geometry::Point;
 use crate::layer::{Layer, Side};
 
@@ -23,22 +25,24 @@ const MAX_WINDOWS: usize = 100_000;
 #[cfg_attr(feature = "serde", serde(default))]
 #[non_exhaustive]
 pub struct WidthSpread {
-    /// The widths at places spaced evenly along the boundary, micrometres. `None` where nothing is narrower than
+    /// The widths at places spaced evenly along the boundary, micrometres. `None` where everything is wider than
     /// [`DetailOptions::reach_mm`].
     pub spread_um: Option<Distribution>,
     /// The same widths by [`DetailOptions::width_intervals_um`]. The weights are lengths of boundary, millimetres.
     pub intervals_um: Vec<Interval>,
     /// The narrowest place, micrometres. It can lie between two of the places of the spread.
     pub narrowest_um: Option<Located>,
+    /// What the narrowest place is worth, and how many samples along the boundary have a width.
+    pub completeness: Completeness,
 }
 
 impl WidthSpread {
-    pub(super) fn of(
-        found: impl IntoIterator<Item = Width>,
-        layer: Layer,
-        options: &DetailOptions,
-    ) -> Self {
-        let kept = found.into_iter().filter(|w| w.width >= LEAST_WIDTH_MM);
+    pub(super) fn of(widths: Widths, layer: Layer, options: &DetailOptions) -> Self {
+        let beyond = widths.count_beyond();
+        let kept = widths
+            .found
+            .into_iter()
+            .filter(|w| w.width >= LEAST_WIDTH_MM);
         let found: Vec<Width> = kept.collect();
         let samples = || {
             found
@@ -49,6 +53,12 @@ impl WidthSpread {
         let narrowest = found.iter().min_by(|a, b| a.width.total_cmp(&b.width));
         let step = options.sample();
         Self {
+            completeness: Completeness::of(
+                Some(options.stated_reach()),
+                narrowest.is_some(),
+                samples().count(),
+                beyond,
+            ),
             spread_um: Distribution::of(samples()),
             intervals_um: intervals(samples().map(|w| (w, step)), &options.width_intervals_um),
             narrowest_um: narrowest.map(|w| located(micrometres(w.width), layer, w.from, w.to)),
@@ -224,13 +234,13 @@ pub(super) struct Windows {
 }
 
 impl Windows {
-    /// The windows of every size that `options` ask for.
-    pub fn over(board: &Region, options: &DetailOptions) -> Vec<Self> {
+    /// The windows of every size that `options` ask for, over the whole board. `board` is its part that has the layer.
+    pub fn over(whole: &Region, board: &Region, options: &DetailOptions) -> Vec<Self> {
         let sizes = options.windows_mm.iter().copied();
         let is_usable = |s: &f64| s.is_finite() && *s > 0.0 && !board.is_empty();
         let grids = sizes
             .filter(is_usable)
-            .map(|size| Grid::over(board.bounds(), size, MAX_WINDOWS));
+            .map(|size| Grid::over(whole.bounds(), size, MAX_WINDOWS));
         grids
             .map(|grid| Self {
                 board: grid.areas(board),
