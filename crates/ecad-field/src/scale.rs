@@ -31,6 +31,18 @@ pub enum Mapping {
     },
 }
 
+impl Mapping {
+    /// The colours of a scale that names none.
+    #[must_use]
+    pub fn palette(self) -> Palette {
+        match self {
+            Self::Linear | Self::Log => Palette::Viridis,
+            Self::Symmetric => Palette::Diverging,
+            Self::Cyclic { .. } => Palette::Cyclic,
+        }
+    }
+}
+
 /// Where a value lies on a scale.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Position {
@@ -211,11 +223,7 @@ impl ColorScale {
             lo,
             hi,
             mapping,
-            palette: match mapping {
-                Mapping::Linear | Mapping::Log => Palette::Viridis,
-                Mapping::Symmetric => Palette::Diverging,
-                Mapping::Cyclic { .. } => Palette::Cyclic,
-            },
+            palette: mapping.palette(),
             unit: String::new(),
             opacity: 1.0,
             isolines: None,

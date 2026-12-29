@@ -1,7 +1,9 @@
 //! Where some meshes are, seen from above.
 
+use ecad_field::geometry::around;
 use ecad_field::{FieldError, Grid2, Plane, Reading, Transform, V3, Validity};
 
+use crate::scene3d::instance::joined;
 use crate::scene3d::{MeshId, Scene3dData};
 
 /// The area that some meshes cover seen from above, such as the copper of a layer with its holes and
@@ -28,9 +30,7 @@ impl Footprint {
     /// [`FieldError::Index`] when the scene has not got one of them, [`FieldError::Range`] when `cell`
     /// is not a length, [`FieldError::Size`] for no meshes and for more than about 67 million cells.
     pub fn of(scene: &Scene3dData, meshes: &[MeshId], cell: f64) -> Result<Self, FieldError> {
-        if !(cell.is_finite() && cell > 0.0) {
-            return Err(FieldError::Range);
-        }
+        FieldError::check_above_zero(cell)?;
         let mut found = Vec::with_capacity(meshes.len());
         for id in meshes {
             found.push(scene.mesh(*id).ok_or(FieldError::Index {
@@ -38,13 +38,8 @@ impl Footprint {
                 len: scene.meshes.len(),
             })?);
         }
-        let (mut low, mut high) = ([f64::INFINITY; 3], [f64::NEG_INFINITY; 3]);
-        for m in &found {
-            for k in 0..3 {
-                low[k] = low[k].min(m.bounds.0[k].into());
-                high[k] = high[k].max(m.bounds.1[k].into());
-            }
-        }
+        let (low, high) = joined(found.iter().map(|m| &m.bounds));
+        let [low, high] = [low, high].map(|end| end.map(f64::from));
         let count = |k: usize| (high[k] - low[k]) / cell + 1.0;
         let (columns, rows) = (count(0), count(1));
         // No meshes give a negative number.
@@ -79,12 +74,10 @@ impl Footprint {
         if side(a, b, c).abs() < 1e-12 {
             return;
         }
+        let [least, most] = around([a, b, c]);
         let range = |k: usize| {
-            let ends = [a[k], b[k], c[k]];
-            let least = ends.into_iter().fold(f64::INFINITY, f64::min);
-            let most = ends.into_iter().fold(f64::NEG_INFINITY, f64::max);
             let cell = |v: f64| ((v - self.low[k]) / self.cell).max(0.0) as usize;
-            cell(least)..(cell(most) + 1).min(self.size[k])
+            cell(least[k])..(cell(most[k]) + 1).min(self.size[k])
         };
         let (columns, rows) = (range(0), range(1));
         for j in rows {
@@ -133,14 +126,10 @@ impl Footprint {
         step: f64,
         f: impl Fn(V3) -> Reading<[f32; 3]>,
     ) -> Result<Grid2<[f32; 3]>, FieldError> {
-        if !(step.is_finite() && step > 0.0) {
-            return Err(FieldError::Range);
-        }
+        FieldError::check_above_zero(step)?;
         let z = self.face.point([0.0; 2])[2];
         let far = [0, 1].map(|k| self.low[k] + self.size[k] as f64 * self.cell);
-        let ends = [self.low, far].map(|[x, y]| self.face.project([x, y, z]));
-        let from = [0, 1].map(|k| ends[0][k].min(ends[1][k]));
-        let to = [0, 1].map(|k| ends[0][k].max(ends[1][k]));
+        let [from, to] = around([self.low, far].map(|[x, y]| self.face.project([x, y, z])));
         let count = [0, 1].map(|k| ((to[k] - from[k]) / step).ceil() as usize + 1);
         let to = [0, 1].map(|k| from[k] + (count[k] - 1) as f64 * step);
         Grid2::over(&self.face, from, to, count, |p| {

@@ -2,50 +2,15 @@
 
 use std::collections::HashMap;
 
-use ecad_field::geometry::{V3, dot, sub};
-use ecad_field::{CutLine, Plane, Transform, cut_faces, cut_lines, join_lines};
+use ecad_field::cut::ON_PLANE;
+use ecad_field::geometry::{V3, dot};
+use ecad_field::{CutLine, Level, Plane, Transform, cut_faces, cut_lines, join_lines};
 use pcb_scene3d::math::IDENTITY;
 
 use super::runs::Runs;
 use super::{BodyCut, Rank};
 use crate::scene3d::instance::corners as box_corners;
 use crate::scene3d::{CpuMesh, EMPTY_BOX, grow, m32};
-
-/// A corner this near to the plane lies on it, as `ecad_field::cut_lines` has it.
-const ON_PLANE: f64 = 1e-5;
-
-/// A plane in the frame of a mesh: how far a point of the mesh lies in front of it, in the scene.
-#[derive(Debug, Clone, Copy)]
-pub(super) struct Level {
-    across: V3,
-    height: f64,
-}
-
-impl Level {
-    pub fn new(place: &Transform, plane: &Plane) -> Self {
-        let n = plane.normal();
-        let axes = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
-        Self {
-            across: axes.map(|e| dot(n, place.direction(e))),
-            height: dot(n, sub(place.point([0.0; 3]), plane.origin())),
-        }
-    }
-
-    fn distance(&self, p: V3) -> f64 {
-        dot(self.across, p) + self.height
-    }
-
-    /// Whether a box has a point within `reach` of the plane. One without an end does.
-    pub fn comes_near(&self, (low, high): &([f32; 3], [f32; 3]), reach: f64) -> bool {
-        let mut ends = [self.height; 2];
-        for (k, across) in self.across.iter().enumerate() {
-            let sides = [low[k], high[k]].map(|v| across * f64::from(v));
-            ends[0] += sides[0].min(sides[1]);
-            ends[1] += sides[0].max(sides[1]);
-        }
-        !(ends[0] > reach || ends[1] < -reach)
-    }
-}
 
 /// The lines in which a plane cuts one mesh of a closed body, and how many triangles were read.
 pub(super) fn lines(mesh: &CpuMesh, runs: &Runs, plane: &Plane) -> (Vec<CutLine>, usize) {

@@ -108,11 +108,7 @@ impl Options {
             ],
         );
         if previous != self.mode {
-            self.palette = match self.mode {
-                Mapping::Linear | Mapping::Log => Palette::Viridis,
-                Mapping::Symmetric => Palette::Diverging,
-                Mapping::Cyclic { .. } => Palette::Cyclic,
-            };
+            self.palette = self.mode.palette();
         }
         let mut valid = true;
         if let Mapping::Cyclic { period } = &mut self.mode {

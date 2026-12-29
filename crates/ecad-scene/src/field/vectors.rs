@@ -176,11 +176,8 @@ impl VectorLayer {
             return Err(FieldError::Range);
         }
         for line in &lines.lines {
-            let expected = line.points.len();
-            if let Some(got) = line.magnitudes.as_ref().map(Samples::len)
-                && got != expected
-            {
-                return Err(FieldError::Length { expected, got });
+            if let Some(magnitudes) = &line.magnitudes {
+                FieldError::check_length(line.points.len(), magnitudes.len())?;
             }
         }
         let snapshot = lines.snapshot;

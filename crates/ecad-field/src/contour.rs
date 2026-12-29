@@ -1,6 +1,6 @@
 //! Lines of equal value on a grid.
 
-use crate::chain::{join_equal, walk};
+use crate::chain::{join_equal, tidy, walk};
 use crate::geometry::V3;
 use crate::{FieldError, Grid2, Plane};
 
@@ -66,18 +66,11 @@ pub fn contours(
     out.truncated = pieces.truncated;
     for (&level, ends) in levels.iter().zip(&pieces.ends) {
         for (line, closed) in walk(&join_equal(ends)) {
-            let mut points: Vec<V3> = Vec::with_capacity(line.len());
-            for p in line
+            let mut points: Vec<V3> = line
                 .iter()
                 .filter_map(|e| point(grid, level, period, ends[*e]))
-            {
-                if points.last() != Some(&p) {
-                    points.push(p);
-                }
-            }
-            if closed && points.len() > 1 && points.first() == points.last() {
-                points.pop();
-            }
+                .collect();
+            tidy(&mut points, closed);
             // A single sample at the level makes a ring without a size around itself.
             if points.len() > 1 {
                 out.lines.push(Contour {

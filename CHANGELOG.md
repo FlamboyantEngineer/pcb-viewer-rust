@@ -232,6 +232,11 @@ New: `SvgOptions` writes text as shapes, in fonts of the host too, and names the
 `ecad-draw` has a feature `serde` that writes a drawing as JSON.
 `Rgba::faded` scales the opacity of a colour.
 
+`ecad-field` has small helpers for what its users wrote out: `geometry::around` and `geometry::corners` for boxes,
+`Transform::axes` and `Transform::of_axes`, `Grid2::outline` for what a grid covers, `Reading::and_then`, `Mapping::palette` for the
+default colours, `FieldError::check_length` and `FieldError::check_above_zero`. `Level` is the plane of `cut_lines` in the
+frame of a mesh, with its tolerance `cut::ON_PLANE`. `Validity` is ordered by which reason is given first.
+
 ### The 2D view
 
 | Before | Now |

@@ -54,6 +54,14 @@ pub(crate) fn join_near(points: &[[f64; 2]], reach: f64, mates: &mut Mates) {
     }
 }
 
+/// Leaves out points equal to the one before, and the last of a closed line when it is the first.
+pub(crate) fn tidy<P: PartialEq>(points: &mut Vec<P>, closed: bool) {
+    points.dedup();
+    if closed && points.len() > 1 && points.first() == points.last() {
+        points.pop();
+    }
+}
+
 /// The lines, each as the ends along it, and whether it comes back to its start. A closed line
 /// does not repeat its first point. Between joined ends only one of the two is listed.
 pub(crate) fn walk(mates: &Mates) -> Vec<(Vec<usize>, bool)> {

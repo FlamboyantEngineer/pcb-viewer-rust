@@ -68,7 +68,7 @@ pub use arrows::{Arrow, ArrowLength, ArrowStyle, Arrows, Basis, Surface};
 pub use cells::{CellField, CellMesh, Cuboid};
 pub use compare::{CompareError, Compatible, Coverage, FrameMatch, Registered, Stated};
 pub use contour::{Contour, Contours, contours};
-pub use cut::{CutLine, cut_faces, cut_lines, join_lines};
+pub use cut::{CutLine, Level, cut_faces, cut_lines, join_lines};
 pub use cycle::Cycle;
 pub use frame::{FieldInfo, FrameId};
 pub use gaps::{GapRegion, GapRegions, gap_regions};
@@ -113,6 +113,32 @@ pub enum FieldError {
     Phase,
 }
 
+impl FieldError {
+    /// Refuses a list of another length than what it belongs to.
+    ///
+    /// # Errors
+    /// [`Self::Length`] when the two differ.
+    pub fn check_length(expected: usize, got: usize) -> Result<(), Self> {
+        if expected == got {
+            Ok(())
+        } else {
+            Err(Self::Length { expected, got })
+        }
+    }
+
+    /// Refuses what is not a length, a rate or another number above 0.
+    ///
+    /// # Errors
+    /// [`Self::Range`] for 0, a negative number and one that is not finite.
+    pub fn check_above_zero(value: f64) -> Result<(), Self> {
+        if value.is_finite() && value > 0.0 {
+            Ok(())
+        } else {
+            Err(Self::Range)
+        }
+    }
+}
+
 impl std::fmt::Display for FieldError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
@@ -128,3 +154,23 @@ impl std::fmt::Display for FieldError {
 }
 
 impl std::error::Error for FieldError {}
+
+#[cfg(test)]
+mod tests {
+    use super::FieldError;
+
+    #[test]
+    fn only_equal_lengths_and_numbers_above_zero_pass() {
+        assert_eq!(FieldError::check_length(2, 2), Ok(()));
+        let error = FieldError::Length {
+            expected: 2,
+            got: 3,
+        };
+        assert_eq!(FieldError::check_length(2, 3), Err(error));
+        assert_eq!(FieldError::check_above_zero(f64::MIN_POSITIVE), Ok(()));
+        for bad in [0.0, -1.0, f64::NAN, f64::INFINITY] {
+            let refused = FieldError::check_above_zero(bad);
+            assert_eq!(refused, Err(FieldError::Range), "{bad}");
+        }
+    }
+}

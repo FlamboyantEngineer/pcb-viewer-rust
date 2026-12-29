@@ -8,8 +8,8 @@
 use std::sync::{Arc, OnceLock};
 
 use crate::phasor::{Complex, Component, Phasor, TimeSign, moment, sin_cos};
-use crate::sample::Stamp;
-use crate::{Reading, Samples, Stats, Validity, blend};
+use crate::sample::{Stamp, parted};
+use crate::{Reading, Samples, Stats, Validity};
 
 /// The two parts of what swings. At the angle `a` it is `first cos a + second sin a`.
 #[derive(Debug, Clone, PartialEq)]
@@ -51,27 +51,6 @@ struct Inner {
 #[derive(Debug, Clone)]
 pub struct Cycle(Arc<Inner>);
 
-/// The list and the validity of readings, whose reasons go first.
-fn parted<T: Default>(
-    readings: impl Iterator<Item = Reading<T>>,
-) -> (Vec<T>, Option<Vec<Validity>>) {
-    let (list, validity): (Vec<T>, Vec<Validity>) = readings
-        .map(|r| match r {
-            Reading::Value(v) => (v, Validity::Valid),
-            Reading::None(why) => (T::default(), why),
-        })
-        .unzip();
-    let gaps = validity.iter().any(|v| *v != Validity::Valid);
-    (list, gaps.then_some(validity))
-}
-
-fn over<T, U>(r: Reading<T>, f: impl FnOnce(T) -> U) -> Reading<U> {
-    match r {
-        Reading::Value(v) => Reading::Value(f(v)),
-        Reading::None(why) => Reading::None(why),
-    }
-}
-
 impl Cycle {
     fn new(amplitudes: Amplitudes, validity: Option<Vec<Validity>>) -> Self {
         Self(Arc::new(Inner {
@@ -85,7 +64,9 @@ impl Cycle {
     /// Numbers given as complex peak amplitudes.
     #[must_use]
     pub fn number(amplitudes: &Samples<Complex>, sign: TimeSign) -> Self {
-        let readings = amplitudes.iter().map(|r| over(r, |z| parts(z, sign)));
+        let readings = amplitudes
+            .iter()
+            .map(|r| r.and_then(|z| Reading::Value(parts(z, sign))));
         let (list, validity) = parted(readings);
         Self::new(Amplitudes::Number(list), validity)
     }
@@ -95,11 +76,15 @@ impl Cycle {
     #[must_use]
     pub fn component(phasors: &Samples<Phasor>, which: Component, sign: TimeSign) -> Self {
         if let Some(axis) = which.axis() {
-            let readings = phasors.iter().map(|r| over(r, |p| parts(p[axis], sign)));
+            let readings = phasors
+                .iter()
+                .map(|r| r.and_then(|p| Reading::Value(parts(p[axis], sign))));
             let (list, validity) = parted(readings);
             return Self::new(Amplitudes::Number(list), validity);
         }
-        let readings = phasors.iter().map(|r| over(r, |p| halves(p, sign)));
+        let readings = phasors
+            .iter()
+            .map(|r| r.and_then(|p| Reading::Value(halves(p, sign))));
         let (list, validity) = parted(readings);
         Self::new(Amplitudes::Length(list), validity)
     }
@@ -172,36 +157,39 @@ impl Cycle {
     #[must_use]
     pub fn stats(&self) -> Stats {
         *self.0.stats.get_or_init(|| {
-            // Each reaches both ends, so two sets have all that one moment after another has.
-            let ends = |i: usize| match self.validity(i) {
-                Validity::Valid => Reading::Value(self.reach(i)),
+            let mut low = f32::INFINITY;
+            let mut non_positive = 0;
+            let (mut smallest, mut down): (Option<f32>, Option<f32>) = (None, None);
+            let least_of = |a: Option<f32>, b: f32| a.map_or(b, |a| a.min(b));
+            // Each sample reaches both of its ends at some moment.
+            let greatest = (0..self.len()).map(|i| match self.validity(i) {
+                Validity::Valid => {
+                    let [least, most] = self.reach(i);
+                    low = low.min(least);
+                    non_positive += usize::from(least <= 0.0);
+                    if most > 0.0 {
+                        let shown = if least > 0.0 {
+                            least.max(most * NEARLY_ZERO)
+                        } else {
+                            most
+                        };
+                        smallest = Some(least_of(smallest, shown));
+                        if least < shown {
+                            down = Some(least_of(down, least.max(0.0)));
+                        }
+                    }
+                    Reading::Value(most)
+                }
                 why => Reading::None(why),
-            };
-            let most = Stats::of((0..self.len()).map(|i| over(ends(i), |[_, most]| most)));
-            let least = (0..self.len()).filter_map(|i| Some(ends(i).value()?[0]));
-            let non_positive = least.clone().filter(|v| *v <= 0.0).count();
-            let low = least.fold(f32::INFINITY, f32::min);
-            let mut stats = Stats {
+            });
+            let most = Stats::of(greatest);
+            Stats {
                 bounds: most.bounds.map(|(lo, hi)| (lo.min(low), hi)),
+                smallest_positive: smallest,
+                swings_down_to: down,
                 non_positive,
                 ..most
-            };
-            let least_of = |a: Option<f32>, b: f32| Some(a.map_or(b, |a| a.min(b)));
-            for [least, most] in (0..self.len()).filter_map(|i| ends(i).value()) {
-                if most <= 0.0 {
-                    continue;
-                }
-                let shown = if least > 0.0 {
-                    least.max(most * NEARLY_ZERO)
-                } else {
-                    most
-                };
-                stats.smallest_positive = least_of(stats.smallest_positive, shown);
-                if least < shown {
-                    stats.swings_down_to = least_of(stats.swings_down_to, least.max(0.0));
-                }
             }
-            stats
         })
     }
 
@@ -232,25 +220,14 @@ impl Cycle {
             return None;
         }
         let readings = a.iter().zip(b).enumerate().map(|(i, (a, b))| {
-            match (self.validity(i), other.validity(i)) {
-                (Validity::Valid, Validity::Valid) => Reading::Value([a[0] - b[0], a[1] - b[1]]),
-                // Of two reasons the first in order, as for any difference.
-                (a, b) => {
-                    let of = |v| match v {
-                        Validity::Valid => Reading::Value(0.0_f32),
-                        why => Reading::None(why),
-                    };
-                    Reading::None(blend(&[(of(a), 1.0), (of(b), 1.0)]).validity())
-                }
+            let less = [a[0] - b[0], a[1] - b[1]];
+            match Validity::reason([self.validity(i), other.validity(i)]) {
+                Some(why) => Reading::None(why),
+                None if less.iter().all(|v| v.is_finite()) => Reading::Value(less),
+                None => Reading::None(Validity::NotFinite),
             }
         });
-        let finite = readings.map(|r| match r {
-            Reading::Value(v) if !v.iter().all(|v| v.is_finite()) => {
-                Reading::None(Validity::NotFinite)
-            }
-            other => other,
-        });
-        let (list, validity) = parted(finite);
+        let (list, validity) = parted(readings);
         Some(Self::new(Amplitudes::Number(list), validity))
     }
 }
