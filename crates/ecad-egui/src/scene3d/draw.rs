@@ -192,6 +192,35 @@ pub(super) struct Setting {
     pub is_mirrored: bool,
 }
 
+impl Setting {
+    /// For a mesh that nothing lights, tints, fades or moves.
+    fn of(shading: Shading, clip: Equations, mesh: &CpuMesh) -> Self {
+        let model = Surface::Model as i32;
+        let (surface, pattern, lean) = match shading {
+            Shading::Surface(surface, _) => (surface as i32, 0, [0.0; 2]),
+            Shading::Painted { sign, .. } => (model, sign, [0.0; 2]),
+            Shading::Cut { lean, .. } => {
+                let (sin, cos) = lean.to_radians().sin_cos();
+                (cut::SHADING, 0, [cos, sin])
+            }
+            Shading::Lines => (model, 0, [0.0; 2]),
+        };
+        Self {
+            surface,
+            pattern,
+            lean,
+            emission: [0.0; 3],
+            tint: [0.0; 4],
+            fade: [0.0; 4],
+            gaps: 0.0,
+            clip,
+            offset: (0.0, 0.0),
+            is_under: false,
+            is_mirrored: is_mirrored(&mesh.transform),
+        }
+    }
+}
+
 /// A mesh, or some of its triangles, with all that decides how it is drawn.
 #[derive(Debug, Clone)]
 pub(super) struct Draw<'a> {
@@ -378,9 +407,15 @@ impl Flux {
         length(self.area) <= NONE * size && is_even
     }
 }
-/// The boxes of meshes in their own frames, by their buffers.
+
+/// The boxes of meshes in their own frames, by their buffers, and what follows from them for the last cut.
 #[derive(Default)]
-pub(super) struct Boxes(HashMap<BufferKey, Known>);
+pub(super) struct Boxes {
+    known: HashMap<BufferKey, Known>,
+    /// With the cut faces that it was made for. A view has others with each change of its scene, so while
+    /// it has these, all else is as it was.
+    cut: Option<(Arc<Vec<cut::Cap>>, CutParts)>,
+}
 
 struct Known {
     // Keep the addresses in the key from being those of another mesh.
@@ -407,8 +442,15 @@ impl Boxes {
         })
     }
 
+    fn cut_parts(&mut self, frame: &Frame<'_>) -> &CutParts {
+        let caps = &frame.fields.cut.caps;
+        let kept = self.cut.take().filter(|(of, _)| Arc::ptr_eq(of, caps));
+        let cut = kept.unwrap_or_else(|| (Arc::clone(caps), CutParts::of(frame, self)));
+        &self.cut.insert(cut).1
+    }
+
     fn known(&mut self, mesh: &CpuMesh) -> &mut Known {
-        self.0.entry(BufferKey::of(mesh)).or_insert_with(|| {
+        self.known.entry(BufferKey::of(mesh)).or_insert_with(|| {
             let mut bounds = EMPTY_BOX;
             mesh.positions().for_each(|p| grow(&mut bounds, p));
             Known {
@@ -422,13 +464,13 @@ impl Boxes {
 
     /// Forgets the meshes that are not in `used`.
     pub fn retain(&mut self, used: &HashSet<BufferKey>) {
-        self.0.retain(|key, _| used.contains(key));
+        self.known.retain(|key, _| used.contains(key));
     }
 }
 
 /// Everything to draw in a frame, in the order of the scene. What has no pixel is not there.
 pub(super) fn draws<'a>(frame: &Frame<'a>, boxes: &mut Boxes) -> Vec<Draw<'a>> {
-    let cut_parts = CutParts::of(frame, boxes);
+    let cut_parts = boxes.cut_parts(frame);
     let mut out = Vec::new();
     for (source, mesh) in frame.seen() {
         let is_own = match source {
@@ -444,10 +486,14 @@ pub(super) fn draws<'a>(frame: &Frame<'a>, boxes: &mut Boxes) -> Vec<Draw<'a>> {
             Source::Cap(c) if !c.on_net => {
                 frame.fields.pieces(c.of, mesh, true, frame.look.fade[3])
             }
-            Source::Net(_) | Source::Cap(_) => vec![None],
+            Source::Net(_) | Source::Cap(_) => None,
         };
-        // With several materials a mesh comes once for each.
-        out.extend((pieces.into_iter()).filter_map(|p| draw(frame, source, mesh, p, &cut_parts)));
+        let draw = |piece| draw(frame, source, mesh, piece, cut_parts);
+        match pieces {
+            None => out.extend(draw(None)),
+            // With several materials a mesh comes once for each.
+            Some(pieces) => out.extend(pieces.into_iter().filter_map(|piece| draw(Some(piece)))),
+        }
     }
     out
 }
@@ -531,22 +577,6 @@ fn draw<'a>(
         color: [r, g, b],
         opacity,
         setting: Setting {
-            surface: match shading {
-                Shading::Surface(surface, _) => surface as i32,
-                Shading::Painted { .. } | Shading::Lines => Surface::Model as i32,
-                Shading::Cut { .. } => cut::SHADING,
-            },
-            pattern: match shading {
-                Shading::Painted { sign, .. } => sign,
-                Shading::Surface(..) | Shading::Cut { .. } | Shading::Lines => 0,
-            },
-            lean: match shading {
-                Shading::Cut { lean, .. } => {
-                    let (sin, cos) = lean.to_radians().sin_cos();
-                    [cos, sin]
-                }
-                Shading::Surface(..) | Shading::Painted { .. } | Shading::Lines => [0.0; 2],
-            },
             emission,
             tint,
             fade,
@@ -555,7 +585,6 @@ fn draw<'a>(
             } else {
                 0.0
             },
-            clip,
             // The net's copper lies on the board's own surfaces: pull it slightly toward the eye so it
             // wins the depth test.
             offset: match cap {
@@ -564,7 +593,7 @@ fn draw<'a>(
                 None => (0.0, 0.0),
             },
             is_under: !on_net && cap.is_none() && fields.is_under(of),
-            is_mirrored: is_mirrored(&mesh.transform),
+            ..Setting::of(shading, clip, mesh)
         },
         body,
         is_cap: cap.is_some(),
@@ -579,29 +608,19 @@ pub(super) fn marked<'a>(frame: &Frame<'a>) -> Vec<Draw<'a>> {
         let mesh = frame.data.meshes.get(mark.mesh)?;
         let [r, g, b, opacity] = mark.sign.base(None).to_normalized_gamma_f32();
         let opacity = opacity * frame.fields.looks.seen(mesh.id);
+        let shading = Shading::Painted {
+            sign: mark.sign as i32,
+            period: mark.period,
+        };
+        let clip = Clip::equations(frame.fields.cut.of(mesh));
         frame.filter.has(mesh).then(|| Draw {
             mesh,
             indices: mark.indices.clone(),
             pass: Pass::Opaque,
-            shading: Shading::Painted {
-                sign: mark.sign as i32,
-                period: mark.period,
-            },
+            shading,
             color: [r, g, b],
             opacity,
-            setting: Setting {
-                surface: Surface::Model as i32,
-                pattern: mark.sign as i32,
-                lean: [0.0; 2],
-                emission: [0.0; 3],
-                tint: [0.0; 4],
-                fade: [0.0; 4],
-                gaps: 0.0,
-                clip: Clip::equations(frame.fields.cut.of(mesh)),
-                offset: (0.0, 0.0),
-                is_under: false,
-                is_mirrored: is_mirrored(&mesh.transform),
-            },
+            setting: Setting::of(shading, clip, mesh),
             body: mesh,
             is_cap: false,
         })
@@ -987,6 +1006,35 @@ mod tests {
         assert_eq!((leans[0].len(), leans[1].len()), (4, 2));
         assert_eq!(leans[1], [leans[0][0], leans[0][2]]);
         assert_ne!(leans[1][0], leans[1][1]);
+    }
+
+    /// PV-FIELD-24.4
+    #[test]
+    fn a_hatch_is_kept_while_the_camera_turns_and_follows_another_scene() {
+        let mut boxes = Boxes::default();
+        let mut hatched = |view: &mut Scene3dView| {
+            with_frame(view, |frame| {
+                let draws = draws(frame, &mut boxes);
+                draws.iter().find_map(|d| match d.shading {
+                    Shading::Cut { period, .. } => Some(period.to_bits()),
+                    _ => None,
+                })
+            })
+        };
+        let part = |half: f64| {
+            let body = pcb_scene3d::mesh::Mesh::block("part", [-half; 3], [half; 3]);
+            let look = pcb_scene3d::Material::from_srgb_f32("m", [0.5, 0.5, 0.5, 1.0], 0.0, 0.5);
+            Arc::new(Scene3dData::from_meshes([(body, look)]))
+        };
+        let mut view = Scene3dView::new(part(1.0));
+        let plane = ecad_field::Plane::across([0.0; 3], [0.0, -1.0, 0.0]).unwrap();
+        view.clip = Some(Clip::new(plane));
+        let small = hatched(&mut view);
+        view.camera.yaw += 20.0;
+        assert_eq!(hatched(&mut view), small);
+        view.set_data(part(10.0));
+        let large = hatched(&mut view);
+        assert!(small.is_some() && large.is_some() && small != large);
     }
 
     /// PV-V3D-7.3
