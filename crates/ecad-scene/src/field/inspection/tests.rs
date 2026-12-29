@@ -1,0 +1,162 @@
+use super::*;
+use crate::field::pick::{self, Bound};
+use crate::scene3d::picking::Picker;
+use ecad_field::Volume;
+
+const TAG: CellTag = CellTag {
+    body: 4,
+    material: Some(1),
+    sides: 63,
+    visible: true,
+};
+
+fn box_at(center_mm: V3) -> Cuboid {
+    Cuboid {
+        center_mm,
+        size_mm: [1., 1., 1.],
+        axes: Transform::IDENTITY.axes(),
+    }
+}
+
+fn probe(scene: &Scene3dData, bound: &[Bound], point: V3) -> Option<Probe> {
+    let candidates = bound.iter().filter_map(|b| b.candidate(scene, None));
+    pick::probe(&mut Picker::default(), candidates, point, [0., 0., -1.]).map(|(_, p)| p)
+}
+
+#[test]
+fn unsampled_sides_keep_depth_and_selection_and_hidden_cells_leave_no_hit() {
+    let scene = Scene3dData::default();
+    let cells = [[0.; 3], [0., 0., 1.], [2., 0., 0.]].map(box_at);
+    let mesh = CellMesh::new(scene.revision(), cells.to_vec()).unwrap();
+    let tags = [
+        TAG,
+        CellTag { body: 8, ..TAG },
+        CellTag {
+            visible: false,
+            ..TAG
+        },
+    ];
+    let options = Options {
+        selected: Some((0, Some(5))),
+        limit: 0,
+        ..Options::default()
+    };
+    let shown = Inspection::new(&scene, &mesh, &tags, &options).unwrap();
+    assert_eq!((shown.shown_sides, shown.total_sides), (1, 12));
+    let outline = shown.layers[0].outlines().unwrap();
+    assert_eq!(&outline.mask[10..12], &[13, 11], "no shared diagonal");
+    let bound = pick::bind(&scene, &shown.layers);
+    let top = probe(&scene, &bound, [0.1, 0., 5.]).unwrap();
+    let hit = shown.hit(&top).unwrap();
+    assert_eq!((hit.cell, hit.body, hit.side), (1, 8, Some(5)));
+    assert!((hit.world_mm[2] - 1.5).abs() < 1e-8);
+    assert!(probe(&scene, &bound, [1., 0., 5.]).is_none());
+    assert!(probe(&scene, &bound, [2., 0., 5.]).is_none());
+    let mut isolated = tags;
+    isolated[1].visible = false;
+    let other = Inspection::new(&scene, &mesh, &isolated, &options).unwrap();
+    let bound = pick::bind(&scene, &other.layers);
+    let exposed = probe(&scene, &bound, [0.1, 0., 5.]).unwrap();
+    assert_eq!(other.hit(&exposed).unwrap().cell, 0);
+    assert!(other.hit(&top).is_none());
+    assert!(shown.legend().is_none());
+}
+
+#[test]
+fn thin_rotated_internal_section_uses_original_samples_and_a_complete_polygon() {
+    let scene = Scene3dData::default();
+    let d = std::f64::consts::FRAC_1_SQRT_2;
+    let mut foil = box_at([0.; 3]);
+    foil.axes = [[d, d, 0.], [-d, d, 0.], [0., 0., 1.]];
+    foil.size_mm = [2., 1., 0.001];
+    let mesh = CellMesh::new(scene.revision(), vec![foil, box_at([4., 0., 0.])]).unwrap();
+    let tags = [CellTag { sides: 0, ..TAG }, TAG];
+    let plane = Plane::across([0.; 3], [0., 0., 1.]).unwrap();
+    let options = Options {
+        selected: Some((0, None)),
+        mode: Mode::Aspect,
+        plane: Some(plane),
+        limit: 1,
+        ..Options::default()
+    };
+    let mut shown = Inspection::new(&scene, &mesh, &tags, &options).unwrap();
+    let (name, scale, stats) = shown.legend().unwrap();
+    assert_eq!(name, "Aspect ratio");
+    assert_eq!(scale.unit(), "");
+    assert_eq!(scale.range(), (1., 2000.));
+    assert_eq!(stats.valid, 2);
+    assert_eq!(shown.shown_sides, 1);
+    let bound = pick::bind_planes(&scene, &shown.planes);
+    let mask = &shown.planes[0].layer().outlines().unwrap().mask;
+    assert_eq!(mask.len(), 4);
+    assert_eq!(mask.iter().filter(|m| **m >= 8).count(), 2);
+    let field = mesh
+        .field(scene.revision(), shown.info.clone(), shown.samples.clone())
+        .unwrap();
+    let reading = probe(&scene, &bound, [0.2, 0.1, 1.]).unwrap();
+    let exact = field.sample(reading.world);
+    let hit = shown.hit(&reading).unwrap();
+    assert_eq!(reading.reading, exact.reading);
+    assert_eq!(Some(hit.cell), exact.sample);
+    assert_eq!(hit.side, None);
+    assert!(probe(&scene, &bound, [1.2, 0., 1.]).is_none());
+    shown.section(&scene, Some(plane.moved(3.))).unwrap();
+    assert!(shown.planes.is_empty());
+    assert!(shown.hit(&reading).is_none());
+    assert_eq!(shown.layers.len(), 1);
+}
+
+#[test]
+fn common_section_follows_the_lowest_visible_id_and_keeps_unassigned_materials_distinct() {
+    let scene = Scene3dData::default();
+    let mesh = CellMesh::new(
+        scene.revision(),
+        vec![box_at([0., 0., -0.5]), box_at([0., 0., 0.5])],
+    )
+    .unwrap();
+    let options = Options {
+        mode: Mode::Material(&[[2, 60, 12], [1, 6, 134]]),
+        plane: Some(Plane::across([0.; 3], [0., 0., 1.]).unwrap()),
+        ..Options::default()
+    };
+    for visible in [true, false] {
+        let tags = [
+            CellTag { visible, ..TAG },
+            CellTag {
+                material: None,
+                ..TAG
+            },
+        ];
+        let shown = Inspection::new(&scene, &mesh, &tags, &options).unwrap();
+        let bound = pick::bind_planes(&scene, &shown.planes);
+        let reading = probe(&scene, &bound, [0., 0., 1.]).unwrap();
+        assert_eq!(shown.hit(&reading).unwrap().cell, usize::from(!visible));
+        let expected = if visible {
+            Reading::Value(1.)
+        } else {
+            Reading::None(Validity::Masked)
+        };
+        assert_eq!(reading.reading, expected);
+        assert_eq!(shown.planes[0].layer().outlines().unwrap().mask.len(), 2);
+    }
+}
+
+#[test]
+fn mismatched_revisions_and_bad_side_ids_are_rejected_before_indexing() {
+    let scene = Scene3dData::default();
+    let mesh = CellMesh::new(scene.revision(), vec![box_at([0.; 3])]).unwrap();
+    let options = Options {
+        mode: Mode::Size,
+        ..Options::default()
+    };
+    let shown = Inspection::new(&scene, &mesh, &[TAG], &options).unwrap();
+    assert_eq!(shown.legend().unwrap().1.unit(), "mm");
+    assert!(Inspection::new(&scene, &mesh, &[], &options).is_err());
+    assert!(Inspection::new(&scene, &mesh, &[CellTag { sides: 64, ..TAG }], &options).is_err());
+    let changed = scene.with_revision(mesh.revision() + 1);
+    assert!(matches!(
+        Inspection::new(&changed, &mesh, &[TAG], &options),
+        Err(FieldError::Revision)
+    ));
+    assert!(pick::bind(&changed, &shown.layers).is_empty());
+}

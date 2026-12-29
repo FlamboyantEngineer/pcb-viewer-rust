@@ -110,7 +110,7 @@ pub mod vectors {
 pub use ecad_scene::field::{
     FieldLayer, FieldPlane, Footprint, Inspect, LayerGap, LayerGaps, LayerPlaces, MarkChoice,
     Probe, Profile, ProfilePlaces, ResultSurface, SampleId, SampleMarks, Sampler, SurfaceMesh,
-    SurfaceSamples,
+    SurfaceSamples, inspection,
 };
 pub use gap_list::gap_list;
 pub use legend::color_legend;

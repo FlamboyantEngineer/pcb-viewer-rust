@@ -3,6 +3,9 @@ in vec3 v_weights;
 flat in int v_outer;
 // Physical pixels for each point.
 uniform float u_density;
+// A negative ink requests the ordinary two-tone triangle edges.
+uniform vec3 u_ink;
+uniform vec3 u_accent;
 out vec4 out_color;
 
 void main() {
@@ -11,6 +14,18 @@ void main() {
     if (clipped(v_position)) discard;
     vec3 change = max(sqrt(dx * dx + dy * dy), vec3(1e-9));
     vec3 away = v_weights / change;
+    if (u_ink.x >= 0.0) {
+        // The cell adapter supplied only polygon boundaries. An internal diagonal
+        // has no bit, even when the section is an oblique hexagon.
+        vec3 enabled = vec3((v_outer % 2) == 1, (v_outer / 2 % 2) == 1, (v_outer / 4 % 2) == 1);
+        bool selected = v_outer >= 8;
+        float width = (selected ? 2.6 : 0.8) * u_density;
+        vec3 cover = enabled * clamp(width + 0.5 - away, 0.0, 1.0);
+        float alpha = max(cover.x, max(cover.y, cover.z));
+        if (alpha <= 0.004) discard;
+        out_color = vec4((selected ? u_accent : u_ink) * alpha, alpha);
+        return;
+    }
     // Two triangles draw half an edge each. An edge of one alone is drawn by it in full.
     vec3 wide = vec3((v_outer % 2) == 1 ? 2.0 : 1.0, (v_outer / 2 % 2) == 1 ? 2.0 : 1.0,
                      (v_outer / 4 % 2) == 1 ? 2.0 : 1.0) * u_density;
