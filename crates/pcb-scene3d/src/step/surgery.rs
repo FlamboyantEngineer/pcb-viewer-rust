@@ -7,6 +7,8 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
+use ecad_model::plane2d::crosses_right_of;
+
 use super::source::{
     BodyKind, Coedge, Flat, Frame, OpenLoop, SEW_MM, Shape, Source, Surface, Vec3, half,
     plane_through,
@@ -133,16 +135,9 @@ fn is_inside(plane: &Frame, outline: &[Vec3], p: Vec3) -> bool {
         [dot(d, plane.reference), dot(d, y)]
     };
     let p = flat(p);
-    let mut inside = false;
-    for pair in outline.windows(2) {
-        let (a, b) = (flat(pair[0]), flat(pair[1]));
-        if (a[1] > p[1]) != (b[1] > p[1])
-            && p[0] < (b[0] - a[0]) * (p[1] - a[1]) / (b[1] - a[1]) + a[0]
-        {
-            inside = !inside;
-        }
-    }
-    inside
+    outline.windows(2).fold(false, |inside, side| {
+        inside ^ crosses_right_of([flat(side[0]), flat(side[1])], p)
+    })
 }
 
 /// A point of `line` that is not on `outline`, where being inside means something.

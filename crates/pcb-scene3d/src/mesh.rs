@@ -1,7 +1,7 @@
 //! Triangle meshes and the few solids a board needs: flat faces, walls and prisms.
 
 pub use ecad_model::plane2d::ring_area;
-use ecad_model::plane2d::{bounds, crosses_right_of};
+use ecad_model::plane2d::{bounds, ring_contains};
 use i_overlay::core::{fill_rule::FillRule, overlay_rule::OverlayRule};
 use i_overlay::float::single::SingleFloatOverlay;
 
@@ -325,7 +325,7 @@ fn split(rings: &[&Vec<Xy>]) -> Option<Vec<Vec<Vec<Xy>>>> {
                 else {
                     continue;
                 };
-                if let Some(piece) = pieces.iter_mut().find(|s| contains(&s[0], *p)) {
+                if let Some(piece) = pieces.iter_mut().find(|s| ring_contains(&s[0], *p)) {
                     piece.push(hole.clone());
                 }
             }
@@ -333,12 +333,6 @@ fn split(rings: &[&Vec<Xy>]) -> Option<Vec<Vec<Vec<Xy>>>> {
         out.extend(pieces);
     }
     Some(out)
-}
-
-/// Whether `p` lies inside `ring` (even-odd rule). Each edge is taken from its end to its start, which decides for
-/// a `p` within rounding of it.
-pub(crate) fn contains(ring: &[Xy], p: Xy) -> bool {
-    segments(ring).fold(false, |inside, [a, b]| inside ^ crosses_right_of([b, a], p))
 }
 
 /// A stadium (a segment `a`–`b` thickened to `width` with round ends), as a ring.
@@ -494,9 +488,9 @@ mod tests {
     #[test]
     fn stadium_and_containment() {
         let s = stadium([0.0, 0.0], [10.0, 0.0], 2.0, 8);
-        assert!(contains(&s, [5.0, 0.5]));
-        assert!(contains(&s, [10.5, 0.0]));
-        assert!(!contains(&s, [5.0, 1.5]));
+        assert!(ring_contains(&s, [5.0, 0.5]));
+        assert!(ring_contains(&s, [10.5, 0.0]));
+        assert!(!ring_contains(&s, [5.0, 1.5]));
         assert!((ring_area(&s).abs() - (20.0 + std::f64::consts::PI)).abs() < 0.1);
     }
 }
