@@ -378,6 +378,41 @@ fn a_schematic_net_and_a_board_net_of_one_name_without_common_pins_are_one_row()
 }
 
 #[test]
+fn a_board_only_pad_seen_first_keeps_the_schematic_net_name() {
+    // PV-PRJ-4.2: C1 precedes R1 and has no corresponding symbol.
+    let mut design = linked();
+    design.board = Some(Board {
+        nets: nets(&["VCC"]),
+        components: vec![part("C1", "", "", "")],
+        pads: vec![pad(0, "1", Some(0))],
+        ..Board::default()
+    });
+    let rows = Project::analyze(&design, None).net_rows();
+    let row = rows.iter().find(|row| row.name == "VCC").unwrap();
+    assert_eq!(row.schematic_name.as_deref(), Some("VCC"));
+    assert_eq!(row.designators, ["C1", "R1"]);
+    assert_eq!(row.board_names, ["VCC"]);
+}
+
+#[test]
+fn a_generated_net_cannot_take_another_schematic_nets_name() {
+    // PV-PRJ-4.2, 7.2: VCC on the board is now a different net on the schematic.
+    let mut design = linked();
+    let board = design.board.as_mut().unwrap();
+    board.nets[0].name = "VCC".into();
+    board.nets[1].name = "PWR".into();
+    board.pads[5].net = Some(0);
+    let index = DesignIndex::new(&design, &Project::analyze(&design, None));
+    let row = |name: &str| index.net_rows().iter().find(|r| r.name == name).unwrap();
+    let generated = "Net-(R1-Pad2)";
+    assert_eq!(row(generated).board_names, ["VCC"]);
+    assert_eq!(row(generated).pins.len(), 3);
+    assert_eq!(row("VCC").board_names, ["PWR"]);
+    assert_eq!(index.board_nets(generated), [0]);
+    assert_eq!(index.board_nets("VCC"), [1]);
+}
+
+#[test]
 fn a_split_pin_keeps_board_names_in_first_seen_order_and_appears_once() {
     // PV-PRJ-4.1, 4.2
     let mut project = Project::analyze(&linked(), None);

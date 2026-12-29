@@ -142,6 +142,37 @@ fn common_section_follows_the_lowest_visible_id_and_keeps_unassigned_materials_d
 }
 
 #[test]
+fn a_translated_foil_keeps_its_exterior_and_both_section_probes() {
+    // PV-FIELD-50.4, PV-FIELD-1.12. At this height the f32 spacing exceeds the foil thickness.
+    let scene = Scene3dData::default();
+    let z = 32_768.001_5;
+    let mut foil = box_at([0., 0., z]);
+    foil.size_mm[2] = 0.001;
+    let mesh = CellMesh::new(scene.revision(), vec![foil]).unwrap();
+    let plane = Plane::across(foil.center_mm, [0., 0., 1.]).unwrap();
+    let options = Options {
+        plane: Some(plane),
+        ..Options::default()
+    };
+    let shown = Inspection::new(&scene, &mesh, &[TAG], &options).unwrap();
+    let eye = [0.1, 0., z + 1.];
+    let top = probe(&scene, &pick::bind(&scene, &shown.layers), eye).unwrap();
+    assert_eq!(shown.hit(&top).unwrap().side, Some(5));
+    assert!((top.world[2] - z - 0.0005).abs() < 1e-8);
+    let field = mesh
+        .field(scene.revision(), shown.info.clone(), shown.samples.clone())
+        .unwrap();
+    let plain = FieldPlane::cells(&scene, &field, shown.scale.clone(), &plane)
+        .unwrap()
+        .unwrap();
+    for cut in [Arc::clone(&shown.planes[0]), Arc::new(plain)] {
+        let hit = probe(&scene, &pick::bind_planes(&scene, &[cut]), eye).unwrap();
+        assert_eq!(hit.sample, Some(SampleId::Cell(0)));
+        assert!((hit.world[2] - z).abs() < 1e-8);
+    }
+}
+
+#[test]
 fn mismatched_revisions_and_bad_side_ids_are_rejected_before_indexing() {
     let scene = Scene3dData::default();
     let mesh = CellMesh::new(scene.revision(), vec![box_at([0.; 3])]).unwrap();
@@ -163,14 +194,25 @@ fn mismatched_revisions_and_bad_side_ids_are_rejected_before_indexing() {
 
 #[test]
 fn parent_shape_functions_supply_the_pick_even_on_unsampled_sides() {
+    check_parent(0., 1.);
+}
+
+#[test]
+fn translated_thin_elements_keep_their_top_face_and_section_values() {
+    // PV-FIELD-50.7 and 50.8. Both faces would round to 32768 in world-space f32.
+    check_parent(32_768. + 1. / 2048., 1. / 2048.);
+}
+
+fn check_parent(base: f64, height: f64) {
     use ecad_field::elements::{Association, Connectivity, Element, ElementMesh};
     let scene = Scene3dData::default();
     let element = Element {
         region: TAG.body,
         connectivity: Connectivity::Hex([0, 1, 2, 3, 4, 5, 6, 7]),
     };
-    let nodes = (0..2)
-        .flat_map(|z| [[0., 0.], [1., 0.], [1., 1.], [0., 1.]].map(|[x, y]| [x, y, f64::from(z)]))
+    let nodes = [base, base + height]
+        .into_iter()
+        .flat_map(|z| [[0., 0.], [1., 0.], [1., 1.], [0., 1.]].map(|[x, y]| [x, y, z]))
         .collect();
     let mesh = ElementMesh::new(scene.revision(), nodes, vec![element]).unwrap();
     let options = Options {
@@ -192,7 +234,9 @@ fn parent_shape_functions_supply_the_pick_even_on_unsampled_sides() {
         .field(scene.revision(), info, Association::Vertex, samples)
         .unwrap();
     let mut view = ElementInspection::new(&scene, &field, &[TAG], &options, &scale).unwrap();
-    let top = probe(&scene, &pick::bind(&scene, &view.layers), [0.25, 0.5, 2.]).unwrap();
+    let eye = [0.25, 0.5, base + height + 1.];
+    let top = probe(&scene, &pick::bind(&scene, &view.layers), eye).unwrap();
+    assert!((top.world[2] - (base + height)).abs() < 1e-8);
     let hit = view.hit(&top).unwrap();
     assert_eq!(
         (hit.location.element, hit.location.region, hit.face),
@@ -201,19 +245,23 @@ fn parent_shape_functions_supply_the_pick_even_on_unsampled_sides() {
     assert_eq!(hit.reading, Reading::Value(0.125));
     assert_eq!(top.reading, hit.reading);
     assert_eq!(top.sample, Some(SampleId::Cell(0)));
-    let plane = Plane::across([0., 0., 0.5], [0., 0., 1.]).unwrap();
+    let middle = base + height * 0.5;
+    let plane = Plane::across([0., 0., middle], [0., 0., 1.]).unwrap();
     view.section(&scene, Some(plane)).unwrap();
-    let cut = probe(
-        &scene,
-        &pick::bind_planes(&scene, &view.planes),
-        [0.25, 0.5, 2.],
-    )
-    .unwrap();
+    let cut = probe(&scene, &pick::bind_planes(&scene, &view.planes), eye).unwrap();
+    assert!((cut.world[2] - middle).abs() < 1e-8);
     assert_eq!(view.hit(&cut).unwrap().reading, Reading::Value(0.0625));
     assert_eq!(cut.reading, Reading::Value(0.0625));
     view.section(&scene, None).unwrap();
     assert!(view.hit(&cut).is_none());
     assert_eq!(view.hit(&top).unwrap(), hit);
+    assert!(
+        view.hit(&Probe {
+            primitive: u32::MAX,
+            ..top
+        })
+        .is_none()
+    );
     assert!(
         ElementInspection::mesh(&scene, &mesh, &[CellTag { body: 0, ..TAG }], &options).is_err()
     );

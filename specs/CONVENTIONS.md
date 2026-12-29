@@ -11,6 +11,9 @@ those files, `crates/pcb-scene3d/tests/scene.rs` for component frames in 3D and
 
 - **1.1** Every length and coordinate is a `Coord`, an `i64` in nanometres. `mm(x)` and `mil(x)`
   convert and round to the nearest nanometre. 1 mil is `NM_PER_MIL`, 25 400 nm.
+  `Point::lerp` preserves both endpoints exactly. A whole number of quarter turns keeps exact
+  integer coordinates when they fit, and stops at the coordinate bounds otherwise. An empty
+  bounding box meets no other box.
 - **1.2** Board X points right and board Y points up, seen from the top of the board. Sheet Y points
   up too. A reader of a format whose Y points down negates Y.
 - **1.3** Every angle is in degrees, counter-clockwise, in that Y-up frame.

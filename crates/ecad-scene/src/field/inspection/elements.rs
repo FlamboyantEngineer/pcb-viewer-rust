@@ -2,10 +2,10 @@
 //! a probe. Keep f64 corners for reconstruction at thin, distant layers.
 use super::{
     CellTag, FieldLayer, FieldPlane, Mode, Options, Polygons, Probe, Scene3dData, SurfaceSamples,
-    identity,
+    cell_frame, identity,
 };
 use ecad_field::{
-    ColorScale, FieldError, FieldInfo, Plane, Reading, Samples, Stats, V3, Validity,
+    ColorScale, FieldError, FieldInfo, Plane, Reading, Samples, Stats, V3, Validity, Volume,
     cells::MAX_TRIANGLES,
     elements::{Association, ElementField, ElementMesh, Location, Side},
 };
@@ -43,17 +43,16 @@ impl Sources {
         let primitive = primitive as usize;
         let next = self.spans.partition_point(|s| s.first <= primitive);
         let span = self.spans.get(next.checked_sub(1)?)?;
-        let b = span.corner + 1 + primitive - span.first;
-        let ids = [span.corner, b, b + 1];
-        if b + 1
-            >= self
-                .spans
-                .get(next)
-                .map_or(self.corners.len(), |s| s.corner)
-        {
+        let end = self
+            .spans
+            .get(next)
+            .map_or(self.corners.len(), |s| s.corner);
+        let (a, ring) = self.corners[span.corner..end].split_first()?;
+        let [b, c, ..] = ring.get(primitive - span.first..)? else {
             return None;
-        }
-        let p = [0, 1, 2].map(|k| (0..3).map(|j| self.corners[ids[j]][k] * weights[j]).sum());
+        };
+        // Interpolate offsets so a constant coordinate stays on the face at any distance.
+        let p = [0, 1, 2].map(|k| a[k] + ((b[k] - a[k]) * weights[1] + (c[k] - a[k]) * weights[2]));
         Some((span, p))
     }
 }
@@ -91,7 +90,6 @@ impl ElementSource {
     }
 }
 
-#[derive(Default)]
 struct Drawing {
     polygons: Polygons,
     sources: Sources,
@@ -99,6 +97,14 @@ struct Drawing {
 }
 
 impl Drawing {
+    fn new(field: &ElementField) -> Result<Self, FieldError> {
+        Ok(Self {
+            polygons: Polygons::new(cell_frame(field.bounds())?),
+            sources: Sources::default(),
+            values: Vec::new(),
+        })
+    }
+
     fn add(
         &mut self,
         view: &ElementInspection,
@@ -116,11 +122,15 @@ impl Drawing {
         });
         self.sources.corners.extend_from_slice(points);
         self.polygons.add(i, points, ink, selected);
-        let centroid =
-            [0, 1, 2].map(|k| points.iter().map(|p| p[k]).sum::<f64>() / points.len() as f64);
         // Where the cut coincides with independent traces, do not silently
         // display the first region's temperature. Visibility can select a side.
-        let ambiguous = face.is_none() && view.results && view.read(centroid).sample.is_none();
+        let ambiguous = face.is_none() && view.results && {
+            let centroid = [0, 1, 2].map(|k| {
+                let base = points[0][k];
+                base + points.iter().map(|p| p[k] - base).sum::<f64>() / points.len() as f64
+            });
+            view.read(centroid).sample.is_none()
+        };
         self.values.extend(points.iter().map(|&p| {
             if ambiguous {
                 Reading::None(Validity::Missing)
@@ -263,7 +273,7 @@ impl ElementInspection {
             results,
             arrangement: scene.arrangement(),
         };
-        let mut drawing = Drawing::default();
+        let mut drawing = Drawing::new(&view.field)?;
         (view.shown_sides, view.total_sides) = options.exterior(
             tags,
             |i| view.field.mesh().elements()[i].connectivity.faces().len() as u8,
@@ -309,7 +319,7 @@ impl ElementInspection {
             return Err(FieldError::Revision);
         }
         let Some(plane) = plane else { return Ok(()) };
-        let mut drawing = Drawing::default();
+        let mut drawing = Drawing::new(&self.field)?;
         self.field.mesh().sections(
             &plane,
             |i| self.tags[i].visible,
