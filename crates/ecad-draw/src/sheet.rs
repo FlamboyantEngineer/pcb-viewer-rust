@@ -305,29 +305,49 @@ impl B<'_> {
     }
 
     fn graphic(&mut self, g: &SchGraphic, default: Rgba, owner: Option<Owner>) {
-        let stroke = col(g.stroke.color, default);
-        let width = width_or(g.stroke, self.theme.line);
-        let fill = match g.fill {
-            Fill::Color(c) if c.a > 0 => Some(Rgba::from(c)),
-            Fill::None | Fill::Color(_) => None,
-            Fill::Outline => Some(stroke),
-            Fill::Background => Some(self.theme.body_fill),
+        self.graphic_fill(g, default, owner);
+        self.graphic_outline(g, default, owner);
+    }
+
+    fn graphic_fill(&mut self, g: &SchGraphic, default: Rgba, owner: Option<Owner>) {
+        let color = match g.fill {
+            Fill::Color(c) if c.a > 0 => Rgba::from(c),
+            Fill::None | Fill::Color(_) => return,
+            Fill::Outline => col(g.stroke.color, default),
+            Fill::Background => self.theme.body_fill,
         };
-        if let Some(f) = fill {
-            for p in fill_prims(g) {
-                self.push(p, f, owner);
-            }
+        for p in fill_prims(g) {
+            self.push(p, color, owner);
         }
+    }
+
+    fn graphic_outline(&mut self, g: &SchGraphic, default: Rgba, owner: Option<Owner>) {
         if g.stroke.is_none() {
             return;
         }
+        let color = col(g.stroke.color, default);
+        let width = width_or(g.stroke, self.theme.line);
         for p in crate::body_prims(&g.shape, &g.stroke, width, false) {
-            self.push_dashed(p, g.stroke.dash, stroke, owner);
+            self.push_dashed(p, g.stroke.dash, color, owner);
         }
         // Line endings are never dashed (KiCad draws them solid).
         for p in crate::ending_prims(&g.shape, &g.stroke, width) {
-            self.push(p, stroke, owner);
+            self.push(p, color, owner);
         }
+    }
+
+    /// A wire, a bus entry or a bus in its own line style, `width` and `default` where it sets none.
+    fn wire(&mut self, w: &Wire, width: f32, default: Rgba, owner: Option<Owner>) {
+        if w.stroke.is_none() {
+            return;
+        }
+        let line = Prim::Stroke {
+            points: w.points.iter().map(|p| pt(*p)).collect(),
+            width: width_or(w.stroke, width),
+            closed: false,
+        };
+        let color = col(w.stroke.color, default);
+        self.push_dashed(line, w.stroke.dash, color, owner);
     }
 
     /// Pushes a stroke, split into dashes when the style asks for them.
@@ -1400,42 +1420,25 @@ pub fn sheet_drawing_in(sheet: &Sheet, path: &str, theme: &SheetTheme) -> Drawin
                 max: pt(max),
             },
         );
-        let shape = Shape::Rect {
-            min,
-            max,
-            corner_radius: if theme.style == SheetStyle::Altium && s.device_sheet {
-                mm(1.524).min(s.size.width.min(s.size.height).max(0) / 8)
-            } else {
-                0
+        let body = SchGraphic {
+            shape: Shape::Rect {
+                min,
+                max,
+                corner_radius: if theme.style == SheetStyle::Altium && s.device_sheet {
+                    mm(1.524).min(s.size.width.min(s.size.height).max(0) / 8)
+                } else {
+                    0
+                },
             },
+            stroke: s.stroke,
+            fill: s.fill,
         };
-        let fill = match s.fill {
-            Fill::Color(c) if c.a > 0 => Some(Rgba::from(c)),
-            Fill::Background => Some(theme.body_fill),
-            Fill::Outline => Some(col(s.stroke.color, theme.sheet)),
-            _ => None,
-        };
-        if let Some(color) = fill {
-            for p in shape_prims(&shape, 0.0, true) {
-                b.push(p, color, Some(Owner::SheetSymbol(si)));
-            }
-        }
+        let owner = Owner::SheetSymbol(si);
+        b.graphic_fill(&body, theme.sheet, Some(owner));
         if s.device_sheet {
-            b.device_mark(min, max, Owner::SheetSymbol(si));
+            b.device_mark(min, max, owner);
         }
-        let border = if s.stroke.is_none() {
-            Vec::new()
-        } else {
-            shape_prims(&shape, width_or(s.stroke, theme.line), false)
-        };
-        for p in border {
-            b.push_dashed(
-                p,
-                s.stroke.dash,
-                col(s.stroke.color, theme.sheet),
-                Some(Owner::SheetSymbol(si)),
-            );
-        }
+        b.graphic_outline(&body, theme.sheet, Some(owner));
         sheet_symbol_texts(&mut b, s, si);
         for (pi, p) in s.pins.iter().enumerate() {
             b.label(p, Owner::SheetPin { sheet: si, pin: pi });
@@ -1570,45 +1573,16 @@ pub fn sheet_drawing_in(sheet: &Sheet, path: &str, theme: &SheetTheme) -> Drawin
         b.label(l, Owner::Label(li));
     }
     for (wi, w) in sheet.wires.iter().enumerate() {
-        if w.points.len() >= 2 && !w.stroke.is_none() {
-            b.push_dashed(
-                Prim::Stroke {
-                    points: w.points.iter().map(|p| pt(*p)).collect(),
-                    width: width_or(w.stroke, theme.line),
-                    closed: false,
-                },
-                w.stroke.dash,
-                col(w.stroke.color, theme.wire),
-                Some(Owner::Wire(wi)),
-            );
+        if w.points.len() >= 2 {
+            b.wire(w, theme.line, theme.wire, Some(Owner::Wire(wi)));
         }
     }
-    // Bus entries and buses keep their line style, as wires do (D5-8).
-    for w in sheet.bus_entries.iter().filter(|w| !w.stroke.is_none()) {
-        b.push_dashed(
-            Prim::Stroke {
-                points: w.points.iter().map(|p| pt(*p)).collect(),
-                width: width_or(w.stroke, theme.line),
-                closed: false,
-            },
-            w.stroke.dash,
-            col(w.stroke.color, theme.wire),
-            None,
-        );
+    for w in &sheet.bus_entries {
+        b.wire(w, theme.line, theme.wire, None);
     }
-    for w in sheet.buses.iter().filter(|w| !w.stroke.is_none()) {
-        b.push_dashed(
-            Prim::Stroke {
-                points: w.points.iter().map(|p| pt(*p)).collect(),
-                // An explicit width is drawn as stored; the default bus is twice the default
-                // line (KiCad: 12 mil against 6 mil).
-                width: width_or(w.stroke, 2.0 * theme.line),
-                closed: false,
-            },
-            w.stroke.dash,
-            col(w.stroke.color, theme.bus),
-            None,
-        );
+    for w in &sheet.buses {
+        // The default bus is twice the default line (KiCad: 12 mil against 6 mil).
+        b.wire(w, 2.0 * theme.line, theme.bus, None);
     }
     for j in &sheet.junctions {
         let d = if j.diameter > 0 {
