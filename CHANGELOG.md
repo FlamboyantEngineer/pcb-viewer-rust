@@ -9,6 +9,12 @@ The 3D scenes, alignment and measuring are in the new crate `ecad-scene`, which 
 `ecad-egui` has the same types under their old paths, so no import changes. The tools of the 3D view have one
 protocol, and what it reports can grow without breaking a program.
 
+### Clearance and creepage
+
+`pcb_scene3d::spacing` finds the shortest clearance and the shortest creepage path between two nets in 3D: around slots, through
+holes and over the edges of the board. `Route` draws such a path in `DrawingView::routes` and `Scene3dView::routes`. See
+[SPACING.md](specs/SPACING.md).
+
 ### Board statistics
 
 `ecad_model::statistics` (feature `statistics`, off by default) gives the copper, exposed copper, solder mask and silkscreen

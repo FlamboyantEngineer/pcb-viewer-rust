@@ -252,6 +252,22 @@ impl Scene3dView {
         }
     }
 
+    /// Draws the ways of [`Self::routes`] whose boards are there.
+    pub(super) fn paint_routes(&self, painter: &Painter) {
+        let mut labels = Vec::new();
+        for route in &self.routes {
+            let place = |p| self.data.from_board_of(route.instance, p);
+            route.paint(
+                painter,
+                self.seen_side(route.instance),
+                |p| self.project(place(p)?.map(|v| v as f32)),
+                |[p, q]| self.project_segment([place(p)?, place(q)?]),
+                self.look.plate(),
+                &mut labels,
+            );
+        }
+    }
+
     /// Turns the camera to a side of the board, keeping its angle to the board, unless it looks
     /// at that side already or is on its way there ([`Self::glide_to`]). One that looks along the board, from
     /// less than 10 degrees, would see nothing of the side so: it looks upright from 45 degrees then.

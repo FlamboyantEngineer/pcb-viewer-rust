@@ -5,6 +5,7 @@ use std::fmt;
 
 use ecad_draw::measure::{Gap, Object, Place, Snap};
 use ecad_draw::{Bounds, DrawLayer, Prim, Pt};
+use ecad_model::layer::Side;
 use egui::{
     Align2, Color32, CursorIcon, Key, Modifiers, Painter, PointerButton, Pos2, Rect, Response,
     Shape, Stroke, Ui, vec2,
@@ -348,6 +349,26 @@ impl DrawingView {
     }
 
     /// Draws the dimensions, what was picked and what a click would pick.
+    pub(super) fn paint_routes(&self, painter: &Painter, rect: Rect) {
+        let place = |[x, y, _]: [f64; 3]| self.camera.to_screen(rect, [x as f32, y as f32]);
+        let seen = if self.camera.mirrored {
+            Side::Bottom
+        } else {
+            Side::Top
+        };
+        let mut labels = Vec::new();
+        for route in &self.routes {
+            route.paint(
+                painter,
+                seen,
+                |p| Some(place(p)),
+                |leg| within(rect, leg.map(place)),
+                [Color32::WHITE, SHADE],
+                &mut labels,
+            );
+        }
+    }
+
     pub(super) fn paint_ruler(&self, painter: &Painter, rect: Rect) {
         let look = &self.look;
         let mut labels = Vec::new();
