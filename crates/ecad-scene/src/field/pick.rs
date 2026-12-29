@@ -294,6 +294,12 @@ pub fn read(mesh: &CpuMesh, parts: &[&Bound], primitive: u32, weights: [f64; 3])
             world,
             bound.layer.scale(),
         );
+        if let Some(source) = &bound.layer.elements {
+            let (hit, mixed) = source.hit(primitive, weights)?;
+            reading = hit.reading;
+            sample = Some(SampleId::Cell(hit.location.element as u32));
+            interpolated = mixed;
+        }
         // The numbers of the volume itself, not of the slice drawn. Where the picture has no value,
         // at most one step of the slice from the edge of a gap, the probe has none either.
         let shown = reading.value().is_some();
