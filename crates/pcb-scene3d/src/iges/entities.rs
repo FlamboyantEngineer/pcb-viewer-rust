@@ -11,7 +11,7 @@ use super::surface::{Oriented, Surface, frame, turned};
 use super::{LeftOut, Vec3, distance};
 use crate::loaders::ModelError;
 use crate::math::{
-    IDENTITY, Mat4, add, apply, cross, direction, dot, length, mul, normalize, scale,
+    IDENTITY, Mat4, add, apply, cross, direction, dot, is_mirrored, length, mul, normalize, scale,
 };
 use crate::math::{scaled, sub, translate};
 use crate::step::source::Frame;
@@ -80,13 +80,6 @@ struct Place {
 }
 
 impl Place {
-    /// Whether left becomes right.
-    fn is_mirrored(&self) -> bool {
-        let m = &self.matrix;
-        let [x, y, z] = [0, 4, 8].map(|i| [m[i], m[i + 1], m[i + 2]]);
-        dot(cross(x, y), z) < 0.0
-    }
-
     /// What a length becomes.
     fn scale(&self) -> f64 {
         length(direction(&self.matrix, [1.0, 0.0, 0.0]))
@@ -755,7 +748,7 @@ impl Reader<'_> {
         self.spend(1 + v.0.len())?;
         let place = self.within(&entry, place)?;
         let m = place.matrix;
-        let is_mirrored = place.is_mirrored();
+        let is_mirrored = is_mirrored(&place.matrix);
         let endless: Border = Box::new(|| None);
         let simple = |surface: Surface| Oriented {
             surface,

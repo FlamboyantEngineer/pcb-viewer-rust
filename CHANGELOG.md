@@ -62,6 +62,10 @@ colours. See [EXPORT.md](specs/EXPORT.md).
 them have into solids. The model loaders, `edit` and `refine` take `.igs` and `.iges` files too. `ModelFormat` has the new
 variant `Iges`, so a `match` on it needs an arm for it. `MODEL_EXTENSIONS` has nine names.
 
+### Matrices
+
+`pcb_scene3d::math::is_mirrored` tells whether a matrix turns a body into its mirror image.
+
 ### View cube
 
 The view cube is drawn in perspective while the view is, and in parallel while the view is parallel.

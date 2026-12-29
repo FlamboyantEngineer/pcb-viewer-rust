@@ -169,12 +169,18 @@ impl ModelLibrary {
     /// it. `None` for a path that leaves the folder, also through a link, and for one that is not
     /// a model file by its name.
     pub fn find_file(&self, name: &str, relative: &str) -> Option<PathBuf> {
-        inside(&self.folders(name), relative)
+        inside(real(&self.folders(name)), relative)
     }
 }
 
-/// `relative` in the first of `folders` that has it, when the file really lies in that folder.
-fn inside(folders: &[PathBuf], relative: &str) -> Option<PathBuf> {
+/// Where folders really are, links followed. One that is not there is left out.
+fn real(folders: &[PathBuf]) -> impl Iterator<Item = PathBuf> {
+    folders.iter().filter_map(|f| f.canonicalize().ok())
+}
+
+/// `relative` in the first of `folders` that has it, when the file really lies in that folder. They are as
+/// [`real`] gives them.
+fn inside(mut folders: impl Iterator<Item = impl AsRef<Path>>, relative: &str) -> Option<PathBuf> {
     if relative.starts_with(['/', '\\'])
         || relative.contains(':')
         || relative.split(['/', '\\']).any(|part| part == "..")
@@ -182,10 +188,9 @@ fn inside(folders: &[PathBuf], relative: &str) -> Option<PathBuf> {
     {
         return None;
     }
-    folders.iter().find_map(|folder| {
-        let base = folder.canonicalize().ok()?;
-        let file = base.join(relative).canonicalize().ok()?;
-        (file.starts_with(&base) && file.is_file()).then_some(file)
+    folders.find_map(|folder| {
+        let file = folder.as_ref().join(relative).canonicalize().ok()?;
+        (file.starts_with(folder) && file.is_file()).then_some(file)
     })
 }
 
@@ -443,6 +448,8 @@ impl<'a> ModelResolver<'a> {
             (Some(library), Some(name)) if name != "KIPRJMOD" => library.folders(name),
             _ => Vec::new(),
         };
+        // Once for all spellings: it asks the file system.
+        let folders: Vec<PathBuf> = real(&folders).collect();
         let stem = path.rsplit_once('.').map_or(&*path, |(stem, _)| stem);
         let mut out: Vec<ModelFile> = Vec::new();
         for file in spellings(relative) {
@@ -450,7 +457,7 @@ impl<'a> ModelResolver<'a> {
                 .index
                 .find(&file)
                 .map(|f| ModelPlace::Project(f.into()));
-            let library = inside(&folders, &file).map(ModelPlace::Library);
+            let library = inside(folders.iter(), &file).map(ModelPlace::Library);
             for place in project.into_iter().chain(library) {
                 if !out.iter().any(|known| known.place == place) {
                     let extension = file.rsplit_once('.').map_or("", |(_, e)| e);

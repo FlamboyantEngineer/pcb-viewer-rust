@@ -614,7 +614,11 @@ pub(crate) fn string(text: &str) -> String {
 /// A number as STEP writes one: with a decimal point, and a capital exponent.
 pub(crate) fn real(v: f64) -> String {
     // `-0.0` and what rounding leaves of a zero read better as zero.
-    let v = if v.abs() < 1e-15 { 0.0 } else { v };
+    exact(if v.abs() < 1e-15 { 0.0 } else { v })
+}
+
+/// [`real`] with every digit, such as for a knot or a weight.
+pub(crate) fn exact(v: f64) -> String {
     let text = format!("{v:?}");
     match text.split_once('e') {
         Some((digits, exponent)) if digits.contains('.') => format!("{digits}E{exponent}"),
