@@ -10,6 +10,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use ecad_model::board::{Board, NetId, ValueSource, ViaProtection, text_bbox};
 use ecad_model::geometry::{Contour, Point, Shape};
 use ecad_model::layer::{Layer, LayerSpan, Side, StackEntry, StackMaterial};
+use ecad_model::plane::lacks_fill;
 use i_overlay::core::{fill_rule::FillRule, overlay_rule::OverlayRule};
 use i_overlay::float::single::SingleFloatOverlay;
 
@@ -71,7 +72,8 @@ impl<'a> Rings<'a> {
     }
 }
 
-fn positive(value: f64, fallback: f64) -> f64 {
+/// A value that can be a length, or else the fallback.
+pub(crate) fn positive(value: f64, fallback: f64) -> f64 {
     if value.is_finite() && value > 0.0 {
         value
     } else {
@@ -409,12 +411,19 @@ fn closures(
     out
 }
 
-/// The objects with copper on a layer, by their net. Copper without a net comes last.
-pub(crate) fn by_net(board: &Board, foil: &Foil) -> BTreeMap<(bool, Option<NetId>), Vec<Origin>> {
+/// The objects with copper on a layer, by their net, for the nets that `keep` accepts. Copper without a net
+/// comes last.
+pub(crate) fn by_net(
+    board: &Board,
+    foil: &Foil,
+    keep: impl Fn(Option<NetId>) -> bool,
+) -> BTreeMap<(bool, Option<NetId>), Vec<Origin>> {
     let layer = foil.layer;
     let mut nets: BTreeMap<_, Vec<Origin>> = BTreeMap::new();
     let mut add = |net: Option<NetId>, origin| {
-        nets.entry((net.is_none(), net)).or_default().push(origin);
+        if keep(net) {
+            nets.entry((net.is_none(), net)).or_default().push(origin);
+        }
     };
     for (i, zone) in board.zones.iter().enumerate() {
         if zone.layer == layer && zone.keepout.is_none() {
@@ -645,7 +654,7 @@ fn part_nets(foils: &mut [(Option<NetId>, Region)]) -> Vec<([NetId; 2], f64)> {
 /// `None` when it was stopped.
 fn artwork(b: &Builder<'_>, foil: &Foil, area: &Region, watch: &Watch<'_>) -> Option<Vec<Artwork>> {
     let is_erased = is_erased(b.board, foil.layer);
-    (by_net(b.board, foil).into_iter())
+    (by_net(b.board, foil, |_| true).into_iter())
         .map(|((_, net), origins)| {
             let objects = origins.into_iter().map(|o| (o, area_of(b, foil, o)));
             let objects: Vec<_> = watch.go().then(|| objects.collect())?;
@@ -891,14 +900,6 @@ impl Collector<'_> {
         self.note(Finding::AssumedThickness { what, value });
     }
 
-    fn net_of(&self, hole: HoleRef) -> Option<NetId> {
-        match hole {
-            HoleRef::Pad(i) => self.board.pads.get(i)?.net,
-            HoleRef::Via(i) => self.board.vias.get(i)?.net,
-            HoleRef::Hole(_) => None,
-        }
-    }
-
     /// Builds one section: its slabs side by side, then the bodies that cross them. `None` when it was
     /// stopped.
     fn section(
@@ -1041,7 +1042,7 @@ impl Collector<'_> {
         let label = Label {
             part: Part::HoleWall { hole },
             role: Role::HoleWall { is_castellated },
-            net: self.net_of(hole),
+            net: hole.net(self.board),
             layer: None,
             origins: vec![hole.into()],
             thickness: Some(thickness),
@@ -1116,7 +1117,7 @@ impl Collector<'_> {
                 let label = Label {
                     part: Part::Cap { hole, side },
                     role: Role::Cap,
-                    net: self.net_of(hole),
+                    net: hole.net(self.board),
                     layer,
                     thickness: Some(cap),
                     source: if is_thinned || given.is_none() {
@@ -1213,9 +1214,7 @@ impl Collector<'_> {
             }
         }
         for (i, zone) in board.zones.iter().enumerate() {
-            let is_poured = zone.keepout.is_none() && zone.layer.is_copper();
-            let is_plane = ecad_draw::board::is_negative_plane(board, zone.layer);
-            if is_poured && !is_plane && zone.fill.is_empty() {
+            if lacks_fill(board, zone) {
                 self.note(Finding::ZoneWithoutFill { zone: i });
             }
         }

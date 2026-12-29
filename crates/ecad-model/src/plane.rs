@@ -17,6 +17,12 @@ pub fn is_negative_plane(board: &Board, layer: Layer) -> bool {
     layer.is_copper() && board.negative_planes.contains(&layer)
 }
 
+/// Whether `zone` is meant to be copper that the board has no fill for, so that its copper is unknown. A zone on a
+/// negative plane needs none.
+pub fn lacks_fill(board: &Board, zone: &Zone) -> bool {
+    zone.is_copper() && zone.fill.is_empty() && !is_negative_plane(board, zone.layer)
+}
+
 /// The plane and its voids on a negative plane layer (CONTRACT D6), computed once for
 /// every view so they cannot drift apart. The copper of the layer is the plane area minus
 /// everything stored on the layer (tracks, graphics, texts, which each view outlines with
@@ -212,11 +218,35 @@ fn edges_meet([a, b]: [Point; 2], [c, d]: [Point; 2]) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::board::KeepOut;
+    use crate::geometry::Polygon;
 
     fn square(x: i64, y: i64, size: i64) -> Vec<Point> {
         [(0, 0), (size, 0), (size, size), (0, size)]
             .map(|(dx, dy)| Point::new(x + dx, y + dy))
             .to_vec()
+    }
+
+    #[test]
+    fn a_zone_lacks_a_fill_only_where_it_should_have_one() {
+        let board = Board {
+            negative_planes: vec![Layer::Copper(1)],
+            ..Board::default()
+        };
+        let zone = |layer| Zone::new(layer, Contour::rect(Point::ZERO, Point::new(9, 9)));
+        assert!(lacks_fill(&board, &zone(Layer::TOP_COPPER)));
+        assert!(!lacks_fill(&board, &zone(Layer::Copper(1))), "a plane");
+        assert!(!lacks_fill(&board, &zone(Layer::BoardOutline)), "no copper");
+        let filled = Zone {
+            fill: vec![Polygon::default()],
+            ..zone(Layer::TOP_COPPER)
+        };
+        assert!(!lacks_fill(&board, &filled));
+        let keepout = Zone {
+            keepout: Some(KeepOut::ALL),
+            ..zone(Layer::TOP_COPPER)
+        };
+        assert!(!lacks_fill(&board, &keepout));
     }
 
     #[test]

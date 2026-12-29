@@ -7,7 +7,7 @@
 use std::ops::ControlFlow;
 use std::task::Poll;
 
-use crate::math::{Mat4, apply, cross, distance, dot, length, lerp, sub};
+use crate::math::{IDENTITY, Mat4, apply, cross, distance, dot, length, lerp, sub};
 
 /// A point or direction in millimetres.
 pub type V3 = [f64; 3];
@@ -204,6 +204,12 @@ impl Soup {
             }
         }
         best
+    }
+
+    /// [`nearest_within`] for two sets in one frame.
+    pub(crate) fn nearest_in(&self, other: &Self, limit: f64) -> Option<Nearest> {
+        let found = nearest_within(self, &IDENTITY, other, &IDENTITY, limit, || false);
+        found.continue_value().flatten()
     }
 
     /// Whether a triangle comes within `limit` of `p`, both in their own frame.
@@ -659,7 +665,7 @@ pub fn between_segments(a: (V3, V3), b: (V3, V3)) -> (V3, V3) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::math::{IDENTITY, add, mul, rotate_x, rotate_y, rotate_z, translate};
+    use crate::math::{add, mul, rotate_x, rotate_y, rotate_z, translate};
 
     /// The twelve triangles of a box around the origin.
     fn block(size: V3) -> Soup {

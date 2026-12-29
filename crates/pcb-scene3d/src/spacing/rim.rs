@@ -2,11 +2,13 @@
 //! beside it. Such a way has a leg to a rim, a run between two places of the rims that also goes from one
 //! height to the other, and a leg away from there.
 
+use ecad_model::plane2d::distance;
+
 use crate::edges::SAME_LINE;
 use crate::mesh::Xy;
 use crate::nearest::Soup;
 
-use super::plan::{Field, From, edges, far, flat};
+use super::plan::{Field, From, edges, flat};
 
 /// Distance between the places of a rim that are tried first, millimetres.
 const STEP: f64 = 0.1;
@@ -36,7 +38,7 @@ impl Rim {
         let mut along = vec![0.0];
         let mut sum = 0.0;
         for [a, b] in crate::edges::segments(&ring) {
-            sum += far(a, b);
+            sum += distance(a, b);
             along.push(sum);
         }
         Self {
@@ -113,15 +115,9 @@ impl Rim {
             places.extend((0..count as usize).map(|i| pair[0] + step * i as f64));
         }
         for other in others {
-            let nearest = crate::nearest::nearest(
-                &self.edges,
-                &crate::math::IDENTITY,
-                other,
-                &crate::math::IDENTITY,
-            );
-            if let Some(n) = nearest {
+            if let Some(n) = self.edges.nearest_in(other, f64::INFINITY) {
                 let i = n.triangle_a;
-                places.push(self.along[i] + far(self.ring[i], [n.a[0], n.a[1]]));
+                places.push(self.along[i] + distance(self.ring[i], [n.a[0], n.a[1]]));
             }
         }
         let stop = |along| Stop {
@@ -285,7 +281,7 @@ pub(super) fn crossing<'c, 'f>(
             }
             let (from, to) = (&from[a.level], &to[b.level]);
             let (height, legs) = ((from.z - to.z).abs(), a.cost + b.cost);
-            if !from.is_across(to) || legs + far(a.stop.at, b.stop.at).hypot(height) >= least {
+            if !from.is_across(to) || legs + distance(a.stop.at, b.stop.at).hypot(height) >= least {
                 continue;
             }
             let Some(run) = run(&a.stop, &b.stop, least) else {

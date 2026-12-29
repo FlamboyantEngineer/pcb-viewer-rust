@@ -104,6 +104,17 @@ pub enum HoleRef {
     Hole(usize),
 }
 
+impl HoleRef {
+    /// The net of the pad or the via. A hole of its own has none.
+    pub(crate) fn net(self, board: &Board) -> Option<NetId> {
+        match self {
+            Self::Pad(i) => board.pads.get(i)?.net,
+            Self::Via(i) => board.vias.get(i)?.net,
+            Self::Hole(_) => None,
+        }
+    }
+}
+
 impl fmt::Display for HoleRef {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         Origin::from(*self).fmt(f)
