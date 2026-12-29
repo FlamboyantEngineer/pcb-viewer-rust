@@ -40,16 +40,11 @@ fn board() -> Board {
 fn via(span: LayerSpan, protection: ViaProtection) -> Board {
     let mut board = board();
     board.vias.push(Via {
-        position: Point::ZERO,
-        diameter: mm(1.2),
-        drill: mm(0.6),
         span,
         net: Some(0),
         mask: [ViaMask::Open { diameter: mm(1.2) }; 2],
-        layer_diameters: Vec::new(),
         protection,
-        component: None,
-        id: None,
+        ..Via::new(Point::ZERO, mm(1.2), mm(0.6))
     });
     board
 }
@@ -218,10 +213,8 @@ fn a_filled_hole_of_a_fabrication_file_stays_under_the_mask() {
                 plated: true,
                 ..Drill::default()
             },
-            span: None,
             protection,
-            component: None,
-            id: None,
+            ..Hole::default()
         });
         scene(&board)
     };

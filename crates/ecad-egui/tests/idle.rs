@@ -128,21 +128,21 @@ fn a_net_with_much_copper_arrives_without_a_hand_on_the_view() {
     let tracks = layers.into_iter().flat_map(|layer| {
         // Apart from each other, so that they stay as many.
         (0..800_u16).map(move |i| Track {
-            layer,
-            width: mm(0.2),
             net: Some(net),
-            component: None,
-            id: None,
-            shape: Shape::Line {
-                start: fixture::p(
-                    2.0 + f64::from(i % 40) * 0.45,
-                    2.0 + f64::from(i / 40) * 0.4,
-                ),
-                end: fixture::p(
-                    2.2 + f64::from(i % 40) * 0.45,
-                    2.0 + f64::from(i / 40) * 0.4,
-                ),
-            },
+            ..Track::new(
+                layer,
+                mm(0.2),
+                Shape::Line {
+                    start: fixture::p(
+                        2.0 + f64::from(i % 40) * 0.45,
+                        2.0 + f64::from(i / 40) * 0.4,
+                    ),
+                    end: fixture::p(
+                        2.2 + f64::from(i % 40) * 0.45,
+                        2.0 + f64::from(i / 40) * 0.4,
+                    ),
+                },
+            )
         })
     });
     board.tracks.extend(tracks);

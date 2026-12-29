@@ -17,21 +17,8 @@ use pcb_scene3d::{Scene, SceneOptions, build_scene};
 /// Longest wait for a thread, for a machine under load.
 const PATIENCE: Duration = Duration::from_secs(30);
 
-/// A design that is more than its board, as a host keeps it.
-struct Design {
-    board: Board,
-}
-
-struct Shared(Arc<Design>);
-
-impl AsRef<Board> for Shared {
-    fn as_ref(&self) -> &Board {
-        &self.0.board
-    }
-}
-
 /// Parts with these models in a row; the second one is not fitted.
-fn design(models: &[&str]) -> (Arc<Design>, Arc<Scene>, Arc<Scene3dData>) {
+fn design(models: &[&str]) -> (Arc<Board>, Arc<Scene>, Arc<Scene3dData>) {
     let mut board = Board {
         outlines: vec![Contour::rect(Point::ZERO, Point::from_mm(40.0, 10.0))],
         ..Board::default()
@@ -51,7 +38,7 @@ fn design(models: &[&str]) -> (Arc<Design>, Arc<Scene>, Arc<Scene3dData>) {
     };
     let scene = build_scene(&board, &options);
     let bare = Arc::new(Scene3dData::board_only(&scene));
-    (Arc::new(Design { board }), Arc::new(scene), bare)
+    (Arc::new(board), Arc::new(scene), bare)
 }
 
 fn decode(model: &Model3d) -> Result<LoadedModel, ModelError> {
@@ -83,7 +70,7 @@ fn parts(data: &Scene3dData) -> Vec<usize> {
 fn a_stream_ends_with_the_scene_that_is_built_at_once() {
     let models = ["a.step", "b.step", "absent.step", "a.step", "c.step"];
     let (design, scene, bare) = design(&models);
-    let whole = Scene3dData::from_scene(&scene, &design.board, &mut Loader);
+    let whole = Scene3dData::from_scene(&scene, &design, &mut Loader);
     for threads in [0, 1, 3] {
         let calls = Arc::new(AtomicUsize::new(0));
         let counted = Arc::clone(&calls);
@@ -91,7 +78,7 @@ fn a_stream_ends_with_the_scene_that_is_built_at_once() {
         let mut stream = ModelStream::start(
             Arc::clone(&bare),
             Arc::clone(&scene),
-            Shared(Arc::clone(&design)),
+            Arc::clone(&design),
             threads,
             move |model, _| {
                 counted.fetch_add(1, Ordering::Relaxed);
@@ -143,7 +130,7 @@ fn a_part_that_is_not_fitted_stays_hidden_whenever_its_model_arrives() {
     let mut seen = Vec::new();
     bare.load_components_parallel(
         &scene,
-        &design.board,
+        &design,
         2,
         |model| {
             if ModelKey::new(model).is_some_and(|key| key.name() == "slow.step") {

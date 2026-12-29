@@ -44,17 +44,14 @@ fn board() -> Board {
         ..Board::default()
     };
     for layer in [Layer::TOP_COPPER, Layer::BOTTOM_COPPER] {
-        b.tracks.push(Track {
+        b.tracks.push(Track::new(
             layer,
-            width: mm(8.0),
-            shape: Shape::Line {
+            mm(8.0),
+            Shape::Line {
                 start: p(104.0, -30.0),
                 end: p(126.0, -30.0),
             },
-            net: None,
-            component: None,
-            id: None,
-        });
+        ));
     }
     for (x, kind) in [(110.0, PadKind::NonPlated), (120.0, PadKind::ThroughHole)] {
         b.pads.push(Pad {
@@ -90,10 +87,7 @@ fn board() -> Board {
             component,
             position: p(x, -30.0),
             size: Size::new(mm(2.0), mm(2.0)),
-            copper: Some(LayerSpan {
-                from: layer,
-                to: layer,
-            }),
+            copper: Some(LayerSpan::on(layer)),
             ..Pad::default()
         });
     }

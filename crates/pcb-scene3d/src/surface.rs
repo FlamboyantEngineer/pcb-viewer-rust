@@ -929,29 +929,27 @@ mod tests {
     #[test]
     fn a_net_is_cut_only_by_the_clear_artwork_that_meets_it() {
         let line = |net: usize| Track {
-            layer: Layer::TOP_COPPER,
-            width: mm(0.2),
-            shape: Shape::Line {
-                start: Point::from_mm(0.0, net as f64),
-                end: Point::from_mm(10.0, net as f64),
-            },
             net: Some(net),
-            component: None,
-            id: None,
+            ..Track::new(
+                Layer::TOP_COPPER,
+                mm(0.2),
+                Shape::Line {
+                    start: Point::from_mm(0.0, net as f64),
+                    end: Point::from_mm(10.0, net as f64),
+                },
+            )
         };
         let hole = |i: usize| Graphic {
-            layer: Layer::TOP_COPPER,
-            shape: Shape::Circle {
-                center: Point::from_mm(5.0, i as f64 / 3.0),
-                radius: mm(0.05),
-            },
-            stroke: Stroke::default(),
             filled: true,
-            component: None,
-            net: None,
             clear: true,
-            keepout: None,
-            id: None,
+            ..Graphic::new(
+                Layer::TOP_COPPER,
+                Shape::Circle {
+                    center: Point::from_mm(5.0, i as f64 / 3.0),
+                    radius: mm(0.05),
+                },
+                Stroke::default(),
+            )
         };
         let board = Board {
             copper_layer_count: 2,

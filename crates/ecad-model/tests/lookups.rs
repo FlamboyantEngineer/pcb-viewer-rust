@@ -326,15 +326,15 @@ fn parts_and_nets_have_a_box_around_their_copper() {
     let mut b = Board::default();
     let [lone, other] = ["LONE", "OTHER"].map(|n| b.intern_net(n));
     let track = |net, y: f64| Track {
-        layer: Layer::TOP_COPPER,
-        width: mm(2.0),
         net: Some(net),
-        component: None,
-        shape: Shape::Line {
-            start: Point::from_mm(0.0, y),
-            end: Point::from_mm(10.0, y),
-        },
-        id: None,
+        ..Track::new(
+            Layer::TOP_COPPER,
+            mm(2.0),
+            Shape::Line {
+                start: Point::from_mm(0.0, y),
+                end: Point::from_mm(10.0, y),
+            },
+        )
     };
     b.tracks = vec![track(lone, 5.0), track(other, 50.0)];
     b.components = vec![Component {

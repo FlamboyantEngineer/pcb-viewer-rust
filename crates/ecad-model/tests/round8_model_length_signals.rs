@@ -49,12 +49,8 @@ fn pad(b: &mut Board, part: usize, at: Point) -> usize {
 
 fn line(b: &mut Board, start: Point, end: Point) {
     b.tracks.push(Track {
-        layer: TOP,
-        width: mm(0.2),
-        shape: Shape::Line { start, end },
         net: Some(0),
-        component: None,
-        id: None,
+        ..Track::new(TOP, mm(0.2), Shape::Line { start, end })
     });
 }
 

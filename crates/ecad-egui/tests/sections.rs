@@ -62,24 +62,18 @@ fn scene() -> Scene3dData {
         ..Board::default()
     };
     for layer in [Layer::TOP_COPPER, Layer::BOTTOM_COPPER] {
-        b.tracks.push(Track {
+        b.tracks.push(Track::new(
             layer,
-            width: mm(6.0),
-            shape: Shape::Line {
+            mm(6.0),
+            Shape::Line {
                 start: p(105.0, -30.0),
                 end: p(125.0, -30.0),
             },
-            net: None,
-            component: None,
-            id: None,
-        });
+        ));
     }
     // The first part is under the cover, beside the block.
     for (x, side) in [(118.5, Side::Top), (106.0, Side::Bottom)] {
-        let layer = match side {
-            Side::Top => Layer::TOP_COPPER,
-            Side::Bottom => Layer::BOTTOM_COPPER,
-        };
+        let layer = Layer::outer_copper(side);
         let component = Some(b.components.len());
         b.components.push(Component {
             position: p(x, -30.0),
@@ -90,10 +84,7 @@ fn scene() -> Scene3dData {
             component,
             position: p(x, -30.0),
             size: Size::new(mm(1.6), mm(1.6)),
-            copper: Some(LayerSpan {
-                from: layer,
-                to: layer,
-            }),
+            copper: Some(LayerSpan::on(layer)),
             ..Pad::default()
         });
     }

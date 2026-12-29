@@ -221,15 +221,12 @@ mod tests {
     fn outline_text(font: &str, text: &str) -> ecad_model::geometry::Text {
         use ecad_model::geometry::{Text, TextStyle};
         Text {
-            text: text.into(),
-            position: Point::from_mm(20.0, 30.0),
-            rotation: 0.0,
-            visible: true,
             style: TextStyle {
                 height: mm(5.0),
                 font: Some(font.into()),
                 ..TextStyle::default()
             },
+            ..Text::new(text, Point::from_mm(20.0, 30.0))
         }
     }
 

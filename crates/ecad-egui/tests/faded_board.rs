@@ -22,7 +22,7 @@ use ecad_egui::measure::{BodyId, BodyPart, Quantity, Query, Subject};
 use ecad_egui::{Clip, InstanceLook, MeshId, Scene3dData, Scene3dView, ViewPreset};
 use ecad_field::Plane;
 use ecad_model::Board;
-use ecad_model::board::{Component, Drill, Hole, Model3d, Pad, Track, ViaProtection};
+use ecad_model::board::{Component, Drill, Hole, Model3d, Pad, Track};
 use ecad_model::geometry::{Color, Contour, Shape as Line, Size, mm};
 use ecad_model::layer::Layer;
 use egui::Pos2;
@@ -74,27 +74,21 @@ fn board() -> Board {
             mask: [true, false],
             ..Pad::default()
         }],
-        tracks: vec![Track {
-            layer: Layer::TOP_COPPER,
-            width: mm(5.0),
-            shape: Line::Line {
+        tracks: vec![Track::new(
+            Layer::TOP_COPPER,
+            mm(5.0),
+            Line::Line {
                 start: p(-10.0, -8.0),
                 end: p(10.0, -8.0),
             },
-            net: None,
-            component: None,
-            id: None,
-        }],
+        )],
         holes: vec![Hole {
             position: p(10.0, 0.0),
             drill: Drill {
                 diameter: mm(5.0),
                 ..Drill::default()
             },
-            span: None,
-            protection: ViaProtection::default(),
-            component: None,
-            id: None,
+            ..Hole::default()
         }],
         ..Board::default()
     }

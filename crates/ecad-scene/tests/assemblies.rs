@@ -24,17 +24,14 @@ fn board() -> Scene3dData {
             Point::from_mm(80.0, 40.0),
             Point::from_mm(120.0, 60.0),
         )],
-        tracks: vec![Track {
-            layer: Layer::TOP_COPPER,
-            width: mm(1.0),
-            shape: Shape::Line {
+        tracks: vec![Track::new(
+            Layer::TOP_COPPER,
+            mm(1.0),
+            Shape::Line {
                 start: spot(SPOT[0] - 0.1),
                 end: spot(SPOT[0] + 0.1),
             },
-            net: None,
-            component: None,
-            id: None,
-        }],
+        )],
         components: vec![Component {
             models: vec![Model3d::from_path("a/b.step")],
             ..Component::default()

@@ -28,35 +28,29 @@ fn non_finite_and_overflowing_values_build_a_finite_scene() {
     for v in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
         let mut b = board();
         b.graphics.push(Graphic {
-            layer: Layer::TOP_COPPER,
-            shape: Shape::Ellipse {
-                center: Point::ZERO,
-                radius_x: mm(2.0),
-                radius_y: mm(1.0),
-                rotation: v,
-            },
-            stroke: Stroke {
-                width: mm(0.1),
-                ..Stroke::default()
-            },
             filled: true,
-            component: None,
-            net: None,
-            clear: false,
-            keepout: None,
-            id: None,
+            ..Graphic::new(
+                Layer::TOP_COPPER,
+                Shape::Ellipse {
+                    center: Point::ZERO,
+                    radius_x: mm(2.0),
+                    radius_y: mm(1.0),
+                    rotation: v,
+                },
+                Stroke {
+                    width: mm(0.1),
+                    ..Stroke::default()
+                },
+            )
         });
-        b.tracks.push(Track {
-            layer: Layer::TOP_COPPER,
-            width: i64::MAX,
-            shape: Shape::Line {
+        b.tracks.push(Track::new(
+            Layer::TOP_COPPER,
+            i64::MAX,
+            Shape::Line {
                 start: Point::ZERO,
                 end: Point::from_mm(1.0, 0.0),
             },
-            net: None,
-            component: None,
-            id: None,
-        });
+        ));
         let mut loaded = Model3d::from_path("a.wrl");
         loaded.rotation = [v, 0.0, v];
         loaded.scale = [v, 1.0, 1.0];

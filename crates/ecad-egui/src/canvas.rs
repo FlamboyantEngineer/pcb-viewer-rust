@@ -2120,16 +2120,16 @@ mod tests {
         let mut v = DrawingView::new(arc(board_view_drawing(Side::Top)));
         let rect = Rect::from_min_size(Pos2::ZERO, vec2(800.6, 600.4));
         let label = Text {
-            text: "BOOT1 | BOOT0 | Boot mode\n  X   |   0   | User Flash Memory".into(),
-            position: Point::new(0, 0),
-            rotation: 0.0,
             style: TextStyle {
                 font: Some("Courier New".into()),
                 height: mm(0.66),
                 metrics: TextMetrics::Altium,
                 ..Default::default()
             },
-            visible: true,
+            ..Text::new(
+                "BOOT1 | BOOT0 | Boot mode\n  X   |   0   | User Flash Memory",
+                Point::new(0, 0),
+            )
         };
         let item = Item::new(text_prim(
             &label,
@@ -2185,16 +2185,13 @@ mod tests {
         let mut v = DrawingView::new(arc(board_view_drawing(Side::Top)));
         let rect = Rect::from_min_size(Pos2::ZERO, vec2(800.6, 600.4));
         let label = Text {
-            text: "SPI1_MOSI".into(),
-            position: Point::new(0, 0),
-            rotation: 0.0,
             style: TextStyle {
                 font: Some("Arial".into()),
                 height: mm(1.0),
                 metrics: TextMetrics::Altium,
                 ..Default::default()
             },
-            visible: true,
+            ..Text::new("SPI1_MOSI", Point::new(0, 0))
         };
         let item = Item::new(text_prim(
             &label,
@@ -2354,14 +2351,11 @@ mod tests {
         let mut v = DrawingView::new(arc(board_view_drawing(Side::Top)));
         let rect = Rect::from_min_size(Pos2::ZERO, vec2(800.0, 600.0));
         let label = Text {
-            text: "Example".into(),
-            position: Point::new(0, 0),
-            rotation: 0.0,
             style: TextStyle {
                 font: Some("Times New Roman".into()),
                 ..Default::default()
             },
-            visible: true,
+            ..Text::new("Example", Point::new(0, 0))
         };
         v.camera.center = [0.0, 0.0];
         v.camera.scale = 24.0;
@@ -2482,15 +2476,12 @@ mod tests {
         v.camera.center = [0.0, 0.0];
         v.camera.scale = 24.0;
         let label = Text {
-            text: "Left~{R}".into(),
-            position: Point::new(0, 0),
-            rotation: 0.0,
             style: TextStyle {
                 font: Some("Arial".into()),
                 bold: true,
                 ..Default::default()
             },
-            visible: true,
+            ..Text::new("Left~{R}", Point::new(0, 0))
         };
         h.frame_only(|ui| {
             for align in [HAlign::Left, HAlign::Center, HAlign::Right] {
@@ -2557,14 +2548,11 @@ mod tests {
         v.camera.center = [0.0, 0.0];
         v.camera.scale = 24.0;
         let label = Text {
-            text: "AB\n~{CD}".into(),
-            position: Point::new(0, 0),
-            rotation: 0.0,
             style: TextStyle {
                 font: Some("Arial".into()),
                 ..Default::default()
             },
-            visible: true,
+            ..Text::new("AB\n~{CD}", Point::new(0, 0))
         };
         h.frame_only(|ui| {
             let anchor = Anchor {
@@ -2663,15 +2651,12 @@ mod tests {
         v.camera.center = [0.0, 0.0];
         v.camera.scale = 24.0;
         let label = Text {
-            text: "Bold".into(),
-            position: Point::new(0, 0),
-            rotation: 0.0,
             style: TextStyle {
                 font: Some("Arial".into()),
                 bold: true,
                 ..Default::default()
             },
-            visible: true,
+            ..Text::new("Bold", Point::new(0, 0))
         };
         h.frame_only(|ui| {
             let anchor = Anchor {

@@ -57,17 +57,14 @@ fn two_sided() -> Scene3dData {
         ..Board::default()
     };
     for layer in [Layer::TOP_COPPER, Layer::BOTTOM_COPPER] {
-        board.tracks.push(Track {
+        board.tracks.push(Track::new(
             layer,
-            width: mm(6.0),
-            shape: Shape::Line {
+            mm(6.0),
+            Shape::Line {
                 start: fixture::p(5.0, 10.0),
                 end: fixture::p(25.0, 10.0),
             },
-            net: None,
-            component: None,
-            id: None,
-        });
+        ));
     }
     let mut data = Scene3dData::build(&board, &SceneOptions::default(), &mut NoModels);
     for mesh in &mut data.meshes {

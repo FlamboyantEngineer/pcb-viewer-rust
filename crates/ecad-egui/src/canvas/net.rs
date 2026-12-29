@@ -170,12 +170,8 @@ mod tests {
 
     fn track(layer: Layer, a: Point, b: Point, net: usize) -> Track {
         Track {
-            layer,
-            width: mm(0.5),
-            shape: Path::Line { start: a, end: b },
             net: Some(net),
-            component: None,
-            id: None,
+            ..Track::new(layer, mm(0.5), Path::Line { start: a, end: b })
         }
     }
 
@@ -217,17 +213,9 @@ mod tests {
         });
         let pour = Contour::rect(p(4.0, -3.0), p(14.0, 3.0));
         b.zones.push(Zone {
-            layer: Layer::TOP_COPPER,
             net: Some(nets[1]),
-            outline: pour.clone(),
-            holes: Vec::new(),
-            fill: vec![Polygon::simple(pour)],
-            priority: 0,
-            keepout: None,
-            component: None,
-            name: None,
-            id: None,
-            settings: None,
+            fill: vec![Polygon::simple(pour.clone())],
+            ..Zone::new(Layer::TOP_COPPER, pour)
         });
         (b, nets)
     }

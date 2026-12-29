@@ -319,17 +319,8 @@ fn an_empty_contour_does_not_count_in_the_board_box() {
     let far = Contour::rect(min, max);
     let want = BBox { min, max };
     let zone = Zone {
-        layer: Layer::TOP_COPPER,
-        net: None,
-        outline: Contour::default(),
-        holes: Vec::new(),
         fill: vec![Polygon::simple(far.clone())],
-        priority: 0,
-        keepout: None,
-        component: None,
-        name: None,
-        id: None,
-        settings: None,
+        ..Zone::new(Layer::TOP_COPPER, Contour::default())
     };
     let filled = Board {
         zones: vec![zone],
@@ -370,19 +361,15 @@ fn an_empty_name_is_never_stored_as_a_net() {
 
 fn board_text(text: &str, style: TextStyle, frame: Option<TextFrame>) -> BoardText {
     BoardText {
-        layer: Layer::Silkscreen(Side::Top),
-        text: Text {
-            text: text.into(),
-            position: Point::ZERO,
-            rotation: 0.0,
-            style,
-            visible: true,
-        },
-        role: TextRole::Plain,
-        component: None,
         knockout: frame.is_some(),
         frame,
-        id: None,
+        ..BoardText::new(
+            Layer::Silkscreen(Side::Top),
+            Text {
+                style,
+                ..Text::new(text, Point::ZERO)
+            },
+        )
     }
 }
 

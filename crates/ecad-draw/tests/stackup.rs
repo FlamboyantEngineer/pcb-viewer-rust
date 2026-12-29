@@ -2,27 +2,20 @@
 
 use ecad_draw::stackup::{LAYERS_KEY, StackOptions, TEXT_KEY, VIAS_KEY, side_view};
 use ecad_draw::{Bounds, Drawing, Item, Owner, Prim};
-use ecad_model::board::{Board, Via, ViaMask, ViaProtection};
+use ecad_model::board::{Board, Via, ViaProtection};
 use ecad_model::geometry::{Point, mm};
 use ecad_model::layer::{Layer, LayerSpan};
 use ecad_model::stackup::{Stackup, TableOptions, summary, table, via_notes};
 
 fn board() -> Board {
     let via = |from, to, filled| Via {
-        position: Point::ZERO,
-        diameter: mm(0.6),
-        drill: mm(0.3),
         span: LayerSpan { from, to },
-        net: None,
-        mask: [ViaMask::Covered; 2],
-        layer_diameters: Vec::new(),
         protection: ViaProtection {
             filled,
             capped: filled,
             ..ViaProtection::default()
         },
-        component: None,
-        id: None,
+        ..Via::new(Point::ZERO, mm(0.6), mm(0.3))
     };
     let stack = Stackup::standard(4, mm(1.6));
     Board {

@@ -5,7 +5,7 @@ use ecad_draw::board::{
 };
 use ecad_draw::{Drawing, Owner, Rgba};
 use ecad_model::Board;
-use ecad_model::board::{Drill, Hole, Pad, PadShape, StackRegion, Via, ViaMask, ViaProtection};
+use ecad_model::board::{Drill, Hole, Pad, PadShape, StackRegion, Via, ViaProtection};
 use ecad_model::geometry::{Color, Contour, Point, Polygon, Size, mm};
 use ecad_model::layer::{Layer, LayerInfo, LayerSpan, Side};
 
@@ -21,10 +21,7 @@ fn board() -> Board {
         ..Board::default()
     };
     board.stack_regions.push(StackRegion {
-        polygon: Polygon {
-            outline,
-            holes: Vec::new(),
-        },
+        polygon: Polygon::simple(outline),
         is_flex: true,
         name: "Tail".into(),
         stack_name: String::new(),
@@ -58,19 +55,11 @@ fn board() -> Board {
         ..Pad::default()
     });
     board.vias.push(Via {
-        position: Point::from_mm(10.0, 5.0),
-        diameter: mm(0.6),
-        drill: mm(0.3),
-        span: LayerSpan::THROUGH,
-        net: None,
-        mask: [ViaMask::Covered; 2],
-        layer_diameters: Vec::new(),
         protection: ViaProtection {
             filled: true,
             ..ViaProtection::default()
         },
-        component: None,
-        id: None,
+        ..Via::new(Point::from_mm(10.0, 5.0), mm(0.6), mm(0.3))
     });
     board.holes.push(Hole {
         position: Point::from_mm(15.0, 5.0),

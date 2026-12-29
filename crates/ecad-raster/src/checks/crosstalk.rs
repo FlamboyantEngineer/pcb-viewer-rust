@@ -464,15 +464,15 @@ mod tests {
         b.nets.push(Net::new("OTHER"));
         // Runs under SIG for 10 mm (x 10..20 at y 10), 0.2 mm wide.
         b.tracks.push(Track {
-            layer: Layer::BOTTOM_COPPER,
-            width: mm(0.2),
-            shape: Shape::Line {
-                start: Point::from_mm(10.0, 10.0),
-                end: Point::from_mm(20.0, 10.0),
-            },
             net: Some(2),
-            component: None,
-            id: None,
+            ..Track::new(
+                Layer::BOTTOM_COPPER,
+                mm(0.2),
+                Shape::Line {
+                    start: Point::from_mm(10.0, 10.0),
+                    end: Point::from_mm(20.0, 10.0),
+                },
+            )
         });
         let req = CrosstalkRequest {
             frame: FrameSpec {

@@ -9,7 +9,7 @@ use ecad_draw::board::{BoardOptions, board_drawing};
 use ecad_draw::sheet::{SheetTheme, sheet_drawing};
 use ecad_draw::{DrawLayer, Drawing, Item, LayerKind, Prim, Rgba};
 use ecad_model::Board;
-use ecad_model::board::{BoardText, Component, Pad, PadShape, TextRole, Track, Via, ViaProtection};
+use ecad_model::board::{BoardText, Component, Pad, PadShape, TextRole, Track, Via};
 use ecad_model::geometry::{Contour, HAlign, Point, Shape, Size, Text, TextStyle, VAlign, mm};
 use ecad_model::layer::{Layer, LayerSpan, Side};
 use ecad_model::schematic::{Pin, SchSymbol, Sheet, Wire};
@@ -20,9 +20,6 @@ pub fn p(x: f64, y: f64) -> Point {
 
 fn text(s: &str, at: Point, height: f64, font: Option<&str>) -> Text {
     Text {
-        text: s.into(),
-        position: at,
-        rotation: 0.0,
         style: TextStyle {
             height: mm(height),
             font: font.map(Into::into),
@@ -30,7 +27,7 @@ fn text(s: &str, at: Point, height: f64, font: Option<&str>) -> Text {
             v_align: VAlign::Middle,
             ..TextStyle::default()
         },
-        visible: true,
+        ..Text::new(s, at)
     }
 }
 
@@ -66,61 +63,49 @@ pub fn board(cols: usize, rows: usize) -> Board {
                         PadShape::Circle
                     },
                     size: Size::new(mm(1.0), mm(1.2)),
-                    copper: Some(LayerSpan {
-                        from: Layer::TOP_COPPER,
-                        to: Layer::TOP_COPPER,
-                    }),
+                    copper: Some(LayerSpan::on(Layer::TOP_COPPER)),
                     mask: [true, false],
                     net: Some(net),
                     ..Pad::default()
                 });
             }
+            let layer = if c % 2 == 0 {
+                Layer::TOP_COPPER
+            } else {
+                Layer::BOTTOM_COPPER
+            };
             b.tracks.push(Track {
-                layer: if c % 2 == 0 {
-                    Layer::TOP_COPPER
-                } else {
-                    Layer::BOTTOM_COPPER
-                },
-                width: mm(0.25),
-                shape: Shape::Line {
-                    start: p(x + 2.0, y),
-                    end: p(x + 6.0, y),
-                },
                 net: Some(net),
-                component: None,
-                id: None,
+                ..Track::new(
+                    layer,
+                    mm(0.25),
+                    Shape::Line {
+                        start: p(x + 2.0, y),
+                        end: p(x + 6.0, y),
+                    },
+                )
             });
             if c % 3 == 0 {
                 b.vias.push(Via {
-                    position: p(x + 4.0, y),
-                    diameter: mm(0.6),
-                    drill: mm(0.3),
-                    span: LayerSpan::THROUGH,
                     net: Some(net),
-                    mask: [ecad_model::board::ViaMask::Covered; 2],
-                    layer_diameters: Vec::new(),
-                    protection: ViaProtection::default(),
-                    component: None,
-                    id: None,
+                    ..Via::new(p(x + 4.0, y), mm(0.6), mm(0.3))
                 });
             }
             b.texts.push(BoardText {
-                layer: Layer::Silkscreen(Side::Top),
-                text: text(&format!("R{ci}"), p(x + 1.0, y + 1.6), 0.8, None),
                 role: TextRole::Designator,
                 component: Some(ci),
-                knockout: false,
-                frame: None,
-                id: None,
+                ..BoardText::new(
+                    Layer::Silkscreen(Side::Top),
+                    text(&format!("R{ci}"), p(x + 1.0, y + 1.6), 0.8, None),
+                )
             });
             b.texts.push(BoardText {
-                layer: Layer::Silkscreen(Side::Top),
-                text: text("10k", p(x + 1.0, y - 1.6), 0.7, Some("Arial")),
                 role: TextRole::Value,
                 component: Some(ci),
-                knockout: false,
-                frame: None,
-                id: None,
+                ..BoardText::new(
+                    Layer::Silkscreen(Side::Top),
+                    text("10k", p(x + 1.0, y - 1.6), 0.7, Some("Arial")),
+                )
             });
         }
     }
@@ -316,32 +301,13 @@ impl Harness {
     }
 
     /// Runs one frame without tessellating it; returns the number of shapes.
-    pub fn frame_only(&mut self, mut ui_fn: impl FnMut(&mut egui::Ui)) -> usize {
-        let input = egui::RawInput {
-            screen_rect: Some(egui::Rect::from_min_size(
-                egui::Pos2::ZERO,
-                egui::vec2(800.0, 600.0),
-            )),
-            events: std::mem::take(&mut self.events),
-            ..egui::RawInput::default()
-        };
-        let mut out = self.ctx.run_ui(input, |ui| ui_fn(ui));
-        out.textures_delta.clear();
-        out.shapes.len()
+    pub fn frame_only(&mut self, ui_fn: impl FnMut(&mut egui::Ui)) -> usize {
+        self.output(ui_fn).shapes.len()
     }
 
     /// Runs one frame and returns the tessellated output.
-    pub fn frame(&mut self, mut ui_fn: impl FnMut(&mut egui::Ui)) -> Vec<egui::ClippedPrimitive> {
-        let input = egui::RawInput {
-            screen_rect: Some(egui::Rect::from_min_size(
-                egui::Pos2::ZERO,
-                egui::vec2(800.0, 600.0),
-            )),
-            events: std::mem::take(&mut self.events),
-            ..egui::RawInput::default()
-        };
-        let mut out = self.ctx.run_ui(input, |ui| ui_fn(ui));
-        out.textures_delta.clear();
+    pub fn frame(&mut self, ui_fn: impl FnMut(&mut egui::Ui)) -> Vec<egui::ClippedPrimitive> {
+        let out = self.output(ui_fn);
         self.ctx.tessellate(out.shapes, out.pixels_per_point)
     }
 }

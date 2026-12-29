@@ -205,10 +205,6 @@ fn area(x0: f32, y0: f32, x1: f32, y1: f32) -> Prim {
 
 fn text(s: &str, at: Point, height: f64, font: Option<&str>, v: VAlign) -> Text {
     Text {
-        text: s.into(),
-        position: at,
-        rotation: 0.0,
-        visible: true,
         style: TextStyle {
             height: mm(height),
             font: font.map(Into::into),
@@ -217,6 +213,7 @@ fn text(s: &str, at: Point, height: f64, font: Option<&str>, v: VAlign) -> Text 
             metrics: TextMetrics::KiCad,
             ..TextStyle::default()
         },
+        ..Text::new(s, at)
     }
 }
 

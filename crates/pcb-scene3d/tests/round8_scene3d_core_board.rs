@@ -2,8 +2,8 @@
 //! coordinates far off the board.
 
 use ecad_model::board::{
-    Board, BoardText, Component, Drill, Graphic, Hole, Model3d, Pad, PadKind, StackRegion,
-    TextRole, Track, Via, ViaMask, ViaProtection, Zone,
+    Board, BoardText, Component, Drill, Graphic, Hole, Model3d, Pad, PadKind, StackRegion, Track,
+    Via, ViaMask, Zone,
 };
 use ecad_model::geometry::{
     Contour, PathSegment, Point, Polygon, Shape, Size, Stroke, Text, TextStyle, mm,
@@ -29,18 +29,7 @@ fn rect(x0: f64, y0: f64, x1: f64, y1: f64) -> Contour {
 }
 
 fn via(x: f64, diameter: f64, drill: f64) -> Via {
-    Via {
-        position: Point::from_mm(x, 0.0),
-        diameter: mm(diameter),
-        drill: mm(drill),
-        span: LayerSpan::THROUGH,
-        net: None,
-        mask: [ViaMask::Covered; 2],
-        layer_diameters: Vec::new(),
-        protection: ViaProtection::default(),
-        component: None,
-        id: None,
-    }
+    Via::new(Point::from_mm(x, 0.0), mm(diameter), mm(drill))
 }
 
 fn pad(x: f64, y: f64) -> Pad {
@@ -72,18 +61,15 @@ fn slot(x: f64, y: f64, turn: f64) -> Hole {
 
 fn graphic(shape: Shape, filled: bool, width: i64) -> Graphic {
     Graphic {
-        layer: TOP,
-        shape,
-        stroke: Stroke {
-            width,
-            ..Stroke::default()
-        },
         filled,
-        component: None,
-        net: None,
-        clear: false,
-        keepout: None,
-        id: None,
+        ..Graphic::new(
+            TOP,
+            shape,
+            Stroke {
+                width,
+                ..Stroke::default()
+            },
+        )
     }
 }
 
@@ -103,29 +89,14 @@ fn line(x0: f64, y0: f64, x1: f64, y1: f64) -> Shape {
 }
 
 fn track(shape: Shape, width: i64) -> Track {
-    Track {
-        layer: TOP,
-        width,
-        shape,
-        net: None,
-        component: None,
-        id: None,
-    }
+    Track::new(TOP, width, shape)
 }
 
 fn zone(outline: Contour, holes: Vec<Contour>, fill: Vec<Polygon>) -> Zone {
     Zone {
-        layer: TOP,
-        net: None,
-        outline,
         holes,
         fill,
-        priority: 0,
-        keepout: None,
-        component: None,
-        name: None,
-        id: None,
-        settings: None,
+        ..Zone::new(TOP, outline)
     }
 }
 
@@ -357,7 +328,7 @@ fn a_via_without_a_drill_keeps_its_land() {
     });
     // A span that names one layer twice drills nothing either.
     b.vias.push(Via {
-        span: LayerSpan { from: TOP, to: TOP },
+        span: LayerSpan::on(TOP),
         ..via(3.0, 0.6, 0.3)
     });
     let s = scene(&b);
@@ -515,22 +486,17 @@ fn knockout_text_erases_the_net_overlay() {
     pour.net = Some(net);
     b.zones.push(pour);
     let text = |y: f64, knockout: bool| BoardText {
-        layer: TOP,
-        text: Text {
-            text: "-".into(),
-            position: Point::from_mm(0.0, y),
-            rotation: 0.0,
-            style: TextStyle {
-                height: mm(3.0),
-                ..TextStyle::default()
-            },
-            visible: true,
-        },
-        role: TextRole::Plain,
-        component: None,
         knockout,
-        frame: None,
-        id: None,
+        ..BoardText::new(
+            TOP,
+            Text {
+                style: TextStyle {
+                    height: mm(3.0),
+                    ..TextStyle::default()
+                },
+                ..Text::new("-", Point::from_mm(0.0, y))
+            },
+        )
     };
     // One label on the pour, one beside it, and plain text that a net overlay ignores.
     b.texts

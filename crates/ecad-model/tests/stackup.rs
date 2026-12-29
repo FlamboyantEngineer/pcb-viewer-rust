@@ -1,7 +1,7 @@
 //! The stack-up as a list to look at and edit.
 
 use ecad_model::Severity;
-use ecad_model::board::{Board, Via, ViaMask, ViaProtection};
+use ecad_model::board::{Board, Via};
 use ecad_model::geometry::{Point, mm};
 use ecad_model::layer::{Layer, LayerSpan, Side, StackEntry, StackMaterial};
 use ecad_model::stackup::{
@@ -13,16 +13,8 @@ use ecad_model::stackup::{
 
 fn via(from: Layer, to: Layer, drill: f64) -> Via {
     Via {
-        position: Point::ZERO,
-        diameter: mm(drill * 2.0),
-        drill: mm(drill),
         span: LayerSpan { from, to },
-        net: None,
-        mask: [ViaMask::Covered; 2],
-        layer_diameters: Vec::new(),
-        protection: ViaProtection::default(),
-        component: None,
-        id: None,
+        ..Via::new(Point::ZERO, mm(drill * 2.0), mm(drill))
     }
 }
 

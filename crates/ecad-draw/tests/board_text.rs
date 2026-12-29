@@ -2,14 +2,14 @@
 
 use ecad_draw::board::board_text_prim;
 use ecad_draw::{Anchor, Item, Prim};
-use ecad_model::board::{BoardText, TextRole};
+use ecad_model::board::BoardText;
 use ecad_model::geometry::{HAlign, Point, Text, TextMetrics, TextStyle, VAlign, mm};
 use ecad_model::layer::{Layer, Side};
 
 fn board_text(layer: Layer, rotation: f64, h: HAlign, v: VAlign, mirrored: bool) -> BoardText {
-    BoardText {
+    BoardText::new(
         layer,
-        text: Text {
+        Text {
             text: "SFP1".into(),
             position: Point::new(mm(10.0), mm(20.0)),
             rotation,
@@ -24,12 +24,7 @@ fn board_text(layer: Layer, rotation: f64, h: HAlign, v: VAlign, mirrored: bool)
             },
             visible: true,
         },
-        role: TextRole::Plain,
-        component: None,
-        knockout: false,
-        frame: None,
-        id: None,
-    }
+    )
 }
 
 fn parts(p: &Prim) -> (f32, Anchor, bool) {

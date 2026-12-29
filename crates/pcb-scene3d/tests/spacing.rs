@@ -71,17 +71,9 @@ fn with_inner(mut board: Board) -> Board {
 fn copper(net: usize, layer: Layer, [x0, y0, x1, y1]: [f64; 4]) -> Zone {
     let outline = rect(x0, y0, x1, y1);
     Zone {
-        layer,
         net: Some(net),
         fill: vec![Polygon::simple(outline.clone())],
-        outline,
-        holes: Vec::new(),
-        priority: 0,
-        keepout: None,
-        component: None,
-        name: None,
-        id: None,
-        settings: None,
+        ..Zone::new(layer, outline)
     }
 }
 

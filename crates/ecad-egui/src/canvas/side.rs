@@ -108,23 +108,17 @@ mod tests {
         let mut b = board(4, 3);
         b.copper_layer_count = 4;
         for side in [Side::Top, Side::Bottom] {
-            b.graphics.push(Graphic {
-                layer: Layer::Fabrication(side),
-                shape: Shape::Line {
+            b.graphics.push(Graphic::new(
+                Layer::Fabrication(side),
+                Shape::Line {
                     start: p(1.0, 1.0),
                     end: p(9.0, 5.0),
                 },
-                stroke: Stroke {
+                Stroke {
                     width: mm(0.1),
                     ..Stroke::default()
                 },
-                filled: false,
-                component: None,
-                net: None,
-                clear: false,
-                keepout: None,
-                id: None,
-            });
+            ));
         }
         b
     }

@@ -1,8 +1,7 @@
 //! Synthetic boards for coating, plating and artwork geometry.
 
 use ecad_model::board::{
-    Board, BoardText, Graphic, Pad, PadKind, PadShape, TextFrame, TextRole, Track, Via,
-    ViaProtection, Zone,
+    Board, BoardText, Graphic, Pad, PadKind, PadShape, TextFrame, Track, Via, Zone,
 };
 use ecad_model::geometry::{
     Color, Contour, HAlign, Point, Polygon, Shape, Size, Stroke, Text, TextStyle, mm,
@@ -36,19 +35,17 @@ fn pad(x: f64, margin: f64) -> Pad {
 
 fn rect(layer: Layer, half_width: f64, clear: bool) -> Graphic {
     Graphic {
-        layer,
-        shape: Shape::Rect {
-            min: Point::from_mm(-half_width, -1.0),
-            max: Point::from_mm(half_width, 1.0),
-            corner_radius: 0,
-        },
-        stroke: Stroke::default(),
         filled: true,
-        component: None,
-        net: None,
         clear,
-        keepout: None,
-        id: None,
+        ..Graphic::new(
+            layer,
+            Shape::Rect {
+                min: Point::from_mm(-half_width, -1.0),
+                max: Point::from_mm(half_width, 1.0),
+                corner_radius: 0,
+            },
+            Stroke::default(),
+        )
     }
 }
 
@@ -150,32 +147,23 @@ fn mask_and_paste_graphics_open_the_coat_like_pad_openings() {
         end: Point::from_mm(x1, 0.0),
     };
     // A track whose first half is also drawn on the mask layer.
-    b.tracks.push(Track {
-        layer: Layer::TOP_COPPER,
-        width: mm(1.0),
-        shape: line(-8.0, -4.0),
-        net: None,
-        component: None,
-        id: None,
-    });
+    b.tracks
+        .push(Track::new(Layer::TOP_COPPER, mm(1.0), line(-8.0, -4.0)));
     let square = |x: f64| Shape::Rect {
         min: Point::from_mm(x - 1.0, -1.0),
         max: Point::from_mm(x + 1.0, 1.0),
         corner_radius: 0,
     };
     let graphic = |layer, shape, width, filled| Graphic {
-        layer,
-        shape,
-        stroke: Stroke {
-            width,
-            ..Stroke::default()
-        },
         filled,
-        component: None,
-        net: None,
-        clear: false,
-        keepout: None,
-        id: None,
+        ..Graphic::new(
+            layer,
+            shape,
+            Stroke {
+                width,
+                ..Stroke::default()
+            },
+        )
     };
     b.graphics = vec![
         graphic(top_mask, line(-8.0, -6.0), mm(1.0), false),
@@ -287,18 +275,7 @@ fn coatings_use_side_colors_then_board_defaults_unless_overridden() {
 fn bare_board_has_only_drilled_laminate() {
     let mut b = board();
     b.pads.push(pad(3.0, 0.0));
-    b.vias.push(Via {
-        position: Point::ZERO,
-        diameter: mm(1.2),
-        drill: mm(0.6),
-        span: LayerSpan::THROUGH,
-        net: None,
-        mask: [ecad_model::board::ViaMask::Covered; 2],
-        layer_diameters: Vec::new(),
-        protection: ViaProtection::default(),
-        component: None,
-        id: None,
-    });
+    b.vias.push(Via::new(Point::ZERO, mm(1.2), mm(0.6)));
     let scene = build_scene(
         &b,
         &SceneOptions {
@@ -314,18 +291,7 @@ fn bare_board_has_only_drilled_laminate() {
 #[test]
 fn tenting_suppresses_the_via_window_but_keeps_independent_pad_openings() {
     let mut b = board();
-    b.vias.push(Via {
-        position: Point::ZERO,
-        diameter: mm(1.2),
-        drill: mm(0.6),
-        span: LayerSpan::THROUGH,
-        net: None,
-        mask: [ecad_model::board::ViaMask::Covered; 2],
-        layer_diameters: Vec::new(),
-        protection: ViaProtection::default(),
-        component: None,
-        id: None,
-    });
+    b.vias.push(Via::new(Point::ZERO, mm(1.2), mm(0.6)));
     b.pads.push(Pad {
         mask: [true, false],
         ..pad(0.0, 0.0)
@@ -349,20 +315,11 @@ fn mask_region_preserves_holes_and_applies_only_to_its_own_face() {
     let outline = Contour::rect(Point::from_mm(-4.0, -2.0), Point::from_mm(4.0, 2.0));
     let island = Contour::rect(Point::from_mm(-1.0, -1.0), Point::from_mm(1.0, 1.0));
     b.zones.push(Zone {
-        layer: Layer::SolderMask(Side::Bottom),
-        net: None,
         fill: vec![Polygon {
             outline: outline.clone(),
             holes: vec![island],
         }],
-        outline,
-        priority: 0,
-        holes: Vec::new(),
-        keepout: None,
-        component: None,
-        name: None,
-        id: None,
-        settings: None,
+        ..Zone::new(Layer::SolderMask(Side::Bottom), outline)
     });
     b.graphics.push(rect(Layer::BOTTOM_COPPER, 8.0, false));
     let scene = build_scene(&b, &SceneOptions::default());
@@ -402,23 +359,21 @@ fn paints(mesh: &ecad_draw::tess::Mesh2, [x, y]: [f32; 2]) -> bool {
 
 fn silk_text(text: &str, rotation: f64, mirrored: bool, knockout: bool) -> BoardText {
     BoardText {
-        layer: Layer::Silkscreen(Side::Top),
-        text: Text {
-            text: text.into(),
-            position: Point::ZERO,
-            rotation,
-            style: TextStyle {
-                height: mm(2.0),
-                mirrored,
-                ..TextStyle::default()
-            },
-            visible: true,
-        },
-        role: TextRole::Plain,
-        component: None,
         knockout,
-        frame: None,
-        id: None,
+        ..BoardText::new(
+            Layer::Silkscreen(Side::Top),
+            Text {
+                text: text.into(),
+                position: Point::ZERO,
+                rotation,
+                style: TextStyle {
+                    height: mm(2.0),
+                    mirrored,
+                    ..TextStyle::default()
+                },
+                visible: true,
+            },
+        )
     }
 }
 
@@ -444,18 +399,15 @@ fn knockout_silkscreen_text_is_a_plate_with_the_glyphs_removed_in_both_views() {
         let margin = [0, 1].map(|i| centre[i] + 0.8 * (ring[2][i] - centre[i]));
         // Silkscreen drawn earlier under the glyph: erased by a knockout glyph too.
         b.graphics.push(Graphic {
-            layer: Layer::Silkscreen(Side::Top),
-            shape: Shape::Circle {
-                center: Point::from_mm(f64::from(glyph[0]), f64::from(glyph[1])),
-                radius: mm(0.05),
-            },
-            stroke: Stroke::default(),
             filled: true,
-            component: None,
-            net: None,
-            clear: false,
-            keepout: None,
-            id: None,
+            ..Graphic::new(
+                Layer::Silkscreen(Side::Top),
+                Shape::Circle {
+                    center: Point::from_mm(f64::from(glyph[0]), f64::from(glyph[1])),
+                    radius: mm(0.05),
+                },
+                Stroke::default(),
+            )
         });
         b.texts.push(t);
         let scene = build_scene(&b, &SceneOptions::default());
@@ -569,11 +521,6 @@ fn vias_open_the_mask_by_their_opening_and_have_per_layer_lands() {
     use ecad_model::board::ViaMask;
     let mut b = board();
     b.vias.push(Via {
-        position: Point::ZERO,
-        diameter: mm(1.2),
-        drill: mm(0.6),
-        span: LayerSpan::THROUGH,
-        net: None,
         // Top: wider than the land; bottom: smaller than the land.
         mask: [
             ViaMask::Open { diameter: mm(2.0) },
@@ -584,9 +531,7 @@ fn vias_open_the_mask_by_their_opening_and_have_per_layer_lands() {
             (Layer::TOP_COPPER, mm(1.6)),
             (Layer::BOTTOM_COPPER, mm(0.6)),
         ],
-        protection: ViaProtection::default(),
-        component: None,
-        id: None,
+        ..Via::new(Point::ZERO, mm(1.2), mm(0.6))
     });
     let scene = build_scene(&b, &SceneOptions::default());
     // Top: copper out to r = 0.8, mask open out to r = 1.0.
@@ -608,20 +553,14 @@ fn a_zone_hole_leaves_no_plane_copper() {
     let inner = Layer::Copper(1);
     b.negative_planes.push(inner);
     b.zones.push(Zone {
-        layer: inner,
-        net: None,
-        outline: Contour::rect(Point::from_mm(-8.0, -4.0), Point::from_mm(8.0, 4.0)),
         holes: vec![Contour::rect(
             Point::from_mm(1.0, -1.0),
             Point::from_mm(3.0, 1.0),
         )],
-        fill: Vec::new(),
-        priority: 0,
-        keepout: None,
-        component: None,
-        name: None,
-        id: None,
-        settings: None,
+        ..Zone::new(
+            inner,
+            Contour::rect(Point::from_mm(-8.0, -4.0), Point::from_mm(8.0, 4.0)),
+        )
     });
     let scene = build_scene(&b, &SceneOptions::default());
     assert!(covers(&scene, "inner_copper_1", 0.0));
@@ -657,35 +596,21 @@ fn every_exposed_copper_gets_the_finish() {
     b.pads.push(Pad {
         position: Point::from_mm(-5.0, 0.0),
         size: Size::new(mm(1.0), mm(1.0)),
-        copper: Some(LayerSpan {
-            from: Layer::TOP_COPPER,
-            to: Layer::TOP_COPPER,
-        }),
+        copper: Some(LayerSpan::on(Layer::TOP_COPPER)),
         mask: [true, false],
         ..pad(0.0, 0.1)
     });
-    b.tracks.push(Track {
-        layer: Layer::TOP_COPPER,
-        width: mm(0.3),
-        shape: Shape::Line {
+    b.tracks.push(Track::new(
+        Layer::TOP_COPPER,
+        mm(0.3),
+        Shape::Line {
             start: Point::from_mm(-5.0, 0.0),
             end: Point::from_mm(-2.0, 0.0),
         },
-        net: None,
-        component: None,
-        id: None,
-    });
+    ));
     b.vias.push(Via {
-        position: Point::from_mm(5.0, 0.0),
-        diameter: mm(1.0),
-        drill: mm(0.4),
-        span: LayerSpan::THROUGH,
-        net: None,
         mask: [ViaMask::Open { diameter: mm(1.1) }; 2],
-        layer_diameters: Vec::new(),
-        protection: ViaProtection::default(),
-        component: None,
-        id: None,
+        ..Via::new(Point::from_mm(5.0, 0.0), mm(1.0), mm(0.4))
     });
     let scene = build_scene(&b, &SceneOptions::default());
     let hit = |name: &str, p| covers_xy(&scene, name, p);
@@ -715,17 +640,7 @@ fn line_endings_sit_at_the_end_of_their_line() {
         )],
         ..board()
     };
-    let silk = |shape, stroke| Graphic {
-        layer: Layer::Silkscreen(Side::Top),
-        shape,
-        stroke,
-        filled: false,
-        component: None,
-        net: None,
-        clear: false,
-        keepout: None,
-        id: None,
-    };
+    let silk = |shape, stroke| Graphic::new(Layer::Silkscreen(Side::Top), shape, stroke);
     // A 0.15 mm line from (2, 2) to (4, 2) with an arrow of the automatic size (0.75 mm) at
     // its end: the arrow's tip is the end point, and the shortened body ends under it.
     b.graphics.push(silk(

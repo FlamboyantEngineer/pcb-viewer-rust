@@ -55,15 +55,15 @@ fn board() -> Board {
     let net = b.intern_net("N");
     for layer in [Layer::TOP_COPPER, Layer::BOTTOM_COPPER] {
         b.tracks.push(Track {
-            layer,
-            width: mm(1.0),
             net: Some(net),
-            component: None,
-            shape: Shape::Line {
-                start: Point::from_mm(-8.0, 6.0),
-                end: Point::from_mm(8.0, 6.0),
-            },
-            id: None,
+            ..Track::new(
+                layer,
+                mm(1.0),
+                Shape::Line {
+                    start: Point::from_mm(-8.0, 6.0),
+                    end: Point::from_mm(8.0, 6.0),
+                },
+            )
         });
     }
     b.pads.push(Pad {
