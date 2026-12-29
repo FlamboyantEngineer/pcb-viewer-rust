@@ -1,8 +1,13 @@
-//! Meshes without triangles, for tests of what is decided from their boxes and colours.
+//! What the tests of the modules share: meshes without triangles, for what is decided from their boxes and
+//! colours, and one frame of a view.
 
+use std::collections::BTreeSet;
 use std::sync::Arc;
 
-use super::{CpuMesh, MeshId, Scene3dData, SceneLayer, Surface, m32};
+use pcb_scene3d::math::IDENTITY;
+
+use super::{CpuMesh, MeshId, Scene3dData, Scene3dEvents, Scene3dView, SceneLayer, Surface, m32};
+use crate::canvas::fixture::Harness;
 
 /// A scene with these meshes and bounds.
 pub(super) fn scene(meshes: Vec<CpuMesh>, bounds: ([f32; 3], [f32; 3])) -> Scene3dData {
@@ -13,38 +18,31 @@ pub(super) fn scene(meshes: Vec<CpuMesh>, bounds: ([f32; 3], [f32; 3])) -> Scene
 
 pub(super) fn mesh(component: Option<usize>, x: f32) -> CpuMesh {
     CpuMesh {
-        id: MeshId::default(),
-        name: "".into(),
-        pin: None,
         component,
         layer: component.map_or(SceneLayer::Board, |_| SceneLayer::Models),
-        requires: None,
         bounds: ([x, 0.0, 0.0], [x + 1.0, 1.0, 1.0]),
         color: [0.2, 0.8, 0.1, 1.0],
-        surface: Surface::Model,
-        metallic: 0.0,
-        roughness: 0.5,
+        // Empty lists are one allocation, so all of these have the same buffers.
         vertices: Arc::default(),
         indices: Arc::default(),
-        transform: m32(&pcb_scene3d::math::IDENTITY),
+        ..CpuMesh::plain(MeshId::default(), "", &[], &[], m32(&IDENTITY))
     }
 }
 
 pub(super) fn cube(layer: SceneLayer, surface: Surface, x: f32) -> CpuMesh {
     CpuMesh {
-        id: MeshId::default(),
-        name: "".into(),
-        pin: None,
-        vertices: Arc::default(),
-        indices: Arc::default(),
-        color: [1.0; 4],
         surface,
-        metallic: 0.0,
-        roughness: 0.5,
-        transform: [0.0; 16],
-        component: None,
         layer,
-        requires: None,
         bounds: ([x, -1.0, -1.0], [x + 2.0, 1.0, 1.0]),
+        color: [1.0; 4],
+        transform: [0.0; 16],
+        ..mesh(None, x)
     }
+}
+
+/// Shows a view for one frame.
+pub(super) fn frame(h: &mut Harness, view: &mut Scene3dView) -> Scene3dEvents {
+    let mut events = Scene3dEvents::default();
+    h.frame_only(|ui| events = view.show(ui, &BTreeSet::new()));
+    events
 }

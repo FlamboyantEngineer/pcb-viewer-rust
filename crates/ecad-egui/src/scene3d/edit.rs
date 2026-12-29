@@ -507,10 +507,9 @@ impl Scene3dView {
         };
         gizmo.paint(painter, &self.look, hot);
         if let Some(drag) = drag
-            && let Some(at) = gizmo.place(drag.handle).or_else(|| {
-                let pivot = self.pivot(drag.instance)?;
-                self.project(pivot.map(|v| v as f32))
-            })
+            && let Some(at) = gizmo
+                .place(drag.handle)
+                .or_else(|| self.seen(self.pivot(drag.instance)?))
         {
             write(painter, &self.look, at, self.readout(&drag));
         }
@@ -524,7 +523,7 @@ impl Scene3dView {
         let place = self.data.instance_transform(instance);
         let lines = box_lines(|p| place.point(p), low.map(f64::from), high.map(f64::from));
         for line in lines {
-            if let [Some(a), Some(b)] = line.map(|p| self.project(p.map(|v| v as f32))) {
+            if let [Some(a), Some(b)] = line.map(|p| self.seen(p)) {
                 painter.line_segment(
                     [a, b],
                     Stroke::new(1.0, self.look.accent.gamma_multiply(0.8)),

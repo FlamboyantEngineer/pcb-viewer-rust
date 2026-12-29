@@ -222,7 +222,7 @@ impl Scene3dView {
             let p = [x, y, z].map(f64::from);
             let finite = p.iter().all(|v| v.is_finite());
             let at = finite.then(|| self.data.from_board_of(o.instance, p))??;
-            self.project(at.map(|v| v as f32))
+            self.seen(at)
         };
         match o.kind {
             OverlayKind::Point([x, y]) => Some(Placed {
@@ -260,7 +260,7 @@ impl Scene3dView {
             route.paint(
                 painter,
                 self.seen_side(route.instance),
-                |p| self.project(place(p)?.map(|v| v as f32)),
+                |p| self.seen(place(p)?),
                 |[p, q]| self.project_segment([place(p)?, place(q)?]),
                 self.look.plate(),
                 &mut labels,
