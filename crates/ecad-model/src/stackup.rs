@@ -875,11 +875,7 @@ impl Board {
     /// The build of the board, to look at or to edit. Without a stack-up in the source it is
     /// [`Stackup::standard`] for its thickness.
     pub fn stack(&self) -> Stackup {
-        let thickness = if self.thickness > 0 {
-            self.thickness
-        } else {
-            crate::layer::DEFAULT_BOARD_THICKNESS
-        };
+        let thickness = self.thickness_or_default();
         let foil = |e: &StackEntry| e.material == StackMaterial::Copper;
         let mut stack = if self.stackup.iter().any(foil) {
             let layers = self.stackup.iter().cloned().enumerate();

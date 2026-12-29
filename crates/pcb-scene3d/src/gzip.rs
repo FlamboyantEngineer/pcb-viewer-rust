@@ -7,6 +7,7 @@
 use std::borrow::Cow;
 
 use crate::loaders::ModelError;
+use ecad_model::crc::crc32;
 use miniz_oxide::inflate::stream::{InflateState, inflate};
 use miniz_oxide::{DataFormat, MZError, MZFlush, MZStatus};
 
@@ -148,36 +149,6 @@ fn inflate_raw(
             Err(_) => return Err(ModelError::Damaged),
         }
     }
-}
-
-// anti-slop: allow(copied-block) -- ecad-raster has this table too; neither crate depends on the other
-const fn crc_table() -> [u32; 256] {
-    let mut table = [0u32; 256];
-    let mut n = 0;
-    while n < 256 {
-        let mut c = n as u32;
-        let mut k = 0;
-        while k < 8 {
-            c = if c & 1 != 0 {
-                0xedb8_8320 ^ (c >> 1)
-            } else {
-                c >> 1
-            };
-            k += 1;
-        }
-        table[n] = c;
-        n += 1;
-    }
-    table
-}
-
-static CRC_TABLE: [u32; 256] = crc_table();
-
-/// The CRC-32 of gzip (ISO 3309, reflected polynomial 0xEDB88320).
-fn crc32(data: &[u8]) -> u32 {
-    !data.iter().fold(!0u32, |c, b| {
-        CRC_TABLE[usize::from((c as u8) ^ b)] ^ (c >> 8)
-    })
 }
 
 #[cfg(test)]

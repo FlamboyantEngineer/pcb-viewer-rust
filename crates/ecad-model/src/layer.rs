@@ -87,6 +87,14 @@ impl Layer {
         matches!(self, Layer::Copper(_))
     }
 
+    /// The outer copper layer of a side.
+    pub const fn outer_copper(side: Side) -> Layer {
+        match side {
+            Side::Top => Layer::TOP_COPPER,
+            Side::Bottom => Layer::BOTTOM_COPPER,
+        }
+    }
+
     /// The side a layer belongs to, if it is a top or bottom layer.
     pub fn side(self) -> Option<Side> {
         match self {
@@ -120,28 +128,56 @@ impl Layer {
 
     /// A stable, readable name such as `top_copper`, `inner3_copper` or `bottom_silkscreen`.
     pub fn key(self) -> String {
-        fn side(s: Side) -> &'static str {
-            match s {
-                Side::Top => "top",
-                Side::Bottom => "bottom",
-            }
+        match (self, self.parts()) {
+            (Layer::Copper(0), _) => "top_copper".into(),
+            (Layer::Copper(u8::MAX), _) => "bottom_copper".into(),
+            (Layer::Copper(n), _) => format!("inner{n}_copper"),
+            (_, (kind, _, Some(Side::Top))) => format!("top_{kind}"),
+            (_, (kind, _, Some(Side::Bottom))) => format!("bottom_{kind}"),
+            (_, (kind, Some(n), None)) => format!("{kind}{n}"),
+            (_, (kind, None, None)) => kind.into(),
         }
+    }
+
+    /// The word for the kind of layer, and its number or side.
+    fn parts(self) -> (&'static str, Option<u8>, Option<Side>) {
         match self {
-            Layer::Copper(0) => "top_copper".into(),
-            Layer::Copper(u8::MAX) => "bottom_copper".into(),
-            Layer::Copper(n) => format!("inner{n}_copper"),
-            Layer::Silkscreen(s) => format!("{}_silkscreen", side(s)),
-            Layer::SolderMask(s) => format!("{}_solder_mask", side(s)),
-            Layer::SolderPaste(s) => format!("{}_solder_paste", side(s)),
-            Layer::Adhesive(s) => format!("{}_adhesive", side(s)),
-            Layer::Courtyard(s) => format!("{}_courtyard", side(s)),
-            Layer::Fabrication(s) => format!("{}_fabrication", side(s)),
-            Layer::BoardOutline => "board_outline".into(),
-            Layer::Mechanical(n) => format!("mechanical{n}"),
-            Layer::User(n) => format!("user{n}"),
-            Layer::KeepOut => "keep_out".into(),
-            Layer::Drill => "drill".into(),
+            Layer::Copper(n) => ("copper", Some(n), None),
+            Layer::Silkscreen(s) => ("silkscreen", None, Some(s)),
+            Layer::SolderMask(s) => ("solder_mask", None, Some(s)),
+            Layer::SolderPaste(s) => ("solder_paste", None, Some(s)),
+            Layer::Adhesive(s) => ("adhesive", None, Some(s)),
+            Layer::Courtyard(s) => ("courtyard", None, Some(s)),
+            Layer::Fabrication(s) => ("fabrication", None, Some(s)),
+            Layer::BoardOutline => ("board_outline", None, None),
+            Layer::Mechanical(n) => ("mechanical", Some(n), None),
+            Layer::User(n) => ("user", Some(n), None),
+            Layer::KeepOut => ("keep_out", None, None),
+            Layer::Drill => ("drill", None, None),
         }
+    }
+
+    /// The way back from [`Layer::parts`]: `None` for an unknown word. Asks only for the part that the kind needs.
+    fn from_parts<E>(
+        kind: &str,
+        index: impl Fn() -> Result<u8, E>,
+        side: impl Fn() -> Result<Side, E>,
+    ) -> Result<Option<Layer>, E> {
+        Ok(Some(match kind {
+            "copper" => Layer::Copper(index()?),
+            "silkscreen" => Layer::Silkscreen(side()?),
+            "solder_mask" => Layer::SolderMask(side()?),
+            "solder_paste" => Layer::SolderPaste(side()?),
+            "adhesive" => Layer::Adhesive(side()?),
+            "courtyard" => Layer::Courtyard(side()?),
+            "fabrication" => Layer::Fabrication(side()?),
+            "board_outline" => Layer::BoardOutline,
+            "mechanical" => Layer::Mechanical(index()?),
+            "user" => Layer::User(index()?),
+            "keep_out" => Layer::KeepOut,
+            "drill" => Layer::Drill,
+            _ => return Ok(None),
+        }))
     }
 }
 
@@ -163,35 +199,19 @@ impl std::str::FromStr for Layer {
     /// The way back from [`Layer::key`], in any case.
     fn from_str(key: &str) -> Result<Self, UnknownLayer> {
         let key = key.to_ascii_lowercase();
-        let sided = |side: Side, kind: &str| {
-            Some(match kind {
-                "copper" if side == Side::Top => Layer::TOP_COPPER,
-                "copper" => Layer::BOTTOM_COPPER,
-                "silkscreen" => Layer::Silkscreen(side),
-                "solder_mask" => Layer::SolderMask(side),
-                "solder_paste" => Layer::SolderPaste(side),
-                "adhesive" => Layer::Adhesive(side),
-                "courtyard" => Layer::Courtyard(side),
-                "fabrication" => Layer::Fabrication(side),
-                _ => return None,
-            })
-        };
-        let number = |before: &str, after: &str| {
-            let digits = key.strip_prefix(before)?.strip_suffix(after)?;
-            digits.parse::<u8>().ok()
-        };
-        let layer = match key.as_str() {
-            "board_outline" => Some(Layer::BoardOutline),
-            "keep_out" => Some(Layer::KeepOut),
-            "drill" => Some(Layer::Drill),
-            other => {
-                let top = other.strip_prefix("top_").map(|kind| (Side::Top, kind));
-                let bottom = other.strip_prefix("bottom_");
-                let side = top.or(bottom.map(|kind| (Side::Bottom, kind)));
-                side.and_then(|(side, kind)| sided(side, kind))
-                    .or_else(|| number("inner", "_copper").map(Layer::Copper))
-                    .or_else(|| number("mechanical", "").map(Layer::Mechanical))
-                    .or_else(|| number("user", "").map(Layer::User))
+        let inner = key.strip_prefix("inner");
+        let layer = match (key.as_str(), inner.and_then(|k| k.strip_suffix("_copper"))) {
+            ("top_copper", _) => Some(Layer::TOP_COPPER),
+            ("bottom_copper", _) => Some(Layer::BOTTOM_COPPER),
+            (_, Some(number)) => number.parse().ok().map(Layer::Copper),
+            (_, None) => {
+                let top = key.strip_prefix("top_").map(|kind| (Side::Top, kind));
+                let bottom = key.strip_prefix("bottom_").map(|kind| (Side::Bottom, kind));
+                let (side, kind) = top.or(bottom).unzip();
+                let kind = kind.unwrap_or(&key);
+                let word = kind.trim_end_matches(|c: char| c.is_ascii_digit());
+                let index = || kind[word.len()..].parse().map_err(|_| UnknownLayer);
+                Layer::from_parts(word, index, || side.ok_or(UnknownLayer))?
             }
         };
         // Only the exact key: `inner0_copper` and `user007` are none.
@@ -281,6 +301,14 @@ impl LayerSpan {
         from: Layer::TOP_COPPER,
         to: Layer::BOTTOM_COPPER,
     };
+
+    /// One copper layer alone.
+    pub const fn on(layer: Layer) -> LayerSpan {
+        LayerSpan {
+            from: layer,
+            to: layer,
+        }
+    }
 
     /// Whether the span includes `layer`.
     pub fn contains(self, layer: Layer) -> bool {
@@ -431,6 +459,11 @@ mod tests {
         };
         assert!(!blind.contains(Layer::BOTTOM_COPPER));
         assert!(!LayerSpan::THROUGH.contains(Layer::Silkscreen(Side::Top)));
+        let one = LayerSpan::on(Layer::outer_copper(Side::Bottom));
+        assert!(one.contains(Layer::BOTTOM_COPPER) && !one.contains(Layer::TOP_COPPER));
+        for side in [Side::Top, Side::Bottom] {
+            assert_eq!(Layer::outer_copper(side).side(), Some(side));
+        }
     }
 
     #[test]
@@ -462,6 +495,12 @@ mod tests {
             "user07",
             "top",
             "drill ",
+            "drill1",
+            "top_drill",
+            "top_board_outline",
+            "silkscreen",
+            "copper3",
+            "inner+3_copper",
         ] {
             assert_eq!(wrong.parse::<Layer>(), Err(UnknownLayer), "{wrong}");
         }
@@ -508,25 +547,6 @@ mod serde_impl {
     use serde::ser::SerializeMap;
     use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
-    impl Layer {
-        fn parts(self) -> (&'static str, Option<u8>, Option<Side>) {
-            match self {
-                Layer::Copper(n) => ("copper", Some(n), None),
-                Layer::Silkscreen(s) => ("silkscreen", None, Some(s)),
-                Layer::SolderMask(s) => ("solder_mask", None, Some(s)),
-                Layer::SolderPaste(s) => ("solder_paste", None, Some(s)),
-                Layer::Adhesive(s) => ("adhesive", None, Some(s)),
-                Layer::Courtyard(s) => ("courtyard", None, Some(s)),
-                Layer::Fabrication(s) => ("fabrication", None, Some(s)),
-                Layer::BoardOutline => ("board_outline", None, None),
-                Layer::Mechanical(n) => ("mechanical", Some(n), None),
-                Layer::User(n) => ("user", Some(n), None),
-                Layer::KeepOut => ("keep_out", None, None),
-                Layer::Drill => ("drill", None, None),
-            }
-        }
-    }
-
     impl Serialize for Layer {
         fn serialize<S: Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
             let (kind, index, side) = self.parts();
@@ -542,6 +562,22 @@ mod serde_impl {
             m.end()
         }
     }
+
+    /// The words of [`Layer::parts`], for the message about another one.
+    const KINDS: &[&str] = &[
+        "copper",
+        "silkscreen",
+        "solder_mask",
+        "solder_paste",
+        "adhesive",
+        "courtyard",
+        "fabrication",
+        "board_outline",
+        "mechanical",
+        "user",
+        "keep_out",
+        "drill",
+    ];
 
     #[derive(Deserialize)]
     #[serde(untagged)]
@@ -570,39 +606,8 @@ mod serde_impl {
             let side = r.side.or(old_side);
             let need_index = || index.ok_or_else(|| D::Error::missing_field("index"));
             let need_side = || side.ok_or_else(|| D::Error::missing_field("side"));
-            Ok(match r.kind.as_str() {
-                "copper" => Layer::Copper(need_index()?),
-                "silkscreen" => Layer::Silkscreen(need_side()?),
-                "solder_mask" => Layer::SolderMask(need_side()?),
-                "solder_paste" => Layer::SolderPaste(need_side()?),
-                "adhesive" => Layer::Adhesive(need_side()?),
-                "courtyard" => Layer::Courtyard(need_side()?),
-                "fabrication" => Layer::Fabrication(need_side()?),
-                "board_outline" => Layer::BoardOutline,
-                "mechanical" => Layer::Mechanical(need_index()?),
-                "user" => Layer::User(need_index()?),
-                "keep_out" => Layer::KeepOut,
-                "drill" => Layer::Drill,
-                other => {
-                    return Err(D::Error::unknown_variant(
-                        other,
-                        &[
-                            "copper",
-                            "silkscreen",
-                            "solder_mask",
-                            "solder_paste",
-                            "adhesive",
-                            "courtyard",
-                            "fabrication",
-                            "board_outline",
-                            "mechanical",
-                            "user",
-                            "keep_out",
-                            "drill",
-                        ],
-                    ));
-                }
-            })
+            Layer::from_parts(&r.kind, need_index, need_side)?
+                .ok_or_else(|| D::Error::unknown_variant(&r.kind, KINDS))
         }
     }
 

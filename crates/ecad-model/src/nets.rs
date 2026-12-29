@@ -34,8 +34,7 @@ const SIGNALS: [&str; 24] = [
 /// assert!(!is_ground("GND_SENSE"));
 /// ```
 pub fn is_ground(name: &str) -> bool {
-    // KiCad's name for the net of a pin that nothing is connected to.
-    if name.starts_with("unconnected-(") {
+    if is_unconnected(name) {
         return false;
     }
     let base = name.rsplit('/').next().unwrap_or(name).trim();
@@ -50,6 +49,11 @@ pub fn is_ground(name: &str) -> bool {
         words.map(|w| w.trim_end_matches(|c: char| c.is_ascii_digit()))
     };
     words().any(is_ground_word) && !words().any(|w| SIGNALS.contains(&w))
+}
+
+/// Whether a net is the one that `KiCad` makes for a pin that nothing is connected to, such as `unconnected-(U1-Pad3)`.
+pub fn is_unconnected(name: &str) -> bool {
+    name.starts_with("unconnected-(")
 }
 
 fn is_ground_word(word: &str) -> bool {
@@ -135,6 +139,8 @@ mod tests {
             "unconnected-(J1-/GND-Pad3)",
         ] {
             assert!(!is_ground(name), "{name}");
+            assert_eq!(is_unconnected(name), name.contains("-Pad3"), "{name}");
         }
+        assert!(!is_unconnected("Net-(U1-Pad3)"));
     }
 }

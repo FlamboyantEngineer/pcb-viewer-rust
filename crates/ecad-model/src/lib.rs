@@ -56,13 +56,16 @@
     )
 )]
 
+pub mod base64;
 pub mod board;
+pub mod crc;
 pub mod fabrication;
 pub mod fields;
 pub mod files;
 mod footprint;
 pub mod geometry;
 pub mod impedance;
+pub mod jobs;
 pub mod kicad;
 pub mod layer;
 pub mod length;
@@ -72,9 +75,11 @@ pub mod nets;
 pub mod outline;
 pub mod owner;
 pub mod plane;
+pub mod plane2d;
 pub mod ratsnest;
 pub mod rules;
 pub mod schematic;
+pub mod sets;
 pub mod stackup;
 #[cfg(feature = "statistics")]
 pub mod statistics;

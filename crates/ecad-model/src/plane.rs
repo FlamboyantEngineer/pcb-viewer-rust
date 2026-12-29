@@ -58,14 +58,9 @@ pub fn negative_plane(board: &Board, layer: Layer) -> Option<NegativePlane> {
     let rings: Vec<(BBox, Vec<Vec<Point>>)> = zones
         .iter()
         .map(|&i| {
-            let rings: Vec<Vec<Point>> = zone_area(&board.zones[i])
-                .map(|c| c.flatten(PLANE_TOLERANCE))
-                .collect();
-            let mut bounds = BBox::EMPTY;
-            for p in rings.first().into_iter().flatten() {
-                bounds.include(*p);
-            }
-            (bounds, rings)
+            let rings = flat_area(&board.zones[i]);
+            let outline = rings.first().into_iter().flatten();
+            (outline.copied().collect(), rings)
         })
         .collect();
     // Many vias can lie in one split. Compare a pair of zones only once.
@@ -74,14 +69,8 @@ pub fn negative_plane(board: &Board, layer: Layer) -> Option<NegativePlane> {
         zones
             .iter()
             .zip(&rings)
-            .filter(|(_, (b, rings))| {
-                // The cheap box test first: most zones are far from the hole.
-                (b.min.x..=b.max.x).contains(&p.x)
-                    && (b.min.y..=b.max.y).contains(&p.y)
-                    && rings.split_first().is_some_and(|(outline, holes)| {
-                        in_outline(p, outline) && !holes.iter().any(|h| in_outline(p, h))
-                    })
-            })
+            // The cheap box test first: most zones are far from the hole.
+            .filter(|(_, (bounds, rings))| bounds.contains(p) && in_area(p, rings))
             .map(|(&i, _)| i)
             .reduce(|i, j| {
                 *winners
@@ -144,6 +133,20 @@ fn in_outline(p: Point, ring: &[Point]) -> bool {
     turns != 0
 }
 
+/// Whether `p` is inside the outline, the first of the rings, and in no hole, the others.
+fn in_area(p: Point, rings: &[Vec<Point>]) -> bool {
+    rings.split_first().is_some_and(|(outline, holes)| {
+        in_outline(p, outline) && !holes.iter().any(|h| in_outline(p, h))
+    })
+}
+
+/// The rings of [`zone_area`] as points.
+fn flat_area(zone: &Zone) -> Vec<Vec<Point>> {
+    zone_area(zone)
+        .map(|c| c.flatten(PLANE_TOLERANCE))
+        .collect()
+}
+
 /// Chord tolerance for the zone outlines used to find the plane net at a point, nanometres.
 const PLANE_TOLERANCE: f64 = 1_000.0;
 
@@ -169,13 +172,8 @@ pub fn plane_zone_beats(board: &Board, j: usize, i: usize) -> bool {
     {
         return j > i;
     }
-    let rings = |zone| -> Vec<Vec<Point>> {
-        zone_area(zone)
-            .map(|c| c.flatten(PLANE_TOLERANCE))
-            .collect()
-    };
     // Crossing or touching any boundary rules out a split.
-    if lies_within(&rings(earlier), &rings(later)) {
+    if lies_within(&flat_area(earlier), &flat_area(later)) {
         j < i
     } else {
         j > i
@@ -184,20 +182,15 @@ pub fn plane_zone_beats(board: &Board, j: usize, i: usize) -> bool {
 
 /// Whether the area of `island`, an outline and its holes, lies in that of `host` without touching its edge.
 fn lies_within(island: &[Vec<Point>], host: &[Vec<Point>]) -> bool {
-    let inside = |p: Point, area: &[Vec<Point>]| {
-        area.split_first().is_some_and(|(outline, holes)| {
-            in_outline(p, outline) && !holes.iter().any(|h| in_outline(p, h))
-        })
-    };
     let corner = |ring: &Vec<Point>| ring.first().copied();
     let edges = |ring: &[Point]| -> Vec<[Point; 2]> {
         let next = ring.iter().cycle().skip(1);
         ring.iter().zip(next).map(|(&a, &b)| [a, b]).collect()
     };
     let around: Vec<[Point; 2]> = host.iter().flat_map(|r| edges(r)).collect();
-    island.first().and_then(corner).is_some_and(|p| inside(p, host))
+    island.first().and_then(corner).is_some_and(|p| in_area(p, host))
         // A hole of the host in the island is board that the island covers and the host does not.
-        && !host.iter().skip(1).filter_map(corner).any(|p| inside(p, island))
+        && !host.iter().skip(1).filter_map(corner).any(|p| in_area(p, island))
         && !island.iter().flat_map(|r| edges(r)).any(|e| around.iter().any(|f| edges_meet(e, *f)))
 }
 

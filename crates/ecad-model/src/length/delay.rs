@@ -19,11 +19,9 @@
 #[cfg(feature = "serde")]
 use serde::{Deserialize, Serialize};
 
-use std::collections::HashMap;
-
 use crate::board::{Board, Pad};
 use crate::geometry::Coord;
-use crate::layer::{DEFAULT_BOARD_THICKNESS, Layer, StackEntry};
+use crate::layer::{Layer, StackEntry};
 
 /// Permittivity assumed for a dielectric the source gives none for (FR-4 core, as KiCad).
 pub const DEFAULT_DIELECTRIC_CONSTANT: f64 = 4.5;
@@ -119,11 +117,7 @@ impl DelayModel {
             runs.into_iter().map(|(t, te, _)| (t, te)).collect()
         } else {
             assumed = true;
-            let thickness = if board.thickness > 0 {
-                board.thickness
-            } else {
-                DEFAULT_BOARD_THICKNESS
-            } as f64;
+            let thickness = board.thickness_or_default() as f64;
             let n = copper.len().max(2) - 1;
             vec![
                 (
@@ -224,9 +218,4 @@ impl LayerDelay {
         };
         eff.sqrt() * VACUUM_PS_PER_NM
     }
-}
-
-/// Copper layer heights keyed by layer, for barrels.
-pub(crate) fn heights_map(heights: &[(Layer, f64)]) -> HashMap<Layer, f64> {
-    heights.iter().copied().collect()
 }
