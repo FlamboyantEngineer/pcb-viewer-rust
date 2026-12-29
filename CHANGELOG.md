@@ -64,7 +64,8 @@ variant `Iges`, so a `match` on it needs an arm for it. `MODEL_EXTENSIONS` has n
 
 ### Matrices
 
-`pcb_scene3d::math::is_mirrored` tells whether a matrix turns a body into its mirror image.
+`pcb_scene3d::math::is_mirrored` tells whether a matrix turns a body into its mirror image. `math::bounds` gives the least and the
+greatest coordinates of points.
 
 ### View cube
 
@@ -359,6 +360,8 @@ New:
   a scene. `Raycaster::pick` finds what a ray meets, `ModelStream` loads models beside any window, and
   `Scene3dData::from_model` makes a scene of one model file. `to_board_of`, `from_board_of` and `instance_board` give the
   coordinates of each board of an assembly.
+- `Surface::is_laminate` tells the body of a board, rigid or flexible. `pcb_scene3d::levels` has the usual thicknesses of copper,
+  finish, mask and paste.
 - **Contacts**: `contact::clearances` and `contact::bodies_of` check a scene, `contact::ClearanceChecker` checks one again after
   each move, and `Clearances::body` names the bodies of a pair.
 - **JSON**: `serde` covers `Clip`, `ReviewState`, `GeometryRevision` and what the sections below name. `Clearances` are written only.

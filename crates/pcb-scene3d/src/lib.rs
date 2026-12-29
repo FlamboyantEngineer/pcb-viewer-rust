@@ -60,7 +60,7 @@ pub mod jobs;
 #[cfg(feature = "kicad")]
 pub mod kicad;
 mod layer;
-mod levels;
+pub mod levels;
 pub mod loaders;
 pub mod math;
 pub mod mesh;

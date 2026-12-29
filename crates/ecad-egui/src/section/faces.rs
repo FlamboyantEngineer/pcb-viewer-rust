@@ -12,7 +12,7 @@ use std::sync::Arc;
 use egui_glow::glow::{self, HasContext as _};
 
 use crate::field::gpu::Surface;
-use crate::glsl::{ContextId, Once, Program, uniforms};
+use crate::glsl::{ContextId, Once, Program, adopt, uniforms};
 use crate::scene3d::cut::muted;
 use crate::scene3d::{BufferKey, CpuMesh, Orphan, abandon};
 
@@ -64,11 +64,7 @@ impl FaceGpu {
         faces: impl Iterator<Item = &'a CpuMesh> + Clone,
         vp: &[f32; 16],
     ) {
-        let context = ContextId::of(gl);
-        if self.context.as_ref() != Some(&context) {
-            *self = Self::default();
-            self.context = Some(context);
-        }
+        adopt(self, &ContextId::of(gl), |g| &mut g.context);
         let used: HashSet<_> = faces.clone().map(BufferKey::of).collect();
         for (_, unused) in self.faces.extract_if(|key, _| !used.contains(key)) {
             unused.free(gl);

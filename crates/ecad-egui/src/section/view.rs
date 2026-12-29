@@ -16,6 +16,7 @@ use crate::camera::Camera2d;
 use crate::field::gpu::{FieldGpu, paint_flat};
 use crate::field::pick::{Bound, Candidate, Picker, bind_planes, probe};
 use crate::field::{FieldPlane, Pin, Probe, pins};
+use crate::glsl::paint_with;
 use crate::navigation::{self, Keys, NavigationScheme, let_go_at};
 use crate::scene3d::cut::{Cutter, Placed, Rank, muted};
 use crate::scene3d::{CpuMesh, MeshId, Scene3dData, Scene3dLook, SceneWord};
@@ -518,23 +519,16 @@ impl SectionView {
 
     fn paint_faces(&self, painter: &Painter, rect: Rect, section: &Section<'_>) {
         let vp = view_proj(&self.camera, rect, section.plane);
-        let (bodies, gpu) = (Arc::clone(&self.bodies), Arc::clone(&self.faces));
-        let ctx = painter.ctx().clone();
-        let paint = egui_glow::CallbackFn::new(move |_, painter| {
-            let Ok(mut gpu) = gpu.lock() else {
-                return;
-            };
-            crate::scene3d::free_orphans(painter.gl());
-            let was_refused = gpu.is_refused();
-            gpu.paint(painter.gl(), faces(&bodies), &vp);
-            if gpu.is_refused() != was_refused {
-                ctx.request_repaint();
-            }
-        });
-        painter.add(egui::PaintCallback {
+        let bodies = Arc::clone(&self.bodies);
+        paint_with(
+            painter,
             rect,
-            callback: Arc::new(paint),
-        });
+            &self.faces,
+            FaceGpu::is_refused,
+            move |gpu, gl| {
+                gpu.paint(gl, faces(&bodies), &vp);
+            },
+        );
     }
 
     fn paint_field(&self, painter: &Painter, rect: Rect, section: &Section<'_>) {

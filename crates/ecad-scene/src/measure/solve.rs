@@ -15,6 +15,7 @@ use super::{
     Query, Subject,
 };
 use crate::assembly::{Certainty, Feature, FeatureId, FeatureKind, Features, Shape};
+use crate::scene3d::instance::corners;
 use crate::scene3d::{CpuMesh, Scene3dData};
 
 /// Sine below which two directions count as parallel, for a corner between them would be anywhere.
@@ -361,8 +362,8 @@ const ENDLESS: (f64, f64) = (f64::NEG_INFINITY, f64::INFINITY);
 /// in pieces, so that the tree of the others need not be searched for the whole of it.
 fn stick((on, along): Line, reach: (f64, f64), (low, high): (V3, V3), at: &Transform) -> Soup {
     const PIECES: u32 = 64;
-    let corner = |i: usize| [0, 1, 2].map(|k| if i >> k & 1 == 0 { low[k] } else { high[k] });
-    let (from, to) = range((0..8).map(|i| dot(sub(at.point(corner(i)), on), along)));
+    let corners = corners(low, high).into_iter();
+    let (from, to) = range(corners.map(|p| dot(sub(at.point(p), on), along)));
     let [from, to] = [from, to].map(|far| far.max(reach.0).min(reach.1));
     let place = |i: u32| {
         let part = f64::from(i) / f64::from(PIECES);

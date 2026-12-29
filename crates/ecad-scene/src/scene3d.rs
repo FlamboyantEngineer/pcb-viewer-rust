@@ -36,4 +36,4 @@ pub use stream::ModelStream;
 pub use surface::Surface;
 
 pub(crate) use data::{EMPTY_BOX, grow, m32, next_generation};
-pub(crate) use picking::BufferKey;
+pub(crate) use picking::{BufferKey, Buffers};
