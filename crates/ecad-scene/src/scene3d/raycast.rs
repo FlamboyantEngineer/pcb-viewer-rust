@@ -209,8 +209,7 @@ pub fn pick(
     let opaque = |i: &usize, m: &CpuMesh| (how.is_opaque)(*i, m);
     let board = || scene().filter(|(i, m, _)| hides_components(m) && opaque(i, m));
     // The copper lies on the laminate, which hides the same parts with fewer triangles.
-    let is_laminate = |m: &CpuMesh| matches!(m.surface, Surface::Laminate | Surface::FlexLaminate);
-    let laminate = board().any(|(_, m, _)| is_laminate(m));
+    let laminate = board().any(|(_, m, _)| m.surface.is_laminate());
     let board = board().filter(|(_, m, _)| !(laminate && m.surface.is_copper()));
     let faces = caps().filter(|(i, m, _)| m.component.is_none() && opaque(i, m));
     let before = distance - slack(distance);

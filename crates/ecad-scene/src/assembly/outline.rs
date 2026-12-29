@@ -166,17 +166,19 @@ fn knots(points: &[V3]) -> Vec<V3> {
     out
 }
 
+/// A straight edge that runs the way of [`canonical`], whichever end comes first.
+pub(super) fn straight(from: V3, to: V3) -> Shape {
+    let along = sub(to, from);
+    if dot(canonical(along), along) < 0.0 {
+        Shape::Line { from: to, to: from }
+    } else {
+        Shape::Line { from, to }
+    }
+}
+
 fn line(points: &[V3]) -> Shape {
     match points {
-        [from, .., to] => {
-            let along = sub(*to, *from);
-            let (from, to) = if dot(canonical(along), along) < 0.0 {
-                (*to, *from)
-            } else {
-                (*from, *to)
-            };
-            Shape::Line { from, to }
-        }
+        [from, .., to] => straight(*from, *to),
         _ => Shape::Freeform,
     }
 }

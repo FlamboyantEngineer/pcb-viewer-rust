@@ -12,7 +12,7 @@ use super::{BodyId, MeasureError, Subject};
 use crate::assembly::{
     Feature, FeatureId, FeatureKind, FeaturePart, Features, Shape, SuppliedFeature, Topology,
 };
-use crate::scene3d::{BufferKey, CpuMesh, MeshId, Scene3dData, Surface};
+use crate::scene3d::{BufferKey, Buffers, CpuMesh, MeshId, Scene3dData, Surface};
 
 /// What `f64` leaves of a coordinate, millimetres.
 pub(super) const DIGITS: f64 = 1e-9;
@@ -195,7 +195,7 @@ fn average(points: impl Iterator<Item = V3>) -> V3 {
 }
 
 /// The least and the most of some numbers.
-pub(super) fn range(all: impl Iterator<Item = f64>) -> (f64, f64) {
+pub(crate) fn range(all: impl Iterator<Item = f64>) -> (f64, f64) {
     all.fold((f64::INFINITY, f64::NEG_INFINITY), |(low, high), v| {
         (low.min(v), high.max(v))
     })
@@ -425,9 +425,6 @@ struct Known {
     /// [`Solids::now`] when it was last asked for.
     used: u64,
 }
-
-/// The vertices and the indices of a mesh.
-type Buffers = (Arc<[f32]>, Arc<[u32]>);
 
 /// What an address in a [`Key`] belongs to.
 #[derive(Clone)]
@@ -673,8 +670,7 @@ impl Solids {
         if matches!(feature.shape, Shape::Line { .. }) {
             return true;
         }
-        let all = features.supply_of(scene, instance);
-        let given = (all.iter().flat_map(|all| all.iter())).find(|f| f.number == number);
+        let given = features.given_one(scene, instance, number);
         given.is_some_and(|given| match given.kind {
             FeatureKind::Edge => given.outline.iter().any(|line| !line.is_empty()),
             FeatureKind::Face => given.triangles.iter().any(|(mesh, triangle)| {
@@ -715,7 +711,7 @@ impl Solids {
             Slack {
                 grain: DIGITS + points.map(|p| rounding([&p])).fold(0.0, f64::max),
                 chord: mesh_chord(scene, features, mesh),
-                _source: (Arc::clone(&mesh.vertices), Arc::clone(&mesh.indices)),
+                _source: mesh.buffers(),
             }
         });
         (known.grain, known.chord)
@@ -755,8 +751,7 @@ impl Solids {
         if solid.soup.is_empty() {
             return Err(MeasureError::NoGeometry);
         }
-        let source = |m: &&CpuMesh| (Arc::clone(&m.vertices), Arc::clone(&m.indices));
-        let source = Source::Body(meshes.iter().map(source).collect());
+        let source = Source::Body(meshes.iter().map(|m| m.buffers()).collect());
         Ok(self.keep(key, &meshes, source, solid))
     }
 }

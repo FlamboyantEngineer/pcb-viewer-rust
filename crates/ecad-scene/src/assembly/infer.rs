@@ -10,14 +10,16 @@ use std::sync::OnceLock;
 
 use ecad_field::Transform;
 use ecad_field::geometry::{V3, add, cross, dot, length, scaled, sub, unit};
-use pcb_scene3d::math::normal_transform;
+use ecad_model::plane2d::distance;
+use pcb_scene3d::math::{bounds, normal_transform};
 use pcb_scene3d::nearest::Soup;
 
 use super::outline::{
     CHORDS, CLEAR, Edge, FLAT, PIECES, ROUND, STRAIGHT, across, angle, canonical, edges,
-    fit_circle, off_round, tidy,
+    fit_circle, off_round, straight, tidy,
 };
 use super::{Pose, Shape};
+use crate::measure::solid::range;
 use crate::scene3d::CpuMesh;
 use crate::scene3d::grid::Grid;
 use crate::scene3d::picking::face;
@@ -53,7 +55,7 @@ impl Boxes {
     pub fn new<'a>(groups: impl IntoIterator<Item = &'a [V3]>) -> Self {
         // As a triangle from corner to corner of it.
         let boxes = groups.into_iter().map(|points| {
-            let (low, high) = around(points);
+            let (low, high) = bounds(points.iter().copied());
             [low, high, high]
         });
         Self(Soup::new(boxes))
@@ -130,15 +132,6 @@ pub struct Topology {
     grid: OnceLock<Grid>,
 }
 
-/// The least and the greatest coordinates of some points.
-fn around(points: &[V3]) -> (V3, V3) {
-    let none = ([f64::INFINITY; 3], [f64::NEG_INFINITY; 3]);
-    points.iter().fold(none, |(low, high), p| {
-        let each = |of: fn(f64, f64) -> f64, b: V3| [0, 1, 2].map(|k| of(b[k], p[k]));
-        (each(f64::min, low), each(f64::max, high))
-    })
-}
-
 /// A shape after a move. The sign of an axis that is `free` is that of its largest coordinate.
 fn placed(shape: &Shape, by: &Transform, free: bool) -> Shape {
     let signed = |v: V3| {
@@ -168,14 +161,7 @@ fn placed(shape: &Shape, by: &Transform, free: bool) -> Shape {
             axis: signed(axis),
             radius,
         },
-        Shape::Line { from, to } => {
-            let along = sub(to, from);
-            if dot(canonical(along), along) < 0.0 {
-                Shape::Line { from: to, to: from }
-            } else {
-                Shape::Line { from, to }
-            }
-        }
+        Shape::Line { from, to } => straight(from, to),
         other @ (Shape::Freeform | Shape::Ambiguous) => other,
     }
 }
@@ -213,12 +199,10 @@ struct Work {
 
 impl Work {
     fn new(mesh: &CpuMesh, place: &Transform, coats: [f64; 2]) -> Self {
-        let heights = || mesh.positions().map(|p| f64::from(p[2]));
         let (low, high) = if coats.iter().all(|c| *c == 0.0) {
             (0.0, 0.0)
         } else {
-            let none = (f64::INFINITY, f64::NEG_INFINITY);
-            heights().fold(none, |(l, h), z| (l.min(z), h.max(z)))
+            range(mesh.positions().map(|p| p[2].into()))
         };
         let (turn, _) = normal_transform(place.matrix());
         let mut known: HashMap<[i64; 3], u32> = HashMap::new();
@@ -486,32 +470,33 @@ impl Rounds<'_> {
         // Of the four ends two are the line that the strips share.
         let mut three = first.to_vec();
         let apart = |p: &[f64; 2]| {
-            let near = |q: &[f64; 2]| (p[0] - q[0]).hypot(p[1] - q[1]);
-            first.iter().map(near).fold(f64::INFINITY, f64::min)
+            let near = first.iter().map(|q| distance(*p, *q));
+            near.fold(f64::INFINITY, f64::min)
         };
         three.extend(second.iter().max_by(|p, q| apart(p).total_cmp(&apart(q))));
         let (middle, radius) = fit_circle(&three)?;
         let slack = off_round(radius);
         let is_on = |ends: &[[f64; 2]; 2]| {
             ends.iter()
-                .all(|p| ((p[0] - middle[0]).hypot(p[1] - middle[1]) - radius).abs() < slack)
+                .all(|p| (distance(*p, middle) - radius).abs() < slack)
         };
         // Half the angle that a strip takes of the circle.
         let half = |[p, q]: [[f64; 2]; 2]| {
-            let chord = (p[0] - q[0]).hypot(p[1] - q[1]);
-            (chord / (2.0 * radius)).min(1.0).asin().to_degrees()
+            (distance(p, q) / (2.0 * radius))
+                .min(1.0)
+                .asin()
+                .to_degrees()
         };
         let mut strips = vec![a];
         let mut points = Vec::new();
         let mut seen = HashSet::from([a]);
-        let mut queue = VecDeque::from([a]);
+        let mut queue = VecDeque::from([(a, first)]);
         let mut steps: Vec<Step> = Vec::new();
         let mut sharpest: f64 = 0.0;
         let mut turned = [0.0; 3];
-        while let Some(strip) = queue.pop_front() {
+        while let Some((strip, own)) = queue.pop_front() {
             #[cfg(test)]
             FOLLOWED.set(FOLLOWED.get() + 1);
-            let own = self.ends(strip, axis, base)?;
             points.extend(own);
             for other in &self.beside[strip] {
                 let flat = &self.flats[*other];
@@ -519,16 +504,16 @@ impl Rounds<'_> {
                 let turn = angle(one, flat.normal);
                 // A flat side that runs into a rounded corner also has its ends on some large circle, but
                 // the strips of the corner turn by more than theirs would.
-                let fits = |ends: [[f64; 2]; 2]| {
-                    let expected = half(own) + half(ends);
-                    is_on(&ends) && (turn - expected).abs() < 1.0 + 0.25 * expected
+                let fits = |ends: &[[f64; 2]; 2]| {
+                    let expected = half(own) + half(*ends);
+                    is_on(ends) && (turn - expected).abs() < 1.0 + 0.25 * expected
                 };
-                if taken[*other]
-                    || dot(flat.normal, axis).abs() > 5e-3
-                    || !self.ends(*other, axis, base).is_some_and(fits)
-                {
+                if taken[*other] || dot(flat.normal, axis).abs() > 5e-3 {
                     continue;
                 }
+                let Some(ends) = self.ends(*other, axis, base).filter(fits) else {
+                    continue;
+                };
                 steps.push((strip, *other));
                 sharpest = sharpest.max(turn);
                 let step = cross(one, flat.normal);
@@ -536,7 +521,7 @@ impl Rounds<'_> {
                 turned = add(turned, scaled(step, sign));
                 if seen.insert(*other) {
                     strips.push(*other);
-                    queue.push_back(*other);
+                    queue.push_back((*other, ends));
                 }
             }
         }
@@ -564,9 +549,7 @@ impl Rounds<'_> {
             let heights = (strips.iter())
                 .flat_map(|s| &self.flats[*s].corners)
                 .map(|i| dot(self.work.corners[*i as usize], axis));
-            let (low, high) = heights.fold((f64::INFINITY, f64::NEG_INFINITY), |(l, h), z| {
-                (l.min(z), h.max(z))
-            });
+            let (low, high) = range(heights);
             let foot = add(scaled(u, x), scaled(v, y));
             Shape::Cylinder {
                 point: add(foot, scaled(axis, f64::midpoint(low, high))),

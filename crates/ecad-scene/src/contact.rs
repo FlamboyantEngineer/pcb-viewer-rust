@@ -15,7 +15,7 @@ use pcb_scene3d::math::{IDENTITY, Mat4};
 use crate::MeshId;
 use crate::assembly::LengthUnit;
 use crate::measure::{BodyId, BodyPart, Unit};
-use crate::scene3d::{BufferKey, CpuMesh, Scene3dData};
+use crate::scene3d::{BufferKey, Buffers, CpuMesh, Scene3dData};
 
 /// The geometry of the body that some meshes of a scene are together, in the frame of the scene.
 ///
@@ -132,9 +132,6 @@ fn meshes_of(scene: &Scene3dData) -> BTreeMap<(u32, Option<usize>), Vec<&CpuMesh
 
 /// The meshes of a body by their buffers and the bits of their places in its instance.
 type BodyKey = Vec<(BufferKey, [u64; 16])>;
-
-/// The corners and the triangles of a mesh.
-type Buffers = (Arc<[f32]>, Arc<[u32]>);
 
 /// Geometry in the frame of its instance, which copies of a part share.
 #[derive(Debug)]
@@ -311,9 +308,7 @@ impl ClearanceChecker {
             let shared = self.shared.entry(key.clone());
             let shared = shared.or_insert_with(|| Shared {
                 made: made(meshes.iter().map(|m| (*m, placed(scene, m)))).map(Arc::new),
-                _buffers: (meshes.iter())
-                    .map(|m| (Arc::clone(&m.vertices), Arc::clone(&m.indices)))
-                    .collect(),
+                _buffers: meshes.iter().map(|m| m.buffers()).collect(),
             });
             let added = match &shared.made {
                 Ok(own) => assembly.insert(id, revision, Arc::clone(own), place),

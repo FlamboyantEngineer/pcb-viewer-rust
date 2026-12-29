@@ -269,7 +269,7 @@ impl BodyId {
     #[doc(hidden)]
     pub fn meshes(self, scene: &Scene3dData) -> impl Iterator<Item = &CpuMesh> {
         let is_own = move |id: &MeshId| id.instance == self.instance && self.part.has(id.component);
-        (scene.meshes.iter()).filter(move |m| is_own(&m.id) && m.color[3] > 0.0)
+        (scene.meshes.iter()).filter(move |m| is_own(&m.id) && m.has_pixels())
     }
 }
 
@@ -439,10 +439,9 @@ impl Unit {
     /// The most decimals that are written.
     fn decimals(self, length: LengthUnit) -> usize {
         match (self, length) {
-            (Self::Degree, _) | (Self::Millimetre, LengthUnit::Mil) => 3,
-            (Self::Millimetre | Self::SquareMillimetre, LengthUnit::Mm) => 4,
-            (Self::Millimetre | Self::SquareMillimetre, LengthUnit::Inch) => 6,
+            (Self::Degree, _) => 3,
             (Self::SquareMillimetre, LengthUnit::Mil) => 1,
+            (Self::Millimetre | Self::SquareMillimetre, _) => length.decimals(),
         }
     }
 

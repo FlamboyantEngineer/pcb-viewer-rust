@@ -35,6 +35,10 @@ impl BufferKey {
     }
 }
 
+/// The vertices and the triangles of a mesh ([`CpuMesh::buffers`]). What is found by a [`BufferKey`] keeps them,
+/// so that no other buffers get their addresses.
+pub(crate) type Buffers = (Arc<[f32]>, Arc<[u32]>);
+
 /// A surface that a ray may meet.
 #[doc(hidden)]
 #[derive(Clone)]
@@ -69,7 +73,7 @@ pub struct Spot {
 /// A mesh that was met.
 struct Met {
     // Held so that the addresses in its key stay its own.
-    _buffers: (Arc<[f32]>, Arc<[u32]>),
+    _buffers: Buffers,
     grid: Grid,
 }
 
@@ -132,7 +136,7 @@ impl Picker {
             .inverse();
         let (origin, dir) = (back.point(origin), back.direction(dir));
         let met = (self.grids.entry(BufferKey::of(mesh))).or_insert_with(|| Met {
-            _buffers: (Arc::clone(&mesh.vertices), Arc::clone(&mesh.indices)),
+            _buffers: mesh.buffers(),
             grid: Grid::new(mesh),
         });
         let (near, far) = ray_box(single(origin), single(dir), &padded(&met.grid.bounds))?;
