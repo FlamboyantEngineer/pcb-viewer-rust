@@ -11,6 +11,7 @@ use super::spline::{Knots, Weighted, is_same, plain};
 use super::surface::Surface;
 use crate::math::{cross, length, normalize};
 use crate::step::source::Frame;
+use crate::step::text::exact;
 
 /// Items on a line, which a STEP file keeps short.
 const ROW: usize = 12;
@@ -28,15 +29,69 @@ pub(crate) struct Part {
     pub is_inside_out: bool,
 }
 
-/// A file, and which part each `ADVANCED_FACE` belongs to, by its place among the parts of all bodies.
+/// The product that [`write`] adds.
 pub(crate) struct Written {
-    pub text: String,
+    /// Its `PRODUCT_DEFINITION`.
+    pub definition: u64,
+    /// Its first representation. `None` without bodies.
+    pub shape: Option<u64>,
+    /// Which part each `ADVANCED_FACE` belongs to, by its place among the parts of all bodies.
     pub parts: HashMap<u64, usize>,
 }
 
-struct Writer {
-    out: String,
-    last: u64,
+/// The entities of a STEP file that is being made, numbered in their order.
+#[derive(Debug, Default)]
+pub(crate) struct Entities {
+    pub text: String,
+    /// The highest id.
+    pub last: u64,
+}
+
+impl Entities {
+    pub(crate) fn add(&mut self, entity: &str) -> u64 {
+        self.last += 1;
+        self.write(self.last, entity);
+        self.last
+    }
+
+    /// An entity with an id that its caller has counted in [`Self::last`].
+    pub(crate) fn write(&mut self, id: u64, entity: &str) {
+        let _ = writeln!(self.text, "#{id}={entity};");
+    }
+
+    /// The context of shapes in millimetres and radians.
+    pub(crate) fn shape_context(&mut self) -> u64 {
+        let mm = self.add("(LENGTH_UNIT()NAMED_UNIT(*)SI_UNIT(.MILLI.,.METRE.))");
+        let radian = self.add("(NAMED_UNIT(*)PLANE_ANGLE_UNIT()SI_UNIT($,.RADIAN.))");
+        let steradian = self.add("(NAMED_UNIT(*)SI_UNIT($,.STERADIAN.)SOLID_ANGLE_UNIT())");
+        let near = self.add(&format!(
+            "UNCERTAINTY_MEASURE_WITH_UNIT(LENGTH_MEASURE(1.E-03),#{mm},'distance_accuracy_value','')"
+        ));
+        self.add(&format!(
+            "(GEOMETRIC_REPRESENTATION_CONTEXT(3)GLOBAL_UNCERTAINTY_ASSIGNED_CONTEXT((#{near}))\
+             GLOBAL_UNIT_ASSIGNED_CONTEXT((#{mm},#{radian},#{steradian}))REPRESENTATION_CONTEXT('',''))"
+        ))
+    }
+
+    /// The file. `about` says what it is.
+    pub(crate) fn file(self, name: &str, about: &str) -> String {
+        let head = format!(
+            "ISO-10303-21;\nHEADER;\nFILE_DESCRIPTION(({}),'2;1');\n\
+             FILE_NAME({},'1970-01-01T00:00:00',(''),(''),'pcb-scene3d','pcb-scene3d','');\n\
+             FILE_SCHEMA(('AUTOMOTIVE_DESIGN {{ 1 0 10303 214 1 1 1 1 }}'));\nENDSEC;\nDATA;\n",
+            quoted(about),
+            quoted(name)
+        );
+        // In place, for a board with all its copper takes hundreds of megabytes.
+        let mut text = self.text;
+        text.insert_str(0, &head);
+        text.push_str("ENDSEC;\nEND-ISO-10303-21;\n");
+        text
+    }
+}
+
+struct Writer<'a> {
+    out: &'a mut Entities,
     styles: HashMap<[u32; 3], u64>,
     /// The points, directions and so on that stand in the file already.
     known: HashMap<String, u64>,
@@ -44,23 +99,7 @@ struct Writer {
 
 pub(crate) fn real(v: f64) -> String {
     // Beyond this a millimetre means nothing, and rounding makes zeros of what should be some.
-    let v = (v * 1e11).round() / 1e11 + 0.0;
-    let text = format!("{v:?}");
-    let Some((digits, exponent)) = text.split_once('e') else {
-        return text;
-    };
-    let point = if digits.contains('.') { "" } else { "." };
-    format!("{digits}{point}E{exponent}")
-}
-
-/// A knot or weight, exact.
-fn exact(v: f64) -> String {
-    let text = format!("{v:?}");
-    match text.split_once('e') {
-        Some((digits, exponent)) if digits.contains('.') => format!("{digits}E{exponent}"),
-        Some((digits, exponent)) => format!("{digits}.E{exponent}"),
-        None => text,
-    }
+    exact((v * 1e11).round() / 1e11 + 0.0)
 }
 
 fn joined(items: impl Iterator<Item = String>) -> String {
@@ -99,11 +138,9 @@ fn flag(v: bool) -> &'static str {
     if v { ".T." } else { ".F." }
 }
 
-impl Writer {
+impl Writer<'_> {
     fn add(&mut self, entity: &str) -> u64 {
-        self.last += 1;
-        let _ = writeln!(self.out, "#{}={entity};", self.last);
-        self.last
+        self.out.add(entity)
     }
 
     /// An entity that others can share.
@@ -351,18 +388,16 @@ fn knots(k: &Knots) -> [String; 2] {
     [format!("({counts})"), format!("({knots})")]
 }
 
-/// Writes the bodies as one product. `about` says what the file is. With `is_apart` a hollow is a body of its
-/// own.
+/// Adds the bodies as one product. With `is_apart` a hollow is a body of its own.
 pub(crate) fn write(
+    out: &mut Entities,
     name: &str,
-    about: &str,
     bodies: &[Body],
     faces: &[Face],
     is_apart: bool,
 ) -> Written {
     let mut w = Writer {
-        out: String::new(),
-        last: 0,
+        out,
         styles: HashMap::new(),
         known: HashMap::new(),
     };
@@ -384,16 +419,7 @@ pub(crate) fn write(
         "PRODUCT_DEFINITION('design','',#{formation},#{context})"
     ));
     let shape = w.add(&format!("PRODUCT_DEFINITION_SHAPE('','',#{definition})"));
-    let mm = w.add("(LENGTH_UNIT()NAMED_UNIT(*)SI_UNIT(.MILLI.,.METRE.))");
-    let radian = w.add("(NAMED_UNIT(*)PLANE_ANGLE_UNIT()SI_UNIT($,.RADIAN.))");
-    let steradian = w.add("(NAMED_UNIT(*)SI_UNIT($,.STERADIAN.)SOLID_ANGLE_UNIT())");
-    let near = w.add(&format!(
-        "UNCERTAINTY_MEASURE_WITH_UNIT(LENGTH_MEASURE(1.E-03),#{mm},'distance_accuracy_value','')"
-    ));
-    let context = w.add(&format!(
-        "(GEOMETRIC_REPRESENTATION_CONTEXT(3)GLOBAL_UNCERTAINTY_ASSIGNED_CONTEXT((#{near}))\
-         GLOBAL_UNIT_ASSIGNED_CONTEXT((#{mm},#{radian},#{steradian}))REPRESENTATION_CONTEXT('',''))"
-    ));
+    let context = w.out.shape_context();
     let origin = w.placement([0.0; 3], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]);
 
     let mut parts = HashMap::new();
@@ -476,14 +502,9 @@ pub(crate) fn write(
             refs(&items)
         ));
     }
-    let head = format!(
-        "ISO-10303-21;\nHEADER;\nFILE_DESCRIPTION(({}),'2;1');\n\
-         FILE_NAME({title},'1970-01-01T00:00:00',(''),(''),'pcb-scene3d','pcb-scene3d','');\n\
-         FILE_SCHEMA(('AUTOMOTIVE_DESIGN {{ 1 0 10303 214 1 1 1 1 }}'));\nENDSEC;\nDATA;\n",
-        quoted(about)
-    );
     Written {
-        text: format!("{head}{}ENDSEC;\nEND-ISO-10303-21;\n", w.out),
+        definition,
+        shape: first,
         parts,
     }
 }

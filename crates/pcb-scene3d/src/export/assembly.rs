@@ -1,7 +1,6 @@
 //! Parts and where they stand, written as an assembly.
 
 use std::collections::HashMap;
-use std::fmt::Write as _;
 use std::hash::{DefaultHasher, Hash, Hasher};
 
 use ecad_model::board::ModelFormat;
@@ -9,10 +8,13 @@ use ecad_model::board::ModelFormat;
 use super::facets;
 use super::prism::Shapes;
 use crate::gzip::unpacked;
-use crate::iges::{self, write};
+use crate::iges::write::{self, Entities};
 use crate::loaders::{LoadedModel, ModelError, read_bytes, sniff_format};
 use crate::math::{IDENTITY, Mat4};
 use crate::step::{decode, text};
+
+/// The highest id that a part can have. It leaves ids for what the assembly adds behind the parts.
+const HIGHEST: u64 = u64::MAX / 2;
 
 /// A part of a [`StepAssembly`], which can stand in many places.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -52,8 +54,7 @@ struct Group {
 /// An assembly that is being put together. [`Self::finish`] gives the file.
 #[derive(Debug)]
 pub struct StepAssembly {
-    out: String,
-    last: u64,
+    out: Entities,
     /// The products of each part. A file can hold several.
     parts: Vec<Vec<Product>>,
     /// The part of each file, by what is in it.
@@ -74,8 +75,7 @@ impl StepAssembly {
     /// An assembly without parts.
     pub fn new(name: &str) -> Self {
         Self {
-            out: String::new(),
-            last: 0,
+            out: Entities::default(),
             parts: Vec::new(),
             known: HashMap::new(),
             groups: vec![Group {
@@ -153,7 +153,7 @@ impl StepAssembly {
         };
         let part = match format {
             ModelFormat::Step => self.step(name, &decode(&unpacked(bytes)?))?,
-            ModelFormat::Iges => self.step(name, &iges::to_step(bytes)?.step)?,
+            ModelFormat::Iges => self.step(name, &crate::iges::to_step(bytes)?.step)?,
             _ => self.model(name, &read_bytes(bytes, format)?, &IDENTITY)?,
         };
         self.known.insert(key, part.0);
@@ -180,23 +180,24 @@ impl StepAssembly {
         if shapes.bodies.is_empty() {
             return None;
         }
-        let written = write::write(name, "", &shapes.bodies, &shapes.faces, false);
-        self.step(name, &written.text).ok()
+        let before = (self.out.text.len(), self.out.last);
+        let written = write::write(&mut self.out, name, &shapes.bodies, &shapes.faces, false);
+        let Some(shape) = written.shape.filter(|_| self.out.last <= HIGHEST) else {
+            self.out.text.truncate(before.0);
+            self.out.last = before.1;
+            return None;
+        };
+        let definition = written.definition;
+        Some(self.part(vec![Product { definition, shape }]))
     }
 
-    fn next(&mut self) -> u64 {
-        self.last += 1;
-        self.last
+    fn part(&mut self, products: Vec<Product>) -> PartId {
+        self.parts.push(products);
+        PartId(self.parts.len() - 1)
     }
 
     fn add(&mut self, entity: &str) -> u64 {
-        let id = self.next();
-        self.write(id, entity);
-        id
-    }
-
-    fn write(&mut self, id: u64, entity: &str) {
-        let _ = writeln!(self.out, "#{id}={entity};");
+        self.out.add(entity)
     }
 
     /// Takes over all entities of a STEP file with ids of their own.
@@ -210,15 +211,14 @@ impl StepAssembly {
         if products.is_empty() {
             return Err(ModelError::Empty);
         }
-        let shift = self.last;
+        let shift = self.out.last;
         let last = shift
             .checked_add(found.last())
-            // Ids for what the assembly adds behind this file are left.
-            .filter(|last| *last <= u64::MAX / 2)
+            .filter(|last| *last <= HIGHEST)
             .ok_or(ModelError::TooLarge("ids"))?;
-        self.last = last;
+        self.out.last = last;
         for (id, entity) in found.shifted(shift) {
-            self.write(id, &entity);
+            self.out.write(id, &entity);
         }
         let mut part = Vec::with_capacity(products.len());
         for (definition, shape) in products {
@@ -231,8 +231,7 @@ impl StepAssembly {
             };
             part.push(Product { definition, shape });
         }
-        self.parts.push(part);
-        Ok(PartId(self.parts.len() - 1))
+        Ok(self.part(part))
     }
 
     fn product_contexts(&mut self) -> (u64, u64) {
@@ -331,18 +330,9 @@ impl StepAssembly {
 
     /// The file.
     pub fn finish(mut self) -> Vec<u8> {
-        let title = write::quoted(&self.groups[0].name);
+        let name = self.groups[0].name.clone();
         let (product, definition) = self.product_contexts();
-        let mm = self.add("(LENGTH_UNIT()NAMED_UNIT(*)SI_UNIT(.MILLI.,.METRE.))");
-        let radian = self.add("(NAMED_UNIT(*)PLANE_ANGLE_UNIT()SI_UNIT($,.RADIAN.))");
-        let steradian = self.add("(NAMED_UNIT(*)SI_UNIT($,.STERADIAN.)SOLID_ANGLE_UNIT())");
-        let near = self.add(&format!(
-            "UNCERTAINTY_MEASURE_WITH_UNIT(LENGTH_MEASURE(1.E-03),#{mm},'distance_accuracy_value','')"
-        ));
-        let shape = self.add(&format!(
-            "(GEOMETRIC_REPRESENTATION_CONTEXT(3)GLOBAL_UNCERTAINTY_ASSIGNED_CONTEXT((#{near}))\
-             GLOBAL_UNIT_ASSIGNED_CONTEXT((#{mm},#{radian},#{steradian}))REPRESENTATION_CONTEXT('',''))"
-        ));
+        let shape = self.out.shape_context();
         let origin = self.placement(&IDENTITY);
         let contexts = Contexts {
             product,
@@ -351,13 +341,6 @@ impl StepAssembly {
             origin,
         };
         self.write_group(0, &contexts, &mut 0);
-        let mut file = format!(
-            "ISO-10303-21;\nHEADER;\nFILE_DESCRIPTION((''),'2;1');\n\
-             FILE_NAME({title},'1970-01-01T00:00:00',(''),(''),'pcb-scene3d','pcb-scene3d','');\n\
-             FILE_SCHEMA(('AUTOMOTIVE_DESIGN {{ 1 0 10303 214 1 1 1 1 }}'));\nENDSEC;\nDATA;\n"
-        );
-        file.push_str(&self.out);
-        file.push_str("ENDSEC;\nEND-ISO-10303-21;\n");
-        file.into_bytes()
+        self.out.file(&name, "").into_bytes()
     }
 }

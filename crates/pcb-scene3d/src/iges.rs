@@ -29,7 +29,7 @@ use crate::gzip::unpacked;
 use crate::loaders::ModelError;
 use crate::math::{cross, dot, length, sub};
 use records::File;
-use write::{Body, Part, Written};
+use write::{Body, Entities, Part};
 
 type Vec3 = [f64; 3];
 
@@ -112,9 +112,14 @@ pub fn to_step(bytes: &[u8]) -> Result<Converted, ModelError> {
         return Err(ModelError::Empty);
     }
     let has_hollows = bodies.iter().any(|b| !b.voids.is_empty());
-    let mut written = write::write(&model.name, ABOUT, &bodies, &model.faces, has_hollows);
+    let write = |bodies: &[Body], is_apart| {
+        let mut out = Entities::default();
+        let written = write::write(&mut out, &model.name, bodies, &model.faces, is_apart);
+        (out.file(&model.name, ABOUT), written.parts)
+    };
+    let (mut step, part_of) = write(&bodies, has_hollows);
     // Which side of a shell is out shows in its volume.
-    let volumes = volumes(&written)?;
+    let volumes = volumes(&step, &part_of)?;
     let mut is_turned = false;
     let parts = bodies
         .iter_mut()
@@ -125,11 +130,11 @@ pub fn to_step(bytes: &[u8]) -> Result<Converted, ModelError> {
         is_turned |= part.is_inside_out;
     }
     if is_turned || has_hollows {
-        written = write::write(&model.name, ABOUT, &bodies, &model.faces, false);
+        (step, _) = write(&bodies, false);
     }
     let solids = bodies.iter().filter(|b| b.outer.shell.is_closed).count();
     Ok(Converted {
-        step: written.text,
+        step,
         solids,
         sheets: bodies.len() - solids,
         left_out: model.left_out,
@@ -137,16 +142,17 @@ pub fn to_step(bytes: &[u8]) -> Result<Converted, ModelError> {
 }
 
 /// The volume inside each part of a file, below 0 where its faces look inward. The sign means something for
-/// a part with gaps too, unless they are large. The parts come from [`parts`](crate::step::parts()), so that
-/// a program with a reader in a process of its own reads this file there as well.
-fn volumes(written: &Written) -> Result<HashMap<usize, f64>, ModelError> {
-    let parts = match crate::step::parts(written.text.as_bytes()) {
+/// a part with gaps too, unless they are large. `part_of` has the part of each face. The parts come from
+/// [`parts`](crate::step::parts()), so that a program with a reader in a process of its own reads this file
+/// there as well.
+fn volumes(step: &str, part_of: &HashMap<u64, usize>) -> Result<HashMap<usize, f64>, ModelError> {
+    let parts = match crate::step::parts(step.as_bytes()) {
         Err(ModelError::Empty) => Vec::new(),
         parts => parts?,
     };
     let mut out = HashMap::new();
     for part in parts {
-        let own = part.faces.first().and_then(|face| written.parts.get(face));
+        let own = part.faces.first().and_then(|face| part_of.get(face));
         let Some(own) = own else {
             continue;
         };
