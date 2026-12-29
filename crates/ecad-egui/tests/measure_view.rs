@@ -18,7 +18,7 @@ use ecad_egui::scene3d::{Scene3dData, Scene3dEvents, Scene3dView};
 use ecad_egui::{Clip, Projection};
 use ecad_field::geometry::{V3, length, sub};
 use ecad_field::{Plane, Transform};
-use egui::{Pos2, Rect};
+use egui::{Key, Pos2, Rect};
 use pcb_scene3d::Material;
 use pcb_scene3d::mesh::{Mesh, circle};
 use shown::Shown;
@@ -421,6 +421,64 @@ fn the_label_of_two_holes_has_the_gap_its_parts_and_the_distance_of_the_axes() {
         "{label:?}"
     );
     assert_eq!(label[2], "Between axes ≈ 40 mm");
+}
+
+/// PV-MEAS-4.4
+#[test]
+fn one_pick_of_something_round_says_how_wide_it_is() {
+    let (wall, rim) = ([0.0, 1.6, 0.8], [0.0, 1.6, 1.6]);
+    let picks = [
+        (Quantity::Clearance, PickFilter::Faces, wall),
+        (Quantity::Clearance, PickFilter::Edges, rim),
+        (Quantity::Clearance, PickFilter::Axes, wall),
+        (Quantity::Angle, PickFilter::Axes, rim),
+        // The middle of the rim, and a point of the wall.
+        (Quantity::Distance, PickFilter::Auto, rim),
+        (Quantity::Distance, PickFilter::Auto, wall),
+        (Quantity::Area, PickFilter::Auto, wall),
+    ];
+    for (quantity, filter, place) in picks {
+        let mut shown = Shown::measuring(scene(&[(&plate(), [0.0; 3])]), quantity);
+        shown.view.measure.filter = filter;
+        shown.look([0.0; 3], 20.0, [-90.0, 50.0]);
+        let at = shown.seen(place);
+        shown.click(at);
+        let state = shown.view.measure_state().unwrap();
+        assert_eq!(state.picks.len(), 1, "{quantity:?} {filter:?}");
+        let radius = state.radius.and_then(|m| m.diameter());
+        assert!(
+            radius.is_some_and(|d| (d - 3.2).abs() < 1e-3),
+            "{quantity:?} {filter:?}: {radius:?}"
+        );
+        let texts = shown.texts();
+        let is_both = |t: &str| t.starts_with("≈ Ø 3.2") && t.contains("\n≈ R 1.6");
+        assert!(texts.iter().any(|(t, _)| is_both(t)), "{texts:?}");
+        assert_eq!(shown.view.annotations(), []);
+
+        shown.key(Key::Escape);
+        assert_eq!(shown.view.measure_state().unwrap().radius, None);
+        let texts = shown.texts();
+        assert!(!texts.iter().any(|(t, _)| t.contains('R')), "{texts:?}");
+    }
+}
+
+/// PV-MEAS-4.4
+#[test]
+fn a_pick_of_something_flat_has_no_width_and_a_second_pick_measures_as_before() {
+    let mut shown = Shown::measuring(scene(&[(&plate(), [0.0; 3])]), Quantity::Clearance);
+    shown.view.measure.filter = PickFilter::Faces;
+    shown.look([0.0; 3], 20.0, [-90.0, 50.0]);
+    let (top, wall) = (shown.seen([4.0, 0.0, 1.6]), shown.seen([0.0, 1.6, 0.8]));
+    shown.click(top);
+    let state = shown.view.measure_state().unwrap();
+    assert_eq!((state.picks.len(), state.radius), (1, None));
+    shown.key(Key::Escape);
+    shown.click(wall);
+    shown.click(top);
+    let state = shown.view.measure_state().unwrap();
+    assert_eq!((state.picks.len(), state.radius), (0, None));
+    let quantities = shown.view.annotations().iter().map(|a| a.query.quantity);
+    assert_eq!(quantities.collect::<Vec<_>>(), [Quantity::Clearance]);
 }
 
 /// PV-MEAS-7.8

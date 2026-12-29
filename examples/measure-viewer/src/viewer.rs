@@ -132,6 +132,10 @@ impl Viewer {
         let unit = self.scene.unit;
         let value = (state.preview).map_or_else(|| "-".to_owned(), |m| m.text(unit));
         ui.label(format!("{} picked, value {value}", state.picks.len()));
+        if let Some(radius) = &state.radius {
+            let both = [Some(radius.text(unit)), radius.radius_text(unit)];
+            ui.label(both.into_iter().flatten().collect::<Vec<_>>().join(", "));
+        }
         let problem = state.problem.map(|p| p.to_string()).unwrap_or_default();
         ui.colored_label(ui.visuals().warn_fg_color, problem);
         ui.horizontal(|ui| {

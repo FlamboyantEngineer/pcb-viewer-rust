@@ -125,6 +125,9 @@ pub struct MeasureState {
     pub preview: Option<Measurement>,
     /// Whether that value takes longer than a frame and is still being worked out.
     pub is_pending: bool,
+    /// The radius of what was picked last, if that is a round edge or wall, its middle, its axis or a point
+    /// on it. It needs no other pick, whatever the quantity is.
+    pub radius: Option<Measurement>,
     /// Why the last pick was refused, or why what is under the pointer cannot be picked.
     pub problem: Option<MeasureError>,
     /// What to do next.
