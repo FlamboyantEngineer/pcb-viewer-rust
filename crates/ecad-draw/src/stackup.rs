@@ -4,7 +4,7 @@
 //! [`StackOptions::true_scale`].
 
 use ecad_model::board::HoleFill;
-use ecad_model::geometry::{HAlign, TextMetrics, VAlign};
+use ecad_model::geometry::{HAlign, VAlign};
 use ecad_model::layer::{Layer, StackEntry, StackMaterial};
 use ecad_model::stackup::{
     DielectricKind, FinishKind, KnownMaterial, Stackup, SurfaceFinish, TableOptions, ViaKind,
@@ -119,27 +119,13 @@ fn line(a: Pt, b: Pt, width: f32) -> Prim {
 
 /// One line of text. A line break in it becomes a space, since what is written here has a row of its own.
 fn text(text: &str, position: Pt, h: HAlign) -> Prim {
-    Prim::Text {
-        text: text.lines().collect::<Vec<_>>().join(" "),
-        position,
-        height: CAP,
-        rotation: 0.0,
-        anchor: Anchor {
-            h,
-            v: VAlign::Middle,
-        },
-        mirrored: false,
-        bold: false,
-        italic: false,
-        font: TextFont::Sans,
-        metrics: TextMetrics::KiCad,
-        width: 0.0,
-        thickness: 0.0,
-        fit: 0.0,
-        net_bars: false,
-        line_spacing: 1.0,
-        kicad_em: false,
+    let text = text.lines().collect::<Vec<_>>().join(" ");
+    let v = VAlign::Middle;
+    let mut prim = Prim::text(text, position, CAP, Anchor { h, v });
+    if let Prim::Text { font, .. } = &mut prim {
+        *font = TextFont::Sans;
     }
+    prim
 }
 
 fn restyled(mut prim: Prim, make_bold: bool, make_italic: bool) -> Prim {

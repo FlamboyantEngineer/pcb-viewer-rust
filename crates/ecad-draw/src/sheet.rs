@@ -17,9 +17,9 @@ mod pin_pads;
 use crate::board::readable;
 use crate::font::{AUTOMATIC_THICKNESS, StrokeStyle};
 use crate::{
-    Anchor, Bounds, DrawLayer, Drawing, Grid, HAIRLINE, Image, Item, LayerKind, Owner, Prim, Rgba,
-    TextFont, contour_pts, flatten_shape, len, line_width, pt, shape_prims, text_prim, turned,
-    wrap_words,
+    Anchor, Bounds, DrawLayer, Drawing, Grid, HAIRLINE, Image, Item, LayerKind, Owner, Prim, Pt,
+    Rgba, TextFont, contour_pts, flatten_shape, len, line_width, pt, shape_prims, text_prim,
+    turned, wrap_words,
 };
 
 /// Which tool's look a sheet is drawn in: page frame, title block and default colours.
@@ -1890,60 +1890,55 @@ fn altium_special_string(text: &str, sheet: &Sheet, path: &str) -> Option<String
     })
 }
 
-/// A frame text: `baseline` is where the glyphs sit (Y up).
-#[expect(
-    clippy::too_many_arguments,
-    reason = "where the text stands and each part of its look"
-)]
-fn frame_text(
-    b: &mut B<'_>,
-    text: &str,
-    at: [f32; 2],
+/// The look of the letters in a frame or title block.
+#[derive(Clone, Copy)]
+struct Letters {
     height: f32,
-    h: HAlign,
-    v: VAlign,
     pen: f32,
     bold: bool,
-    italic: bool,
     font: TextFont,
-) {
+}
+
+const CENTERED: Anchor = Anchor {
+    h: HAlign::Center,
+    v: VAlign::Middle,
+};
+const LOWER_LEFT: Anchor = Anchor {
+    h: HAlign::Left,
+    v: VAlign::Bottom,
+};
+
+fn frame_text(b: &mut B<'_>, text: &str, at: Pt, anchor: Anchor, letters: Letters) {
     if text.is_empty() {
         return;
     }
+    let mut prim = Prim::text(text, at, letters.height, anchor);
+    if let Prim::Text {
+        bold,
+        font,
+        metrics,
+        width,
+        thickness,
+        ..
+    } = &mut prim
+    {
+        *bold = letters.bold;
+        *font = letters.font;
+        if letters.font != TextFont::Stroke {
+            *metrics = TextMetrics::Altium;
+        }
+        *width = letters.height;
+        *thickness = letters.pen;
+    }
     let color = b.theme_frame.unwrap_or(b.theme.frame);
-    b.push(
-        Prim::Text {
-            metrics: if font == TextFont::Stroke {
-                TextMetrics::KiCad
-            } else {
-                TextMetrics::Altium
-            },
-            text: text.to_owned(),
-            position: at,
-            height,
-            rotation: 0.0,
-            anchor: Anchor { h, v },
-            mirrored: false,
-            bold,
-            italic,
-            font,
-            width: height,
-            thickness: pen,
-            fit: 0.0,
-            net_bars: false,
-            line_spacing: 1.0,
-            kicad_em: false,
-        },
-        color,
-        None,
-    );
+    b.push(prim, color, None);
 }
 
-fn rect_pts(a: [f32; 2], c: [f32; 2]) -> Vec<[f32; 2]> {
+fn rect_pts(a: Pt, c: Pt) -> Vec<Pt> {
     Bounds { min: a, max: c }.corners().to_vec()
 }
 
-fn frame_line(b: &mut B<'_>, points: Vec<[f32; 2]>, closed: bool, width: f32) {
+fn frame_line(b: &mut B<'_>, points: Vec<Pt>, closed: bool, width: f32) {
     let color = b.theme_frame.unwrap_or(b.theme.frame);
     b.push(
         Prim::Stroke {
@@ -2046,10 +2041,16 @@ fn default_border(b: &mut B<'_>, page: Bounds) {
 fn frame_zones(
     b: &mut B<'_>,
     length: f32,
-    sides: [&dyn Fn(f32, f32) -> [f32; 2]; 2],
+    sides: [&dyn Fn(f32, f32) -> Pt; 2],
     name: impl Fn(usize) -> String,
 ) {
     let end = length - FRAME_MARGIN;
+    let letters = Letters {
+        height: 1.3,
+        pen: FRAME_PEN,
+        bold: false,
+        font: TextFont::Stroke,
+    };
     // Bounded, since a caller may give any paper size.
     let zones = ((end - FRAME_MARGIN) / FRAME_ZONE).ceil() as usize;
     for i in 0..zones.min(MAX_FRAME_ZONES as usize) {
@@ -2062,18 +2063,8 @@ fn frame_zones(
                 frame_line(b, tick.to_vec(), false, FRAME_PEN);
             }
             if zone >= FRAME_SHORTEST_NAMED {
-                frame_text(
-                    b,
-                    &name(i),
-                    side(middle, FRAME_MARGIN + FRAME_STRIP / 2.0),
-                    1.3,
-                    HAlign::Center,
-                    VAlign::Middle,
-                    FRAME_PEN,
-                    false,
-                    false,
-                    TextFont::Stroke,
-                );
+                let at = side(middle, FRAME_MARGIN + FRAME_STRIP / 2.0);
+                frame_text(b, &name(i), at, CENTERED, letters);
             }
         }
     }
@@ -2148,7 +2139,7 @@ fn title_rows(page: Bounds, sheet: &Sheet, path: &str) -> Vec<TitleRow> {
 /// Draws a title block as a ruled table with its lower right corner at `corner`, no larger than
 /// `room`: rows at the top that do not fit are left out. In each cell a small caption stands
 /// over the value, whose letters shrink when it is too long.
-fn title_block(b: &mut B<'_>, corner: [f32; 2], room: [f32; 2], rows: &[TitleRow]) {
+fn title_block(b: &mut B<'_>, corner: Pt, room: Pt, rows: &[TitleRow]) {
     const WIDTH: f32 = 100.0;
     const PADDING: f32 = 1.0;
     if room[0] <= 2.0 * PADDING {
@@ -2165,13 +2156,20 @@ fn title_block(b: &mut B<'_>, corner: [f32; 2], room: [f32; 2], rows: &[TitleRow
         italic: false,
         mirrored: false,
         rotation: 0.0,
-        anchor: Anchor {
-            h: HAlign::Left,
-            v: VAlign::Bottom,
-        },
+        anchor: LOWER_LEFT,
         metrics: TextMetrics::KiCad,
         fit: 0.0,
         line_spacing: 1.0,
+    };
+    let upper_left = Anchor {
+        h: HAlign::Left,
+        v: VAlign::Top,
+    };
+    let caption = Letters {
+        height: 1.1,
+        pen: 0.1,
+        bold: false,
+        font: TextFont::Stroke,
     };
     for row in rows.iter().rev() {
         let top = bottom + row.height;
@@ -2186,13 +2184,8 @@ fn title_block(b: &mut B<'_>, corner: [f32; 2], room: [f32; 2], rows: &[TitleRow
                 b,
                 cell.caption,
                 [x + PADDING, top - 0.6],
-                1.1,
-                HAlign::Left,
-                VAlign::Top,
-                0.1,
-                false,
-                false,
-                TextFont::Stroke,
+                upper_left,
+                caption,
             );
             let value = cell
                 .value
@@ -2200,20 +2193,15 @@ fn title_block(b: &mut B<'_>, corner: [f32; 2], room: [f32; 2], rows: &[TitleRow
                 .replace(['\n', '\r', '\t'], " ");
             // The width of the value in letter heights, as drawn: without its markup.
             let long = crate::font::line_width(&value, &one_high);
-            let letters = row.letters.min((right - x - 2.0 * PADDING) / long.max(1.0));
-            if letters > 0.0 {
-                frame_text(
-                    b,
-                    &value,
-                    [x + PADDING, bottom + 0.8],
-                    letters,
-                    HAlign::Left,
-                    VAlign::Bottom,
-                    letters / if row.bold { 7.0 } else { 10.0 },
-                    row.bold,
-                    false,
-                    TextFont::Stroke,
-                );
+            let height = row.letters.min((right - x - 2.0 * PADDING) / long.max(1.0));
+            if height > 0.0 {
+                let letters = Letters {
+                    height,
+                    pen: height / if row.bold { 7.0 } else { 10.0 },
+                    bold: row.bold,
+                    font: TextFont::Stroke,
+                };
+                frame_text(b, &value, [x + PADDING, bottom + 0.8], LOWER_LEFT, letters);
             }
             x = right;
         }
@@ -2237,77 +2225,70 @@ fn altium_frame(b: &mut B<'_>, page: Bounds, sheet: &Sheet, path: &str) {
     if let Some(c) = frame.color {
         b.theme_frame = Some(Rgba::from(c));
     }
-    let lw = 0.127;
     // Altium letters the zones and its standard title block in the sheet's system font, by
     // default 10 point Times New Roman.
     let serif = frame.text_font.map_or(TextFont::Serif, TextFont::from);
-    let text_height = if frame.text_height > 0 {
-        len(frame.text_height)
-    } else {
-        ALTIUM_SYSTEM_FONT_CAP
+    let letters = Letters {
+        height: if frame.text_height > 0 {
+            len(frame.text_height)
+        } else {
+            ALTIUM_SYSTEM_FONT_CAP
+        },
+        pen: 0.0,
+        bold: false,
+        font: serif,
     };
     let m = len(frame.margin).max(1.0);
     let (lo, hi) = (page.min, page.max);
     let (ilo, ihi) = ([lo[0] + m, lo[1] + m], [hi[0] - m, hi[1] - m]);
     if frame.border {
-        frame_line(b, rect_pts(lo, hi), true, lw);
-        frame_line(b, rect_pts(ilo, ihi), true, lw);
-        let zh = text_height;
+        frame_line(b, rect_pts(lo, hi), true, ALTIUM_FRAME_PEN);
+        frame_line(b, rect_pts(ilo, ihi), true, ALTIUM_FRAME_PEN);
         // A corrupt file can ask for billions of zones (D4-13).
         let nx = frame.zones_x.clamp(1, MAX_FRAME_ZONES);
         let zw = (hi[0] - lo[0]) / nx as f32;
         for i in 0..nx {
-            let x0 = lo[0] + zw * i as f32;
-            if i > 0 {
-                frame_line(b, vec![[x0, lo[1]], [x0, ilo[1]]], false, lw);
-                frame_line(b, vec![[x0, ihi[1]], [x0, hi[1]]], false, lw);
-            }
-            let n = (i + 1).to_string();
-            for y in [lo[1] + m / 2.0, hi[1] - m / 2.0] {
-                frame_text(
-                    b,
-                    &n,
-                    [x0 + zw / 2.0, y],
-                    zh,
-                    HAlign::Center,
-                    VAlign::Middle,
-                    0.0,
-                    false,
-                    false,
-                    serif,
-                );
-            }
+            let x = lo[0] + zw * i as f32;
+            let ticks = [[[x, lo[1]], [x, ilo[1]]], [[x, ihi[1]], [x, hi[1]]]];
+            let names = [lo[1] + m / 2.0, hi[1] - m / 2.0].map(|y| [x + zw / 2.0, y]);
+            let name = (i + 1).to_string();
+            altium_zone(b, (i > 0).then_some(ticks), &name, names, letters);
         }
         let ny = frame.zones_y.clamp(1, MAX_FRAME_ZONES);
         let zv = (hi[1] - lo[1]) / ny as f32;
         for i in 0..ny {
             // Zone A is at the top.
-            let y1 = hi[1] - zv * i as f32;
-            if i > 0 {
-                frame_line(b, vec![[lo[0], y1], [ilo[0], y1]], false, lw);
-                frame_line(b, vec![[ihi[0], y1], [hi[0], y1]], false, lw);
-            }
-            let l = char::from(b'A' + (i % 26) as u8).to_string();
-            for x in [lo[0] + m / 2.0, hi[0] - m / 2.0] {
-                frame_text(
-                    b,
-                    &l,
-                    [x, y1 - zv / 2.0],
-                    zh,
-                    HAlign::Center,
-                    VAlign::Middle,
-                    0.0,
-                    false,
-                    false,
-                    serif,
-                );
-            }
+            let y = hi[1] - zv * i as f32;
+            let ticks = [[[lo[0], y], [ilo[0], y]], [[ihi[0], y], [hi[0], y]]];
+            let names = [lo[0] + m / 2.0, hi[0] - m / 2.0].map(|x| [x, y - zv / 2.0]);
+            let name = char::from(b'A' + (i % 26) as u8).to_string();
+            altium_zone(b, (i > 0).then_some(ticks), &name, names, letters);
         }
     }
     if frame.title_block {
-        altium_title_block(b, [ihi[0], ilo[1]], sheet, path, text_height, serif);
+        altium_title_block(b, [ihi[0], ilo[1]], sheet, path, letters);
     }
     b.theme_frame = None;
+}
+
+/// Line width of Altium's sheet border and title block, millimetres.
+const ALTIUM_FRAME_PEN: f32 = 0.127;
+
+/// A zone of Altium's border: the ticks before it, unless it is the first, and its name, both on
+/// two opposite sides of the page.
+fn altium_zone(
+    b: &mut B<'_>,
+    ticks: Option<[[Pt; 2]; 2]>,
+    name: &str,
+    names: [Pt; 2],
+    letters: Letters,
+) {
+    for tick in ticks.into_iter().flatten() {
+        frame_line(b, tick.to_vec(), false, ALTIUM_FRAME_PEN);
+    }
+    for at in names {
+        frame_text(b, name, at, CENTERED, letters);
+    }
 }
 
 /// Cap height of Altium's default system font, 10 point Times New Roman (an em of 90 mil).
@@ -2319,14 +2300,13 @@ const MAX_FRAME_ZONES: u32 = 512;
 /// Altium's "Standard" title block, 350 x 80 sheet units, against the lower right corner.
 fn altium_title_block(
     b: &mut B<'_>,
-    [right, bottom]: [f32; 2],
+    [right, bottom]: Pt,
     sheet: &Sheet,
     path: &str,
-    height: f32,
-    font: TextFont,
+    letters: Letters,
 ) {
     let u = 0.254; // One Altium sheet unit (10 mil) in millimetres.
-    let lw = 0.127;
+    let lw = ALTIUM_FRAME_PEN;
     let at = |x: f32, y: f32| [right - (350.0 - x) * u, bottom + y * u];
     frame_line(b, rect_pts(at(0.0, 0.0), at(350.0, 80.0)), true, lw);
     for y in [50.0, 20.0, 10.0] {
@@ -2337,18 +2317,7 @@ fn altium_title_block(
     frame_line(b, vec![at(200.0, 0.0), at(200.0, 20.0)], false, lw);
     let tb = |name: &str| altium_parameter(sheet, path, name).unwrap_or_default();
     let label = |b: &mut B<'_>, s: &str, x: f32, y: f32| {
-        frame_text(
-            b,
-            s,
-            at(x, y),
-            height,
-            HAlign::Left,
-            VAlign::Bottom,
-            0.0,
-            false,
-            false,
-            font,
-        );
+        frame_text(b, s, at(x, y), LOWER_LEFT, letters);
     };
     label(b, "Title", 5.0, 70.0);
     label(b, tb("Title"), 25.0, 55.0);

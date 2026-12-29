@@ -4,13 +4,12 @@ use std::collections::HashMap;
 
 use ecad_model::Board;
 use ecad_model::board::{Pad, PadCopper, PadShape};
-use ecad_model::geometry::{HAlign, Point, TextMetrics, VAlign};
+use ecad_model::geometry::{HAlign, Point, VAlign};
 use ecad_model::layer::{Layer, Side};
 
 use super::{BoardOptions, pad_prims};
 use crate::{
-    Anchor, Bounds, DrawLayer, Item, LayerKind, Prim, Pt, TextFont, dist_to_polyline, len,
-    point_in_ring, pt,
+    Anchor, Bounds, DrawLayer, Item, LayerKind, Prim, Pt, dist_to_polyline, len, point_in_ring, pt,
 };
 
 /// Key of the layer that holds the labels.
@@ -107,6 +106,10 @@ pub(super) fn label_layer(board: &Board, options: &BoardOptions) -> Option<DrawL
         options.colors.label,
         true,
     );
+    let anchor = Anchor {
+        h: HAlign::Center,
+        v: VAlign::Middle,
+    };
     for mut label in pad_labels(board, Layer::outer_copper(side)) {
         if what == PadLabels::Numbers {
             label.net = None;
@@ -114,26 +117,18 @@ pub(super) fn label_layer(board: &Board, options: &BoardOptions) -> Option<DrawL
         for line in label.lines(0.0, LARGEST) {
             // Capitals of a monospaced face are about seven tenths of its em.
             let height = 0.7 * line.size;
-            let text = |thickness| Prim::Text {
-                text: line.text.to_owned(),
-                position: [label.center[0], label.center[1] - line.below],
-                height,
-                rotation: 0.0,
-                anchor: Anchor {
-                    h: HAlign::Center,
-                    v: VAlign::Middle,
-                },
-                mirrored: side == Side::Bottom,
-                bold: false,
-                italic: false,
-                font: TextFont::Stroke,
-                metrics: TextMetrics::KiCad,
-                width: 0.0,
-                thickness,
-                fit: 0.0,
-                net_bars: false,
-                line_spacing: 1.0,
-                kicad_em: false,
+            let position = [label.center[0], label.center[1] - line.below];
+            let text = |pen| {
+                let mut prim = Prim::text(line.text, position, height, anchor);
+                if let Prim::Text {
+                    mirrored,
+                    thickness,
+                    ..
+                } = &mut prim
+                {
+                    (*mirrored, *thickness) = (side == Side::Bottom, pen);
+                }
+                prim
             };
             // The rim keeps the text readable on copper and silkscreen of any colour.
             out.items

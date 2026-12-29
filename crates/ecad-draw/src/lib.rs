@@ -550,6 +550,29 @@ pub enum Prim {
 }
 
 impl Prim {
+    /// Level text in the stroke font with KiCad's metrics and the usual pen for its height, and nothing
+    /// else set. A drawer changes the fields that differ.
+    pub fn text(text: impl Into<String>, position: Pt, height: f32, anchor: Anchor) -> Prim {
+        Prim::Text {
+            text: text.into(),
+            position,
+            height,
+            rotation: 0.0,
+            anchor,
+            mirrored: false,
+            bold: false,
+            italic: false,
+            font: TextFont::Stroke,
+            metrics: TextMetrics::KiCad,
+            width: 0.0,
+            thickness: 0.0,
+            fit: 0.0,
+            net_bars: false,
+            line_spacing: 1.0,
+            kicad_em: false,
+        }
+    }
+
     /// Stroke text laid out as polylines; `None` for other primitives and outline-font text.
     pub fn stroke_text(&self) -> Option<font::StrokeText> {
         let Prim::Text { text, position, .. } = self else {
