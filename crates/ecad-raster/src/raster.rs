@@ -464,7 +464,7 @@ pub(crate) fn paint_with(
         }
         Shape::Stroke(p, w) => {
             let width = w.max(min_width);
-            if !(width.is_finite() && width > 0.0) {
+            if !(width.is_finite() && width > 0.0) || is_outside(pixmap, p, width, to) {
                 return;
             }
             let stroke = Stroke {
@@ -476,6 +476,17 @@ pub(crate) fn paint_with(
             pixmap.stroke_path(p, brush, &stroke, to, None);
         }
     }
+}
+
+/// Whether a line of `width` along `path`, moved by `to`, leaves `pixmap` untouched. In a window of
+/// a board most lines do, and making the outline of each is most of the work.
+fn is_outside(pixmap: &Pixmap, path: &Path, width: f32, to: Transform) -> bool {
+    // Two pixels for soft edges and for lines thinner than a pixel.
+    let (b, reach) = (path.bounds(), width / 2.0 + 2.0);
+    b.right() + to.tx + reach < 0.0
+        || b.bottom() + to.ty + reach < 0.0
+        || b.left() + to.tx - reach > pixmap.width() as f32
+        || b.top() + to.ty - reach > pixmap.height() as f32
 }
 
 /// A transparent pixmap of `frame`'s size; `None` for a frame that is not valid.
@@ -495,29 +506,14 @@ fn inked(pm: Option<&Pixmap>) -> Mask {
     })
 }
 
-/// Rasterises `items` without anti-aliasing: `keep` items set their pixels, clear items
-/// (removed copper, knockout glyphs) unset what earlier items set, other items are skipped.
-pub(crate) fn mask_items<'a>(
-    frame: &Frame,
-    items: impl IntoIterator<Item = &'a Item>,
-    keep: impl Fn(&Item) -> bool,
-) -> Mask {
-    let Some(mut pm) = new_pixmap(frame) else {
-        return Mask::empty();
-    };
-    for it in items {
-        let color = if it.clear {
-            Color::TRANSPARENT
-        } else if keep(it) {
-            Color::WHITE
-        } else {
-            continue;
-        };
-        if let Some(s) = shape(&it.prim, frame) {
-            paint(&mut pm, &s, color, false);
-        }
+/// The pixels of `frame` whose centre one of `prims` covers, white on a clear ground; `None` for
+/// a frame that is not valid.
+pub(crate) fn ink_of(frame: &Frame, prims: &[Prim]) -> Option<Pixmap> {
+    let mut pm = new_pixmap(frame)?;
+    for s in prims.iter().filter_map(|p| shape(p, frame)) {
+        paint(&mut pm, &s, Color::WHITE, false);
     }
-    inked(Some(&pm))
+    Some(pm)
 }
 
 /// The drawing every capture and check of a frame is made from: all layers, seen from
@@ -600,12 +596,23 @@ pub(crate) fn layer_mask_in(
     nets: Option<&BTreeSet<usize>>,
     kinds: Option<&[ItemKind]>,
 ) -> Mask {
-    let ink = |it: &Item| {
-        nets.is_none_or(|n| it.net.is_some_and(|x| n.contains(&x)))
+    let ink = white_of(nets, kinds);
+    inked(layer_pixels(d, frame, layer, ink, |_| true).as_ref())
+}
+
+/// White for an item of one of `nets` and `kinds`.
+fn white_of(
+    nets: Option<&BTreeSet<usize>>,
+    kinds: Option<&[ItemKind]>,
+) -> impl Fn(&Item) -> Option<Color> {
+    move |it| {
+        (nets.is_none_or(|n| it.net.is_some_and(|x| n.contains(&x))) && is_of(it, kinds))
             .then_some(Color::WHITE)
-    };
-    let pm = layer_pixels(d, frame, layer, kinds, ink, |_| true);
-    inked(pm.as_ref())
+    }
+}
+
+fn is_of(it: &Item, kinds: Option<&[ItemKind]>) -> bool {
+    kinds.is_none_or(|k| k.contains(&ItemKind::of(it)))
 }
 
 /// [`layer_mask_in`] without cutting the drill holes: pads and vias as whole lands.
@@ -616,59 +623,57 @@ pub(crate) fn lands_in(
     nets: Option<&BTreeSet<usize>>,
     kinds: Option<&[ItemKind]>,
 ) -> Mask {
-    match draw_layer(&d.drawing, layer) {
-        Some(l) => mask_items(frame, &l.items, |it| {
-            !not_copper(it)
-                && nets.is_none_or(|n| it.net.is_some_and(|x| n.contains(&x)))
-                && kinds.is_none_or(|k| k.contains(&ItemKind::of(it)))
-        }),
-        None => Mask::new(frame),
+    inked(whole_pixels(d, frame, layer, white_of(nets, kinds)).as_ref())
+}
+
+/// The items of `layer` in the colour that `ink` gives them, in paint order: a clear item
+/// removes what is there, and one without a colour is left out.
+fn whole_pixels(
+    d: &BoardDrawing,
+    frame: &Frame,
+    layer: Layer,
+    ink: impl Fn(&Item) -> Option<Color>,
+) -> Option<Pixmap> {
+    let mut pm = new_pixmap(frame)?;
+    for it in draw_layer(&d.drawing, layer).iter().flat_map(|l| &l.items) {
+        if it.clear {
+            draw(&mut pm, frame, it, Color::TRANSPARENT);
+        } else if !not_copper(it)
+            && let Some(color) = ink(it)
+        {
+            draw(&mut pm, frame, it, color);
+        }
+    }
+    Some(pm)
+}
+
+/// Sets the pixels that `it` covers to `color`.
+fn draw(pm: &mut Pixmap, frame: &Frame, it: &Item, color: Color) {
+    if let Some(s) = shape(&it.prim, frame) {
+        paint(pm, &s, color, false);
     }
 }
 
-/// Apply clear polarity in paint order, then drill only the foils crossed by each
-/// bore that `cuts`. Masks and net ids share this pass so they describe the same copper.
+/// [`whole_pixels`] drilled: only the foils crossed by each bore that `cuts`. Masks and net ids
+/// share this pass so they describe the same copper.
 fn layer_pixels(
     d: &BoardDrawing,
     frame: &Frame,
     layer: Layer,
-    kinds: Option<&[ItemKind]>,
     ink: impl Fn(&Item) -> Option<Color>,
     cuts: impl Fn(&Item) -> bool,
 ) -> Option<Pixmap> {
-    let mut pm = new_pixmap(frame)?;
-    let mut draw = |it: &Item, color| {
-        if let Some(s) = shape(&it.prim, frame) {
-            paint(&mut pm, &s, color, false);
-        }
-    };
-    let chosen = |it: &Item| {
-        kinds
-            .is_none_or(|k| k.contains(&ItemKind::of(it)))
-            .then(|| ink(it))
-            .flatten()
-    };
-    if let Some(l) = draw_layer(&d.drawing, layer) {
-        for it in &l.items {
-            if it.clear {
-                draw(it, Color::TRANSPARENT);
-            } else if !not_copper(it)
-                && let Some(color) = chosen(it)
-            {
-                draw(it, color);
-            }
-        }
-    }
+    let mut pm = whole_pixels(d, frame, layer, &ink)?;
     if (layer.is_copper() || layer == Layer::Drill)
         && let Some(holes) = d.drawing.layer(HOLES_KEY)
     {
         for (it, span) in holes.items.iter().zip(&d.spans) {
             if layer == Layer::Drill {
-                if let Some(color) = chosen(it) {
-                    draw(it, color);
+                if let Some(color) = ink(it) {
+                    draw(&mut pm, frame, it, color);
                 }
             } else if span.contains(layer) && cuts(it) {
-                draw(it, Color::TRANSPARENT);
+                draw(&mut pm, frame, it, Color::TRANSPARENT);
             }
         }
     }
@@ -705,9 +710,10 @@ pub(crate) fn net_map_of(
             .net
             .filter(|&n| n < NetMap::NO_NET as usize - 1)
             .map_or(NetMap::NO_NET, |n| n as u32 + 1);
-        keep(it).then(|| Color::from_rgba8((id >> 16) as u8, (id >> 8) as u8, id as u8, 255))
+        (keep(it) && is_of(it, kinds))
+            .then(|| Color::from_rgba8((id >> 16) as u8, (id >> 8) as u8, id as u8, 255))
     };
-    let Some(pm) = layer_pixels(d, frame, layer, kinds, ink, cuts) else {
+    let Some(pm) = layer_pixels(d, frame, layer, ink, cuts) else {
         return NetMap::empty();
     };
     NetMap {
@@ -735,16 +741,10 @@ pub fn board_mask(board: &Board, frame: &Frame) -> Mask {
 }
 
 pub(crate) fn board_mask_in(board: &Board, frame: &Frame) -> Mask {
-    let Some(mut pm) = new_pixmap(frame) else {
-        return Mask::empty();
-    };
-    for rings in board_area(board) {
-        // Shapes are disjoint, so drawing over is a union.
-        if let Some(s) = shape(&Prim::Fill { rings }, frame) {
-            paint(&mut pm, &s, Color::WHITE, false);
-        }
-    }
-    inked(Some(&pm))
+    // Shapes are disjoint, so drawing over is a union.
+    let fill = |rings| Prim::Fill { rings };
+    let shapes: Vec<Prim> = board_area(board).into_iter().map(fill).collect();
+    inked(ink_of(frame, &shapes).as_ref())
 }
 
 #[cfg(test)]
@@ -1101,5 +1101,50 @@ pub(crate) mod tests {
             on.layer_mask(&large, Layer::TOP_COPPER, None, None)
         );
         assert!(map.copper().count() > 0);
+    }
+
+    #[test]
+    fn only_lines_without_a_pixel_in_the_picture_are_left_out() {
+        const SIDE: f32 = 24.0;
+        let (mut left_out, mut drawn) = (0, 0);
+        for step in 0i16..=80 {
+            // From well inside to well outside, in quarter pixels.
+            let past = SIDE - 8.0 + f32::from(step) / 4.0;
+            let before = SIDE - past;
+            for (at, end) in [
+                ([past, 10.0], [past, 14.0]),
+                ([10.0, past], [14.0, past]),
+                ([before, 10.0], [before, 14.0]),
+                ([10.0, before], [14.0, before]),
+                ([past, past], [past + 3.0, past + 1.0]),
+            ] {
+                let mut line = PathBuilder::new();
+                line.move_to(at[0] + 100.0, at[1] - 50.0);
+                line.line_to(end[0] + 100.0, end[1] - 50.0);
+                let line = line.finish().unwrap();
+                let to = Transform::from_translate(-100.0, 50.0);
+                for (width, anti_alias) in [(0.2, true), (1.0, false), (9.0, true), (9.0, false)] {
+                    let brush = Paint {
+                        anti_alias,
+                        ..Paint::default()
+                    };
+                    let stroke = Stroke {
+                        width,
+                        line_cap: LineCap::Round,
+                        line_join: LineJoin::Round,
+                        ..Stroke::default()
+                    };
+                    let mut pm = Pixmap::new(SIDE as u32, SIDE as u32).unwrap();
+                    pm.stroke_path(&line, &brush, &stroke, to, None);
+                    if is_outside(&pm, &line, width, to) {
+                        assert_eq!(inked(Some(&pm)).count(), 0, "{at:?} {width} {anti_alias}");
+                        left_out += 1;
+                    } else {
+                        drawn += 1;
+                    }
+                }
+            }
+        }
+        assert!(left_out > 400 && drawn > 400, "{left_out} {drawn}");
     }
 }

@@ -1,6 +1,8 @@
 //! Whole drawings as pictures: a schematic sheet or a board view at a chosen size, painted
 //! from the display list as `ecad_svg::render_drawing` writes it.
 
+use std::borrow::Cow;
+
 use ecad_draw::board::{BoardOptions, board_drawing};
 use ecad_draw::sheet::{SheetTheme, sheet_drawing, sheet_drawing_in};
 use ecad_draw::tess::resolve_fill;
@@ -9,8 +11,8 @@ use ecad_model::schematic::Sheet;
 use ecad_model::{Board, Layer, Side};
 
 use crate::frame::invalid_frame;
-use crate::lettering::{inked_text, typeface};
-use crate::{Error, ErrorCode, Frame, Image, Limits, Result, direct};
+use crate::lettering::{inked_text, is_outline_text, typeface};
+use crate::{Frame, Image, Limits, Result, direct};
 
 /// Size and fonts of a picture.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -90,45 +92,54 @@ fn render_on(
     mono_font: Option<&[u8]>,
 ) -> Result<Image> {
     let mono = mono_font.and_then(typeface);
-    let layers = drawing
-        .layers
-        .iter()
-        .filter(|l| visible(l))
-        .map(|l| DrawLayer {
-            items: l
-                .items
-                .iter()
-                .flat_map(|it| inked_text(it.clone(), mono.as_ref()))
-                .map(simple_fill)
-                .collect(),
+    let shown = drawing.layers.iter().filter(|l| visible(l));
+    let layers: Vec<_> = shown
+        .map(|l| paintable(l, |it| inked_text(it, mono.as_ref())))
+        .collect();
+    direct::render(drawing, &layers, frame)
+}
+
+/// `l` with its outline text as `inked` makes it and with simple fills; borrowed when it is that
+/// already.
+fn paintable(l: &DrawLayer, inked: impl Fn(Item) -> Vec<Item>) -> Cow<'_, DrawLayer> {
+    let mut items: Option<Vec<Item>> = None;
+    for (i, it) in l.items.iter().enumerate() {
+        let changed = if is_outline_text(it) {
+            inked(it.clone())
+                .into_iter()
+                .map(|it| simple_fill(&it).unwrap_or(it))
+                .collect()
+        } else if let Some(simple) = simple_fill(it) {
+            vec![simple]
+        } else {
+            if let Some(items) = &mut items {
+                items.push(it.clone());
+            }
+            continue;
+        };
+        items
+            .get_or_insert_with(|| l.items[..i].to_vec())
+            .extend(changed);
+    }
+    items.map_or(Cow::Borrowed(l), |items| {
+        Cow::Owned(DrawLayer {
+            items,
             ..l.emptied()
         })
-        .collect();
-    let shown = Drawing {
-        targets: ecad_draw::SelectionTargets::default(),
-        layers,
-        frame: drawing.frame,
-        background: drawing.background,
-        substrate: drawing.substrate.clone(),
-        substrate_regions: drawing.substrate_regions.clone(),
-        mirrored: frame.mirrored,
-        images: Vec::new(),
-    };
-    direct::render(&shown, &drawing.images, frame)
-        .ok_or_else(|| Error::new(ErrorCode::RenderFailed, "The image has no pixels"))
+    })
 }
 
 /// A fill whose rings cross or overlap as the shapes it covers, which the painter's even-odd
-/// rule then fills as every other view does.
-fn simple_fill(mut it: Item) -> Item {
-    if let Prim::Fill { rings } = &it.prim
-        && let Some(shapes) = resolve_fill(rings)
-    {
-        it.prim = Prim::Fill {
-            rings: shapes.concat(),
-        };
-    }
-    it
+/// rule then fills as every other view does. `None` for any other item.
+fn simple_fill(it: &Item) -> Option<Item> {
+    let Prim::Fill { rings } = &it.prim else {
+        return None;
+    };
+    let rings = resolve_fill(rings)?.concat();
+    Some(Item {
+        prim: Prim::Fill { rings },
+        ..it.clone()
+    })
 }
 
 /// One schematic sheet. With `path`, each symbol shows the unit and designator of that sheet
@@ -192,6 +203,7 @@ pub fn render_board_with(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::ErrorCode;
     use ecad_model::geometry::{Point, mm};
     use ecad_model::schematic::Wire;
 

@@ -6,8 +6,8 @@ use ecad_draw::{Item, Pt};
 use ecad_model::{Board, Layer};
 
 use super::axes::Points;
-use super::{Canvas, NetRef, not_checked};
-use crate::capture::{check_choice, check_length, check_net_choice};
+use super::{Canvas, NetRef, most, not_checked};
+use crate::capture::{check_choice, check_length, check_net_choice, copper_or};
 use crate::raster::{ItemKind, board_mask_in, is_run, net_map_of, nets_on};
 use crate::renderer::BoardRenderer;
 use crate::{Error, ErrorCode, Frame, FrameSpec, Image, Mask, NetMap, Result, copper_stack};
@@ -241,20 +241,14 @@ pub(super) fn crosstalk_in(
     let on_layers: Vec<Layer> = pairs.iter().flat_map(|&(a, b)| [a, b]).collect();
     let looked = nets_on(d, &frame, &on_layers, compared);
     let asked = request.nets.clone().unwrap_or_else(|| {
-        let layers = request.layers.clone();
-        let layers = layers.unwrap_or_else(|| board.copper_layers());
+        let layers = copper_or(board, request.layers.as_ref());
         nets_on(d, &frame, &layers, |it| {
             !matches!(ItemKind::of(it), ItemKind::Pad | ItemKind::Via)
         })
     });
-    let wanted = |a: Option<usize>, b: Option<usize>| -> bool {
-        match (a, b) {
-            (Some(a), Some(b)) if a != b => request
-                .nets
-                .as_ref()
-                .is_none_or(|n| n.contains(&a) || n.contains(&b)),
-            _ => false,
-        }
+    let wanted = |a: usize, b: usize| {
+        let nets = request.nets.as_ref();
+        a != b && nets.is_none_or(|n| n.contains(&a) || n.contains(&b))
     };
     let board_area = (!request.no_images).then(|| board_mask_in(board, &frame));
     let reach = reach(r_px);
@@ -279,7 +273,7 @@ pub(super) fn crosstalk_in(
             let (x, y) = (i % w, i / w);
             upper.near(x, y, &reach, &mut near);
             for &na in &near {
-                if !wanted(Some(na), Some(nb)) {
+                if !wanted(na, nb) {
                     continue;
                 }
                 if let Some(ref mut hit) = hit {
@@ -345,11 +339,7 @@ pub(super) fn crosstalk_in(
         })
     });
     let total = found.len();
-    found.truncate(if request.limit == 0 {
-        50
-    } else {
-        request.limit
-    });
+    found.truncate(most(request.limit));
     Ok(CrosstalkReport {
         frame,
         layer_pairs: checked,
