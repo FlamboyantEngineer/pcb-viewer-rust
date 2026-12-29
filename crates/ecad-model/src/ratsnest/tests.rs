@@ -394,6 +394,37 @@ fn a_line_names_what_it_would_join() {
     assert_eq!(owners(&b), [(Owner::Track(0), Owner::Track(1))]);
 }
 
+/// PV-RAT-1.5: a large ellipse reaches as far as it is drawn, also between the corners of a coarse polygon.
+#[test]
+fn copper_that_touches_a_large_ellipse_is_joined_to_it() {
+    let ellipse = |filled| Graphic {
+        net: Some(0),
+        filled,
+        ..Graphic::new(
+            TOP,
+            Shape::Ellipse {
+                center: Point::ZERO,
+                radius_x: mm(10.0),
+                radius_y: mm(10.0),
+                rotation: 0.0,
+            },
+            Stroke::default(),
+        )
+    };
+    // A track of 0.2 mm that leads away from the edge, whose end is `gap` millimetres beside it.
+    let pieces = |filled, gap: f64| {
+        let end = |r: f64| Point::from_mm(r, 0.0).rotated(Point::ZERO, 2.5);
+        let mut b = board(Vec::new());
+        b.graphics.push(ellipse(filled));
+        b.tracks.push(track(TOP, end(10.1 + gap), end(12.0)));
+        copper_islands(&b).len()
+    };
+    for filled in [true, false] {
+        assert_eq!(pieces(filled, -0.002), 1, "2 µm into the ellipse");
+        assert_eq!(pieces(filled, 0.003), 2, "3 µm away from it");
+    }
+}
+
 /// PV-RAT-1.9: what a pour joins hangs together.
 #[test]
 fn islands_list_the_copper_that_hangs_together() {
