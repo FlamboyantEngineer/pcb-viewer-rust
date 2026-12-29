@@ -24,7 +24,9 @@ struct Glyph {
     is_cross: bool,
     /// The place of its plane along the normal.
     level: f64,
-    area: f64,
+    /// What two pieces of one shape have in common: the diagonal and the length of the outline, the root of the
+    /// area, and [`spread`].
+    form: [f64; 4],
 }
 
 /// What was found, before it has an id.
@@ -374,18 +376,12 @@ fn depth(g: &Glyph) -> f64 {
 /// Whether one piece could be a logo: shallow, and with more to it than a rectangle, a circle or a
 /// plus, which mark pin 1 and polarity.
 fn is_sign(g: &Glyph) -> bool {
-    let (lo, hi) = super::bounds(g.line.iter().copied());
-    let size = length(sub(hi, lo));
+    let [size, ..] = g.form;
     !g.is_plain && !g.is_cross && corners(&g.line).len() > 6 && depth(g) <= (0.12 * size).min(0.3)
 }
 
 fn looks_like(a: &Glyph, b: &Glyph) -> bool {
-    let of = |g: &Glyph| {
-        let (lo, hi) = super::bounds(g.line.iter().copied());
-        let round: f64 = g.line.windows(2).map(|p| length(sub(p[1], p[0]))).sum();
-        [length(sub(hi, lo)), round, g.area.sqrt(), spread(&g.line)]
-    };
-    let (a, b) = (of(a), of(b));
+    let (a, b) = (a.form, b.form);
     (0..4).all(|k| (a[k] - b[k]).abs() <= 0.02 * a[k].max(b[k]))
 }
 
@@ -595,12 +591,12 @@ fn glyph(
         return None;
     }
     let corners = corners(&line);
-    let area = (faces.iter())
-        .map(|f| area(&skin.faces[*f].triangles))
-        .sum();
+    let round = line.windows(2).map(|p| length(sub(p[1], p[0]))).sum();
+    let area: f64 = faces.iter().map(|f| skin.faces[*f].area).sum();
     Some(Glyph {
         is_plain: is_plain(&line, &corners),
         is_cross: is_cross(&corners),
+        form: [size, round, area.sqrt(), spread(&line)],
         faces,
         host,
         normal,
@@ -608,7 +604,6 @@ fn glyph(
         highest,
         line,
         level,
-        area,
     })
 }
 
