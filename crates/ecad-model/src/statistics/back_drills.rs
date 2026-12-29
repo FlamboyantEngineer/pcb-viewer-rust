@@ -12,7 +12,7 @@ use super::area::{Region, Xy, millimetres, point};
 use super::boxes::Boxes;
 use super::drilling::{TOUCH, along, share_depth};
 use super::edges::{Edges, Gap};
-use super::figures::least;
+use super::figures::{least, micrometres};
 use super::holes::{Bore, Opening, told_sum};
 use super::measure;
 use super::solids::Slab;
@@ -548,7 +548,7 @@ impl<'m> Survey<'m> {
 
     fn located(gap: &Gap, layer: Option<Layer>, owners: Vec<Owner>) -> Located {
         Located::new(
-            gap.width * 1e3,
+            micrometres(gap.width),
             layer,
             [gap.from, gap.to].map(point),
             owners,

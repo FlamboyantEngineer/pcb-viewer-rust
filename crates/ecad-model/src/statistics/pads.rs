@@ -8,12 +8,13 @@ use serde::{Deserialize, Serialize};
 use super::area::{Region, Xy, point};
 use super::boxes::Boxes;
 use super::edges::{Gap, gap_between};
-use super::figures::least;
+use super::figures::{least, micrometres};
+use super::holes::Bore;
 use super::measure::{Land, SIDES, notes, on_sides};
-use super::rings::LandIndex;
+use super::rings::{LandIndex, lands_of};
 use super::{DetailOptions, Distribution, Interval, Located, Measurements, intervals};
 use crate::board::{Board, PadCopper, PadKind, PadShape};
-use crate::fabrication::{Evidence, HoleFunction, LandFunction};
+use crate::fabrication::{HoleFunction, LandFunction};
 use crate::geometry::{BBox, Coord, Point, Size};
 use crate::layer::{Layer, Side};
 use crate::sets::Sets;
@@ -177,74 +178,98 @@ struct Found<'a> {
     group: usize,
 }
 
-/// What a hole tells of the land around it.
-#[derive(Clone, Copy)]
-struct Bored {
-    plated: bool,
-    is_plating_known: bool,
-    function: Option<HoleFunction>,
-}
-
 /// What a land is.
-enum Use {
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum LandUse {
     Pad(PadMounting),
     Via,
     /// Nothing tells whether it is a pad or a via.
     Unclear,
 }
 
-fn use_of(kind: Option<PadKind>, function: Option<LandFunction>, hole: Option<Bored>) -> Use {
-    if let Some(kind) = kind {
-        return Use::Pad(match kind {
-            PadKind::Smd => PadMounting::SurfaceMount,
-            PadKind::ThroughHole => PadMounting::ThroughHole,
-            PadKind::NonPlated => PadMounting::NonPlated,
-            PadKind::Connector => PadMounting::Connector,
-        });
+impl LandUse {
+    pub fn is_pad(self) -> bool {
+        matches!(self, Self::Pad(_))
     }
-    match (function, hole) {
-        (Some(LandFunction::Via), _) => Use::Via,
-        (Some(LandFunction::ThroughHole | LandFunction::Castellated), _) => {
-            Use::Pad(PadMounting::ThroughHole)
-        }
-        (Some(LandFunction::Connector), _) => Use::Pad(PadMounting::Connector),
-        (Some(LandFunction::SurfaceMount | LandFunction::Bga), _)
-        | (
-            Some(
-                LandFunction::Thermal
-                | LandFunction::Test
-                | LandFunction::Fiducial
-                | LandFunction::Mechanical,
-            ),
-            None,
-        ) => Use::Pad(PadMounting::SurfaceMount),
-        (
-            Some(
-                LandFunction::Thermal
-                | LandFunction::Test
-                | LandFunction::Fiducial
-                | LandFunction::Mechanical,
-            ),
-            Some(hole),
-        ) => Use::Pad(if hole.plated {
-            PadMounting::ThroughHole
-        } else {
-            PadMounting::NonPlated
-        }),
-        (None, None) => Use::Pad(PadMounting::Unknown),
-        (None, Some(hole)) => match hole.function {
-            Some(HoleFunction::Via | HoleFunction::Microvia) => Use::Via,
-            Some(HoleFunction::Component | HoleFunction::PressFit | HoleFunction::Castellated) => {
-                Use::Pad(PadMounting::ThroughHole)
-            }
-            Some(HoleFunction::Mechanical | HoleFunction::BackDrill) | None
-                if !hole.plated && hole.is_plating_known =>
+}
+
+/// What each land of a layer is, in their order: by the kind of its pad, by its function, or else by its hole.
+pub(super) fn land_uses(measured: &Measurements<'_>, layer: Layer) -> Vec<LandUse> {
+    let lands = measured.lands(layer);
+    let kind = |land: &Land| match land.owner {
+        Owner::Pad(i) => measured.source.pads.get(i).map(|p| p.kind),
+        _ => None,
+    };
+    // Most boards tell it of every land without its hole, and to look for the holes takes long.
+    let told = |land: &Land| use_without_hole(kind(land), land.function);
+    let mut holes = vec![None; lands.len()];
+    if lands.iter().any(|l| told(l).is_none()) {
+        let index = LandIndex::of(measured, layer);
+        for bore in measured.bores.iter().filter(|b| measured.passes(b, layer)) {
+            let place = index.of_hole(bore).and_then(|i| holes.get_mut(i));
+            // A plated hole tells more than an unplated one beside it.
+            if let Some(place) = place
+                && !place.is_some_and(|b: &Bore| b.drill.plated)
             {
-                Use::Pad(PadMounting::NonPlated)
+                *place = Some(bore);
             }
-            Some(HoleFunction::Mechanical | HoleFunction::BackDrill) | None => Use::Unclear,
-        },
+        }
     }
+    let of = |(land, hole): (&Land, Option<&Bore>)| {
+        told(land).unwrap_or_else(|| use_by_hole(measured, land.function, hole))
+    };
+    lands.iter().zip(holes).map(of).collect()
+}
+
+/// What a land is without a look at its hole. `None` where that decides.
+fn use_without_hole(kind: Option<PadKind>, function: Option<LandFunction>) -> Option<LandUse> {
+    let mounting = match (kind, function) {
+        (Some(PadKind::Smd), _) | (None, Some(LandFunction::SurfaceMount | LandFunction::Bga)) => {
+            PadMounting::SurfaceMount
+        }
+        (Some(PadKind::ThroughHole), _)
+        | (None, Some(LandFunction::ThroughHole | LandFunction::Castellated)) => {
+            PadMounting::ThroughHole
+        }
+        (Some(PadKind::NonPlated), _) => PadMounting::NonPlated,
+        (Some(PadKind::Connector), _) | (None, Some(LandFunction::Connector)) => {
+            PadMounting::Connector
+        }
+        (None, Some(LandFunction::Via)) => return Some(LandUse::Via),
+        (
+            None,
+            Some(
+                LandFunction::Thermal
+                | LandFunction::Test
+                | LandFunction::Fiducial
+                | LandFunction::Mechanical,
+            )
+            | None,
+        ) => return None,
+    };
+    Some(LandUse::Pad(mounting))
+}
+
+/// What a land is by its hole.
+fn use_by_hole(
+    measured: &Measurements<'_>,
+    function: Option<LandFunction>,
+    hole: Option<&Bore>,
+) -> LandUse {
+    LandUse::Pad(match (function, hole) {
+        (Some(_), None) => PadMounting::SurfaceMount,
+        (Some(_), Some(hole)) if hole.drill.plated => PadMounting::ThroughHole,
+        (Some(_), Some(_)) => PadMounting::NonPlated,
+        (None, None) => PadMounting::Unknown,
+        (None, Some(hole)) if measured.is_via(hole) => return LandUse::Via,
+        (None, Some(hole)) => match measured.hole_function(hole) {
+            Some(HoleFunction::Component | HoleFunction::PressFit | HoleFunction::Castellated) => {
+                PadMounting::ThroughHole
+            }
+            _ if measured.hole_plating(hole) == Some(false) => PadMounting::NonPlated,
+            _ => return LandUse::Unclear,
+        },
+    })
 }
 
 /// To the micrometre, because artwork rounds sizes.
@@ -448,15 +473,14 @@ fn pitch(pads: &[Found<'_>], lists: &[Vec<usize>], options: &DetailOptions) -> P
                 continue;
             };
             let (a, b) = (&pads[i], &pads[j]);
-            let micrometres = (apart * 1e4).round() / 10.0;
-            pitches.push(located(micrometres, [a.center, b.center], a, b));
+            pitches.push(located(micrometres(apart), [a.center, b.center], a, b));
             // The edge of the pad with the nearest centre bounds the search.
             let to_neighbour = gap_between(&a.land.region, &b.land.region, f64::INFINITY);
             let Some(bound) = to_neighbour else {
                 continue;
             };
             let (at, gap) = near.edge(a, bound.width).unwrap_or((j, bound));
-            let value = (gap.width * 1e4).round() / 10.0;
+            let value = micrometres(gap.width);
             spacings.push(located(value, [gap.from, gap.to], a, &pads[at]));
         }
     }
@@ -525,46 +549,24 @@ fn named_parts<'a>(measured: &Measurements<'a>) -> BTreeMap<Owner, &'a str> {
         .collect()
 }
 
-/// The holes of the lands of a side, by the place of the land.
-fn holes_of(measured: &Measurements<'_>, lands: &LandIndex<'_>, side: Side) -> Vec<Option<Bored>> {
-    let mut out = vec![None; lands.lands.len()];
-    let passing = measured.bores.iter();
-    for bore in passing.filter(|b| measured.passes(b, Layer::outer_copper(side))) {
-        let place = lands.of_hole(bore).and_then(|i| out.get_mut(i));
-        // A plated hole tells more than an unplated one beside it.
-        if let Some(place) = place
-            && !place.is_some_and(|b: Bored| b.plated)
-        {
-            let record = measured.hole_record(bore.owner);
-            *place = Some(Bored {
-                plated: bore.drill.plated,
-                is_plating_known: record.is_none_or(|r| r.plating != Evidence::Unknown),
-                function: record.and_then(|r| r.function),
-            });
-        }
-    }
-    out
-}
-
 fn pad_side(measured: &Measurements<'_>, options: &DetailOptions, side: Side) -> PadSide {
     let board = measured.source;
     let layer = Layer::outer_copper(side);
-    let index = LandIndex::of(measured, layer);
-    let holes = holes_of(measured, &index, side);
+    let lands = lands_of(measured, layer);
     let parts = named_parts(measured);
     let mut unidentified_lands = 0;
     let mut pads: Vec<Found<'_>> = Vec::new();
-    for ((land, &center), hole) in index.lands.iter().zip(&index.centers).zip(holes) {
+    for (land, land_use) in lands.iter().zip(measured.land_uses(layer)) {
         let pad = match land.owner {
             Owner::Pad(i) => board.pads.get(i),
             _ => None,
         };
-        match use_of(pad.map(|p| p.kind), land.function, hole) {
-            Use::Via => {}
-            Use::Unclear => unidentified_lands += 1,
-            Use::Pad(mounting) => pads.push(Found {
+        match *land_use {
+            LandUse::Via => {}
+            LandUse::Unclear => unidentified_lands += 1,
+            LandUse::Pad(mounting) => pads.push(Found {
                 land,
-                center,
+                center: land.center(),
                 bounds: land.region.bounds(),
                 mounting,
                 part: match pad {
@@ -594,8 +596,15 @@ fn pad_side(measured: &Measurements<'_>, options: &DetailOptions, side: Side) ->
         for pad in &pads {
             metal.add(pad.land.region.clone());
         }
-        let copper = measured.copper_area(layer)?;
-        Some(copper.within(&metal).within(open).area())
+        measured.copper_area(layer)?;
+        let shown = measured.exposed(side)?.within(&metal);
+        // Copper of an area without a mask is exposed without an opening.
+        let shown = if measured.unmasked(side).is_empty() {
+            shown
+        } else {
+            shown.within(open)
+        };
+        Some(shown.area())
     });
     let (mountings, sizes) = counts(measured, &pads);
     PadSide {

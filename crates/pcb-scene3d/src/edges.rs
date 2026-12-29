@@ -4,7 +4,7 @@
 use ecad_model::board::{EdgeContour, NetId, PlatedEdge};
 use ecad_model::layer::LayerSpan;
 use ecad_model::outline::DEFAULT_TOLERANCE;
-use ecad_model::plane2d::distance;
+use ecad_model::plane2d::{PartError, distance, ring_part};
 
 use crate::Builder;
 use crate::analysis::EdgeProblem;
@@ -65,86 +65,14 @@ pub(crate) fn perimeter(shape: &[Vec<Xy>]) -> f64 {
     sides.map(|[a, b]| distance(a, b)).sum()
 }
 
-/// A place on a ring: the segment, the distance along it, and the distance to the ring.
-#[derive(Clone, Copy)]
-struct Place {
-    segment: usize,
-    along: f64,
-    point: Xy,
-    away: f64,
-}
-
-fn place_on(p: Xy, segment: usize, [a, b]: [Xy; 2]) -> Place {
-    let (dx, dy) = (b[0] - a[0], b[1] - a[1]);
-    let len = dx.hypot(dy);
-    let along = if len > 0.0 {
-        (((p[0] - a[0]) * dx + (p[1] - a[1]) * dy) / len).clamp(0.0, len)
-    } else {
-        0.0
-    };
-    let t = if len > 0.0 { along / len } else { 0.0 };
-    let point = [a[0] + dx * t, a[1] + dy * t];
-    Place {
-        segment,
-        along,
-        point,
-        away: distance(p, point),
+/// Why a part of a ring is not to be found, as a problem of the edge.
+fn problem(error: PartError) -> EdgeProblem {
+    match error {
+        PartError::NoRing => EdgeProblem::NoContour,
+        PartError::OffRing { distance } => EdgeProblem::OffContour { distance },
+        PartError::Ambiguous => EdgeProblem::Ambiguous,
+        PartError::Empty => EdgeProblem::Empty,
     }
-}
-
-/// The place of `p` on a ring. Two places far apart that are both within `tolerance` make it
-/// ambiguous: the contour passes the point twice.
-fn locate(ring: &[Xy], p: Xy, tolerance: f64) -> Result<Place, EdgeProblem> {
-    let places = || (segments(ring).enumerate()).map(|(i, s)| place_on(p, i, s));
-    let near = places()
-        .min_by(|a, b| a.away.total_cmp(&b.away))
-        .ok_or(EdgeProblem::NoContour)?;
-    if near.away > tolerance {
-        return Err(EdgeProblem::OffContour {
-            distance: near.away,
-        });
-    }
-    // Neighbours of the nearest place are within reach too. They follow it without a gap.
-    let mut reached: Vec<usize> = (places().filter(|q| q.away <= tolerance))
-        .map(|q| q.segment)
-        .collect();
-    reached.sort_unstable();
-    let breaks = reached
-        .array_windows::<2>()
-        .filter(|[a, b]| b - a > 1)
-        .count();
-    let wraps = reached.first() == Some(&0) && reached.last() == Some(&(ring.len() - 1));
-    if breaks > usize::from(wraps) {
-        return Err(EdgeProblem::Ambiguous);
-    }
-    Ok(near)
-}
-
-/// The part of a ring from one point to another, in its direction.
-fn part_of(ring: &[Xy], ends: [Xy; 2], tolerance: f64) -> Result<Vec<Xy>, EdgeProblem> {
-    let [from, to] = [
-        locate(ring, ends[0], tolerance)?,
-        locate(ring, ends[1], tolerance)?,
-    ];
-    if distance(from.point, to.point) <= tolerance {
-        return Err(EdgeProblem::Empty);
-    }
-    let n = ring.len();
-    let ahead = from.segment == to.segment && to.along > from.along;
-    let steps = if ahead {
-        0
-    } else {
-        // Behind the start on the same segment, the way leads once around.
-        match (to.segment + n - from.segment) % n {
-            0 => n,
-            steps => steps,
-        }
-    };
-    let mut path = vec![from.point];
-    path.extend((1..=steps).map(|k| ring[(from.segment + k) % n]));
-    path.push(to.point);
-    path.dedup_by(|a, b| distance(*a, *b) <= SAME_LINE);
-    Ok(path)
 }
 
 /// The runs of `path` along the edge of `area`, and how much of its length they leave out.
@@ -287,7 +215,10 @@ impl Builder<'_> {
             None => ring.iter().chain(ring.first()).copied().collect(),
             Some(ends) => {
                 let tolerance = (DEFAULT_TOLERANCE as f64 + self.tol_nm) / 1e6;
-                part_of(&ring, ends.map(|p| self.xy(p)), tolerance)?
+                let ends = ends.map(|p| self.xy(p));
+                let mut path = ring_part(&ring, ends, tolerance).map_err(problem)?;
+                path.dedup_by(|a, b| distance(*a, *b) <= SAME_LINE);
+                path
             }
         };
         let given = (plated.thickness.or(self.board.plating.edge)).filter(|t| *t > 0);

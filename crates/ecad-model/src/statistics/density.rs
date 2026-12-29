@@ -4,8 +4,8 @@
 use serde::{Deserialize, Serialize};
 
 use super::area::{Region, Xy, point};
-use super::edges::Grid;
 use super::measure::note;
+use super::windows::Windows;
 use super::{DetailOptions, Distribution, Located, Measurements, percent};
 use crate::Diagnostic;
 use crate::geometry::{BBox, Point};
@@ -173,42 +173,10 @@ pub struct DensityStatistics {
     pub notes: Vec<Diagnostic>,
 }
 
-/// Most windows of one size. The windows are made larger for more.
-const MOST_WINDOWS: usize = 250_000;
-
-/// Whether a square window with this side holds enough board to count, square millimetres and percent of the window.
-pub(super) fn has_enough_board(board: f64, side: f64, least_percent: f64) -> bool {
-    // Rounding must not decide over a window that is just filled enough.
-    let least = side * side * least_percent.clamp(0.0, 100.0) / 100.0 * (1.0 - 1e-6);
-    board > 0.0 && board >= least
-}
-
-/// Windows of one size with the board in them.
-struct Windows {
-    grid: Grid,
-    /// The board before drilling in each window, square millimetres.
-    board: Vec<f64>,
-    /// Whether enough of each window is board.
-    counts: Vec<bool>,
-}
-
 impl Windows {
-    fn new(board: &Region, side: f64, least_percent: f64) -> Self {
-        let grid = Grid::over(board.bounds(), side, MOST_WINDOWS);
-        let area = grid.areas(board);
-        let counts = area.iter();
-        let counts = counts.map(|&a| has_enough_board(a, grid.cell, least_percent));
-        Self {
-            grid,
-            counts: counts.collect(),
-            board: area,
-        }
-    }
-
     /// The values `part / whole` of the windows that count.
     fn map(&self, part: &[f64], whole: &[f64]) -> WindowMap {
-        let shares = part.iter().zip(whole).zip(&self.counts);
-        self.of_values(shares.map(|((&p, &w), &counts)| (counts && w > 0.0).then(|| p / w)))
+        self.of_values(self.shares(part, whole))
     }
 
     fn of_values(&self, values: impl Iterator<Item = Option<f64>>) -> WindowMap {
@@ -403,48 +371,13 @@ fn weights(
     weights
 }
 
-/// The sizes of the windows that are usable, each once.
-fn sizes(options: &DetailOptions, notes: &mut Vec<Diagnostic>) -> Vec<f64> {
-    let mut sizes: Vec<f64> = Vec::new();
-    let mut odd = 0;
-    for &side in &options.windows_mm {
-        if !side.is_finite() || side <= 0.0 {
-            odd += 1;
-        } else if !sizes.contains(&side) {
-            sizes.push(side);
-        }
-    }
-    if odd > 0 {
-        let message = "A window without a size is left out.";
-        notes.push(note("window-size", message).times(odd));
-    }
-    sizes
-}
-
 impl DensityStatistics {
     pub(super) fn of(measured: &Measurements<'_>, options: &DetailOptions) -> Self {
         let source = measured.source();
         let layers = measured.copper_layers();
         let mut notes: Vec<Diagnostic> = Vec::new();
-        let mut windows = Vec::new();
-        if let Some(board) = &measured.board {
-            for side in sizes(options, &mut notes) {
-                let found = Windows::new(board, side, options.window_board_percent);
-                if found.grid.cell > side * 1.5 {
-                    notes.push(note(
-                        "window-enlarged",
-                        "The windows are larger than asked, because the board has too many of that size.",
-                    ));
-                }
-                if !found.counts.contains(&true) {
-                    notes.push(note(
-                        "window-board",
-                        "The board fills too little of every window of one size, so that size has no values.",
-                    ));
-                }
-                windows.push(found);
-            }
-        } else {
+        let windows = Windows::over(measured, options, &mut notes);
+        if measured.board.is_none() {
             notes.push(note(
                 "no-outline",
                 "The board has no closed outline, so the share of it that is copper is unknown.",

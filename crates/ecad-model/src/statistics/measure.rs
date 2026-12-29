@@ -4,15 +4,17 @@ use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::sync::{Arc, OnceLock};
 
-use super::area::{Region, millimetres};
+use super::area::{Region, Xy, millimetres};
 use super::artwork::Pieces;
 use super::back_drills::BackDrilled;
 use super::boxes::Boxes;
-use super::fabric::Fabric;
+use super::fabric::{Fabric, PieceNets};
 use super::holes::{self, BackDrills, Bore};
+use super::pads::{LandUse, land_uses};
 use super::pieces::{LayerPieces, Split};
 use super::plating::Plated;
 use super::protection::Openings;
+use super::strokes::Conductors;
 use super::{Provenance, StackSums, StatisticsOptions, Surface, solids};
 use crate::board::{Board, BoardText, FlatRegion, Graphic, NetId, StackRegion, Zone};
 use crate::fabrication::{Flash, HoleRecord, LandDefinition, LandFunction, LandRecord};
@@ -42,6 +44,13 @@ pub(super) struct Land {
     pub flash: Option<Flash>,
 }
 
+impl Land {
+    /// Its centre of area, millimetres.
+    pub fn center(&self) -> Xy {
+        self.region.centroid().unwrap_or(millimetres(self.position))
+    }
+}
+
 /// How many times nearer to its curve a chord of a [`Land`] is than one of other copper.
 const LAND_DETAIL: f64 = 20.0;
 
@@ -53,6 +62,7 @@ struct Kept {
     features: OnceLock<Vec<Feature>>,
     nets: OnceLock<BTreeMap<Option<NetId>, Region>>,
     lands: OnceLock<Vec<Land>>,
+    land_uses: OnceLock<Vec<LandUse>>,
 }
 
 /// The surfaces of one side.
@@ -86,6 +96,8 @@ pub struct Measurements<'a> {
     records: BTreeMap<Owner, HoleRecord>,
     pieces: OnceLock<BTreeMap<Layer, LayerPieces>>,
     fabric: OnceLock<Fabric>,
+    piece_nets: OnceLock<PieceNets>,
+    strokes: OnceLock<Conductors>,
     /// The boxes of the holes as round ones, by their number in `bores`.
     filed_bores: OnceLock<Boxes>,
     plated: OnceLock<Plated>,
@@ -154,6 +166,8 @@ impl<'a> Measurements<'a> {
             records,
             pieces: OnceLock::new(),
             fabric: OnceLock::new(),
+            piece_nets: OnceLock::new(),
+            strokes: OnceLock::new(),
             filed_bores: OnceLock::new(),
             plated: OnceLock::new(),
             back_drilled: OnceLock::new(),
@@ -589,10 +603,28 @@ impl<'a> Measurements<'a> {
         self.fabric.get_or_init(|| Fabric::new(self))
     }
 
+    /// The known nets of each piece of the [`fabric`](Self::fabric).
+    pub(super) fn piece_nets(&self) -> &PieceNets {
+        self.piece_nets
+            .get_or_init(|| self.fabric().piece_nets(self))
+    }
+
+    /// The tracks and strokes that are conductors, and the strokes that are none.
+    pub(super) fn drawn_conductors(&self) -> &Conductors {
+        self.strokes.get_or_init(|| Conductors::of(self))
+    }
+
     /// The lands of a layer that the board or the records of its reader identify: pads, vias and flashes.
     pub(super) fn lands(&self, layer: Layer) -> &[Land] {
         self.layers.get(&layer).map_or(&[], |kept| {
             kept.lands.get_or_init(|| self.measure_lands(layer))
+        })
+    }
+
+    /// Whether each of [`lands`](Self::lands) is a pad, the land of a via or neither for sure.
+    pub(super) fn land_uses(&self, layer: Layer) -> &[LandUse] {
+        self.layers.get(&layer).map_or(&[], |kept| {
+            kept.land_uses.get_or_init(|| land_uses(self, layer))
         })
     }
 
