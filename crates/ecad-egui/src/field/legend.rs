@@ -6,8 +6,9 @@ use rusty_components::theme::Weight;
 
 #[cfg(not(feature = "legend"))]
 use egui::{Align2, FontId, Mesh, Sense, Shape, StrokeKind, vec2};
-use egui::{Color32, Pos2, Rect, Response, Stroke, Ui, pos2};
+use egui::{Color32, Rect, Response, Stroke, Ui, pos2};
 
+use crate::material::look::slanted;
 use crate::scene3d::SceneWord;
 use crate::words::{FieldWord as Word, ViewWord, say};
 
@@ -281,18 +282,7 @@ fn notes(scale: &ColorScale, stats: &Stats) -> Vec<(Sign, ViewWord<'static>)> {
 impl Sign {
     pub(crate) fn paint(self, painter: &egui::Painter, r: Rect) {
         let gray = |v: f32| Color32::from_gray((v * 255.0) as u8);
-        let slanted = |up: bool, every: f32, stroke: Stroke| {
-            let mut x = r.left() - r.height();
-            while x < r.right() {
-                let (a, b): (Pos2, Pos2) = if up {
-                    (pos2(x, r.bottom()), pos2(x + r.height(), r.top()))
-                } else {
-                    (pos2(x, r.top()), pos2(x + r.height(), r.bottom()))
-                };
-                painter.line_segment([a, b], stroke);
-                x += every;
-            }
-        };
+        let slanted = |up, every, stroke| slanted(painter, r, up, every, stroke);
         match self {
             Self::Below([red, green, blue]) | Self::Above([red, green, blue]) => {
                 painter.rect_filled(r, 0.0, Color32::from_rgb(red, green, blue));

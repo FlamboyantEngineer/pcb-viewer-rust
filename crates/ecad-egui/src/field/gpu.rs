@@ -10,7 +10,6 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex, Weak};
 
 use ecad_field::cycle::Amplitudes;
-use ecad_field::geometry::{cross, dot};
 use ecad_field::{ColorScale, Cycle, Grid2, Interpolation, Palette, Samples, Stamp, Validity};
 use egui_glow::glow::{self, HasContext as _};
 
@@ -832,8 +831,7 @@ impl FieldGpu {
 
 /// Whether a transform, column-major, turns a body into its mirror image.
 pub(crate) fn is_mirrored(m: &[f32; 16]) -> bool {
-    let column = |k: usize| [m[k], m[k + 1], m[k + 2]].map(f64::from);
-    dot(cross(column(0), column(4)), column(8)) < 0.0
+    pcb_scene3d::math::is_mirrored(&m.map(f64::from))
 }
 
 /// A texture whose texels are read as they are. `None` when the driver refuses it.
