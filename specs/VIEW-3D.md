@@ -24,7 +24,9 @@ Sources: `scene3d.rs` and `scene3d/` in `crates/ecad-scene/src/` and in `crates/
   then the context is current. `ecad_egui::free_dropped_on_paint(ctx)`, called once after closing a
   view, frees them when no other view is shown, and `free_dropped(gl)` does so at once.
 - **1.5** Views of one GL context share the buffers of the meshes that both show: a second view of a scene
-  uploads nothing. A buffer is freed when the last view lets go of it.
+  uploads nothing. So do the fields of a 2D view and of a section view, beside a 3D view and beside each other. A buffer is
+  freed when the last view lets go of it: when that view is closed or no longer draws the mesh. A mesh that was given
+  other vertices or triangles is another mesh, and another GL context has none of them.
 - **1.6** One frame uploads at most 64 MB of meshes, or one mesh that is larger, the largest first. While
   some are missing the view draws what is there and asks for another frame.
 - **1.7** A view that nobody touches asks for no more frames, whatever is switched on in it.
@@ -32,10 +34,11 @@ Sources: `scene3d.rs` and `scene3d/` in `crates/ecad-scene/src/` and in `crates/
 ## PV-V3D-2 Data
 
 - **2.1** `Scene3dData::build(board, &options, &mut loader)` builds the scene and loads every model.
-- **2.2** `Scene3dData::board_only` gives the board first. `component_batches` then adds components
-  between frames, and `load_components_parallel` decodes on threads. An error of its decoder is the `missing_reason` of the
+- **2.2** `Scene3dData::board_only` gives the board first. `ModelStream` then adds components (5.1), and
+  `load_components_parallel` does so in one call, on threads. An error of its decoder is the `missing_reason` of the
   model.
-- **2.3** `filtered` leaves meshes out, for example by layer (`CpuMesh::layer`).
+- **2.3** `filtered` leaves meshes out, for example by layer (`CpuMesh::layer`). A mesh without points does not count for
+  the box of a scene, of a component or of the net on show.
 - **2.4** `MemoryModels` loads models from bytes keyed by path, for hosts without a file system. A path
   with a variable is also looked up by the part after it, then by file name alone. As with files on
   disk, `.` and `..` are resolved and the extension matches in lower and in upper case. `try_load_with`
@@ -320,7 +323,7 @@ Sources: `scene3d.rs` and `scene3d/` in `crates/ecad-scene/src/` and in `crates/
   are reported by ID in `Scene3dEvents::unresolved` even if the marker is disabled. Save the
   geometry revision and `Features::VERSION` with inferred faces.
 - **10.2** A marker takes eight screen points around its centre for clicks. It has a ring and
-  a label while selected or hovered. It is drawn and picked only inside the view, when enabled,
+  a label, on the see-through ground of all labels, while selected or hovered. It is drawn and picked only inside the view, when enabled,
   on shown geometry and, by default, in front of obstructions by the rules of field pins.
   With `show_selected_setup_through_parts` enabled, a selected marker can be drawn and picked
   through an obstruction. Camera bounds, target visibility and clips still apply. A global clip applies
