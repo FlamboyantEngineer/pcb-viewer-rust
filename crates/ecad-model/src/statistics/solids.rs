@@ -1,11 +1,13 @@
 //! Prisms over areas with their moments, the layers of a stack at their heights, and the copper in holes.
 
 use super::Measurements;
-use super::area::{Moments, Region, millimetres};
+use super::area::{Moments, Region, Xy};
 use super::holes::{Bore, Opening};
 use crate::board::{Board, EdgeContour, PlatedEdge, StackRegion};
 use crate::geometry::{Coord, Point, Polygon, Shape};
 use crate::layer::{Layer, LayerSpan, StackEntry, StackMaterial};
+use crate::outline::DEFAULT_TOLERANCE;
+use crate::plane2d::ring_part;
 
 /// A volume with its first and second moments, in powers of a millimetre.
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
@@ -358,54 +360,26 @@ impl Measurements<'_> {
     }
 }
 
-/// The part of a contour that is plated, as a line. `None` when the record names no contour or place of the board.
+/// The part of a contour that is plated, as a line. `None` when the board has no such contour, or its place on it is not
+/// to be found.
 pub(super) fn edge_path(measured: &Measurements<'_>, edge: &PlatedEdge) -> Option<Shape> {
     let board = measured.source;
     let contour = match edge.contour {
         EdgeContour::Outline(i) => board.outlines.get(i),
         EdgeContour::Cutout(i) => board.cutouts.get(i),
     }?;
+    let nanometres = |p: Point| [p.x as f64, p.y as f64];
+    let ring = contour.flatten(measured.options.tolerance).into_iter();
+    let ring: Vec<Xy> = ring.map(nanometres).collect();
     let Some(ends) = edge.part else {
-        return Some(Shape::Polygon(Polygon::simple(contour.clone())));
+        return (ring.len() > 2).then(|| Shape::Polygon(Polygon::simple(contour.clone())));
     };
-    let ring = contour.flatten(measured.options.tolerance);
-    let count = ring.len();
-    let places = ends.map(|p| nearest_place(&ring, p));
-    let ([Some(from), Some(to)], true) = (places, count > 1) else {
-        return None;
-    };
-    let mut points = vec![from.1];
-    // From one end to the other in the direction of the contour, over its start if need be.
-    let is_ahead = from.0 < to.0
-        || from.0 == to.0 && ring[from.0].distance(from.1) <= ring[from.0].distance(to.1);
-    let corners = if is_ahead {
-        to.0 - from.0
-    } else {
-        to.0 + count - from.0
-    };
-    points.extend((1..=corners).map(|i| ring[(from.0 + i) % count]));
-    points.push(to.1);
-    Some(Shape::Polyline { points })
-}
-
-/// The place of a ring nearest to a point: the corner before it, and the place itself. `None` when it is more than
-/// 10 µm away.
-fn nearest_place(ring: &[Point], p: Point) -> Option<(usize, Point)> {
-    const FAR: f64 = 10_000.0;
-    let next = ring.iter().cycle().skip(1);
-    let places = ring.iter().zip(next).enumerate().map(|(i, (&a, &b))| {
-        let ([ax, ay], [bx, by], [px, py]) = (millimetres(a), millimetres(b), millimetres(p));
-        let (dx, dy) = (bx - ax, by - ay);
-        let square = dx * dx + dy * dy;
-        let t = if square > 0.0 {
-            (((px - ax) * dx + (py - ay) * dy) / square).clamp(0.0, 1.0)
-        } else {
-            0.0
-        };
-        (i, a.lerp(b, t))
-    });
-    let nearest = places.min_by(|a, b| a.1.distance(p).total_cmp(&b.1.distance(p)));
-    nearest.filter(|(_, at)| at.distance(p) <= FAR)
+    let tolerance = DEFAULT_TOLERANCE as f64 + measured.options.tolerance;
+    let path = ring_part(&ring, ends.map(nanometres), tolerance).ok()?;
+    let rounded = |[x, y]: Xy| Point::new(x.round() as Coord, y.round() as Coord);
+    Some(Shape::Polyline {
+        points: path.into_iter().map(rounded).collect(),
+    })
 }
 
 #[cfg(test)]

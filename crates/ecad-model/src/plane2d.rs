@@ -113,6 +113,106 @@ pub fn ring_area(ring: &[Xy]) -> f64 {
     edges.fold(0.0, |sum, (a, b)| sum + cross(*a, *b)) / 2.0
 }
 
+/// Why [`ring_part`] finds no part of a ring.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum PartError {
+    /// The ring has less than three points, so it encloses nothing.
+    NoRing,
+    /// An end of the part is not on the ring.
+    OffRing {
+        /// How far away it is.
+        distance: f64,
+    },
+    /// The ring passes an end of the part more than once.
+    Ambiguous,
+    /// The part begins where it ends.
+    Empty,
+}
+
+/// A place on a ring: the segment, the distance along it, and the distance to the ring.
+#[derive(Clone, Copy)]
+struct Place {
+    segment: usize,
+    along: f64,
+    point: Xy,
+    away: f64,
+}
+
+/// The place of `p` on a segment of a ring.
+fn place_on(p: Xy, segment: usize, [a, b]: [Xy; 2]) -> Place {
+    let (dx, dy) = (b[0] - a[0], b[1] - a[1]);
+    let len = dx.hypot(dy);
+    let along = if len > 0.0 {
+        (((p[0] - a[0]) * dx + (p[1] - a[1]) * dy) / len).clamp(0.0, len)
+    } else {
+        0.0
+    };
+    let t = if len > 0.0 { along / len } else { 0.0 };
+    let point = [a[0] + dx * t, a[1] + dy * t];
+    Place {
+        segment,
+        along,
+        point,
+        away: distance(p, point),
+    }
+}
+
+/// The place of `p` on a ring. Two places far apart that are both within `tolerance` make it ambiguous: the ring passes
+/// the point twice.
+fn locate(ring: &[Xy], p: Xy, tolerance: f64) -> Result<Place, PartError> {
+    let segments = || ring.iter().zip(ring.iter().cycle().skip(1)).enumerate();
+    let places = || segments().map(|(i, (a, b))| place_on(p, i, [*a, *b]));
+    let near = places()
+        .min_by(|a, b| a.away.total_cmp(&b.away))
+        .ok_or(PartError::NoRing)?;
+    if near.away > tolerance {
+        return Err(PartError::OffRing {
+            distance: near.away,
+        });
+    }
+    // Neighbours of the nearest place are within reach too. They follow it without a gap.
+    let reached = places().filter(|q| q.away <= tolerance);
+    let reached: Vec<usize> = reached.map(|q| q.segment).collect();
+    let gaps = reached.array_windows::<2>().filter(|[a, b]| b - a > 1);
+    let wraps = reached.first() == Some(&0) && reached.last() == Some(&(ring.len() - 1));
+    if gaps.count() > usize::from(wraps) {
+        return Err(PartError::Ambiguous);
+    }
+    Ok(near)
+}
+
+/// The part of a closed ring from one point to another, in the direction of the ring. Both ends have to lie within
+/// `tolerance` of it, and are moved onto it.
+///
+/// # Errors
+///
+/// A [`PartError`] when the ring has no such part, or it is ambiguous.
+pub fn ring_part(ring: &[Xy], ends: [Xy; 2], tolerance: f64) -> Result<Vec<Xy>, PartError> {
+    let count = ring.len();
+    if count < 3 {
+        return Err(PartError::NoRing);
+    }
+    let [from, to] = ends.map(|p| locate(ring, p, tolerance));
+    let (from, to) = (from?, to?);
+    if distance(from.point, to.point) <= tolerance {
+        return Err(PartError::Empty);
+    }
+    let is_ahead = from.segment == to.segment && to.along > from.along;
+    let steps = if is_ahead {
+        0
+    } else {
+        // Behind the start on the same segment, the way leads once around.
+        match (to.segment + count - from.segment) % count {
+            0 => count,
+            steps => steps,
+        }
+    };
+    let mut path = vec![from.point];
+    path.extend((1..=steps).map(|k| ring[(from.segment + k) % count]));
+    path.push(to.point);
+    Ok(path)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -139,6 +239,42 @@ mod tests {
         );
         assert_eq!(distance([13.0, 4.0], [10.0, 0.0]), 5.0);
         assert_eq!(length([3.0, -4.0]), 5.0);
+    }
+
+    #[test]
+    fn a_part_of_a_ring_follows_its_direction() {
+        let square = [[0.0, 0.0], [10.0, 0.0], [10.0, 10.0], [0.0, 10.0]];
+        let part = |from, to| ring_part(&square, [from, to], 0.5);
+        assert_eq!(
+            part([2.0, 0.1], [10.0, 3.0]),
+            Ok(vec![[2.0, 0.0], [10.0, 0.0], [10.0, 3.0]])
+        );
+        // The other way leads over the start of the ring, on one segment too.
+        assert_eq!(part([0.0, 3.0], [2.0, 0.0]).unwrap().len(), 3);
+        assert_eq!(part([2.0, 0.0], [6.0, 0.0]).unwrap().len(), 2);
+        assert_eq!(part([6.0, 0.0], [2.0, 0.0]).unwrap().len(), 6);
+    }
+
+    #[test]
+    fn a_part_of_a_ring_needs_two_places_on_it() {
+        let square = [[0.0, 0.0], [10.0, 0.0], [10.0, 10.0], [0.0, 10.0]];
+        let part = |ring: &[Xy], from, to| ring_part(ring, [from, to], 0.5);
+        let start = [2.0, 0.0];
+        assert_eq!(
+            part(&square, start, [5.0, 2.0]),
+            Err(PartError::OffRing { distance: 2.0 })
+        );
+        assert_eq!(part(&square, start, [2.2, 0.0]), Err(PartError::Empty));
+        assert_eq!(
+            part(&square[..2], start, [5.0, 0.0]),
+            Err(PartError::NoRing)
+        );
+        // An area whose two sides are nearer to each other than the tolerance.
+        let slit = [[0.0, 0.0], [10.0, 0.0], [10.0, 0.4], [0.0, 0.4]];
+        assert_eq!(
+            part(&slit, [5.0, 0.2], [9.0, 0.0]),
+            Err(PartError::Ambiguous)
+        );
     }
 
     #[test]
