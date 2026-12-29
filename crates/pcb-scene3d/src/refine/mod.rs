@@ -48,6 +48,7 @@ use skin::Skin;
 use crate::loaders::{LoadedModel, ModelError, UNCOLORED, read_bytes};
 use crate::math::{cross, length, normalize, sub};
 use crate::mesh::Mesh;
+use crate::nearest::around;
 use crate::{Material, linear_to_srgb};
 
 type Vec3 = [f64; 3];
@@ -482,15 +483,9 @@ fn area_of(mesh: &Mesh) -> f64 {
     twice.sum::<f64>() / 2.0
 }
 
-/// The box around some points.
+/// The box around some points; at the origin without any.
 fn bounds(points: impl Iterator<Item = [f64; 3]>) -> ([f64; 3], [f64; 3]) {
-    let nothing = ([f64::INFINITY; 3], [f64::NEG_INFINITY; 3]);
-    let (lo, hi) = points.fold(nothing, |(lo, hi), p| {
-        (
-            [0, 1, 2].map(|k| lo[k].min(p[k])),
-            [0, 1, 2].map(|k| hi[k].max(p[k])),
-        )
-    });
+    let (lo, hi) = around(points);
     if lo[0] > hi[0] {
         ([0.0; 3], [0.0; 3])
     } else {

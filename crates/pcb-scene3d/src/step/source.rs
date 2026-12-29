@@ -1050,6 +1050,20 @@ impl Source {
         Ok(self.chords(self.shape(&AtomicBool::new(false))?, edge))
     }
 
+    /// The points along a loop.
+    pub(crate) fn line(&self, shape: &Shape, edges: &[Coedge]) -> Vec<Vec3> {
+        let mut out: Vec<Vec3> = Vec::new();
+        for e in edges {
+            let mut points = self.chords(shape, e.edge);
+            if !e.forward {
+                points.reverse();
+            }
+            let skip = usize::from(!out.is_empty());
+            out.extend(points.into_iter().skip(skip));
+        }
+        out
+    }
+
     pub(crate) fn chords(&self, shape: &Shape, edge: u64) -> Vec<Vec3> {
         let known = shape.edges.get(&edge).filter(|line| line.len() >= 2);
         known.cloned().unwrap_or_else(|| {

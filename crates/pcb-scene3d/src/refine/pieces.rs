@@ -4,15 +4,15 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::ops::Range;
 
 use ecad_model::board::ModelFormat;
+use ecad_model::sets::Sets;
 
-use super::skin::Skin;
+use super::skin::{Skin, rounded};
 use super::{Area, Finish, Read, RefineError, Vec3, bounds, color_of, finish, key_of, open};
 use crate::Material;
 #[cfg(feature = "step")]
 use crate::loaders::ModelError;
 use crate::loaders::{LoadedModel, UNCOLORED};
 use crate::math::{Mat4, add, apply, cross, dot, length, normal_transform, normalize, scaled, sub};
-use crate::union::{join, root};
 
 /// The form of a face.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -234,18 +234,18 @@ impl Found {
     pub fn of_meshes(model: &LoadedModel, skin: &Skin) -> Self {
         let count = skin.faces.len();
         // What hangs together is a body.
-        let mut bodies: Vec<usize> = (0..count).collect();
+        let mut bodies = Sets::new(count);
         for side in &skin.sides {
             // More than two faces meet where two bodies touch: the shapes of the file tell them apart.
             let is_shared = side.len() > 2;
             for (i, a) in side.iter().enumerate() {
                 let others = side.iter().skip(i + 1);
                 for b in others.filter(|b| !is_shared || mesh_at(skin, *a) == mesh_at(skin, **b)) {
-                    join(&mut bodies, *a, *b);
+                    bodies.join(*a, *b);
                 }
             }
         }
-        let body_of: Vec<usize> = (0..count).map(|f| root(&mut bodies, f)).collect();
+        let body_of: Vec<usize> = (0..count).map(|f| bodies.find(f)).collect();
         // The surface of a body can be turned inside out in these files.
         let mut volume = vec![0.0; count];
         for (face, body) in skin.faces.iter().zip(&body_of) {
@@ -258,7 +258,7 @@ impl Found {
 
         // The flat pieces of a rounded surface are one face.
         let all: Vec<&[[Vec3; 3]]> = skin.faces.iter().map(|f| &f.triangles[..]).collect();
-        let mut patches: Vec<usize> = (0..count).collect();
+        let mut patches = Sets::new(count);
         for link in links_of(&all) {
             let [a, b] = link.faces;
             let (small, large) = (
@@ -267,12 +267,12 @@ impl Found {
             );
             let same = volumes[a] == volumes[b] && mesh_at(skin, a) == mesh_at(skin, b);
             if same && link.angle < ROUND_DEG && large <= ALIKE * small {
-                join(&mut patches, a, b);
+                patches.join(a, b);
             }
         }
         let mut members: BTreeMap<usize, Vec<usize>> = BTreeMap::new();
         for f in 0..count {
-            members.entry(root(&mut patches, f)).or_default().push(f);
+            members.entry(patches.find(f)).or_default().push(f);
         }
         let mut by_body: BTreeMap<usize, BTreeMap<usize, Vec<Draft>>> = BTreeMap::new();
         for (first, own) in members {
@@ -373,13 +373,8 @@ fn face_of(places: &[Vec<[Vec3; 3]>], is_flat: bool, material: Option<&Material>
 /// For each face of a triangle model the volume that it belongs to. A volume stands out of a flat face,
 /// which goes on around it. What goes into the face, as a hole, stays with it.
 fn volumes_of(skin: &Skin, sign: &impl Fn(usize) -> f64) -> Vec<usize> {
-    let mut own = skin.groups();
-    let count = own.iter().max().map_or(0, |m| m + 1);
-    let mut members: Vec<Vec<usize>> = vec![Vec::new(); count];
-    for (face, group) in own.iter().enumerate() {
-        members[*group].push(face);
-    }
-    let mut joined: Vec<usize> = (0..count).collect();
+    let (mut own, members) = skin.groups();
+    let mut joined = Sets::new(members.len());
     for (i, face) in skin.faces.iter().enumerate() {
         let (Some(normal), Some(at)) = (face.flat, face.triangles.first()) else {
             continue;
@@ -399,23 +394,19 @@ fn volumes_of(skin: &Skin, sign: &impl Fn(usize) -> f64) -> Vec<usize> {
                 let (low, high) =
                     heights.fold((f64::MAX, f64::MIN), |(l, h), v| (l.min(v), h.max(v)));
                 if low < -RISES_MM || high < RISES_MM {
-                    join(&mut joined, own[i], group);
+                    joined.join(own[i], group);
                 }
             }
         }
     }
     for group in &mut own {
-        *group = root(&mut joined, *group);
+        *group = joined.find(*group);
     }
     own
 }
 
 /// The faces that meet along the sides of their triangles.
 fn links_of(faces: &[&[[Vec3; 3]]]) -> Vec<Link> {
-    /// To a tenth of a micrometre.
-    fn key(p: Vec3) -> [i64; 3] {
-        p.map(|v| (v * 1e4).round() as i64)
-    }
     struct Side {
         face: usize,
         normal: Vec3,
@@ -429,7 +420,7 @@ fn links_of(faces: &[&[[Vec3; 3]]]) -> Vec<Link> {
             let normal = normalize(cross(sub(t[1], t[0]), sub(t[2], t[0])));
             for k in 0..3 {
                 let (a, b, far) = (t[k], t[(k + 1) % 3], t[(k + 2) % 3]);
-                let mut ends = [key(a), key(b)];
+                let mut ends = [rounded(&a), rounded(&b)];
                 ends.sort_unstable();
                 if ends[0] != ends[1] {
                     let long = length(sub(b, a));
@@ -665,16 +656,16 @@ impl Pieces {
 
     /// Splits some faces into those that hang together.
     fn groups(&self, faces: &BTreeSet<usize>) -> Vec<BTreeSet<usize>> {
-        let mut group: Vec<usize> = (0..self.faces.len()).collect();
+        let mut group = Sets::new(self.faces.len());
         for link in &self.links {
             let [a, b] = link.faces;
             if faces.contains(&a) && faces.contains(&b) {
-                join(&mut group, a, b);
+                group.join(a, b);
             }
         }
         let mut out: BTreeMap<usize, BTreeSet<usize>> = BTreeMap::new();
         for f in faces {
-            out.entry(root(&mut group, *f)).or_default().insert(*f);
+            out.entry(group.find(*f)).or_default().insert(*f);
         }
         out.into_values().collect()
     }

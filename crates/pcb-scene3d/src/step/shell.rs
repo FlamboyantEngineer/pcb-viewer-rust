@@ -10,7 +10,7 @@ use truck_topology::compress::{
     CompressedEdge, CompressedEdgeIndex, CompressedFace, CompressedShell,
 };
 
-use super::convert::{edge_curve, flag, surface, vertex};
+use super::convert::{edge_curve, flag, list, surface, vertex};
 use super::exchange::Parameter;
 use super::geometry::{Curve, StepSurface};
 use super::{Index, args, as_ref};
@@ -35,13 +35,6 @@ fn faces<'a>(index: &Index<'a>, id: u64) -> Option<&'a [Parameter]> {
         .record(id, "CLOSED_SHELL")
         .or_else(|| index.record(id, "OPEN_SHELL"))?;
     list(args(shell).get(1))
-}
-
-fn list(p: Option<&Parameter>) -> Option<&[Parameter]> {
-    match p {
-        Some(Parameter::List(list)) => Some(list),
-        _ => None,
-    }
 }
 
 /// Converts what can be converted of shell `id`. `trimmed` are the edges whose curve may go on

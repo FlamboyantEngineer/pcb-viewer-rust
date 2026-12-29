@@ -3,7 +3,7 @@
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::ops::ControlFlow;
 
-use crate::math::{Mat4, apply, cross, dot, lerp, mul, normalize, rigid_inverse, sub};
+use crate::math::{Mat4, apply, clip_convex, cross, dot, lerp, mul, normalize, rigid_inverse, sub};
 use crate::nearest::{Soup, solid_angle};
 use crate::step::source::{Bounds, Vec3, bounds, distance};
 
@@ -232,20 +232,7 @@ pub(super) fn reaches(t: &Triangle, (lo, hi): Bounds) -> bool {
     let mut cut: Vec<Vec3> = t.to_vec();
     for k in 0..3 {
         for (limit, sign) in [(lo[k], 1.0), (hi[k], -1.0)] {
-            let height = |p: Vec3| (p[k] - limit) * sign;
-            let mut next = Vec::new();
-            for i in 0..cut.len() {
-                let (p, q) = (cut[i], cut[(i + 1) % cut.len()]);
-                let (h, g) = (height(p), height(q));
-                if h >= 0.0 {
-                    next.push(p);
-                }
-                if (h > 0.0 && g < 0.0) || (h < 0.0 && g > 0.0) {
-                    let s = h / (h - g);
-                    next.push(lerp(p, q, s));
-                }
-            }
-            cut = next;
+            cut = clip_convex(&cut, |p| (p[k] - limit) * sign);
         }
     }
     !cut.is_empty()
