@@ -75,7 +75,6 @@ pub mod spacing;
 pub mod step;
 mod surface;
 mod sweep;
-mod union;
 pub mod vrml;
 
 pub use layer::SceneLayer;
