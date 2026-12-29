@@ -4,7 +4,7 @@
 //! [`StackOptions::true_scale`].
 
 use ecad_model::board::HoleFill;
-use ecad_model::geometry::{HAlign, TextMetrics, VAlign};
+use ecad_model::geometry::{HAlign, VAlign};
 use ecad_model::layer::{Layer, StackEntry, StackMaterial};
 use ecad_model::stackup::{
     DielectricKind, FinishKind, KnownMaterial, Stackup, SurfaceFinish, TableOptions, ViaKind,
@@ -12,10 +12,7 @@ use ecad_model::stackup::{
 };
 
 use crate::board::hole_color;
-use crate::{
-    Anchor, Bounds, DrawLayer, Drawing, Item, LayerKind, Owner, Prim, Pt, Rgba, SelectionTargets,
-    TextFont,
-};
+use crate::{Anchor, Bounds, DrawLayer, Drawing, Item, LayerKind, Owner, Prim, Pt, Rgba, TextFont};
 
 /// Key of the drawing layer with the layers of the board.
 pub const LAYERS_KEY: &str = "stack_layers";
@@ -102,8 +99,14 @@ impl Inks {
 }
 
 fn rect(x: [f32; 2], y: [f32; 2]) -> Prim {
-    let ring = vec![[x[0], y[0]], [x[1], y[0]], [x[1], y[1]], [x[0], y[1]]];
-    Prim::Fill { rings: vec![ring] }
+    let ([x0, x1], [y0, y1]) = (x, y);
+    let b = Bounds {
+        min: [x0, y0],
+        max: [x1, y1],
+    };
+    Prim::Fill {
+        rings: vec![b.corners().to_vec()],
+    }
 }
 
 fn line(a: Pt, b: Pt, width: f32) -> Prim {
@@ -116,27 +119,13 @@ fn line(a: Pt, b: Pt, width: f32) -> Prim {
 
 /// One line of text. A line break in it becomes a space, since what is written here has a row of its own.
 fn text(text: &str, position: Pt, h: HAlign) -> Prim {
-    Prim::Text {
-        text: text.lines().collect::<Vec<_>>().join(" "),
-        position,
-        height: CAP,
-        rotation: 0.0,
-        anchor: Anchor {
-            h,
-            v: VAlign::Middle,
-        },
-        mirrored: false,
-        bold: false,
-        italic: false,
-        font: TextFont::Sans,
-        metrics: TextMetrics::KiCad,
-        width: 0.0,
-        thickness: 0.0,
-        fit: 0.0,
-        net_bars: false,
-        line_spacing: 1.0,
-        kicad_em: false,
+    let text = text.lines().collect::<Vec<_>>().join(" ");
+    let v = VAlign::Middle;
+    let mut prim = Prim::text(text, position, CAP, Anchor { h, v });
+    if let Prim::Text { font, .. } = &mut prim {
+        *font = TextFont::Sans;
     }
+    prim
 }
 
 fn restyled(mut prim: Prim, make_bold: bool, make_italic: bool) -> Prim {
@@ -723,19 +712,10 @@ pub fn side_view(stack: &Stackup, vias: &[ViaType], options: &StackOptions) -> D
         ),
         layer(TEXT_KEY, "Text", LayerKind::Other, text_ink, view.text),
     ];
-    let mut frame = Bounds::EMPTY;
-    for l in &layers {
-        frame.union(&l.bounds());
-    }
+    let drawing = Drawing::new(layers, view.inks.ground);
     Drawing {
-        targets: SelectionTargets::default(),
-        layers,
-        frame: frame.expand(GAP),
-        background: view.inks.ground,
-        substrate: None,
-        substrate_regions: Vec::new(),
-        mirrored: false,
-        images: Vec::new(),
+        frame: drawing.frame.expand(GAP),
+        ..drawing
     }
 }
 

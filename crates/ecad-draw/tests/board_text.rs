@@ -126,7 +126,7 @@ fn covered(mesh: &ecad_draw::tess::Mesh2, at: [f32; 2]) -> bool {
 /// DR3: KiCad knockout text is a filled plate with the glyph strokes removed.
 #[test]
 fn kicad_knockout_text_is_a_plate_with_the_glyphs_removed() {
-    use ecad_draw::board::{BoardOptions, board_drawing};
+    use ecad_draw::board::{BoardOptions, board_drawing, text_plate};
     use ecad_draw::tess::Mesh2;
     for rotation in [0.0, 30.0] {
         let mut board = ecad_model::Board::default();
@@ -143,7 +143,14 @@ fn kicad_knockout_text_is_a_plate_with_the_glyphs_removed() {
         let d = board_drawing(&board, &BoardOptions::default());
         let layer = d.layer(&Layer::Silkscreen(Side::Top).key()).unwrap();
         assert_eq!(layer.items.len(), 2);
-        assert!(matches!(layer.items[0].prim, Prim::Fill { .. }));
+        let prim = board_text_prim(&t);
+        let rings = text_plate(&t, &prim).expect("a plate");
+        assert_eq!(layer.items[0].prim, Prim::Fill { rings });
+        let plain = BoardText {
+            knockout: false,
+            ..t.clone()
+        };
+        assert_eq!(text_plate(&plain, &prim), None);
         assert!(layer.items[1].clear);
         let mesh = Mesh2::board_layer(layer);
         let laid = board_text_prim(&t).stroke_text().unwrap();

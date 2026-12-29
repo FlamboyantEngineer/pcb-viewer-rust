@@ -8,10 +8,7 @@ use ecad_model::board::{Board, Jumper, Net, Pad};
 use ecad_model::geometry::{Color, Point, Size, mm};
 use ecad_model::layer::{Layer, LayerSpan, Side};
 
-const TOP: LayerSpan = LayerSpan {
-    from: Layer::TOP_COPPER,
-    to: Layer::TOP_COPPER,
-};
+const TOP: LayerSpan = LayerSpan::on(Layer::TOP_COPPER);
 
 /// Two nets of two pads, 10 mm apart. The pads of the first net are one above the other.
 fn board() -> Board {
@@ -122,10 +119,7 @@ fn a_connection_without_length_is_a_cross() {
     let mut b = board();
     b.pads.truncate(2);
     b.pads[1].position = Point::ZERO;
-    b.pads[1].copper = Some(LayerSpan {
-        from: Layer::BOTTOM_COPPER,
-        to: Layer::BOTTOM_COPPER,
-    });
+    b.pads[1].copper = Some(LayerSpan::on(Layer::BOTTOM_COPPER));
     for lines in [RatsnestLines::Straight, RatsnestLines::Curved] {
         let drawing = board_drawing(&b, &options(lines));
         let [cross] = items(&drawing, RATSNEST_KEY) else {

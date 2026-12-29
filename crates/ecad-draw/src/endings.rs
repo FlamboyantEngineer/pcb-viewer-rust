@@ -4,7 +4,7 @@
 
 use ecad_model::geometry::{Coord, LineEnding, LineEndingStyle, Shape, Stroke, arc_steps};
 
-use crate::{HAIRLINE, Prim, Pt, TOLERANCE, flatten_shape, len, pt, shape_prims};
+use crate::{HAIRLINE, Prim, Pt, TOLERANCE, flatten_shape, len, pt, shape_prims, turned};
 
 /// Primitives for a drawn graphic: [`shape_prims`] for its body, shortened for the stroke's
 /// line endings, then the ending figures ([`ending_prims`]). `width` is the drawn stroke width
@@ -264,11 +264,8 @@ fn figure(out: &mut Vec<Prim>, e: &LineEnding, line_nm: Coord, line: f32, at: Pt
     let points: Vec<Pt> = unit_figure(e.style, size)
         .into_iter()
         .map(|[along, across]| {
-            let (x, y) = (along * size[0], across * size[1]);
-            [
-                at[0] + dir[0] * x - dir[1] * y,
-                at[1] + dir[1] * x + dir[0] * y,
-            ]
+            let own = [along * size[0], across * size[1]];
+            turned(at, own, (dir[1], dir[0]))
         })
         .collect();
     let closed = e.style != LineEndingStyle::OpenArrow;

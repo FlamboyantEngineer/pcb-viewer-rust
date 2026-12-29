@@ -22,7 +22,7 @@
 use std::collections::{BTreeSet, HashMap};
 
 use crate::tess::Mesh2;
-use crate::{Bounds, DrawLayer, Drawing, Item, LayerKind, Owner, Prim, Pt, Rgba};
+use crate::{Bounds, DrawLayer, Drawing, Item, LayerKind, Owner, Prim, Rgba, TextFont};
 
 /// KiCad's selection glow, a light cyan.
 const GLOW: Rgba = Rgba::hex(0xa8_e4ff);
@@ -36,18 +36,11 @@ const BACKGROUND_LIFT: f32 = 0.6;
 const GLOW_TINT: f32 = 0.25;
 /// How far selected board artwork moves toward white.
 const BOARD_LIFT: f32 = 0.55;
-fn lift(c: Rgba, t: f32) -> Rgba {
-    let [r, g, b, a] = c.0;
-    let up = |v: u8| (f32::from(v) + (255.0 - f32::from(v)) * t).round() as u8;
-    Rgba([up(r), up(g), up(b), a])
-}
+const WHITE: Rgba = Rgba::hex(0xff_ffff);
 
 /// The pale body of a selected symbol: lightened and tinted toward the glow.
 pub fn lit_background(c: Rgba) -> Rgba {
-    let [r, g, b, a] = lift(c, BACKGROUND_LIFT).0;
-    let mix =
-        |v: u8, w: u8| (f32::from(v) + (f32::from(w) - f32::from(v)) * GLOW_TINT).round() as u8;
-    Rgba([mix(r, GLOW.0[0]), mix(g, GLOW.0[1]), mix(b, GLOW.0[2]), a])
+    c.toward(WHITE, BACKGROUND_LIFT).toward(GLOW, GLOW_TINT)
 }
 
 fn light(c: Rgba) -> bool {
@@ -77,47 +70,13 @@ pub fn glow_width(scale: f32) -> f32 {
 
 /// Adds the glow of an item, `g` millimetres wide around its ink.
 pub fn add_glow(mesh: &mut Mesh2, item: &Item, g: f32) {
-    let prim = &item.prim;
-    match prim {
-        Prim::Fill { rings } => {
-            mesh.fill(rings, GLOW);
-            for ring in rings {
-                mesh.polyline(ring, 2.0 * g, true, GLOW);
-            }
-        }
-        Prim::Stroke {
-            points,
-            width,
-            closed,
-        } => mesh.polyline(points, width + 2.0 * g, *closed, GLOW),
-        Prim::Circle {
-            center,
-            radius,
-            width,
-        } => {
-            if *width > 0.0 {
-                mesh.ring(
-                    *center,
-                    (radius - width / 2.0 - g).max(0.0),
-                    radius + width / 2.0 + g,
-                    GLOW,
-                );
-            } else {
-                mesh.disc(*center, radius + g, GLOW);
-            }
-        }
-        Prim::Text { .. } => {
-            if let Some(t) = prim.stroke_text() {
-                for s in &t.strokes {
-                    mesh.polyline(s, t.pen + 2.0 * g, false, GLOW);
-                }
-            } else {
-                // Outline text is painted over the artwork and is not in this mesh: a translucent plate
-                // keeps it readable.
-                let b = item.bounds();
-                if !b.is_empty() {
-                    mesh.fill(&[rect_ring(&b.expand(g))], GLOW.with_alpha(0x70));
-                }
+    match &item.prim {
+        // Outline text is painted over the artwork and is not in this mesh: a translucent plate
+        // keeps it readable.
+        Prim::Text { font, .. } if *font != TextFont::Stroke => {
+            let b = item.bounds();
+            if !b.is_empty() {
+                mesh.fill(&[b.expand(g).corners().to_vec()], GLOW.with_alpha(0x70));
             }
         }
         Prim::Image {
@@ -132,11 +91,8 @@ pub fn add_glow(mesh: &mut Mesh2, item: &Item, g: f32) {
                 mesh.polyline(&corners, 2.0 * g, true, GLOW);
             }
         }
+        prim => mesh.add_grown(prim, g, GLOW),
     }
-}
-
-fn rect_ring(b: &Bounds) -> Vec<Pt> {
-    vec![b.min, [b.max[0], b.min[1]], b.max, [b.min[0], b.max[1]]]
 }
 
 fn add_trace(mesh: &mut Mesh2, prim: &Prim, ink: Rgba, pen: f32, more: f32) {
@@ -389,7 +345,7 @@ impl<'a> Selected<'a> {
                 if layer.kind == LayerKind::Drill {
                     color
                 } else {
-                    lift(color, BOARD_LIFT)
+                    color.toward(WHITE, BOARD_LIFT)
                 }
             };
             let clears: Vec<(usize, Bounds)> = (layer.items.iter().enumerate())
@@ -513,7 +469,7 @@ mod tests {
             area(&lifted)
         );
         let front = drawing.layers.iter().rfind(|l| l.kind == LayerKind::Copper);
-        let front = lift(front.expect("copper").color, BOARD_LIFT);
+        let front = front.expect("copper").color.toward(WHITE, BOARD_LIFT);
         assert!(lifted.colors.contains(&front));
 
         let ink = Rgba([255, 0, 0, 255]);

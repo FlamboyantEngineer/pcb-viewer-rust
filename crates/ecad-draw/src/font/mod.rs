@@ -19,7 +19,7 @@ use std::sync::OnceLock;
 
 use ecad_model::geometry::{HAlign, VAlign};
 
-use crate::{Anchor, Bounds, Pt};
+use crate::{Anchor, Bounds, Pt, turned};
 
 const GLYPHS: &str = include_str!("newstroke.txt");
 
@@ -309,15 +309,9 @@ pub fn layout(text: &str, position: Pt, style: &StrokeStyle) -> StrokeText {
         Metrics::KiCad => pen,
         Metrics::Altium => 0.0,
     };
-    let (sin, cos) = style.rotation.to_radians().sin_cos();
+    let turn = style.rotation.to_radians().sin_cos();
     let mirror = if style.mirrored { -1.0 } else { 1.0 };
-    let place = |x: f32, y: f32| -> Pt {
-        let x = x * mirror;
-        [
-            position[0] + x * cos - y * sin,
-            position[1] + x * sin + y * cos,
-        ]
-    };
+    let place = |x: f32, y: f32| turned(position, [x * mirror, y], turn);
     let mut out = StrokeText {
         strokes: Vec::new(),
         pen,
@@ -396,11 +390,7 @@ pub fn layout(text: &str, position: Pt, style: &StrokeStyle) -> StrokeText {
                 .collect()
         }));
     }
-    for s in &out.strokes {
-        for p in s {
-            out.bounds.include(*p);
-        }
-    }
+    out.bounds = Bounds::of(out.strokes.iter().flatten().copied());
     if !out.bounds.is_empty() {
         out.bounds = out.bounds.expand(pen / 2.0);
     }
@@ -438,22 +428,16 @@ pub fn bounds(text: &str, position: Pt, style: &StrokeStyle) -> Bounds {
     let top = first + h * 1.25;
     let bottom = first - (n - 1.0) * pitch - h * 0.35;
     let slant = if style.italic { h * ITALIC_TILT } else { 0.0 };
-    let (sin, cos) = style.rotation.to_radians().sin_cos();
+    let turn = style.rotation.to_radians().sin_cos();
     let mirror = if style.mirrored { -1.0 } else { 1.0 };
-    let mut b = Bounds::EMPTY;
-    for (x, y) in [
-        (left, bottom),
-        (left + w + slant, bottom),
-        (left + w + slant, top),
-        (left, top),
-    ] {
-        let x = x * mirror;
-        b.include([
-            position[0] + x * cos - y * sin,
-            position[1] + x * sin + y * cos,
-        ]);
-    }
-    b.expand(pen / 2.0)
+    let corners = [
+        [left, bottom],
+        [left + w + slant, bottom],
+        [left + w + slant, top],
+        [left, top],
+    ];
+    let place = |[x, y]: Pt| turned(position, [x * mirror, y], turn);
+    Bounds::of(corners.map(place)).expand(pen / 2.0)
 }
 
 /// Line pitch and the first line's baseline offset from the anchor (Y up).

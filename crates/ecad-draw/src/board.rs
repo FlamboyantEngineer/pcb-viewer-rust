@@ -4,8 +4,8 @@ use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 
 use ecad_model::Board;
-use ecad_model::board::{BoardText, Drill, Pad, PadCopper};
-use ecad_model::geometry::{Contour, Dash, HAlign, Point, VAlign, normalize_degrees};
+use ecad_model::board::{BoardText, Pad, PadCopper};
+use ecad_model::geometry::{Contour, Dash, HAlign, Point, VAlign, finite_angle, normalize_degrees};
 use ecad_model::layer::{Layer, LayerSpan, Side};
 use ecad_model::outline::board_regions;
 use i_overlay::core::{fill_rule::FillRule, overlay_rule::OverlayRule};
@@ -16,7 +16,7 @@ use crate::{
     Anchor, Bounds, DrawLayer, Drawing, HAIRLINE, Item, LayerKind, Owner, Prim, Pt, Rgba,
     contour_pts, dash_pattern, dashed, len, polygon_rings, pt, shape_prims, stroke_width,
     tess::{fill_prims, fill_rings, narrow},
-    text_prim,
+    text_prim, turned,
 };
 
 mod colors;
@@ -137,9 +137,7 @@ pub fn board_drawing(board: &Board, options: &BoardOptions) -> Drawing {
         if let Some(d) = p.drill.filter(|d| d.diameter > 0) {
             holes.items.push(
                 Item::new(Prim::Fill {
-                    rings: vec![contour_pts(
-                        &finite_drill(d).contour(p.position, finite(p.rotation)),
-                    )],
+                    rings: vec![contour_pts(&d.contour(p.position, p.rotation))],
                 })
                 .owner(Some(Owner::Pad(i))),
             );
@@ -159,7 +157,7 @@ pub fn board_drawing(board: &Board, options: &BoardOptions) -> Drawing {
     for (i, h) in free.filter(|(_, h)| h.drill.diameter > 0) {
         holes.items.push(
             Item::new(Prim::Fill {
-                rings: vec![contour_pts(&finite_drill(h.drill).contour(h.position, 0.0))],
+                rings: vec![contour_pts(&h.drill.contour(h.position, 0.0))],
             })
             .owner(Some(Owner::Hole(i))),
         );
@@ -194,16 +192,23 @@ pub fn board_drawing(board: &Board, options: &BoardOptions) -> Drawing {
 /// The layers `board` can show, back to front as seen from `front`.
 fn stack_order(board: &Board, front: Side) -> Vec<Layer> {
     let back = front.flipped();
+    // The layers with artwork, each once.
+    let mut used: Vec<Layer> = Vec::new();
+    let artwork = (board.zones.iter().map(|z| z.layer))
+        .chain(board.tracks.iter().map(|t| t.layer))
+        .chain(board.graphics.iter().map(|g| g.layer))
+        .chain(board.texts.iter().map(|t| t.layer));
+    for layer in artwork {
+        if !used.contains(&layer) {
+            used.push(layer);
+        }
+    }
     let mut copper = board.copper_layers();
     // D4-5: copper that objects or plane settings name but the layer count leaves out (a
     // wrong count, a stray layer) is drawn too, in stack order.
-    let named = board
-        .zones
+    let named = used
         .iter()
-        .map(|z| z.layer)
-        .chain(board.tracks.iter().map(|t| t.layer))
-        .chain(board.graphics.iter().map(|g| g.layer))
-        .chain(board.texts.iter().map(|t| t.layer))
+        .copied()
         .chain(
             board
                 .pads
@@ -261,27 +266,18 @@ fn stack_order(board: &Board, front: Side) -> Vec<Layer> {
     ]);
     regions::order(board, front, &mut order);
     // Any other layer the board uses.
-    let mut extra: Vec<Layer> = board
-        .graphics
-        .iter()
-        .map(|g| g.layer)
-        .chain(board.texts.iter().map(|t| t.layer))
-        .chain(board.zones.iter().map(|z| z.layer))
-        .chain(board.tracks.iter().map(|t| t.layer))
-        .filter(|l| {
-            matches!(
-                l,
-                Layer::Mechanical(_)
-                    | Layer::User(_)
-                    | Layer::KeepOut
-                    | Layer::Drill
-                    | Layer::Adhesive(_)
-            )
-        })
-        .collect();
-    extra.sort_by_key(|l| l.key());
-    extra.dedup();
-    order.extend(extra);
+    used.retain(|l| {
+        matches!(
+            l,
+            Layer::Mechanical(_)
+                | Layer::User(_)
+                | Layer::KeepOut
+                | Layer::Drill
+                | Layer::Adhesive(_)
+        )
+    });
+    used.sort_by_cached_key(|l| l.key());
+    order.extend(used);
     order.push(Layer::BoardOutline);
     order
 }
@@ -324,16 +320,11 @@ fn color_holes(holes: &mut DrawLayer, board: &Board, colors: &BoardColors) {
 
 /// The board, or without one everything drawn, with `margin` around it.
 fn board_frame(board: &Board, layers: &[DrawLayer], margin: f32) -> Bounds {
-    let mut frame = Bounds::EMPTY;
-    let bb = board.bbox();
-    if bb.is_empty() {
+    let mut frame = Bounds::from(board.bbox());
+    if frame.is_empty() {
         // The ratsnest runs between copper that is drawn, so it adds nothing.
-        for l in layers.iter().filter(|l| l.kind != LayerKind::Ratsnest) {
-            frame.union(&l.bounds());
-        }
-    } else {
-        frame.include(pt(bb.min));
-        frame.include(pt(bb.max));
+        let drawn = layers.iter().filter(|l| l.kind != LayerKind::Ratsnest);
+        frame = Bounds::around_all(drawn.map(DrawLayer::bounds));
     }
     if frame.is_empty() {
         frame = Bounds {
@@ -488,30 +479,6 @@ fn mounted_behind(board: &Board, front: Side) -> HashSet<Owner> {
         .collect()
 }
 
-/// An angle as drawn: a non-finite one counts as 0 (CONTRACT D9).
-fn finite(angle: f64) -> f64 {
-    if angle.is_finite() { angle } else { 0.0 }
-}
-
-fn finite_drill(d: Drill) -> Drill {
-    Drill {
-        slot_rotation: finite(d.slot_rotation),
-        ..d
-    }
-}
-
-/// The pad with an angle that can be drawn.
-fn finite_pad(p: &Pad) -> Cow<'_, Pad> {
-    if p.rotation.is_finite() {
-        Cow::Borrowed(p)
-    } else {
-        Cow::Owned(Pad {
-            rotation: 0.0,
-            ..p.clone()
-        })
-    }
-}
-
 /// Indices of a board's zones, tracks, graphics and texts by layer, built once so each layer
 /// visits only its own items (in their original order).
 struct ByLayer {
@@ -552,12 +519,6 @@ fn on<'a, T>(
         .map(move |&i| (i, &items[i]))
 }
 
-fn rings_bounds(rings: &[Vec<Pt>]) -> Bounds {
-    let mut b = Bounds::EMPTY;
-    rings.iter().flatten().for_each(|p| b.include(*p));
-    b
-}
-
 /// The copper of every zone of a plane as simple shapes: its area less the zones of other
 /// nets that win over it (D4-10: an island of another net inside the zone is not this zone's
 /// copper), ending at routed edges and cut-outs as in the 3D foil. Zones that lie apart cost
@@ -583,7 +544,7 @@ fn plane_zone_shapes(
             Area {
                 zone,
                 rings,
-                bounds: rings_bounds(&flat[..1]),
+                bounds: Bounds::of(flat[0].iter().copied()),
             }
         })
         .collect();
@@ -632,9 +593,7 @@ fn edge_near(rings: &[Vec<[f64; 2]>], b: &Bounds) -> bool {
     let b = b.expand(1e-3);
     rings.iter().any(|r| {
         r.iter().zip(r.iter().cycle().skip(1)).any(|(p, q)| {
-            let mut e = Bounds::EMPTY;
-            e.include(p.map(|v| v as f32));
-            e.include(q.map(|v| v as f32));
+            let e = Bounds::of([p, q].map(|p| p.map(|v| v as f32)));
             e.intersects(&b)
         })
     })
@@ -662,11 +621,9 @@ fn draw_negative_plane(
     if plane.zones.is_empty() {
         let mut area = board_area.to_vec();
         if board.outlines.is_empty() {
-            let b = board.bbox();
+            let b = Bounds::from(board.bbox());
             if !b.is_empty() {
-                let [x0, y0] = pt(b.min);
-                let [x1, y1] = pt(b.max);
-                area.push(vec![vec![[x0, y0], [x1, y0], [x1, y1], [x0, y1]]]);
+                area.push(vec![b.corners().to_vec()]);
             }
         }
         pieces.extend(area.into_iter().map(|rings| (rings, None, None)));
@@ -684,7 +641,9 @@ fn draw_negative_plane(
             .net(*net),
         );
     }
-    let bounds: Vec<Bounds> = pieces.iter().map(|(r, ..)| rings_bounds(r)).collect();
+    let bounds: Vec<Bounds> = (pieces.iter())
+        .map(|(rings, ..)| Bounds::of(rings.iter().flatten().copied()))
+        .collect();
     let clear = |dl: &mut DrawLayer, item: Item| {
         let mut item = item;
         item.clear = true;
@@ -702,7 +661,7 @@ fn draw_negative_plane(
             if area.is_empty() {
                 continue;
             }
-            let reach = rings_bounds(&area);
+            let reach = Bounds::of(area.iter().flatten().copied());
             for ((rings, zone, net), _) in pieces
                 .iter()
                 .zip(&bounds)
@@ -896,7 +855,7 @@ fn fill_layer(
             .vias
             .iter()
             .enumerate()
-            .filter(|(_, v)| v.span.contains(side_copper(side)))
+            .filter(|(_, v)| v.span.contains(Layer::outer_copper(side)))
         {
             let Some(opening) = v.mask_opening(side) else {
                 continue;
@@ -914,7 +873,7 @@ fn fill_layer(
     if let Layer::SolderPaste(side) = layer {
         for (i, p) in board.pads.iter().enumerate() {
             // Each axis grows by the margin plus its own share of the ratio (KP18).
-            for prim in finite_pad(p)
+            for prim in p
                 .paste_polygons(side)
                 .iter()
                 .flat_map(|poly| fill_prims(polygon_rings(poly)))
@@ -935,17 +894,10 @@ fn fill_layer(
             continue;
         }
         let prim = board_text_prim(t);
-        let plate = if t.knockout {
-            text_frame_ring(t)
-                .map(|ring| Prim::Fill { rings: vec![ring] })
-                .or_else(|| knockout_plate(&prim))
-        } else {
-            None
-        };
-        if let Some(plate) = plate {
+        if let Some(rings) = text_plate(t, &prim) {
             // The plate, then the glyphs as clear items: they erase only the plate and what
             // the layer drew before it (CONTRACT D7).
-            let mut plate = Item::new(plate).owner(owner).color(color);
+            let mut plate = Item::new(Prim::Fill { rings }).owner(owner).color(color);
             plate.lettering = true;
             dl.items.push(plate);
             let mut glyphs = Item::new(prim).owner(owner).color(color);
@@ -981,15 +933,26 @@ pub fn knockout_plate(prim: &Prim) -> Option<Prim> {
         return None;
     }
     let b = laid.bounds.expand((laid.pen / 2.0).max(height / 9.0));
-    let (s, c) = rotation.to_radians().sin_cos();
-    let [ox, oy] = *position;
-    let ring = [b.min, [b.max[0], b.min[1]], b.max, [b.min[0], b.max[1]]]
-        .map(|[x, y]| {
-            let (x, y) = (x - ox, y - oy);
-            [ox + x * c - y * s, oy + x * s + y * c]
-        })
-        .to_vec();
+    let ([ox, oy], turn) = (*position, rotation.to_radians().sin_cos());
+    let turn_corner = |[x, y]: Pt| turned(*position, [x - ox, y - oy], turn);
+    let ring = b.corners().map(turn_corner).to_vec();
     Some(Prim::Fill { rings: vec![ring] })
+}
+
+/// What stands behind the letters of a knockout text, `prim` being the text as drawn: its frame
+/// ([`text_frame_ring`]), or without one its [`knockout_plate`]. `None` for other text, and for
+/// outline-font text without a frame.
+pub fn text_plate(t: &BoardText, prim: &Prim) -> Option<Vec<Vec<Pt>>> {
+    if !t.knockout {
+        return None;
+    }
+    if let Some(ring) = text_frame_ring(t) {
+        return Some(vec![ring]);
+    }
+    match knockout_plate(prim)? {
+        Prim::Fill { rings } => Some(rings),
+        _ => None,
+    }
 }
 
 /// The text primitive for a piece of board text, drawn as the model stores it: at
@@ -1042,7 +1005,7 @@ pub fn board_text_prim(t: &BoardText) -> Prim {
 /// frame corner at the text position), in board nanometres: mirrored and turned with the
 /// text, as [`crate::lettering`] places the frame.
 fn frame_point(text: &ecad_model::geometry::Text, x: f64, y: f64) -> [f64; 2] {
-    let (sin, cos) = finite(text.rotation)
+    let (sin, cos) = finite_angle(text.rotation)
         .rem_euclid(360.0)
         .to_radians()
         .sin_cos();
@@ -1068,19 +1031,10 @@ pub fn text_frame_ring(t: &BoardText) -> Option<Vec<Pt>> {
     )
 }
 
-fn side_copper(side: Side) -> Layer {
-    if side == Side::Top {
-        Layer::TOP_COPPER
-    } else {
-        Layer::BOTTOM_COPPER
-    }
-}
-
 /// The pad's copper on one layer as fills in board coordinates, grown by `margin`
 /// nanometres (for mask and paste openings).
 pub fn pad_prims(p: &Pad, c: &PadCopper, margin: i64) -> Vec<Prim> {
-    finite_pad(p)
-        .placed_polygons(c, margin)
+    p.placed_polygons(c, margin)
         .iter()
         .flat_map(|poly| fill_prims(polygon_rings(poly)))
         .collect()
@@ -1091,17 +1045,11 @@ pub fn pad_prims(p: &Pad, c: &PadCopper, margin: i64) -> Vec<Prim> {
 pub fn readable(rotation: f64, anchor: Anchor) -> (f32, Anchor) {
     let r = normalize_degrees(rotation);
     if r > 90.0 + 1e-3 && r <= 270.0 + 1e-3 {
-        let h = match anchor.h {
-            HAlign::Left => HAlign::Right,
-            HAlign::Right => HAlign::Left,
-            HAlign::Center => HAlign::Center,
+        let anchor = Anchor {
+            h: anchor.h.flipped(),
+            v: anchor.v.flipped(),
         };
-        let v = match anchor.v {
-            VAlign::Top => VAlign::Bottom,
-            VAlign::Bottom => VAlign::Top,
-            VAlign::Middle => VAlign::Middle,
-        };
-        ((normalize_degrees(r - 180.0)) as f32, Anchor { h, v })
+        (normalize_degrees(r - 180.0) as f32, anchor)
     } else {
         (r as f32, anchor)
     }

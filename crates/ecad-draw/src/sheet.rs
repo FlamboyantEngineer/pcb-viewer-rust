@@ -17,8 +17,9 @@ mod pin_pads;
 use crate::board::readable;
 use crate::font::{AUTOMATIC_THICKNESS, StrokeStyle};
 use crate::{
-    Anchor, Bounds, DrawLayer, Drawing, Grid, HAIRLINE, Image, Item, LayerKind, Owner, Prim, Rgba,
-    TextFont, contour_pts, flatten_shape, len, line_width, pt, shape_prims, text_prim, wrap_words,
+    Anchor, Bounds, DrawLayer, Drawing, Grid, HAIRLINE, Image, Item, LayerKind, Owner, Prim, Pt,
+    Rgba, TextFont, contour_pts, flatten_shape, len, line_width, pt, shape_prims, text_prim,
+    turned, wrap_words,
 };
 
 /// Which tool's look a sheet is drawn in: page frame, title block and default colours.
@@ -304,29 +305,49 @@ impl B<'_> {
     }
 
     fn graphic(&mut self, g: &SchGraphic, default: Rgba, owner: Option<Owner>) {
-        let stroke = col(g.stroke.color, default);
-        let width = width_or(g.stroke, self.theme.line);
-        let fill = match g.fill {
-            Fill::Color(c) if c.a > 0 => Some(Rgba::from(c)),
-            Fill::None | Fill::Color(_) => None,
-            Fill::Outline => Some(stroke),
-            Fill::Background => Some(self.theme.body_fill),
+        self.graphic_fill(g, default, owner);
+        self.graphic_outline(g, default, owner);
+    }
+
+    fn graphic_fill(&mut self, g: &SchGraphic, default: Rgba, owner: Option<Owner>) {
+        let color = match g.fill {
+            Fill::Color(c) if c.a > 0 => Rgba::from(c),
+            Fill::None | Fill::Color(_) => return,
+            Fill::Outline => col(g.stroke.color, default),
+            Fill::Background => self.theme.body_fill,
         };
-        if let Some(f) = fill {
-            for p in fill_prims(g) {
-                self.push(p, f, owner);
-            }
+        for p in fill_prims(g) {
+            self.push(p, color, owner);
         }
+    }
+
+    fn graphic_outline(&mut self, g: &SchGraphic, default: Rgba, owner: Option<Owner>) {
         if g.stroke.is_none() {
             return;
         }
+        let color = col(g.stroke.color, default);
+        let width = width_or(g.stroke, self.theme.line);
         for p in crate::body_prims(&g.shape, &g.stroke, width, false) {
-            self.push_dashed(p, g.stroke.dash, stroke, owner);
+            self.push_dashed(p, g.stroke.dash, color, owner);
         }
         // Line endings are never dashed (KiCad draws them solid).
         for p in crate::ending_prims(&g.shape, &g.stroke, width) {
-            self.push(p, stroke, owner);
+            self.push(p, color, owner);
         }
+    }
+
+    /// A wire, a bus entry or a bus in its own line style, `width` and `default` where it sets none.
+    fn wire(&mut self, w: &Wire, width: f32, default: Rgba, owner: Option<Owner>) {
+        if w.stroke.is_none() {
+            return;
+        }
+        let line = Prim::Stroke {
+            points: w.points.iter().map(|p| pt(*p)).collect(),
+            width: width_or(w.stroke, width),
+            closed: false,
+        };
+        let color = col(w.stroke.color, default);
+        self.push_dashed(line, w.stroke.dash, color, owner);
     }
 
     /// Pushes a stroke, split into dashes when the style asks for them.
@@ -397,10 +418,7 @@ impl B<'_> {
         match a.kind {
             SchAreaKind::CompileMask if a.collapsed => {
                 // Only the corner triangle at the top left shows.
-                let mut bb = Bounds::EMPTY;
-                for p in contour_pts(&a.region.outline) {
-                    bb.include(p);
-                }
+                let bb = Bounds::of(contour_pts(&a.region.outline));
                 if bb.is_empty() {
                     return;
                 }
@@ -453,7 +471,7 @@ impl B<'_> {
         else {
             return;
         };
-        let (sin, cos) = std::mem::take(rotation).to_radians().sin_cos();
+        let turn = std::mem::take(rotation).to_radians().sin_cos();
         let (x, y, h_align, height) = (*x, *y, anchor.h, *height);
         // The box of outline text is an estimate; its measured width is not.
         let measured = (*font != TextFont::Stroke).then(|| {
@@ -469,7 +487,7 @@ impl B<'_> {
             (Some(w), HAlign::Right) => [-w, 0.0],
         };
         let drop = b.min[1] - y;
-        let points = ends.map(|along| [x + along * cos - drop * sin, y + along * sin + drop * cos]);
+        let points = ends.map(|along| turned([x, y], [along, drop], turn));
         self.push(prim, color, None);
         self.push(
             Prim::Stroke {
@@ -522,9 +540,7 @@ impl B<'_> {
                 continue;
             }
             let (dx, dy) = ((end_x - x) / length, (end_y - y) / length);
-            let at = |along: f32, across: f32| {
-                [x + dx * along - dy * across, y + dy * along + dx * across]
-            };
+            let at = |along: f32, across: f32| turned([x, y], [along, across], (dy, dx));
             let mut c = (40.0 * MIL).min(length / 2.0);
             let mut marks = 0;
             while c <= length.max(80.0 * MIL) - 40.0 * MIL && marks < 4096 {
@@ -1349,12 +1365,7 @@ pub fn sheet_drawing_in(sheet: &Sheet, path: &str, theme: &SheetTheme) -> Drawin
         theme_frame: None,
         label_offset_ratio: sheet.label_offset_ratio.unwrap_or(KICAD_TEXT_OFFSET_RATIO),
     };
-    let mut page = Bounds::EMPTY;
-    let pb = sheet.page_bbox();
-    if !pb.is_empty() {
-        page.include(pt(pb.min));
-        page.include(pt(pb.max));
-    }
+    let mut page = Bounds::from(sheet.page_bbox());
     if page.is_empty() {
         page = Bounds {
             min: [0.0, 0.0],
@@ -1409,42 +1420,25 @@ pub fn sheet_drawing_in(sheet: &Sheet, path: &str, theme: &SheetTheme) -> Drawin
                 max: pt(max),
             },
         );
-        let shape = Shape::Rect {
-            min,
-            max,
-            corner_radius: if theme.style == SheetStyle::Altium && s.device_sheet {
-                mm(1.524).min(s.size.width.min(s.size.height).max(0) / 8)
-            } else {
-                0
+        let body = SchGraphic {
+            shape: Shape::Rect {
+                min,
+                max,
+                corner_radius: if theme.style == SheetStyle::Altium && s.device_sheet {
+                    mm(1.524).min(s.size.width.min(s.size.height).max(0) / 8)
+                } else {
+                    0
+                },
             },
+            stroke: s.stroke,
+            fill: s.fill,
         };
-        let fill = match s.fill {
-            Fill::Color(c) if c.a > 0 => Some(Rgba::from(c)),
-            Fill::Background => Some(theme.body_fill),
-            Fill::Outline => Some(col(s.stroke.color, theme.sheet)),
-            _ => None,
-        };
-        if let Some(color) = fill {
-            for p in shape_prims(&shape, 0.0, true) {
-                b.push(p, color, Some(Owner::SheetSymbol(si)));
-            }
-        }
+        let owner = Owner::SheetSymbol(si);
+        b.graphic_fill(&body, theme.sheet, Some(owner));
         if s.device_sheet {
-            b.device_mark(min, max, Owner::SheetSymbol(si));
+            b.device_mark(min, max, owner);
         }
-        let border = if s.stroke.is_none() {
-            Vec::new()
-        } else {
-            shape_prims(&shape, width_or(s.stroke, theme.line), false)
-        };
-        for p in border {
-            b.push_dashed(
-                p,
-                s.stroke.dash,
-                col(s.stroke.color, theme.sheet),
-                Some(Owner::SheetSymbol(si)),
-            );
-        }
+        b.graphic_outline(&body, theme.sheet, Some(owner));
         sheet_symbol_texts(&mut b, s, si);
         for (pi, p) in s.pins.iter().enumerate() {
             b.label(p, Owner::SheetPin { sheet: si, pin: pi });
@@ -1470,12 +1464,9 @@ pub fn sheet_drawing_in(sheet: &Sheet, path: &str, theme: &SheetTheme) -> Drawin
             }
             b.text_box(&tb, theme.body, Some(Owner::Symbol(si)));
         }
-        let mut body = Bounds::EMPTY;
-        for item in &b.items[start..] {
-            if !matches!(item.prim, Prim::Text { .. }) {
-                body.union(&item.bounds());
-            }
-        }
+        let drawn = b.items[start..].iter();
+        let drawn = drawn.filter(|item| !matches!(item.prim, Prim::Text { .. }));
+        let mut body = Bounds::around_all(drawn.map(Item::bounds));
         if body.is_empty() {
             body.include(pt(sym.position));
         }
@@ -1485,7 +1476,7 @@ pub fn sheet_drawing_in(sheet: &Sheet, path: &str, theme: &SheetTheme) -> Drawin
         let mut outline = body;
         for pin in pins.iter().filter(|p| !p.hidden) {
             outline.include(pt(pin.position));
-            outline.include(pt(with_finite_direction(pin).body_end()));
+            outline.include(pt(pin.body_end()));
         }
         if outline != body {
             targets.outlines.insert(Owner::Symbol(si), outline);
@@ -1582,45 +1573,16 @@ pub fn sheet_drawing_in(sheet: &Sheet, path: &str, theme: &SheetTheme) -> Drawin
         b.label(l, Owner::Label(li));
     }
     for (wi, w) in sheet.wires.iter().enumerate() {
-        if w.points.len() >= 2 && !w.stroke.is_none() {
-            b.push_dashed(
-                Prim::Stroke {
-                    points: w.points.iter().map(|p| pt(*p)).collect(),
-                    width: width_or(w.stroke, theme.line),
-                    closed: false,
-                },
-                w.stroke.dash,
-                col(w.stroke.color, theme.wire),
-                Some(Owner::Wire(wi)),
-            );
+        if w.points.len() >= 2 {
+            b.wire(w, theme.line, theme.wire, Some(Owner::Wire(wi)));
         }
     }
-    // Bus entries and buses keep their line style, as wires do (D5-8).
-    for w in sheet.bus_entries.iter().filter(|w| !w.stroke.is_none()) {
-        b.push_dashed(
-            Prim::Stroke {
-                points: w.points.iter().map(|p| pt(*p)).collect(),
-                width: width_or(w.stroke, theme.line),
-                closed: false,
-            },
-            w.stroke.dash,
-            col(w.stroke.color, theme.wire),
-            None,
-        );
+    for w in &sheet.bus_entries {
+        b.wire(w, theme.line, theme.wire, None);
     }
-    for w in sheet.buses.iter().filter(|w| !w.stroke.is_none()) {
-        b.push_dashed(
-            Prim::Stroke {
-                points: w.points.iter().map(|p| pt(*p)).collect(),
-                // An explicit width is drawn as stored; the default bus is twice the default
-                // line (KiCad: 12 mil against 6 mil).
-                width: width_or(w.stroke, 2.0 * theme.line),
-                closed: false,
-            },
-            w.stroke.dash,
-            col(w.stroke.color, theme.bus),
-            None,
-        );
+    for w in &sheet.buses {
+        // The default bus is twice the default line (KiCad: 12 mil against 6 mil).
+        b.wire(w, 2.0 * theme.line, theme.bus, None);
     }
     for j in &sheet.junctions {
         let d = if j.diameter > 0 {
@@ -1685,14 +1647,7 @@ pub fn sheet_drawing_in(sheet: &Sheet, path: &str, theme: &SheetTheme) -> Drawin
         .map_or(theme.background, Rgba::from);
     // With a workspace colour, the paper is a sheet laid on it.
     let (background, substrate) = match theme.workspace.filter(|_| sheet.paper.is_some()) {
-        Some(around) => {
-            let Bounds {
-                min: [x0, y0],
-                max: [x1, y1],
-            } = page;
-            let ring = vec![[x0, y0], [x1, y0], [x1, y1], [x0, y1]];
-            (around, Some((vec![ring], paper)))
-        }
+        Some(around) => (around, Some((vec![page.corners().to_vec()], paper))),
         None => (paper, None),
     };
     Drawing {
@@ -1909,60 +1864,55 @@ fn altium_special_string(text: &str, sheet: &Sheet, path: &str) -> Option<String
     })
 }
 
-/// A frame text: `baseline` is where the glyphs sit (Y up).
-#[expect(
-    clippy::too_many_arguments,
-    reason = "where the text stands and each part of its look"
-)]
-fn frame_text(
-    b: &mut B<'_>,
-    text: &str,
-    at: [f32; 2],
+/// The look of the letters in a frame or title block.
+#[derive(Clone, Copy)]
+struct Letters {
     height: f32,
-    h: HAlign,
-    v: VAlign,
     pen: f32,
     bold: bool,
-    italic: bool,
     font: TextFont,
-) {
+}
+
+const CENTERED: Anchor = Anchor {
+    h: HAlign::Center,
+    v: VAlign::Middle,
+};
+const LOWER_LEFT: Anchor = Anchor {
+    h: HAlign::Left,
+    v: VAlign::Bottom,
+};
+
+fn frame_text(b: &mut B<'_>, text: &str, at: Pt, anchor: Anchor, letters: Letters) {
     if text.is_empty() {
         return;
     }
+    let mut prim = Prim::text(text, at, letters.height, anchor);
+    if let Prim::Text {
+        bold,
+        font,
+        metrics,
+        width,
+        thickness,
+        ..
+    } = &mut prim
+    {
+        *bold = letters.bold;
+        *font = letters.font;
+        if letters.font != TextFont::Stroke {
+            *metrics = TextMetrics::Altium;
+        }
+        *width = letters.height;
+        *thickness = letters.pen;
+    }
     let color = b.theme_frame.unwrap_or(b.theme.frame);
-    b.push(
-        Prim::Text {
-            metrics: if font == TextFont::Stroke {
-                TextMetrics::KiCad
-            } else {
-                TextMetrics::Altium
-            },
-            text: text.to_owned(),
-            position: at,
-            height,
-            rotation: 0.0,
-            anchor: Anchor { h, v },
-            mirrored: false,
-            bold,
-            italic,
-            font,
-            width: height,
-            thickness: pen,
-            fit: 0.0,
-            net_bars: false,
-            line_spacing: 1.0,
-            kicad_em: false,
-        },
-        color,
-        None,
-    );
+    b.push(prim, color, None);
 }
 
-fn rect_pts(a: [f32; 2], c: [f32; 2]) -> Vec<[f32; 2]> {
-    vec![a, [c[0], a[1]], c, [a[0], c[1]]]
+fn rect_pts(a: Pt, c: Pt) -> Vec<Pt> {
+    Bounds { min: a, max: c }.corners().to_vec()
 }
 
-fn frame_line(b: &mut B<'_>, points: Vec<[f32; 2]>, closed: bool, width: f32) {
+fn frame_line(b: &mut B<'_>, points: Vec<Pt>, closed: bool, width: f32) {
     let color = b.theme_frame.unwrap_or(b.theme.frame);
     b.push(
         Prim::Stroke {
@@ -2065,10 +2015,16 @@ fn default_border(b: &mut B<'_>, page: Bounds) {
 fn frame_zones(
     b: &mut B<'_>,
     length: f32,
-    sides: [&dyn Fn(f32, f32) -> [f32; 2]; 2],
+    sides: [&dyn Fn(f32, f32) -> Pt; 2],
     name: impl Fn(usize) -> String,
 ) {
     let end = length - FRAME_MARGIN;
+    let letters = Letters {
+        height: 1.3,
+        pen: FRAME_PEN,
+        bold: false,
+        font: TextFont::Stroke,
+    };
     // Bounded, since a caller may give any paper size.
     let zones = ((end - FRAME_MARGIN) / FRAME_ZONE).ceil() as usize;
     for i in 0..zones.min(MAX_FRAME_ZONES as usize) {
@@ -2081,18 +2037,8 @@ fn frame_zones(
                 frame_line(b, tick.to_vec(), false, FRAME_PEN);
             }
             if zone >= FRAME_SHORTEST_NAMED {
-                frame_text(
-                    b,
-                    &name(i),
-                    side(middle, FRAME_MARGIN + FRAME_STRIP / 2.0),
-                    1.3,
-                    HAlign::Center,
-                    VAlign::Middle,
-                    FRAME_PEN,
-                    false,
-                    false,
-                    TextFont::Stroke,
-                );
+                let at = side(middle, FRAME_MARGIN + FRAME_STRIP / 2.0);
+                frame_text(b, &name(i), at, CENTERED, letters);
             }
         }
     }
@@ -2167,7 +2113,7 @@ fn title_rows(page: Bounds, sheet: &Sheet, path: &str) -> Vec<TitleRow> {
 /// Draws a title block as a ruled table with its lower right corner at `corner`, no larger than
 /// `room`: rows at the top that do not fit are left out. In each cell a small caption stands
 /// over the value, whose letters shrink when it is too long.
-fn title_block(b: &mut B<'_>, corner: [f32; 2], room: [f32; 2], rows: &[TitleRow]) {
+fn title_block(b: &mut B<'_>, corner: Pt, room: Pt, rows: &[TitleRow]) {
     const WIDTH: f32 = 100.0;
     const PADDING: f32 = 1.0;
     if room[0] <= 2.0 * PADDING {
@@ -2184,13 +2130,20 @@ fn title_block(b: &mut B<'_>, corner: [f32; 2], room: [f32; 2], rows: &[TitleRow
         italic: false,
         mirrored: false,
         rotation: 0.0,
-        anchor: Anchor {
-            h: HAlign::Left,
-            v: VAlign::Bottom,
-        },
+        anchor: LOWER_LEFT,
         metrics: TextMetrics::KiCad,
         fit: 0.0,
         line_spacing: 1.0,
+    };
+    let upper_left = Anchor {
+        h: HAlign::Left,
+        v: VAlign::Top,
+    };
+    let caption = Letters {
+        height: 1.1,
+        pen: 0.1,
+        bold: false,
+        font: TextFont::Stroke,
     };
     for row in rows.iter().rev() {
         let top = bottom + row.height;
@@ -2205,13 +2158,8 @@ fn title_block(b: &mut B<'_>, corner: [f32; 2], room: [f32; 2], rows: &[TitleRow
                 b,
                 cell.caption,
                 [x + PADDING, top - 0.6],
-                1.1,
-                HAlign::Left,
-                VAlign::Top,
-                0.1,
-                false,
-                false,
-                TextFont::Stroke,
+                upper_left,
+                caption,
             );
             let value = cell
                 .value
@@ -2219,20 +2167,15 @@ fn title_block(b: &mut B<'_>, corner: [f32; 2], room: [f32; 2], rows: &[TitleRow
                 .replace(['\n', '\r', '\t'], " ");
             // The width of the value in letter heights, as drawn: without its markup.
             let long = crate::font::line_width(&value, &one_high);
-            let letters = row.letters.min((right - x - 2.0 * PADDING) / long.max(1.0));
-            if letters > 0.0 {
-                frame_text(
-                    b,
-                    &value,
-                    [x + PADDING, bottom + 0.8],
-                    letters,
-                    HAlign::Left,
-                    VAlign::Bottom,
-                    letters / if row.bold { 7.0 } else { 10.0 },
-                    row.bold,
-                    false,
-                    TextFont::Stroke,
-                );
+            let height = row.letters.min((right - x - 2.0 * PADDING) / long.max(1.0));
+            if height > 0.0 {
+                let letters = Letters {
+                    height,
+                    pen: height / if row.bold { 7.0 } else { 10.0 },
+                    bold: row.bold,
+                    font: TextFont::Stroke,
+                };
+                frame_text(b, &value, [x + PADDING, bottom + 0.8], LOWER_LEFT, letters);
             }
             x = right;
         }
@@ -2256,77 +2199,70 @@ fn altium_frame(b: &mut B<'_>, page: Bounds, sheet: &Sheet, path: &str) {
     if let Some(c) = frame.color {
         b.theme_frame = Some(Rgba::from(c));
     }
-    let lw = 0.127;
     // Altium letters the zones and its standard title block in the sheet's system font, by
     // default 10 point Times New Roman.
     let serif = frame.text_font.map_or(TextFont::Serif, TextFont::from);
-    let text_height = if frame.text_height > 0 {
-        len(frame.text_height)
-    } else {
-        ALTIUM_SYSTEM_FONT_CAP
+    let letters = Letters {
+        height: if frame.text_height > 0 {
+            len(frame.text_height)
+        } else {
+            ALTIUM_SYSTEM_FONT_CAP
+        },
+        pen: 0.0,
+        bold: false,
+        font: serif,
     };
     let m = len(frame.margin).max(1.0);
     let (lo, hi) = (page.min, page.max);
     let (ilo, ihi) = ([lo[0] + m, lo[1] + m], [hi[0] - m, hi[1] - m]);
     if frame.border {
-        frame_line(b, rect_pts(lo, hi), true, lw);
-        frame_line(b, rect_pts(ilo, ihi), true, lw);
-        let zh = text_height;
+        frame_line(b, rect_pts(lo, hi), true, ALTIUM_FRAME_PEN);
+        frame_line(b, rect_pts(ilo, ihi), true, ALTIUM_FRAME_PEN);
         // A corrupt file can ask for billions of zones (D4-13).
         let nx = frame.zones_x.clamp(1, MAX_FRAME_ZONES);
         let zw = (hi[0] - lo[0]) / nx as f32;
         for i in 0..nx {
-            let x0 = lo[0] + zw * i as f32;
-            if i > 0 {
-                frame_line(b, vec![[x0, lo[1]], [x0, ilo[1]]], false, lw);
-                frame_line(b, vec![[x0, ihi[1]], [x0, hi[1]]], false, lw);
-            }
-            let n = (i + 1).to_string();
-            for y in [lo[1] + m / 2.0, hi[1] - m / 2.0] {
-                frame_text(
-                    b,
-                    &n,
-                    [x0 + zw / 2.0, y],
-                    zh,
-                    HAlign::Center,
-                    VAlign::Middle,
-                    0.0,
-                    false,
-                    false,
-                    serif,
-                );
-            }
+            let x = lo[0] + zw * i as f32;
+            let ticks = [[[x, lo[1]], [x, ilo[1]]], [[x, ihi[1]], [x, hi[1]]]];
+            let names = [lo[1] + m / 2.0, hi[1] - m / 2.0].map(|y| [x + zw / 2.0, y]);
+            let name = (i + 1).to_string();
+            altium_zone(b, (i > 0).then_some(ticks), &name, names, letters);
         }
         let ny = frame.zones_y.clamp(1, MAX_FRAME_ZONES);
         let zv = (hi[1] - lo[1]) / ny as f32;
         for i in 0..ny {
             // Zone A is at the top.
-            let y1 = hi[1] - zv * i as f32;
-            if i > 0 {
-                frame_line(b, vec![[lo[0], y1], [ilo[0], y1]], false, lw);
-                frame_line(b, vec![[ihi[0], y1], [hi[0], y1]], false, lw);
-            }
-            let l = char::from(b'A' + (i % 26) as u8).to_string();
-            for x in [lo[0] + m / 2.0, hi[0] - m / 2.0] {
-                frame_text(
-                    b,
-                    &l,
-                    [x, y1 - zv / 2.0],
-                    zh,
-                    HAlign::Center,
-                    VAlign::Middle,
-                    0.0,
-                    false,
-                    false,
-                    serif,
-                );
-            }
+            let y = hi[1] - zv * i as f32;
+            let ticks = [[[lo[0], y], [ilo[0], y]], [[ihi[0], y], [hi[0], y]]];
+            let names = [lo[0] + m / 2.0, hi[0] - m / 2.0].map(|x| [x, y - zv / 2.0]);
+            let name = char::from(b'A' + (i % 26) as u8).to_string();
+            altium_zone(b, (i > 0).then_some(ticks), &name, names, letters);
         }
     }
     if frame.title_block {
-        altium_title_block(b, [ihi[0], ilo[1]], sheet, path, text_height, serif);
+        altium_title_block(b, [ihi[0], ilo[1]], sheet, path, letters);
     }
     b.theme_frame = None;
+}
+
+/// Line width of Altium's sheet border and title block, millimetres.
+const ALTIUM_FRAME_PEN: f32 = 0.127;
+
+/// A zone of Altium's border: the ticks before it, unless it is the first, and its name, both on
+/// two opposite sides of the page.
+fn altium_zone(
+    b: &mut B<'_>,
+    ticks: Option<[[Pt; 2]; 2]>,
+    name: &str,
+    names: [Pt; 2],
+    letters: Letters,
+) {
+    for tick in ticks.into_iter().flatten() {
+        frame_line(b, tick.to_vec(), false, ALTIUM_FRAME_PEN);
+    }
+    for at in names {
+        frame_text(b, name, at, CENTERED, letters);
+    }
 }
 
 /// Cap height of Altium's default system font, 10 point Times New Roman (an em of 90 mil).
@@ -2338,14 +2274,13 @@ const MAX_FRAME_ZONES: u32 = 512;
 /// Altium's "Standard" title block, 350 x 80 sheet units, against the lower right corner.
 fn altium_title_block(
     b: &mut B<'_>,
-    [right, bottom]: [f32; 2],
+    [right, bottom]: Pt,
     sheet: &Sheet,
     path: &str,
-    height: f32,
-    font: TextFont,
+    letters: Letters,
 ) {
     let u = 0.254; // One Altium sheet unit (10 mil) in millimetres.
-    let lw = 0.127;
+    let lw = ALTIUM_FRAME_PEN;
     let at = |x: f32, y: f32| [right - (350.0 - x) * u, bottom + y * u];
     frame_line(b, rect_pts(at(0.0, 0.0), at(350.0, 80.0)), true, lw);
     for y in [50.0, 20.0, 10.0] {
@@ -2356,18 +2291,7 @@ fn altium_title_block(
     frame_line(b, vec![at(200.0, 0.0), at(200.0, 20.0)], false, lw);
     let tb = |name: &str| altium_parameter(sheet, path, name).unwrap_or_default();
     let label = |b: &mut B<'_>, s: &str, x: f32, y: f32| {
-        frame_text(
-            b,
-            s,
-            at(x, y),
-            height,
-            HAlign::Left,
-            VAlign::Bottom,
-            0.0,
-            false,
-            false,
-            font,
-        );
+        frame_text(b, s, at(x, y), LOWER_LEFT, letters);
     };
     label(b, "Title", 5.0, 70.0);
     label(b, tb("Title"), 25.0, 55.0);

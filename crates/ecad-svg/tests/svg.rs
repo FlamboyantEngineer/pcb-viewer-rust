@@ -45,10 +45,7 @@ fn board() -> Board {
         position: p(5.0, 5.0),
         shape: PadShape::Rect,
         size: Size::new(mm(1.0), mm(1.0)),
-        copper: Some(LayerSpan {
-            from: Layer::TOP_COPPER,
-            to: Layer::TOP_COPPER,
-        }),
+        copper: Some(LayerSpan::on(Layer::TOP_COPPER)),
         mask: [true, false],
         net: Some(gnd),
         ..Pad::default()

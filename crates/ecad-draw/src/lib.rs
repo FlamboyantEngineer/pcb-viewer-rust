@@ -60,12 +60,13 @@ pub use endings::{body_prims, ending_prims, graphic_prims};
 
 use std::collections::HashMap;
 
+use ecad_model::base64;
 use ecad_model::geometry::{
-    Color, Contour, Coord, HAlign, PathSegment, Point, Polygon, Shape, Text, TextMetrics, VAlign,
-    arc_steps, flatten_arc_into,
+    BBox, Color, Contour, Coord, HAlign, PathSegment, Point, Polygon, Shape, Text, TextMetrics,
+    VAlign, arc_steps, finite_angle,
 };
 use ecad_model::layer::Layer;
-use ecad_model::outline::bezier_steps;
+use ecad_model::outline::{arc_points, bezier_steps};
 
 /// A 2D point in millimetres, Y up.
 pub type Pt = [f32; 2];
@@ -95,6 +96,17 @@ impl Rgba {
     pub const fn with_alpha(self, alpha: u8) -> Self {
         let [r, g, b, _] = self.0;
         Rgba([r, g, b, alpha])
+    }
+
+    /// This colour moved `part` of the way towards `other`, from 0 to 1, at its own opacity.
+    #[must_use]
+    pub fn toward(self, other: Rgba, part: f32) -> Self {
+        let ([r, g, b, a], [to_r, to_g, to_b, _]) = (self.0, other.0);
+        let mix = |v: u8, to: u8| {
+            let (v, to) = (f32::from(v), f32::from(to));
+            (v + (to - v) * part).round() as u8
+        };
+        Rgba([mix(r, to_r), mix(g, to_g), mix(b, to_b), a])
     }
 
     /// The same colour with `by` of 255 of its opacity, as ink on a layer that is see-through itself.
@@ -127,6 +139,29 @@ impl Bounds {
         min: [f32::INFINITY, f32::INFINITY],
         max: [f32::NEG_INFINITY, f32::NEG_INFINITY],
     };
+
+    /// The box around `points`, empty without any.
+    pub fn of(points: impl IntoIterator<Item = Pt>) -> Bounds {
+        let mut b = Bounds::EMPTY;
+        points.into_iter().for_each(|p| b.include(p));
+        b
+    }
+
+    /// The box around `boxes`. Empty ones add nothing.
+    pub fn around_all(boxes: impl IntoIterator<Item = Bounds>) -> Bounds {
+        let mut all = Bounds::EMPTY;
+        boxes.into_iter().for_each(|b| all.union(&b));
+        all
+    }
+
+    /// Its corners: lower left, lower right, upper right, upper left.
+    pub fn corners(&self) -> [Pt; 4] {
+        let Bounds {
+            min: [x0, y0],
+            max: [x1, y1],
+        } = *self;
+        [[x0, y0], [x1, y0], [x1, y1], [x0, y1]]
+    }
 
     /// Whether the box contains nothing.
     pub fn is_empty(&self) -> bool {
@@ -199,12 +234,28 @@ impl Bounds {
         bounds: &HashMap<Owner, Bounds>,
         owners: impl IntoIterator<Item = Owner>,
     ) -> Option<Bounds> {
-        let mut all = Bounds::EMPTY;
-        for b in owners.into_iter().filter_map(|o| bounds.get(&o)) {
-            all.union(b);
-        }
+        let owned = owners.into_iter().filter_map(|o| bounds.get(&o));
+        let all = Bounds::around_all(owned.copied());
         (!all.is_empty()).then_some(all)
     }
+}
+
+impl From<BBox> for Bounds {
+    /// The box in millimetres, [`Bounds::EMPTY`] for an empty one.
+    fn from(b: BBox) -> Self {
+        if b.is_empty() {
+            return Bounds::EMPTY;
+        }
+        Bounds {
+            min: pt(b.min),
+            max: pt(b.max),
+        }
+    }
+}
+
+/// The point `[x, y]` in axes that are turned about their origin `at`.
+pub(crate) fn turned(at: Pt, [x, y]: Pt, (sin, cos): (f32, f32)) -> Pt {
+    [at[0] + x * cos - y * sin, at[1] + x * sin + y * cos]
 }
 
 /// Horizontal and vertical text anchoring.
@@ -398,16 +449,13 @@ pub fn text_prim(t: &Text, rotation: f32, anchor: Anchor, mirrored: bool) -> Pri
 /// about the centre of `min`..`max`: lower-left, lower-right, upper-right, upper-left of the
 /// unturned picture (so the picture's top row runs from the fourth corner to the third).
 pub fn image_corners(min: Pt, max: Pt, rotation: f32) -> [Pt; 4] {
-    let corners = [min, [max[0], min[1]], max, [min[0], max[1]]];
+    let frame = Bounds { min, max };
     if rotation == 0.0 || !rotation.is_finite() {
-        return corners;
+        return frame.corners();
     }
-    let c = [f32::midpoint(min[0], max[0]), f32::midpoint(min[1], max[1])];
-    let (s, k) = rotation.to_radians().sin_cos();
-    corners.map(|p| {
-        let (x, y) = (p[0] - c[0], p[1] - c[1]);
-        [c[0] + x * k - y * s, c[1] + x * s + y * k]
-    })
+    let (c, turn) = (frame.center(), rotation.to_radians().sin_cos());
+    let turn_corner = |[x, y]: Pt| turned(c, [x - c[0], y - c[1]], turn);
+    frame.corners().map(turn_corner)
 }
 
 /// A drawable primitive, in millimetres.
@@ -502,6 +550,29 @@ pub enum Prim {
 }
 
 impl Prim {
+    /// Level text in the stroke font with KiCad's metrics and the usual pen for its height, and nothing
+    /// else set. A drawer changes the fields that differ.
+    pub fn text(text: impl Into<String>, position: Pt, height: f32, anchor: Anchor) -> Prim {
+        Prim::Text {
+            text: text.into(),
+            position,
+            height,
+            rotation: 0.0,
+            anchor,
+            mirrored: false,
+            bold: false,
+            italic: false,
+            font: TextFont::Stroke,
+            metrics: TextMetrics::KiCad,
+            width: 0.0,
+            thickness: 0.0,
+            fit: 0.0,
+            net_bars: false,
+            line_spacing: 1.0,
+            kicad_em: false,
+        }
+    }
+
     /// Stroke text laid out as polylines; `None` for other primitives and outline-font text.
     pub fn stroke_text(&self) -> Option<font::StrokeText> {
         let Prim::Text { text, position, .. } = self else {
@@ -605,10 +676,10 @@ impl Prim {
         });
         // Reflected text runs the other way from its anchor.
         let reflected = *mirrored != view_mirrored;
-        let h = match (anchor.h, reflected) {
-            (HAlign::Left, true) => HAlign::Right,
-            (HAlign::Right, true) => HAlign::Left,
-            (h, _) => h,
+        let h = if reflected {
+            anchor.h.flipped()
+        } else {
+            anchor.h
         };
         Some(OutlineLayout {
             em,
@@ -666,11 +737,12 @@ impl Prim {
             (VAlign::Middle, None) => -h / 2.0,
             (VAlign::Top, None) => -h,
         };
-        let (s, c) = rotation.to_radians().sin_cos();
-        Some(
-            [(x0, y0), (x0 + w, y0), (x0 + w, y0 + h), (x0, y0 + h)]
-                .map(|(x, y)| [position[0] + x * c - y * s, position[1] + x * s + y * c]),
-        )
+        let frame = Bounds {
+            min: [x0, y0],
+            max: [x0 + w, y0 + h],
+        };
+        let turn = rotation.to_radians().sin_cos();
+        Some(frame.corners().map(|p| turned(*position, p, turn)))
     }
 }
 
@@ -814,14 +886,10 @@ pub struct OutlineLayout {
 impl Prim {
     /// Bounding box, with the width of a stroke.
     pub fn bounds(&self) -> Bounds {
-        let mut b = Bounds::EMPTY;
         match self {
-            Prim::Fill { rings } => rings.iter().flatten().for_each(|p| b.include(*p)),
+            Prim::Fill { rings } => Bounds::of(rings.iter().flatten().copied()),
             Prim::Stroke { points, width, .. } => {
-                for p in points {
-                    b.include(*p);
-                }
-                b = b.expand(width / 2.0);
+                Bounds::of(points.iter().copied()).expand(width / 2.0)
             }
             Prim::Circle {
                 center,
@@ -829,30 +897,15 @@ impl Prim {
                 width,
             } => {
                 let r = radius + width / 2.0;
-                b.include([center[0] - r, center[1] - r]);
-                b.include([center[0] + r, center[1] + r]);
+                Bounds::of([-r, r].map(|r| center.map(|c| c + r)))
             }
-            Prim::Text { .. } => {
-                if let Some(t) = self.stroke_bounds() {
-                    return t;
-                }
-                return self.outline_text_box().map_or(Bounds::EMPTY, |c| {
-                    let mut b = Bounds::EMPTY;
-                    for p in c {
-                        b.include(p);
-                    }
-                    b
-                });
-            }
+            Prim::Text { .. } => (self.stroke_bounds())
+                .or_else(|| self.outline_text_box().map(Bounds::of))
+                .unwrap_or(Bounds::EMPTY),
             Prim::Image {
                 min, max, rotation, ..
-            } => {
-                for c in image_corners(*min, *max, *rotation) {
-                    b.include(c);
-                }
-            }
+            } => Bounds::of(image_corners(*min, *max, *rotation)),
         }
-        b
     }
 }
 
@@ -1051,11 +1104,7 @@ impl DrawLayer {
 
     /// Bounding box of every item.
     pub fn bounds(&self) -> Bounds {
-        let mut b = Bounds::EMPTY;
-        for i in &self.items {
-            b.union(&i.bounds());
-        }
-        b
+        Bounds::around_all(self.items.iter().map(Item::bounds))
     }
 }
 
@@ -1071,23 +1120,7 @@ pub struct Image {
 impl Image {
     /// Writes the encoded bytes as base64 text at the end of `out`.
     pub fn write_base64(&self, out: &mut String) {
-        const T: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-        out.reserve(self.data.len().div_ceil(3) * 4);
-        for chunk in self.data.chunks(3) {
-            let b = [
-                chunk[0],
-                chunk.get(1).copied().unwrap_or(0),
-                chunk.get(2).copied().unwrap_or(0),
-            ];
-            let v = (u32::from(b[0]) << 16) | (u32::from(b[1]) << 8) | u32::from(b[2]);
-            for i in 0..4 {
-                if i <= chunk.len() {
-                    out.push(T[(v >> (18 - 6 * i)) as usize & 63] as char);
-                } else {
-                    out.push('=');
-                }
-            }
-        }
+        base64::encode_into(&self.data, out);
     }
 }
 
@@ -1154,10 +1187,7 @@ impl Drawing {
     /// assert_eq!(drawing.frame.max, [7.0, 7.0]);
     /// ```
     pub fn new(layers: Vec<DrawLayer>, background: Rgba) -> Self {
-        let mut frame = Bounds::EMPTY;
-        for layer in &layers {
-            frame.union(&layer.bounds());
-        }
+        let frame = Bounds::around_all(layers.iter().map(DrawLayer::bounds));
         Self {
             targets: SelectionTargets::default(),
             layers,
@@ -1421,13 +1451,17 @@ fn item_hit(i: &Item, p: Pt, tol: f32) -> bool {
     }
 }
 
+/// Whether the edge from `a` to `b` crosses the ray that runs from `p` in the direction of X:
+/// [`ecad_model::plane2d::crosses_right_of`] in the precision of a drawing.
+fn crosses_right_of(a: Pt, b: Pt, p: Pt) -> bool {
+    (a[1] > p[1]) != (b[1] > p[1]) && p[0] < (b[0] - a[0]) * (p[1] - a[1]) / (b[1] - a[1]) + a[0]
+}
+
 /// Whether the closed ring winds around `p` a non-zero number of times.
 fn winds(ring: &[Pt], p: Pt) -> bool {
     let mut turns = 0i64;
-    for (a, b) in ring.iter().zip(ring.iter().cycle().skip(1)) {
-        if (a[1] > p[1]) != (b[1] > p[1])
-            && p[0] < (b[0] - a[0]) * (p[1] - a[1]) / (b[1] - a[1]) + a[0]
-        {
+    for (&a, &b) in ring.iter().zip(ring.iter().cycle().skip(1)) {
+        if crosses_right_of(a, b, p) {
             turns += if b[1] > a[1] { 1 } else { -1 };
         }
     }
@@ -1441,9 +1475,7 @@ pub fn point_in_ring(ring: &[Pt], p: Pt) -> bool {
     let mut j = n.wrapping_sub(1);
     for i in 0..n {
         let (a, b) = (ring[i], ring[j]);
-        if (a[1] > p[1]) != (b[1] > p[1])
-            && p[0] < (b[0] - a[0]) * (p[1] - a[1]) / (b[1] - a[1]) + a[0]
-        {
+        if crosses_right_of(a, b, p) {
             inside = !inside;
         }
         j = i;
@@ -1485,8 +1517,6 @@ pub const TOLERANCE: f64 = 5_000.0;
 /// Flattens a contour into millimetre points. An arc with a non-finite sweep is drawn as its
 /// chord (CONTRACT D9: consumers never panic or loop on one).
 pub fn contour_pts(c: &Contour) -> Vec<Pt> {
-    let finite =
-        |s: &PathSegment| !matches!(s, PathSegment::Arc { sweep, .. } if !sweep.is_finite());
     // Small arcs (a 0.1 mm drill) keep a fiftieth of their radius as chord tolerance, so
     // they do not collapse into a few chords at the fixed 5 µm.
     let mut tolerance = TOLERANCE;
@@ -1500,25 +1530,7 @@ pub fn contour_pts(c: &Contour) -> Vec<Pt> {
         }
         from = s.end();
     }
-    let tolerance = tolerance.max(1.0);
-    if c.segments.iter().all(finite) {
-        return c.flatten(tolerance).into_iter().map(pt).collect();
-    }
-    let chords = Contour {
-        start: c.start,
-        segments: c
-            .segments
-            .iter()
-            .map(|s| {
-                if finite(s) {
-                    *s
-                } else {
-                    PathSegment::Line { to: s.end() }
-                }
-            })
-            .collect(),
-    };
-    chords.flatten(tolerance).into_iter().map(pt).collect()
+    c.flatten(tolerance.max(1.0)).into_iter().map(pt).collect()
 }
 
 /// Flattens a polygon into rings (outline first).
@@ -1550,16 +1562,9 @@ pub fn flatten_shape(s: &Shape) -> Flat {
             start_angle,
             sweep,
         } => {
-            // Non-finite angles draw nothing rather than loop or panic (CONTRACT D9).
-            let finite = |v: f64| if v.is_finite() { v } else { 0.0 };
-            let (start_angle, sweep) = (&finite(*start_angle), &finite(*sweep));
-            let a = start_angle.to_radians();
-            let from = Point::from_f64(
-                center.x as f64 + *radius as f64 * a.cos(),
-                center.y as f64 + *radius as f64 * a.sin(),
-            );
-            let mut v = vec![from];
-            flatten_arc_into(&mut v, *center, from, *sweep, TOLERANCE);
+            // Angles that are not finite count as 0, so such an arc is a point.
+            let (start, sweep) = (finite_angle(*start_angle), finite_angle(*sweep));
+            let v = arc_points(*center, *radius, start, sweep, TOLERANCE);
             Flat {
                 rings: vec![v.into_iter().map(pt).collect()],
                 closed: false,
@@ -1575,15 +1580,13 @@ pub fn flatten_shape(s: &Shape) -> Flat {
             radius_y,
             rotation,
         } => {
-            // A non-finite angle counts as 0 (CONTRACT D9).
-            let rotation = if rotation.is_finite() { *rotation } else { 0.0 };
             // The chords of a circle around the ellipse. Never fewer than 48, so that small
             // ellipses look round when enlarged.
             let radius = radius_x.unsigned_abs().max(radius_y.unsigned_abs()) as f64;
             let n = arc_steps(radius, 360.0, TOLERANCE)
                 .max(48)
                 .next_multiple_of(4);
-            let (s, c) = rotation.to_radians().sin_cos();
+            let (s, c) = finite_angle(*rotation).to_radians().sin_cos();
             let ring = (0..n)
                 .map(|i| {
                     let t = i as f64 / n as f64 * std::f64::consts::TAU;
@@ -1604,15 +1607,8 @@ pub fn flatten_shape(s: &Shape) -> Flat {
             max,
             corner_radius,
         } => {
-            let (lo, hi) = (
-                Point::new(min.x.min(max.x), min.y.min(max.y)),
-                Point::new(min.x.max(max.x), min.y.max(max.y)),
-            );
-            let c = if *corner_radius > 0 {
-                Contour::rounded_rect(lo, hi, *corner_radius)
-            } else {
-                Contour::rect(lo, hi)
-            };
+            let b = BBox::from_iter([*min, *max]);
+            let c = Contour::rounded_rect(b.min, b.max, *corner_radius);
             Flat {
                 rings: vec![contour_pts(&c)],
                 closed: true,
@@ -1809,4 +1805,34 @@ pub fn shape_prims(s: &Shape, width: f32, filled: bool) -> Vec<Prim> {
         }
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_box_is_made_from_points_boxes_and_the_box_of_the_model() {
+        let a = Bounds::of([[3.0, 1.0], [-1.0, 2.0]]);
+        assert_eq!((a.min, a.max), ([-1.0, 1.0], [3.0, 2.0]));
+        assert_eq!(
+            a.corners(),
+            [[-1.0, 1.0], [3.0, 1.0], [3.0, 2.0], [-1.0, 2.0]]
+        );
+        assert_eq!(Bounds::of([]), Bounds::EMPTY);
+        let b = Bounds::of([[5.0, 5.0]]);
+        let both = Bounds::around_all([a, Bounds::EMPTY, b]);
+        assert_eq!((both.min, both.max), ([-1.0, 1.0], [5.0, 5.0]));
+        let model = BBox::from_iter([Point::from_mm(1.0, 2.0), Point::from_mm(3.0, 4.0)]);
+        let model = Bounds::from(model);
+        assert_eq!((model.min, model.max), ([1.0, 2.0], [3.0, 4.0]));
+        assert_eq!(Bounds::from(BBox::EMPTY), Bounds::EMPTY);
+    }
+
+    #[test]
+    fn a_colour_moves_towards_another_and_keeps_its_opacity() {
+        let (c, to) = (Rgba([0, 100, 255, 40]), Rgba([200, 100, 0, 255]));
+        assert_eq!(c.toward(to, 0.25), Rgba([50, 100, 191, 40]));
+        assert_eq!(c.toward(to, 1.0), to.with_alpha(40));
+    }
 }

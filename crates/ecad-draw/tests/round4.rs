@@ -325,10 +325,7 @@ fn a_component_on_hidden_layers_is_not_pickable() {
         position: Point::from_mm(10.0, 10.0),
         shape: PadShape::Rect,
         size: Size::new(mm(0.5), mm(0.5)),
-        copper: Some(LayerSpan {
-            from: Layer::TOP_COPPER,
-            to: Layer::TOP_COPPER,
-        }),
+        copper: Some(LayerSpan::on(Layer::TOP_COPPER)),
         ..Pad::default()
     });
     let d = board_drawing(&b, &BoardOptions::default());

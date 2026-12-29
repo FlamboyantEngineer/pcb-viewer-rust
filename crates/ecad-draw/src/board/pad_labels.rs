@@ -4,13 +4,12 @@ use std::collections::HashMap;
 
 use ecad_model::Board;
 use ecad_model::board::{Pad, PadCopper, PadShape};
-use ecad_model::geometry::{HAlign, Point, TextMetrics, VAlign};
+use ecad_model::geometry::{HAlign, Point, VAlign};
 use ecad_model::layer::{Layer, Side};
 
-use super::{BoardOptions, pad_prims, side_copper};
+use super::{BoardOptions, pad_prims};
 use crate::{
-    Anchor, Bounds, DrawLayer, Item, LayerKind, Prim, Pt, TextFont, dist_to_polyline, len,
-    point_in_ring, pt,
+    Anchor, Bounds, DrawLayer, Item, LayerKind, Prim, Pt, dist_to_polyline, len, point_in_ring, pt,
 };
 
 /// Key of the layer that holds the labels.
@@ -107,33 +106,29 @@ pub(super) fn label_layer(board: &Board, options: &BoardOptions) -> Option<DrawL
         options.colors.label,
         true,
     );
-    for mut label in pad_labels(board, side_copper(side)) {
+    let anchor = Anchor {
+        h: HAlign::Center,
+        v: VAlign::Middle,
+    };
+    for mut label in pad_labels(board, Layer::outer_copper(side)) {
         if what == PadLabels::Numbers {
             label.net = None;
         }
         for line in label.lines(0.0, LARGEST) {
             // Capitals of a monospaced face are about seven tenths of its em.
             let height = 0.7 * line.size;
-            let text = |thickness| Prim::Text {
-                text: line.text.to_owned(),
-                position: [label.center[0], label.center[1] - line.below],
-                height,
-                rotation: 0.0,
-                anchor: Anchor {
-                    h: HAlign::Center,
-                    v: VAlign::Middle,
-                },
-                mirrored: side == Side::Bottom,
-                bold: false,
-                italic: false,
-                font: TextFont::Stroke,
-                metrics: TextMetrics::KiCad,
-                width: 0.0,
-                thickness,
-                fit: 0.0,
-                net_bars: false,
-                line_spacing: 1.0,
-                kicad_em: false,
+            let position = [label.center[0], label.center[1] - line.below];
+            let text = |pen| {
+                let mut prim = Prim::text(line.text, position, height, anchor);
+                if let Prim::Text {
+                    mirrored,
+                    thickness,
+                    ..
+                } = &mut prim
+                {
+                    (*mirrored, *thickness) = (side == Side::Bottom, pen);
+                }
+                prim
             };
             // The rim keeps the text readable on copper and silkscreen of any colour.
             out.items
@@ -211,12 +206,7 @@ fn middle(pad: &Pad, copper: &PadCopper) -> Option<(Pt, f32)> {
         copper.shape,
         PadShape::Custom { .. } | PadShape::Trapezoid { .. }
     ) {
-        let turn = if pad.rotation.is_finite() {
-            pad.rotation
-        } else {
-            0.0
-        };
-        let at = pad.position + copper.offset.rotated(Point::ZERO, turn);
+        let at = pad.position + copper.offset.rotated(Point::ZERO, pad.rotation);
         let room = len(copper.size.width.min(copper.size.height));
         return (room > 0.0).then_some((pt(at), room));
     }
@@ -230,8 +220,7 @@ fn middle(pad: &Pad, copper: &PadCopper) -> Option<(Pt, f32)> {
 /// point of a grid, then moved by ever smaller steps.
 fn widest_spot(rings: &[Vec<Pt>]) -> Option<(Pt, f32)> {
     const CELLS: u16 = 16;
-    let mut b = Bounds::EMPTY;
-    rings.iter().flatten().for_each(|p| b.include(*p));
+    let b = Bounds::of(rings.iter().flatten().copied());
     if b.is_empty() {
         return None;
     }

@@ -233,6 +233,10 @@ New: `SvgOptions` writes text as shapes, in fonts of the host too, and names the
 `ecad-draw` has a feature `serde` that writes a drawing as JSON.
 `Rgba::faded` scales the opacity of a colour.
 
+`Bounds::of`, `Bounds::around_all` and `Bounds::from` make a box from points, boxes and the box of the model, and `Bounds::corners`
+gives its ring. `Prim::text` is a text with neutral values for what it does not take, `Rgba::toward` mixes two colours, and
+`board::text_plate` gives the plate behind the letters of knockout text.
+
 ### The 2D view
 
 | Before | Now |

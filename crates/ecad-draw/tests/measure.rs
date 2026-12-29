@@ -17,10 +17,7 @@ fn pad(x: f64, shape: PadShape, size: [f64; 2], net: Option<usize>) -> Pad {
         position: p(x, 5.0),
         shape,
         size: Size::new(mm(size[0]), mm(size[1])),
-        copper: Some(LayerSpan {
-            from: Layer::TOP_COPPER,
-            to: Layer::TOP_COPPER,
-        }),
+        copper: Some(LayerSpan::on(Layer::TOP_COPPER)),
         net,
         ..Pad::default()
     }
