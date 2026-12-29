@@ -39,6 +39,7 @@ pub(crate) struct FieldDraw<'a> {
     /// What takes parts of it away.
     pub clip: Option<&'a Clip>,
     pub inspect: Inspect,
+    pub outlines: Option<&'a super::inspection::Outlines>,
 }
 
 /// Vertices of a mesh with their buffers.
@@ -768,6 +769,7 @@ pub(crate) fn paint_flat(
                         first: false,
                         clip: None,
                         inspect: b.layer.inspect,
+                        outlines: b.layer.outlines(),
                     })
                 })
                 .collect();
@@ -912,6 +914,7 @@ mod tests {
                 first: false,
                 clip: None,
                 inspect: Inspect::default(),
+                outlines: None,
             })
         });
         a == b
@@ -933,6 +936,7 @@ mod tests {
             first: false,
             clip: None,
             inspect: Inspect::default(),
+            outlines: None,
         });
         let drawn: Vec<_> = in_view(&draws, &vp).map(|d| d.mesh.bounds).collect();
         assert_eq!(drawn, [seen.bounds]);

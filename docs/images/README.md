@@ -14,6 +14,7 @@ The pictures show the designs in `examples/`, drawn by the crates of this reposi
 | `model-edit.png` | `ecad_egui::scene3d::Scene3dView`, before and after `pcb_scene3d::edit` |
 | `spacing.png` | both views, with paths of `pcb_scene3d::spacing` |
 | `field-*.png` | both views in `examples/field-viewer`, with analytic test data |
+| `inspection/*.png` | [Numerical cell inspection](../../examples/field-viewer/README.md#numerical-cell-inspection) in the native field viewer lab |
 | `materials-*.png` | the 3D view in `examples/material-viewer` |
 | `assembly-*.png` | the 3D view in [the assembly viewer](../../examples/assembly-viewer/README.md) |
 

@@ -19,6 +19,8 @@ uniforms!(EdgeUniforms {
     vp,
     model,
     density,
+    ink,
+    accent,
     clip
 });
 
@@ -29,8 +31,8 @@ pub(super) struct EdgeGpu {
     meshes: HashMap<BufferKey, Surface>,
 }
 
-/// The place of each corner of each triangle and what edges.vert wants to know of it.
-fn vertices(mesh: &CpuMesh) -> Vec<f32> {
+/// Triangle boundaries for fields without polygon outlines.
+fn outer_edges(mesh: &CpuMesh) -> Vec<u8> {
     let mut outer = vec![0_u8; mesh.indices.len() / 3];
     let edges = shared_edges(&mesh.indices);
     for same in edges.chunk_by(|a, b| a.0 == b.0) {
@@ -45,9 +47,35 @@ fn vertices(mesh: &CpuMesh) -> Vec<f32> {
             *o |= 1 << k;
         }
     }
+    outer
+}
+
+fn vertices(mesh: &CpuMesh, outlines: Option<&[u8]>) -> Vec<f32> {
+    let outer;
+    let masks = if let Some(given) = outlines {
+        given
+    } else {
+        outer = outer_edges(mesh);
+        &outer
+    };
     let points = mesh.vertices.as_chunks::<6>().0;
-    let mut out = Vec::with_capacity(mesh.indices.len() * 4);
-    for (triangle, outer) in mesh.indices.as_chunks::<3>().0.iter().zip(outer) {
+    let mut out = Vec::with_capacity(
+        masks
+            .iter()
+            .filter(|&&m| m != 0 || outlines.is_none())
+            .count()
+            * 12,
+    );
+    for (triangle, outer) in mesh
+        .indices
+        .as_chunks::<3>()
+        .0
+        .iter()
+        .zip(masks.iter().copied())
+    {
+        if outer == 0 && outlines.is_some() {
+            continue;
+        }
         for (k, i) in (0_u8..).zip(triangle) {
             let [x, y, z, ..] = points.get(*i as usize).copied().unwrap_or_default();
             out.extend([x, y, z, f32::from(k + 4 * outer)]);
@@ -80,12 +108,21 @@ impl EdgeGpu {
         }
     }
 
-    fn mesh(&mut self, gl: &glow::Context, mesh: &CpuMesh) -> Option<(glow::VertexArray, i32)> {
+    fn mesh(
+        &mut self,
+        gl: &glow::Context,
+        draw: &FieldDraw<'_>,
+    ) -> Option<(glow::VertexArray, i32)> {
+        let mesh = draw.mesh;
         let key = BufferKey::of(mesh);
         if let Some(s) = self.meshes.get(&key) {
             return Some((s.vao, s.count));
         }
-        let made = Surface::new(gl, mesh, &vertices(mesh), 16, None, mesh.indices.len())?;
+        let data = vertices(mesh, draw.outlines.map(|o| o.mask.as_ref()));
+        if data.is_empty() {
+            return None;
+        }
+        let made = Surface::new(gl, mesh, &data, 16, None, data.len() / 4)?;
         unsafe {
             gl.bind_vertex_array(Some(made.vao));
             gl.bind_buffer(glow::ARRAY_BUFFER, made.buffers.first().copied());
@@ -105,7 +142,7 @@ impl EdgeGpu {
         vp: &[f32; 16],
         density: f32,
     ) -> Option<()> {
-        let (vao, count) = self.mesh(gl, draw.mesh)?;
+        let (vao, count) = self.mesh(gl, draw)?;
         let Program { handle, at } = self.program.get_or(|| {
             let fragment = concat!(
                 include_str!("../scene3d/clip.glsl"),
@@ -119,6 +156,12 @@ impl EdgeGpu {
             gl.uniform_matrix_4_f32_slice(at.vp.as_ref(), false, vp);
             gl.uniform_matrix_4_f32_slice(at.model.as_ref(), false, &draw.mesh.transform);
             gl.uniform_1_f32(at.density.as_ref(), density);
+            let rgb = |v: [u8; 3]| v.map(|f| f32::from(f) / 255.);
+            let (ink, accent) = draw
+                .outlines
+                .map_or(([-1.; 3], [0.; 3]), |o| (rgb(o.ink), rgb(o.accent)));
+            gl.uniform_3_f32_slice(at.ink.as_ref(), &ink);
+            gl.uniform_3_f32_slice(at.accent.as_ref(), &accent);
             let planes = Clip::equations(draw.clip);
             gl.uniform_4_f32_slice(at.clip.as_ref(), planes.as_flattened());
             draw.set_depth(gl);
@@ -146,7 +189,7 @@ mod tests {
             &[0, 1, 2, 2, 3, 0],
             identity,
         );
-        let list = vertices(&square);
+        let list = vertices(&square, None);
         let of: Vec<_> = list.as_chunks::<4>().0.iter().map(|v| v[3] as u8).collect();
         // The diagonal from 0 to 2 is opposite to the second corner of both.
         let outer = 4 * (1 | 4);

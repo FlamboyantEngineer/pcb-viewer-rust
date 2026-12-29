@@ -226,6 +226,7 @@ impl FieldFrame {
                     first: closes.is_some() && closes == closing,
                     clip: b.clip(data, self.cut.clip.as_ref()),
                     inspect: b.layer.inspect,
+                    outlines: b.layer.outlines(),
                 })
             })
             .collect();

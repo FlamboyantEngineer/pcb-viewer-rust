@@ -127,7 +127,7 @@ pub fn bind(scene: &Scene3dData, layers: &[Arc<FieldLayer>]) -> Vec<Bound> {
     for layer in shown {
         for (part, p) in layer.parts().iter().enumerate() {
             // A surface of its own does not go along when the instance of its mesh moves.
-            if matches!(p.place, Place::Own { on: Some(_), .. })
+            if (layer.outlines().is_some() || matches!(p.place, Place::Own { on: Some(_), .. }))
                 && layer.arrangement() != scene.arrangement()
             {
                 continue;

@@ -205,3 +205,41 @@ same statistics to `show` and `scale`. Name the scope in the editor and use
 and `color_legend`. An empty result has no numeric range. Keep editing state
 separate from the field and from `FrameSequence`. The existing `frame_controls`
 use the time or frequency on each frame when present.
+
+## Numerical cell inspection
+
+Run the native lab from the workspace root with a fresh output directory.
+
+```sh
+python scripts/clean-build.py run --locked -p field-viewer --example inspect_cells -- out/inspection
+```
+
+The lab captures the same cut in the scene and the section view. The first pair has
+9,072 cells and the second 187,200. The light theme shows neutral edges, the dark theme
+aspect ratio. The selected cell is inside the stack. Its upper contact has a centre
+marker and a measured area label. Both fixtures use 1 mm by 1 mm cells and repeat
+1, 0.5, 0.25 and 0.75 mm thicknesses. The area comes from that 1 mm square.
+
+The adapter lives in `ecad_scene::field::inspection` and is re-exported as
+`ecad_egui::field::inspection`. The lab source shows the complete calls.
+
+1. Share the existing `ecad_field::CellMesh`. The host supplies a `CellTag` per cell.
+   Keep the indices of hidden cells. Set `visible` from current physical visibility and
+   any isolation, and set one bit per region exterior side in local -X, +X, -Y, +Y, -Z, +Z
+   order. For nonmatching contacts a bit refers to the entire cell side. Do not infer a
+   contact footprint from that bit.
+2. Create `Inspection` once per geometry, visibility, selection or style change. Give
+   `layers.clone()` to `Scene3dView::set_fields`. Show `shown_sides` and `total_sides`
+   when edges are sampled. All visible sides still participate in depth and picking.
+   Geometry remains bounded by the cell limit and the cut by `MAX_TRIANGLES`.
+3. After moving the existing scene cut, call `section(scene, plane)` and give
+   `planes.clone()` to `set_field_planes`. Use `planes.first()` as the section field.
+   Dropping the previous cut lets the existing field and picking caches release it.
+4. Pass a current `probe_at` or `probe_clicked` result to `hit`. A side is identified
+   by the pair of cell index and local side number. A section hit has no side.
+   Display findings and contact centroids with `SetupMarker` and `SetupAnchor::World`.
+   Hide markers whose host cells are filtered out. Keep the area in the label when the
+   contact polygon is unavailable.
+5. For `Mode::Size` or `Mode::Aspect`, give `legend()` to `color_legend`. The other
+   modes use theme inks and host swatches. The adapter leaves camera, physical scene,
+   visibility, analysis data and field samples unchanged.

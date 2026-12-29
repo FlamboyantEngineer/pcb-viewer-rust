@@ -225,7 +225,7 @@ impl FieldPlane {
     }
 
     /// The plane with a layer that has other samples on the same surface.
-    fn of_layer(&self, layer: FieldLayer) -> Self {
+    pub(super) fn of_layer(&self, layer: FieldLayer) -> Self {
         let grid = layer.parts().iter().find_map(|p| match &p.samples {
             SurfaceSamples::Grid { grid, .. } => Some(Arc::clone(grid)),
             SurfaceSamples::Vertices(_)

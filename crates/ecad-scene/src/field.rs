@@ -30,6 +30,7 @@ mod cells;
 mod diagnostics;
 mod difference;
 mod footprint;
+pub mod inspection;
 mod layer;
 pub(crate) mod pick;
 mod places;

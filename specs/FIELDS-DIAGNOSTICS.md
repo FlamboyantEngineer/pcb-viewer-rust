@@ -6,7 +6,7 @@ the values along a line and pictures that can be taken again. The calculations a
 [the 3D view](VIEW-3D.md).
 
 Sources: `crates/ecad-field/src/` (`gaps.rs`, `hotspot.rs`, `profile.rs`),
-`crates/ecad-scene/src/field/` (`diagnostics.rs`, `places.rs`, `profile.rs`) and
+`crates/ecad-scene/src/field/` (`diagnostics.rs`, `inspection.rs`, `places.rs`, `profile.rs`) and
 `crates/ecad-egui/src/` (`field/gap_list.rs`, `field/edges.rs`, `field/profile_plot.rs`,
 `scene3d/samples.rs`, `scene3d/profile.rs`). Tests: the test modules in those files,
 `crates/ecad-scene/tests/fields.rs` and `crates/ecad-egui/tests/diagnostics.rs`.
@@ -87,6 +87,27 @@ Places are in the scene, in millimetres with Z up.
   the field and its phase, the planes, what is shown and the size of the window.
 - **49.10** `FieldLayer::profile_places` keeps where the line meets the surfaces, to read the profile of the
   next frame there.
+
+## PV-FIELD-50 Numerical cell inspection
+
+- **50.1** `inspection::CellTag` follows `CellMesh` order in scene mm. Hiding cells or drawing
+  fewer edges leaves body, cell and local side IDs intact. Changing tags, selection or mode
+  rebuilds the inspection. A different scene revision or arrangement hides the old layer.
+- **50.2** Outer side outlines come from the host's six-bit mask and oriented cell axes. A
+  cut uses the polygons of all visible cells intersected by the plane. Fan diagonals have no
+  stroke. The lowest visible ID owns a shared patch. Holes have no polygon.
+- **50.3** The surface preview carries all visible sides for depth tests and probes. At most
+  `Options::limit` ordinary sides have wire edges. Selected cells or faces retain their
+  outlines independently. The section is complete or returns an error.
+- **50.4** A probe of the current layer gives the original body and cell, the local side on
+  exterior hits and the point in mm. A different field, stale cut or occluder gives no
+  inspection hit. Where a side has several contacts, the host identifies the patch.
+- **50.5** The default shows neutral lines. Material and region colours come from the host's
+  palette. An unassigned material has the masked pattern. The size legend shows longest edge
+  in mm and the aspect legend shows longest divided by shortest. Counts cover visible cells.
+- **50.6** A contact known only by its area and centroid has a point marker with the area in
+  its label. A finding with a known point can use the same setup marker path. Neither changes
+  which scene parts are visible.
 
 ## Known gaps
 

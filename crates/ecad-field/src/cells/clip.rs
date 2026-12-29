@@ -2,7 +2,7 @@
 
 use super::{CellMesh, Cuboid};
 use crate::geometry::{add, around, cross, dot, length, scaled, sub};
-use crate::{FieldError, V3};
+use crate::{FieldError, Plane, V3, plane_box};
 
 /// Most triangles of a clipped surface.
 pub const MAX_TRIANGLES: usize = 1 << 20;
@@ -101,16 +101,61 @@ impl CellMesh {
         triangles: impl IntoIterator<Item = [V3; 3]>,
     ) -> Result<Vec<CellTriangle>, FieldError> {
         let mut out = Vec::new();
+        self.polygons(
+            triangles,
+            |_| true,
+            |i, part| {
+                let a = part[0];
+                for pair in part[1..].windows(2) {
+                    let (b, c) = (pair[0], pair[1]);
+                    if length(cross(sub(b, a), sub(c, a))) > 0.0 {
+                        out.push(CellTriangle {
+                            cell: i,
+                            corners: [a, b, c],
+                        });
+                    }
+                }
+            },
+        )?;
+        Ok(out)
+    }
+
+    /// Visit convex cell sections in scene millimetres. Keeping each polygon whole avoids
+    /// inventing an edge across the rectangle that bounds the plane. Hidden cells do not
+    /// claim a shared face, even when their ID is lower.
+    ///
+    /// # Errors
+    /// As [`Self::clip`] for excessive work or more than [`MAX_TRIANGLES`] fan triangles.
+    pub fn sections(
+        &self,
+        plane: &Plane,
+        visible: impl Fn(usize) -> bool,
+        visit: impl FnMut(usize, &[V3]),
+    ) -> Result<(), FieldError> {
+        let Some(([x, y], [u, v])) = plane_box(self.0.nodes[0].bounds, plane) else {
+            return Ok(());
+        };
+        let rectangle = [[x, y], [u, y], [u, v], [x, v]].map(|p| plane.point(p));
+        self.polygons([rectangle], visible, visit)
+    }
+
+    fn polygons<const N: usize>(
+        &self,
+        polygons: impl IntoIterator<Item = [V3; N]>,
+        visible: impl Fn(usize) -> bool,
+        mut visit: impl FnMut(usize, &[V3]),
+    ) -> Result<(), FieldError> {
+        let mut remaining = MAX_TRIANGLES;
         let mut budget = Budget(16 * MAX_TRIANGLES);
-        for triangle in triangles {
+        for polygon in polygons {
             budget.take()?;
-            if !triangle.as_flattened().iter().all(|f| f.is_finite()) {
+            if !polygon.as_flattened().iter().all(|f| f.is_finite()) {
                 return Err(FieldError::Transform);
             }
-            for i in self.0.candidates(around(triangle)) {
+            for i in self.0.candidates(around(polygon)).filter(|&i| visible(i)) {
                 budget.take()?;
                 let cell = &self.cells()[i];
-                let polygon = cell.clip(triangle.to_vec(), None);
+                let polygon = cell.clip(polygon.to_vec(), None);
                 if polygon.is_empty() {
                     continue;
                 }
@@ -120,7 +165,7 @@ impl CellMesh {
                 // A contact may cover only part of a face. Remove earlier cells from this
                 // polygon before triangulating, so opaque and translucent paint agree.
                 if on_face {
-                    for j in self.0.candidates(bounds).filter(|&j| j < i) {
+                    for j in self.0.candidates(bounds).filter(|&j| j < i && visible(j)) {
                         if parts.is_empty() {
                             break;
                         }
@@ -138,22 +183,13 @@ impl CellMesh {
                     }
                 }
                 for part in parts {
-                    let a = part[0];
-                    for pair in part[1..].windows(2) {
-                        let (b, c) = (pair[0], pair[1]);
-                        if length(cross(sub(b, a), sub(c, a))) > 0.0 {
-                            if out.len() >= MAX_TRIANGLES {
-                                return Err(FieldError::Size);
-                            }
-                            out.push(CellTriangle {
-                                cell: i,
-                                corners: [a, b, c],
-                            });
-                        }
-                    }
+                    remaining = remaining
+                        .checked_sub(part.len() - 2)
+                        .ok_or(FieldError::Size)?;
+                    visit(i, &part);
                 }
             }
         }
-        Ok(out)
+        Ok(())
     }
 }
