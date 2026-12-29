@@ -647,4 +647,13 @@ mod tests {
         // What was handed out is made again.
         assert_eq!(editor.model().meshes(), Ok(shown));
     }
+
+    #[test]
+    fn a_file_is_read_once_for_its_pieces() {
+        let step = solid::housing(true, &[]).step.into_bytes();
+        let before = READS.get();
+        let found = crate::refine::pieces(&step, ModelFormat::Step).expect("pieces");
+        assert_eq!(READS.get() - before, 1);
+        assert_eq!(found.parts[0].id, "1");
+    }
 }

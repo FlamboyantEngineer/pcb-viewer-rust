@@ -127,11 +127,7 @@ pub(super) fn list(bytes: &[u8]) -> Result<Vec<StepPart>, ModelError> {
             }
             let color = (areas.iter()).max_by(|a, b| a.1.total_cmp(b.1));
             out.push(StepPart {
-                id: if k == 0 {
-                    solids.to_string()
-                } else {
-                    format!("{solids}.{k}")
-                },
+                id: part_id(solids, k),
                 name: name.clone(),
                 color: color.and_then(|(c, _)| *c).map(|c| c.map(f32::from_bits)),
                 mesh,
@@ -156,6 +152,15 @@ pub(super) fn list(bytes: &[u8]) -> Result<Vec<StepPart>, ModelError> {
         return Err(ModelError::Empty);
     }
     Ok(out)
+}
+
+/// The [`StepPart::id`] of group `k` of a solid, whose body is the first group.
+pub(crate) fn part_id(solid: usize, k: usize) -> String {
+    if k == 0 {
+        solid.to_string()
+    } else {
+        format!("{solid}.{k}")
+    }
 }
 
 /// Why [`recolor`] gives no file.

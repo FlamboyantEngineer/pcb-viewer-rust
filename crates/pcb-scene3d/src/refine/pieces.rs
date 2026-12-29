@@ -170,20 +170,40 @@ impl Found {
     #[cfg(feature = "step")]
     pub fn of_step(source: &crate::step::source::Source) -> Result<Self, RefineError> {
         use crate::math::IDENTITY;
-        use crate::step::source::Surface;
+        use crate::step::{part_id, source::Surface};
 
-        let parts = crate::step::parts(source.text().as_bytes())?;
         let shape = source.shape(&std::sync::atomic::AtomicBool::new(false))?;
+        let body_of = |shell: u64| {
+            let shell = source.shells().get(&shell)?;
+            source.bodies().get(&shell.body)
+        };
+        let is_void = |shell: &u64| source.shells().get(shell).is_some_and(|s| s.is_void);
+        // Numbered as in `step::parts`: each shell but the voids, which belong to the body around them.
+        let mut parts: Vec<(String, String, Vec<u64>)> = Vec::new();
+        let outer = shape.groups.iter().filter(|(shell, _)| !is_void(shell));
+        for (n, (&shell, groups)) in outer.enumerate() {
+            let body = body_of(shell);
+            for (k, group) in groups.iter().enumerate() {
+                let mut faces = group.clone();
+                if k == 0 {
+                    let shells = body.into_iter().flat_map(|b| &b.shells);
+                    let voids = shells.filter(|s| is_void(s));
+                    let walls = voids.filter_map(|s| shape.groups.get(s));
+                    faces.extend(walls.flatten().flatten());
+                }
+                let name = body.map_or_else(String::new, |b| b.name.clone());
+                parts.push((part_id(n + 1, k), name, faces));
+            }
+        }
         let mut out = Vec::new();
-        for part in parts {
+        for (part, name, own) in parts {
             let mut faces = Vec::new();
-            for &id in &part.faces {
+            for id in own {
                 let (Some(face), Some(own)) = (source.faces().get(&id), shape.faces.get(&id))
                 else {
                     continue;
                 };
-                let body = source.shells().get(&face.shell).map(|s| s.body);
-                let body = body.and_then(|b| source.bodies().get(&b));
+                let body = body_of(face.shell);
                 let places = body.map_or(&[][..], |b| &b.placements);
                 let places = if places.is_empty() {
                     &[IDENTITY]
@@ -202,7 +222,7 @@ impl Found {
                 });
             }
             if !faces.is_empty() {
-                out.push((part.id, part.name, faces));
+                out.push((part, name, faces));
             }
         }
         if out.is_empty() {

@@ -27,6 +27,7 @@ use geometry::{ElementarySurface, StepSurface};
 use parts::Products;
 #[cfg(not(target_arch = "wasm32"))]
 use parts::list;
+pub(crate) use parts::part_id;
 pub use parts::{RecolorError, StepPart, parts, recolor};
 pub(crate) use refine::{Removal, refined};
 

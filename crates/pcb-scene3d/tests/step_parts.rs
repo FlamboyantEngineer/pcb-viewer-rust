@@ -1,7 +1,9 @@
 //! Telling the parts of a one-piece STEP model apart, and colouring them.
 #![cfg(feature = "step")]
 
+use ecad_model::board::ModelFormat;
 use pcb_scene3d::loaders::ModelError;
+use pcb_scene3d::refine::pieces;
 use pcb_scene3d::step::{self, RecolorError, StepPart, TOLERANCE_MM};
 
 #[allow(dead_code, reason = "each test file uses a part of it")]
@@ -285,4 +287,42 @@ fn an_exponent_may_be_a_small_letter() {
     let small = text.replace("(1.0,0.0,0.0)", "(10.e-1,0.0E0,0.e0)");
     assert!(small.contains("10.e-1"));
     assert_eq!(parts(&small).expect("reads"), parts(&text).expect("reads"));
+}
+
+/// PV-REFINE-5.1: the pieces are named and numbered as the parts are, also around a void.
+#[test]
+fn pieces_of_a_step_file_are_its_parts() {
+    let up = [0.0, 0.0, 1.0];
+    let block = |s: &mut Solid, lo: f64, hi: f64| {
+        s.face([0.0, 0.0, -1.0], &[turned(square([lo; 2], [hi; 2], lo))]);
+        s.sides([lo; 2], [hi; 2], [lo, hi], false);
+    };
+    let mut s = Solid::new();
+    block(&mut s, 0.0, 10.0);
+    let post = square([1.0; 2], [2.0; 2], 10.0);
+    s.face(up, &[square([0.0; 2], [10.0; 2], 10.0), turned(post)]);
+    s.sides([1.0; 2], [2.0; 2], [10.0, 12.0], false);
+    s.face(up, &[square([1.0; 2], [2.0; 2], 12.0)]);
+    block(&mut s, 3.0, 7.0);
+    s.face(up, &[square([3.0; 2], [7.0; 2], 7.0)]);
+    s.hollow("cheese", 6);
+    block(&mut s, 0.0, 1.0);
+    s.face(up, &[square([0.0; 2], [1.0; 2], 1.0)]);
+    s.solid("crumb", None);
+    let file = s.file(&[]);
+    let found = pieces(file.as_bytes(), ModelFormat::Step).unwrap();
+    let faces = |p: std::ops::Range<usize>| found.faces[p].iter().map(|f| f.triangles.len()).sum();
+    let named = found
+        .parts
+        .iter()
+        .map(|p| (&*p.id, &*p.name, faces(p.faces.clone())));
+    let named: Vec<(&str, &str, usize)> = named.collect();
+    let parts = parts(&file).unwrap();
+    let known = parts
+        .iter()
+        .map(|p| (&*p.id, &*p.name, p.mesh.triangle_count()));
+    assert_eq!(named, known.collect::<Vec<_>>());
+    let ids: Vec<&str> = named.iter().map(|n| n.0).collect();
+    assert_eq!(ids, ["1", "1.1", "2"]);
+    assert_eq!(found.parts[0].faces.len(), 12);
 }
