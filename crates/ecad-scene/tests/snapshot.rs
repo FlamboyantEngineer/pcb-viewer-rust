@@ -11,11 +11,9 @@ use std::sync::Arc;
 
 use ecad_field::Transform;
 use ecad_model::Board;
-use ecad_model::board::{
-    Component, Drill, Hole, Model3d, ModelFormat, Net, Track, Via, ViaMask, ViaProtection,
-};
+use ecad_model::board::{Component, Drill, Hole, Model3d, ModelFormat, Net, Track, Via};
 use ecad_model::geometry::{Contour, Point, Shape, mm};
-use ecad_model::layer::{Layer, LayerSpan, Side};
+use ecad_model::layer::{Layer, Side};
 use ecad_scene::assembly::{Feature, Features, Pose};
 use ecad_scene::contact::clearances;
 use ecad_scene::internal::{Candidate, Picker};
@@ -81,15 +79,15 @@ fn board() -> Board {
         ..Component::default()
     };
     let track = |layer, net, from: [f64; 2], to: [f64; 2]| Track {
-        layer,
-        width: mm(0.3),
-        shape: Shape::Line {
-            start: at(from[0], from[1]),
-            end: at(to[0], to[1]),
-        },
         net: Some(net),
-        component: None,
-        id: None,
+        ..Track::new(
+            layer,
+            mm(0.3),
+            Shape::Line {
+                start: at(from[0], from[1]),
+                end: at(to[0], to[1]),
+            },
+        )
     };
     let net = |name: &str| Net::new(name);
     Board {
@@ -108,22 +106,11 @@ fn board() -> Board {
                 diameter: mm(2.0),
                 ..Drill::default()
             },
-            span: None,
-            protection: ViaProtection::default(),
-            component: None,
-            id: None,
+            ..Hole::default()
         }],
         vias: vec![Via {
-            position: at(2.0, 0.0),
-            diameter: mm(0.6),
-            drill: mm(0.3),
-            span: LayerSpan::THROUGH,
             net: Some(0),
-            mask: [ViaMask::Covered; 2],
-            layer_diameters: Vec::new(),
-            protection: ViaProtection::default(),
-            component: None,
-            id: None,
+            ..Via::new(at(2.0, 0.0), mm(0.6), mm(0.3))
         }],
         tracks: vec![
             track(Layer::TOP_COPPER, 0, [2.0, 0.0], [8.0, 3.0]),

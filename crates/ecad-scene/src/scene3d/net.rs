@@ -235,26 +235,25 @@ fn steps(board: &Board, net: NetId) -> Vec<NetFilter> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use ecad_model::board::{Track, Via, ViaMask, ViaProtection};
+    use ecad_model::board::{Track, Via};
     use ecad_model::geometry::{Contour, Point, Shape, mm};
-    use ecad_model::layer::{Layer, LayerSpan};
+    use ecad_model::layer::Layer;
 
     fn set(nets: &[NetId]) -> BTreeSet<NetId> {
         nets.iter().copied().collect()
     }
 
     fn board(tracks: usize) -> Board {
-        let track = |i: usize| Track {
-            layer: Layer::TOP_COPPER,
-            width: mm(0.2),
+        let track = |i: usize| {
             // Separate short tracks on a grid, so their copper does not merge.
-            shape: Shape::Line {
+            let shape = Shape::Line {
                 start: Point::from_mm(-9.0 + (i % 40) as f64 * 0.45, -4.5 + (i / 40) as f64 * 0.4),
                 end: Point::from_mm(-8.8 + (i % 40) as f64 * 0.45, -4.5 + (i / 40) as f64 * 0.4),
-            },
-            net: Some(0),
-            component: None,
-            id: None,
+            };
+            Track {
+                net: Some(0),
+                ..Track::new(Layer::TOP_COPPER, mm(0.2), shape)
+            }
         };
         Board {
             thickness: mm(1.6),
@@ -265,16 +264,8 @@ mod tests {
             )],
             tracks: (0..tracks).map(track).collect(),
             vias: vec![Via {
-                position: Point::from_mm(0.0, 4.0),
-                diameter: mm(0.8),
-                drill: mm(0.4),
-                span: LayerSpan::THROUGH,
                 net: Some(1),
-                mask: [ViaMask::Covered; 2],
-                layer_diameters: Vec::new(),
-                protection: ViaProtection::default(),
-                component: None,
-                id: None,
+                ..Via::new(Point::from_mm(0.0, 4.0), mm(0.8), mm(0.4))
             }],
             ..Board::default()
         }
