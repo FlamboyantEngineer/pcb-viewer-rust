@@ -77,6 +77,8 @@ Graphics Exchange Specification 5.3. Entities are named here by their numbers in
   out. `step::worker` takes IGES files as well.
 - **6.4** Where a surface ends at a pole with no defined normal, the model and its parts use the triangle's normal at that
   vertex. The other vertices retain their smooth normals.
+- **6.5** A name is in ASCII. Other letters are written as `\X2\` directives of ISO 10303-21, here and in the files of
+  [EXPORT.md](EXPORT.md).
 
 ## Not read
 

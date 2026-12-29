@@ -503,6 +503,8 @@ fn assemblies_stand_in_each_other() {
     outer.place(None, "pair", pair.expect("a part"), &place);
     let file = outer.finish();
     assert!(file.is_ascii());
+    let name = br"'sc\X2\00E8\X0\ne ''\X2\03B1\X0\''";
+    assert!(file.windows(name.len()).any(|w| w == name));
     assert_eq!(parts(&file).expect("parts").len(), 1);
     let (low, high) = inventory(&file).totals.bounds;
     for (found, wanted) in low
