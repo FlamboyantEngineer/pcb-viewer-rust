@@ -253,7 +253,7 @@ pub(super) fn paint(text: &str, colors: &[(&[u64], String, f32)]) -> Result<Stri
     // Items that carry a style already get the new one in place, as others may refer to them.
     let mut styled: HashMap<u64, Vec<u64>> = HashMap::new();
     for (&id, records) in &index.records {
-        for r in records {
+        for r in *records {
             if matches!(r.name.as_str(), "STYLED_ITEM" | "OVER_RIDING_STYLED_ITEM")
                 && let Some(item) = args(r).get(2).and_then(as_ref)
             {
@@ -584,7 +584,8 @@ impl Index<'_> {
             _ => None,
         };
         let solid = self.solid_of_shell.get(&shell).copied().unwrap_or(shell);
-        let own = (self.records.get(&solid).into_iter().flatten()).find_map(|r| text(r, 0));
+        let records = self.records.get(&solid).copied().unwrap_or_default();
+        let own = records.iter().find_map(|r| text(r, 0));
         own.or_else(|| {
             self.product_of(solid)
                 .and_then(|r| text(r, 0).or_else(|| text(r, 1)))
@@ -623,7 +624,7 @@ impl Products {
         let records = index
             .records
             .iter()
-            .flat_map(|(&id, rs)| rs.iter().map(move |r| (id, *r)));
+            .flat_map(|(&id, rs)| rs.iter().map(move |r| (id, r)));
         for (place, (id, r)) in records.enumerate() {
             let a = args(r);
             if is_representation(r)
@@ -696,8 +697,8 @@ pub(super) fn product_of_definition(index: &Index, shape: u64) -> Option<u64> {
             return Some(product);
         }
         let mut deeper = Vec::new();
-        for r in at.iter().filter_map(|id| index.records.get(id)).flatten() {
-            all_refs(r, &mut deeper);
+        for r in at.iter().filter_map(|id| index.records.get(id)) {
+            r.iter().for_each(|r| all_refs(r, &mut deeper));
         }
         at = deeper;
     }

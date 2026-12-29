@@ -6,7 +6,7 @@ use super::parts::paint;
 use super::source::Source;
 use super::surgery::{exchange, holders, listed};
 use super::text::{Draft, Name, real};
-use super::{Index, ModelError, as_f64, exchange as file, predefined};
+use super::{ModelError, Parameter, Record, args, as_f64, predefined};
 use crate::Material;
 use crate::refine::{Finish, NO_COLOR, RefineError, color_of, key_of};
 
@@ -106,39 +106,21 @@ fn colored(
     }
     let mut left: BTreeSet<&String> = finishes.keys().collect();
     let mut draft = draft(text)?;
-    let entities = file::read(text)?;
-    let index = Index::new(&entities);
-    for (id, records) in &index.records {
+    let colors = source.with_records(|index| {
+        let records = index.records.iter();
         // A complex one has more to it than a colour.
-        let [record] = records[..] else { continue };
-        let a = super::args(record);
-        let color = match record.name.as_str() {
-            "COLOUR_RGB" => {
-                let v: Vec<f64> = a.iter().skip(1).filter_map(as_f64).collect();
-                let [r, g, b, ..] = v[..] else { continue };
-                [r, g, b].map(|v| v as f32)
-            }
-            "DRAUGHTING_PRE_DEFINED_COLOUR" => {
-                let Some(super::Parameter::String(name)) = a.first() else {
-                    continue;
-                };
-                let Some(color) = predefined(name) else {
-                    continue;
-                };
-                color
-            }
-            _ => continue,
-        };
-        let [r, g, b] = color;
-        let key = key_of(color_of(&Material::from_srgb_f32(
-            "",
-            [r, g, b, 1.0],
-            0.0,
-            0.5,
-        )));
+        let one = records.filter_map(|(id, r)| match r {
+            [record] => Some((*id, color_in(record)?)),
+            _ => None,
+        });
+        one.collect::<Vec<_>>()
+    })?;
+    for (id, [r, g, b]) in colors {
+        let material = Material::from_srgb_f32("", [r, g, b, 1.0], 0.0, 0.5);
+        let key = key_of(color_of(&material));
         if let Some(finish) = finishes.get(&key) {
             left.remove(&key);
-            draft.set(*id, format!("#{id}={};", rgb(finish)));
+            draft.set(id, format!("#{id}={};", rgb(finish)));
         }
     }
     let bare = left.take(&NO_COLOR.to_owned());
@@ -155,6 +137,23 @@ fn colored(
         return Err(RefineError::NoColor(NO_COLOR.to_owned()));
     }
     paint(&text, &[(&faces, rgb(finish), 1.0)]).map_err(|_| RefineError::Model(ModelError::Damaged))
+}
+
+/// The colour that a record gives.
+fn color_in(record: &Record) -> Option<[f32; 3]> {
+    let a = args(record);
+    match record.name.as_str() {
+        "COLOUR_RGB" => {
+            let v: Vec<f64> = a.iter().skip(1).filter_map(as_f64).collect();
+            let [r, g, b, ..] = v[..] else { return None };
+            Some([r, g, b].map(|v| v as f32))
+        }
+        "DRAUGHTING_PRE_DEFINED_COLOUR" => match a.first() {
+            Some(Parameter::String(name)) => predefined(name),
+            _ => None,
+        },
+        _ => None,
+    }
 }
 
 /// Gives some faces a finish, as clear as they are.

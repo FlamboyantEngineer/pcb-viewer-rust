@@ -476,23 +476,13 @@ impl Source {
         let placements = index
             .shell_placements(fallback)
             .ok_or(ModelError::TooLarge("assembly placements"))?;
-        let mut ids: Vec<u64> = Vec::new();
         for (&id, records) in &index.records {
-            if records.iter().any(|r| is_shell(r)) {
-                ids.push(id);
-            }
-        }
-        for id in ids {
+            let Some(record) = records.iter().find(|r| is_shell(r)) else {
+                continue;
+            };
             let owner = index.solid_of_shell.get(&id).copied();
             let body = owner.unwrap_or(id);
             let is_void = index.void_shells.contains(&id);
-            let Some(record) = index
-                .records
-                .get(&id)
-                .and_then(|r| r.iter().find(|r| is_shell(r)))
-            else {
-                continue;
-            };
             let solid = |name| index.record(body, name).is_some();
             let is_solid = solid("MANIFOLD_SOLID_BREP") || solid("BREP_WITH_VOIDS");
             let placed = placements.get(&id);
@@ -1141,9 +1131,8 @@ impl Index<'_> {
             };
             Some((occurrence, m))
         };
-        let related = (self.records.values().flatten())
-            .filter(|r| r.name == "CONTEXT_DEPENDENT_SHAPE_REPRESENTATION");
-        related.filter_map(|r| placement(r)).collect()
+        let related = (self.all()).filter(|r| r.name == "CONTEXT_DEPENDENT_SHAPE_REPRESENTATION");
+        related.filter_map(placement).collect()
     }
 
     fn frame(&self, id: u64, scale: f64) -> Frame {
