@@ -4,8 +4,8 @@ use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 
 use ecad_model::Board;
-use ecad_model::board::{BoardText, Drill, Pad, PadCopper};
-use ecad_model::geometry::{Contour, Dash, HAlign, Point, VAlign, normalize_degrees};
+use ecad_model::board::{BoardText, Pad, PadCopper};
+use ecad_model::geometry::{Contour, Dash, HAlign, Point, VAlign, finite_angle, normalize_degrees};
 use ecad_model::layer::{Layer, LayerSpan, Side};
 use ecad_model::outline::board_regions;
 use i_overlay::core::{fill_rule::FillRule, overlay_rule::OverlayRule};
@@ -137,9 +137,7 @@ pub fn board_drawing(board: &Board, options: &BoardOptions) -> Drawing {
         if let Some(d) = p.drill.filter(|d| d.diameter > 0) {
             holes.items.push(
                 Item::new(Prim::Fill {
-                    rings: vec![contour_pts(
-                        &finite_drill(d).contour(p.position, finite(p.rotation)),
-                    )],
+                    rings: vec![contour_pts(&d.contour(p.position, p.rotation))],
                 })
                 .owner(Some(Owner::Pad(i))),
             );
@@ -159,7 +157,7 @@ pub fn board_drawing(board: &Board, options: &BoardOptions) -> Drawing {
     for (i, h) in free.filter(|(_, h)| h.drill.diameter > 0) {
         holes.items.push(
             Item::new(Prim::Fill {
-                rings: vec![contour_pts(&finite_drill(h.drill).contour(h.position, 0.0))],
+                rings: vec![contour_pts(&h.drill.contour(h.position, 0.0))],
             })
             .owner(Some(Owner::Hole(i))),
         );
@@ -486,30 +484,6 @@ fn mounted_behind(board: &Board, front: Side) -> HashSet<Owner> {
                 .map(|(i, _)| Owner::Component(i)),
         )
         .collect()
-}
-
-/// An angle as drawn: a non-finite one counts as 0 (CONTRACT D9).
-fn finite(angle: f64) -> f64 {
-    if angle.is_finite() { angle } else { 0.0 }
-}
-
-fn finite_drill(d: Drill) -> Drill {
-    Drill {
-        slot_rotation: finite(d.slot_rotation),
-        ..d
-    }
-}
-
-/// The pad with an angle that can be drawn.
-fn finite_pad(p: &Pad) -> Cow<'_, Pad> {
-    if p.rotation.is_finite() {
-        Cow::Borrowed(p)
-    } else {
-        Cow::Owned(Pad {
-            rotation: 0.0,
-            ..p.clone()
-        })
-    }
 }
 
 /// Indices of a board's zones, tracks, graphics and texts by layer, built once so each layer
@@ -896,7 +870,7 @@ fn fill_layer(
             .vias
             .iter()
             .enumerate()
-            .filter(|(_, v)| v.span.contains(side_copper(side)))
+            .filter(|(_, v)| v.span.contains(Layer::outer_copper(side)))
         {
             let Some(opening) = v.mask_opening(side) else {
                 continue;
@@ -914,7 +888,7 @@ fn fill_layer(
     if let Layer::SolderPaste(side) = layer {
         for (i, p) in board.pads.iter().enumerate() {
             // Each axis grows by the margin plus its own share of the ratio (KP18).
-            for prim in finite_pad(p)
+            for prim in p
                 .paste_polygons(side)
                 .iter()
                 .flat_map(|poly| fill_prims(polygon_rings(poly)))
@@ -1042,7 +1016,7 @@ pub fn board_text_prim(t: &BoardText) -> Prim {
 /// frame corner at the text position), in board nanometres: mirrored and turned with the
 /// text, as [`crate::lettering`] places the frame.
 fn frame_point(text: &ecad_model::geometry::Text, x: f64, y: f64) -> [f64; 2] {
-    let (sin, cos) = finite(text.rotation)
+    let (sin, cos) = finite_angle(text.rotation)
         .rem_euclid(360.0)
         .to_radians()
         .sin_cos();
@@ -1068,19 +1042,10 @@ pub fn text_frame_ring(t: &BoardText) -> Option<Vec<Pt>> {
     )
 }
 
-fn side_copper(side: Side) -> Layer {
-    if side == Side::Top {
-        Layer::TOP_COPPER
-    } else {
-        Layer::BOTTOM_COPPER
-    }
-}
-
 /// The pad's copper on one layer as fills in board coordinates, grown by `margin`
 /// nanometres (for mask and paste openings).
 pub fn pad_prims(p: &Pad, c: &PadCopper, margin: i64) -> Vec<Prim> {
-    finite_pad(p)
-        .placed_polygons(c, margin)
+    p.placed_polygons(c, margin)
         .iter()
         .flat_map(|poly| fill_prims(polygon_rings(poly)))
         .collect()
@@ -1091,17 +1056,11 @@ pub fn pad_prims(p: &Pad, c: &PadCopper, margin: i64) -> Vec<Prim> {
 pub fn readable(rotation: f64, anchor: Anchor) -> (f32, Anchor) {
     let r = normalize_degrees(rotation);
     if r > 90.0 + 1e-3 && r <= 270.0 + 1e-3 {
-        let h = match anchor.h {
-            HAlign::Left => HAlign::Right,
-            HAlign::Right => HAlign::Left,
-            HAlign::Center => HAlign::Center,
+        let anchor = Anchor {
+            h: anchor.h.flipped(),
+            v: anchor.v.flipped(),
         };
-        let v = match anchor.v {
-            VAlign::Top => VAlign::Bottom,
-            VAlign::Bottom => VAlign::Top,
-            VAlign::Middle => VAlign::Middle,
-        };
-        ((normalize_degrees(r - 180.0)) as f32, Anchor { h, v })
+        (normalize_degrees(r - 180.0) as f32, anchor)
     } else {
         (r as f32, anchor)
     }

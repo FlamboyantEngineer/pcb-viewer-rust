@@ -7,7 +7,7 @@ use ecad_model::board::{Pad, PadCopper, PadShape};
 use ecad_model::geometry::{HAlign, Point, TextMetrics, VAlign};
 use ecad_model::layer::{Layer, Side};
 
-use super::{BoardOptions, pad_prims, side_copper};
+use super::{BoardOptions, pad_prims};
 use crate::{
     Anchor, Bounds, DrawLayer, Item, LayerKind, Prim, Pt, TextFont, dist_to_polyline, len,
     point_in_ring, pt,
@@ -107,7 +107,7 @@ pub(super) fn label_layer(board: &Board, options: &BoardOptions) -> Option<DrawL
         options.colors.label,
         true,
     );
-    for mut label in pad_labels(board, side_copper(side)) {
+    for mut label in pad_labels(board, Layer::outer_copper(side)) {
         if what == PadLabels::Numbers {
             label.net = None;
         }
@@ -211,12 +211,7 @@ fn middle(pad: &Pad, copper: &PadCopper) -> Option<(Pt, f32)> {
         copper.shape,
         PadShape::Custom { .. } | PadShape::Trapezoid { .. }
     ) {
-        let turn = if pad.rotation.is_finite() {
-            pad.rotation
-        } else {
-            0.0
-        };
-        let at = pad.position + copper.offset.rotated(Point::ZERO, turn);
+        let at = pad.position + copper.offset.rotated(Point::ZERO, pad.rotation);
         let room = len(copper.size.width.min(copper.size.height));
         return (room > 0.0).then_some((pt(at), room));
     }

@@ -17,6 +17,7 @@
 
 use std::borrow::Cow;
 
+use ecad_model::plane2d::{Xy as P, along, cross, distance, dot, less, nearest_on};
 use i_overlay::core::{fill_rule::FillRule, overlay_rule::OverlayRule};
 use i_overlay::float::single::SingleFloatOverlay;
 
@@ -24,8 +25,6 @@ use crate::{
     Bounds, DrawLayer, Drawing, Item, ItemBounds, LayerKind, Owner, Prim, Pt, TOLERANCE,
     dist_to_polyline, item_hit, tess, winds,
 };
-
-type P = [f64; 2];
 
 /// The least turn between two edges that is a corner, in radians. The chords of a curve turn less.
 const CORNER: f64 = 0.52;
@@ -139,27 +138,6 @@ fn narrow(p: P) -> Pt {
     p.map(|v| v as f32)
 }
 
-fn minus(a: P, b: P) -> P {
-    [a[0] - b[0], a[1] - b[1]]
-}
-
-/// From `a` in the direction and by the length of `d`, times `t`.
-fn along(a: P, d: P, t: f64) -> P {
-    [a[0] + d[0] * t, a[1] + d[1] * t]
-}
-
-fn distance(a: P, b: P) -> f64 {
-    (a[0] - b[0]).hypot(a[1] - b[1])
-}
-
-fn cross(a: P, b: P) -> f64 {
-    a[0] * b[1] - a[1] * b[0]
-}
-
-fn dot(a: P, b: P) -> f64 {
-    a[0] * b[0] + a[1] * b[1]
-}
-
 /// Whether an item is something that can be measured: no text, no picture and no dashes around an area that
 /// holds nothing.
 fn is_solid(item: &Item) -> bool {
@@ -257,7 +235,7 @@ impl Edges {
         let has_both = self.closed && n > 2 || i > 0 && i + 1 < n;
         has_both.then(|| {
             let (before, at) = (self.points[(i + n - 1) % n], self.points[i]);
-            let (a, b) = (minus(at, before), minus(self.points[(i + 1) % n], at));
+            let (a, b) = (less(at, before), less(self.points[(i + 1) % n], at));
             cross(a, b).atan2(dot(a, b)).abs()
         })
     }
@@ -286,17 +264,6 @@ impl Edges {
         };
         ends(i, (i + n - 1) % n) && ends(i + 1, (i + 1) % n)
     }
-}
-
-fn nearest_on([a, b]: [P; 2], p: P) -> P {
-    let d = minus(b, a);
-    let l2 = dot(d, d);
-    let t = if l2 > 0.0 {
-        (dot(minus(p, a), d) / l2).clamp(0.0, 1.0)
-    } else {
-        0.0
-    };
-    along(a, d, t)
 }
 
 /// The best place so far: points go before lines and edges.
@@ -343,7 +310,7 @@ impl Search {
         for i in 0..edges.len() {
             let [a, b] = edges.edge(i);
             if edges.length(i) > 3.0 * f64::from(self.reach) && edges.is_side(i) {
-                self.offer(Snap::Middle, along(a, minus(b, a), 0.5));
+                self.offer(Snap::Middle, along(a, less(b, a), 0.5));
             }
             let on = nearest_on([a, b], self.p);
             let far = distance(on, self.p);
@@ -360,7 +327,7 @@ impl Search {
     fn rim(&mut self, on: P, half: f64) {
         let far = distance(self.p, on);
         if half > 0.0 && far > 0.0 {
-            self.offer(Snap::Edge, along(on, minus(self.p, on), half / far));
+            self.offer(Snap::Edge, along(on, less(self.p, on), half / far));
         }
     }
 
@@ -375,7 +342,7 @@ impl Search {
                 self.offer(Snap::Center, center);
                 let far = distance(self.p, center);
                 if far > 0.0 {
-                    let on = along(center, minus(self.p, center), f64::from(*radius) / far);
+                    let on = along(center, less(self.p, center), f64::from(*radius) / far);
                     if *width > 0.0 {
                         self.offer(Snap::Line, on);
                     } else {
@@ -594,7 +561,7 @@ fn between(a: &Edge, b: &Edge) -> Gap {
     if far <= ink {
         return Gap::touching(from);
     }
-    let across = minus(to, from);
+    let across = less(to, from);
     let chords = u8::from(a.is_chord) + u8::from(b.is_chord);
     Gap {
         from: narrow(along(from, across, a.half / far)),
@@ -605,8 +572,8 @@ fn between(a: &Edge, b: &Edge) -> Gap {
 }
 
 fn nearest_pair(a: [P; 2], b: [P; 2]) -> (P, P) {
-    let (u, v) = (minus(a[1], a[0]), minus(b[1], b[0]));
-    let (turn, w) = (cross(u, v), minus(b[0], a[0]));
+    let (u, v) = (less(a[1], a[0]), less(b[1], b[0]));
+    let (turn, w) = (cross(u, v), less(b[0], a[0]));
     if turn != 0.0 {
         let (s, t) = (cross(w, v) / turn, cross(w, u) / turn);
         if (0.0..=1.0).contains(&s) && (0.0..=1.0).contains(&t) {

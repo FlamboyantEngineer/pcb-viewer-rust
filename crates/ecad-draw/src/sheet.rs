@@ -1485,7 +1485,7 @@ pub fn sheet_drawing_in(sheet: &Sheet, path: &str, theme: &SheetTheme) -> Drawin
         let mut outline = body;
         for pin in pins.iter().filter(|p| !p.hidden) {
             outline.include(pt(pin.position));
-            outline.include(pt(with_finite_direction(pin).body_end()));
+            outline.include(pt(pin.body_end()));
         }
         if outline != body {
             targets.outlines.insert(Owner::Symbol(si), outline);

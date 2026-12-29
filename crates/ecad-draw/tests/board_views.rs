@@ -22,21 +22,13 @@ fn square(x: f64, y: f64, half: f64) -> Contour {
 }
 
 fn pad(number: &str, x: f64, side: Side, component: usize) -> Pad {
-    let copper = if side == Side::Top {
-        Layer::TOP_COPPER
-    } else {
-        Layer::BOTTOM_COPPER
-    };
     Pad {
         number: number.into(),
         component: Some(component),
         shape: PadShape::Rect,
         size: Size::new(mm(2.0), mm(1.0)),
         position: Point::from_mm(x, 5.0),
-        copper: Some(LayerSpan {
-            from: copper,
-            to: copper,
-        }),
+        copper: Some(LayerSpan::on(Layer::outer_copper(side))),
         net: Some(1),
         ..Pad::default()
     }

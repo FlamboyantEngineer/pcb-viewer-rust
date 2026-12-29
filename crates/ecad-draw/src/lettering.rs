@@ -13,7 +13,7 @@ use ecad_model::{
     Board,
     board::{BoardText, Graphic},
     fabrication::DrawnText,
-    geometry::{Contour, HAlign, Point, Polygon, Shape, Stroke, TextMetrics, VAlign},
+    geometry::{Contour, HAlign, Point, Polygon, Shape, Stroke, TextMetrics, VAlign, finite_angle},
 };
 use i_overlay::{
     core::{fill_rule::FillRule, overlay_rule::OverlayRule},
@@ -326,12 +326,9 @@ pub fn ink(t: &BoardText) -> Option<Vec<Vec<Vec<Pt>>>> {
         ink = background.overlay(&ink, OverlayRule::Difference, FillRule::NonZero);
     }
     let [ox, oy] = pt(text.position);
-    let rotation = if text.rotation.is_finite() {
-        text.rotation
-    } else {
-        0.
-    };
-    let (sin, cos) = (rotation.rem_euclid(360.) as f32).to_radians().sin_cos();
+    let (sin, cos) = (finite_angle(text.rotation).rem_euclid(360.) as f32)
+        .to_radians()
+        .sin_cos();
     for p in ink.iter_mut().flatten().flatten() {
         let x = if style.mirrored { -p[0] } else { p[0] };
         let y = p[1];

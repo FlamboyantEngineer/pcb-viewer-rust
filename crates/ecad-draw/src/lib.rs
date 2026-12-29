@@ -60,12 +60,13 @@ pub use endings::{body_prims, ending_prims, graphic_prims};
 
 use std::collections::HashMap;
 
+use ecad_model::base64;
 use ecad_model::geometry::{
-    Color, Contour, Coord, HAlign, PathSegment, Point, Polygon, Shape, Text, TextMetrics, VAlign,
-    arc_steps, flatten_arc_into,
+    BBox, Color, Contour, Coord, HAlign, PathSegment, Point, Polygon, Shape, Text, TextMetrics,
+    VAlign, arc_steps, finite_angle,
 };
 use ecad_model::layer::Layer;
-use ecad_model::outline::bezier_steps;
+use ecad_model::outline::{arc_points, bezier_steps};
 
 /// A 2D point in millimetres, Y up.
 pub type Pt = [f32; 2];
@@ -605,10 +606,10 @@ impl Prim {
         });
         // Reflected text runs the other way from its anchor.
         let reflected = *mirrored != view_mirrored;
-        let h = match (anchor.h, reflected) {
-            (HAlign::Left, true) => HAlign::Right,
-            (HAlign::Right, true) => HAlign::Left,
-            (h, _) => h,
+        let h = if reflected {
+            anchor.h.flipped()
+        } else {
+            anchor.h
         };
         Some(OutlineLayout {
             em,
@@ -1071,23 +1072,7 @@ pub struct Image {
 impl Image {
     /// Writes the encoded bytes as base64 text at the end of `out`.
     pub fn write_base64(&self, out: &mut String) {
-        const T: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-        out.reserve(self.data.len().div_ceil(3) * 4);
-        for chunk in self.data.chunks(3) {
-            let b = [
-                chunk[0],
-                chunk.get(1).copied().unwrap_or(0),
-                chunk.get(2).copied().unwrap_or(0),
-            ];
-            let v = (u32::from(b[0]) << 16) | (u32::from(b[1]) << 8) | u32::from(b[2]);
-            for i in 0..4 {
-                if i <= chunk.len() {
-                    out.push(T[(v >> (18 - 6 * i)) as usize & 63] as char);
-                } else {
-                    out.push('=');
-                }
-            }
-        }
+        base64::encode_into(&self.data, out);
     }
 }
 
@@ -1421,13 +1406,17 @@ fn item_hit(i: &Item, p: Pt, tol: f32) -> bool {
     }
 }
 
+/// Whether the edge from `a` to `b` crosses the ray that runs from `p` in the direction of X:
+/// [`ecad_model::plane2d::crosses_right_of`] in the precision of a drawing.
+fn crosses_right_of(a: Pt, b: Pt, p: Pt) -> bool {
+    (a[1] > p[1]) != (b[1] > p[1]) && p[0] < (b[0] - a[0]) * (p[1] - a[1]) / (b[1] - a[1]) + a[0]
+}
+
 /// Whether the closed ring winds around `p` a non-zero number of times.
 fn winds(ring: &[Pt], p: Pt) -> bool {
     let mut turns = 0i64;
-    for (a, b) in ring.iter().zip(ring.iter().cycle().skip(1)) {
-        if (a[1] > p[1]) != (b[1] > p[1])
-            && p[0] < (b[0] - a[0]) * (p[1] - a[1]) / (b[1] - a[1]) + a[0]
-        {
+    for (&a, &b) in ring.iter().zip(ring.iter().cycle().skip(1)) {
+        if crosses_right_of(a, b, p) {
             turns += if b[1] > a[1] { 1 } else { -1 };
         }
     }
@@ -1441,9 +1430,7 @@ pub fn point_in_ring(ring: &[Pt], p: Pt) -> bool {
     let mut j = n.wrapping_sub(1);
     for i in 0..n {
         let (a, b) = (ring[i], ring[j]);
-        if (a[1] > p[1]) != (b[1] > p[1])
-            && p[0] < (b[0] - a[0]) * (p[1] - a[1]) / (b[1] - a[1]) + a[0]
-        {
+        if crosses_right_of(a, b, p) {
             inside = !inside;
         }
         j = i;
@@ -1485,8 +1472,6 @@ pub const TOLERANCE: f64 = 5_000.0;
 /// Flattens a contour into millimetre points. An arc with a non-finite sweep is drawn as its
 /// chord (CONTRACT D9: consumers never panic or loop on one).
 pub fn contour_pts(c: &Contour) -> Vec<Pt> {
-    let finite =
-        |s: &PathSegment| !matches!(s, PathSegment::Arc { sweep, .. } if !sweep.is_finite());
     // Small arcs (a 0.1 mm drill) keep a fiftieth of their radius as chord tolerance, so
     // they do not collapse into a few chords at the fixed 5 µm.
     let mut tolerance = TOLERANCE;
@@ -1500,25 +1485,7 @@ pub fn contour_pts(c: &Contour) -> Vec<Pt> {
         }
         from = s.end();
     }
-    let tolerance = tolerance.max(1.0);
-    if c.segments.iter().all(finite) {
-        return c.flatten(tolerance).into_iter().map(pt).collect();
-    }
-    let chords = Contour {
-        start: c.start,
-        segments: c
-            .segments
-            .iter()
-            .map(|s| {
-                if finite(s) {
-                    *s
-                } else {
-                    PathSegment::Line { to: s.end() }
-                }
-            })
-            .collect(),
-    };
-    chords.flatten(tolerance).into_iter().map(pt).collect()
+    c.flatten(tolerance.max(1.0)).into_iter().map(pt).collect()
 }
 
 /// Flattens a polygon into rings (outline first).
@@ -1550,16 +1517,9 @@ pub fn flatten_shape(s: &Shape) -> Flat {
             start_angle,
             sweep,
         } => {
-            // Non-finite angles draw nothing rather than loop or panic (CONTRACT D9).
-            let finite = |v: f64| if v.is_finite() { v } else { 0.0 };
-            let (start_angle, sweep) = (&finite(*start_angle), &finite(*sweep));
-            let a = start_angle.to_radians();
-            let from = Point::from_f64(
-                center.x as f64 + *radius as f64 * a.cos(),
-                center.y as f64 + *radius as f64 * a.sin(),
-            );
-            let mut v = vec![from];
-            flatten_arc_into(&mut v, *center, from, *sweep, TOLERANCE);
+            // Angles that are not finite count as 0, so such an arc is a point.
+            let (start, sweep) = (finite_angle(*start_angle), finite_angle(*sweep));
+            let v = arc_points(*center, *radius, start, sweep, TOLERANCE);
             Flat {
                 rings: vec![v.into_iter().map(pt).collect()],
                 closed: false,
@@ -1575,15 +1535,13 @@ pub fn flatten_shape(s: &Shape) -> Flat {
             radius_y,
             rotation,
         } => {
-            // A non-finite angle counts as 0 (CONTRACT D9).
-            let rotation = if rotation.is_finite() { *rotation } else { 0.0 };
             // The chords of a circle around the ellipse. Never fewer than 48, so that small
             // ellipses look round when enlarged.
             let radius = radius_x.unsigned_abs().max(radius_y.unsigned_abs()) as f64;
             let n = arc_steps(radius, 360.0, TOLERANCE)
                 .max(48)
                 .next_multiple_of(4);
-            let (s, c) = rotation.to_radians().sin_cos();
+            let (s, c) = finite_angle(*rotation).to_radians().sin_cos();
             let ring = (0..n)
                 .map(|i| {
                     let t = i as f64 / n as f64 * std::f64::consts::TAU;
@@ -1604,15 +1562,8 @@ pub fn flatten_shape(s: &Shape) -> Flat {
             max,
             corner_radius,
         } => {
-            let (lo, hi) = (
-                Point::new(min.x.min(max.x), min.y.min(max.y)),
-                Point::new(min.x.max(max.x), min.y.max(max.y)),
-            );
-            let c = if *corner_radius > 0 {
-                Contour::rounded_rect(lo, hi, *corner_radius)
-            } else {
-                Contour::rect(lo, hi)
-            };
+            let b = BBox::from_iter([*min, *max]);
+            let c = Contour::rounded_rect(b.min, b.max, *corner_radius);
             Flat {
                 rings: vec![contour_pts(&c)],
                 closed: true,

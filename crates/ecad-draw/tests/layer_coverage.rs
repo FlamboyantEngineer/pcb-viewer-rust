@@ -403,10 +403,7 @@ fn mask_and_paste_graphics_are_drawn_like_pad_openings() {
         position: Point::from_mm(-1.0, 0.0),
         shape: PadShape::Rect,
         size: Size::new(mm(2.0), mm(2.0)),
-        copper: Some(LayerSpan {
-            from: Layer::TOP_COPPER,
-            to: Layer::TOP_COPPER,
-        }),
+        copper: Some(LayerSpan::on(Layer::TOP_COPPER)),
         mask: [true, false],
         paste: [true, false],
         ..Pad::default()
@@ -596,10 +593,7 @@ fn via_lands_per_layer_and_paste_per_axis() {
         shape: PadShape::Rect,
         position: Point::from_mm(10.0, 0.0),
         size: Size::new(mm(2.0), mm(1.0)),
-        copper: Some(LayerSpan {
-            from: Layer::TOP_COPPER,
-            to: Layer::TOP_COPPER,
-        }),
+        copper: Some(LayerSpan::on(Layer::TOP_COPPER)),
         paste: [true, false],
         paste_margin: Some(mm(0.1)),
         paste_margin_ratio: Some(0.1),
