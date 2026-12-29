@@ -47,17 +47,14 @@ fn scene() -> Arc<Scene3dData> {
         kind: PadKind::NonPlated,
         ..Pad::default()
     };
-    let plane = Track {
-        layer: Layer::TOP_COPPER,
-        width: mm(8.0),
-        shape: Shape::Line {
+    let plane = Track::new(
+        Layer::TOP_COPPER,
+        mm(8.0),
+        Shape::Line {
             start: p(4.0, 10.0),
             end: p(26.0, 10.0),
         },
-        net: None,
-        component: None,
-        id: None,
-    };
+    );
     let board = Board {
         thickness: mm(1.6),
         copper_layer_count: 2,

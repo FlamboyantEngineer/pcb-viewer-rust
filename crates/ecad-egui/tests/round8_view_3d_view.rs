@@ -178,17 +178,14 @@ fn a_scene_that_follows_an_empty_one_is_framed() {
 #[test]
 fn shown_copper_hides_the_parts_behind_it() {
     let mut b = board(20.0, vec![part(Side::Bottom, body(3.0, 3.0, 1.0))]);
-    b.tracks.push(Track {
-        layer: Layer::TOP_COPPER,
-        width: mm(10.0),
-        shape: Shape::Line {
+    b.tracks.push(Track::new(
+        Layer::TOP_COPPER,
+        mm(10.0),
+        Shape::Line {
             start: Point::from_mm(-5.0, 0.0),
             end: Point::from_mm(5.0, 0.0),
         },
-        net: None,
-        component: None,
-        id: None,
-    });
+    ));
     let mut v = Scene3dView::new(build(&b));
     v.camera.preset(ViewPreset::Top);
     let mut h = Harness::new();

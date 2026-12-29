@@ -286,15 +286,15 @@ fn a_part_and_a_net_are_framed_together() {
     let mut b = board();
     let net = b.intern_net("N");
     b.tracks.push(Track {
-        layer: Layer::BOTTOM_COPPER,
-        width: mm(1.0),
         net: Some(net),
-        component: None,
-        shape: Shape::Line {
-            start: Point::from_mm(104.0, 6.0),
-            end: Point::from_mm(108.0, 6.0),
-        },
-        id: None,
+        ..Track::new(
+            Layer::BOTTOM_COPPER,
+            mm(1.0),
+            Shape::Line {
+                start: Point::from_mm(104.0, 6.0),
+                end: Point::from_mm(108.0, 6.0),
+            },
+        )
     });
     let mut v = view();
     frame(&mut h, &mut v, &[]);
@@ -410,16 +410,15 @@ fn the_label_of_a_marker_is_read_on_its_colour() {
 fn markers_and_points_belong_to_the_board_of_their_instance() {
     use ecad_egui::assembly::Pose;
 
-    let track = |x| Track {
-        layer: Layer::TOP_COPPER,
-        width: mm(0.5),
-        shape: Shape::Line {
-            start: Point::from_mm(x, 35.0),
-            end: Point::from_mm(x + 0.1, 35.0),
-        },
-        net: None,
-        component: None,
-        id: None,
+    let track = |x| {
+        Track::new(
+            Layer::TOP_COPPER,
+            mm(0.5),
+            Shape::Line {
+                start: Point::from_mm(x, 35.0),
+                end: Point::from_mm(x + 0.1, 35.0),
+            },
+        )
     };
     let mut b = board();
     b.tracks.push(track(104.0));
