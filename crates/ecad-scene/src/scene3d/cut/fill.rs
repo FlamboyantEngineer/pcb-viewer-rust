@@ -4,7 +4,8 @@ use std::collections::HashMap;
 
 use ecad_field::geometry::{V3, dot, sub};
 use ecad_field::{CutLine, Plane, Transform, cut_faces, cut_lines, join_lines};
-use pcb_scene3d::math::IDENTITY;
+use ecad_model::plane2d::{self, along, cross, distance, less, ring_contains};
+use pcb_scene3d::math::{IDENTITY, bounds};
 
 use super::runs::Runs;
 use super::{BodyCut, Rank};
@@ -98,14 +99,9 @@ struct Ring {
 
 impl Ring {
     fn new(line: CutLine) -> Self {
-        let (mut low, mut high) = ([f64::INFINITY; 2], [f64::NEG_INFINITY; 2]);
-        for p in &line.points {
-            low = [0, 1].map(|k| low[k].min(p[k]));
-            high = [0, 1].map(|k| high[k].max(p[k]));
-        }
-        let turn = |(p, q): (&[f64; 2], &[f64; 2])| {
-            (p[0] - low[0]) * (q[1] - low[1]) - (p[1] - low[1]) * (q[0] - low[0])
-        };
+        let (low, high) = bounds(line.points.iter().copied());
+        // From a corner of the box and not from the origin, which can be far away.
+        let turn = |(p, q): (&[f64; 2], &[f64; 2])| cross(less(*p, low), less(*q, low));
         let next = line.points.iter().cycle().skip(1);
         let area = if line.closed {
             line.points.iter().zip(next).map(turn).sum()
@@ -126,16 +122,9 @@ impl Ring {
 
     /// Whether a point is within the line.
     fn surrounds(&self, p: [f64; 2]) -> bool {
-        if !self.line.closed || (0..2).any(|k| p[k] < self.low[k] || p[k] > self.high[k]) {
-            return false;
-        }
-        let points = &self.line.points;
-        let next = points.iter().cycle().skip(1);
-        points.iter().zip(next).fold(false, |inside, (a, b)| {
-            let crosses = (a[1] > p[1]) != (b[1] > p[1])
-                && p[0] < a[0] + (b[0] - a[0]) * (p[1] - a[1]) / (b[1] - a[1]);
-            inside ^ crosses
-        })
+        self.line.closed
+            && (0..2).all(|k| self.low[k] <= p[k] && p[k] <= self.high[k])
+            && ring_contains(&self.line.points, p)
     }
 }
 
@@ -168,7 +157,7 @@ fn stretches(line: &CutLine) -> impl Iterator<Item = (Stretch, f64)> {
     pairs.take(count).map(|(p, q)| {
         let mut key = [p, q].map(|p| p.map(f64::to_bits));
         key.sort_unstable();
-        (key, (p[0] - q[0]).hypot(p[1] - q[1]))
+        (key, distance(*p, *q))
     })
 }
 
@@ -344,9 +333,9 @@ fn outline(lines: &[CutLine]) -> Vec<CutLine> {
         let mut last = line.points.last().copied().unwrap_or_default();
         let mut points = Vec::with_capacity(line.points.len());
         for (&p, &q) in line.points.iter().zip(next) {
-            let (to, on) = ([p[0] - last[0], p[1] - last[1]], [q[0] - p[0], q[1] - p[1]]);
-            let aside = (to[0] * on[1] - to[1] * on[0]).abs();
-            let is_ahead = to[0] * on[0] + to[1] * on[1] > 0.0;
+            let (to, on) = (less(p, last), less(q, p));
+            let aside = cross(to, on).abs();
+            let is_ahead = plane2d::dot(to, on) > 0.0;
             let long = (to[0] + on[0]).hypot(to[1] + on[1]);
             if !is_ahead || aside > STRAIGHT * long {
                 points.push(p);
@@ -500,7 +489,7 @@ fn sheet_faces(
         let mut count = 0;
         for (a, b) in EDGES.into_iter().filter(|(a, b)| front[*a] != front[*b]) {
             let t = (far[a] / (far[a] - far[b])).clamp(0.0, 1.0);
-            points[count] = [0, 1].map(|i| flat[a][i] + (flat[b][i] - flat[a][i]) * t);
+            points[count] = along(flat[a], less(flat[b], flat[a]), t);
             count += 1;
         }
         fan(&mut points[..count], &mut out);
@@ -530,8 +519,7 @@ fn fan(points: &mut [[f64; 2]], out: &mut Vec<[[f64; 2]; 3]>) {
     };
     for pair in rest.windows(2) {
         let (b, c) = (pair[0], pair[1]);
-        let area = (b[0] - first[0]) * (c[1] - first[1]) - (b[1] - first[1]) * (c[0] - first[0]);
-        if area > 1e-12 {
+        if cross(less(b, first), less(c, first)) > 1e-12 {
             out.push([first, b, c]);
         }
     }
