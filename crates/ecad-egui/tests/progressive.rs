@@ -1,6 +1,6 @@
 //! A synthetic board with repeated placements, skipped components and missing assets.
 
-use ecad_egui::{OrbitCamera, Scene3dData, Scene3dView};
+use ecad_egui::{ModelStream, OrbitCamera, Scene3dData, Scene3dView};
 use ecad_model::{
     Board,
     board::{Component, Model3d},
@@ -12,7 +12,7 @@ use pcb_scene3d::{
     loaders::{LoadedModel, ModelError, ModelKey, ModelLoader},
     mesh::Mesh,
 };
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 #[derive(Default)]
 struct Loader(Vec<String>);
@@ -78,33 +78,49 @@ fn fixture() -> (Arc<Board>, Arc<Scene>) {
     (Arc::new(board), Arc::new(scene))
 }
 
+/// Loads between frames, without a thread, and lists what was loaded.
+fn stream(
+    initial: &Arc<Scene3dData>,
+    scene: &Arc<Scene>,
+    board: &Arc<Board>,
+) -> (ModelStream, Arc<Mutex<Loader>>) {
+    let loaded = Arc::new(Mutex::new(Loader::default()));
+    let loader = Arc::clone(&loaded);
+    let stream = ModelStream::start(
+        Arc::clone(initial),
+        Arc::clone(scene),
+        Arc::clone(board),
+        0,
+        move |model, _| loader.lock().unwrap().try_load(model),
+        || {},
+    );
+    (stream, loaded)
+}
+
 #[test]
-fn batches_preserve_component_indices_missing_files_and_shared_geometry() {
+fn steps_preserve_component_indices_missing_files_and_shared_geometry() {
     let (board, scene) = fixture();
     let initial = Arc::new(Scene3dData::board_only(&scene));
     let n = initial.meshes.len();
     assert!(n > 0);
     assert!(initial.meshes.iter().all(|m| m.component.is_none()));
     assert_eq!(n, scene.meshes.iter().filter(|m| !m.is_empty()).count());
-    let mut loader = Loader::default();
-    let mut batches = initial
-        .clone()
-        .component_batches(scene.clone(), board.clone());
-    let (first, completed, total) = batches.next_batch(&mut loader, 2).unwrap();
-    assert_eq!((completed, total), (2, 7));
-    assert_eq!(loader.0, ["a.step"]);
-    assert_eq!(first.meshes.len(), n + 2);
-    let (before_missing, completed, _) = batches.next_batch(&mut loader, 9).unwrap();
-    assert_eq!(completed, 3);
-    assert_eq!(loader.0, ["a.step"]);
-    assert_eq!(before_missing.missing_models, Vec::<String>::new());
-    let (missing, completed, _) = batches.next_batch(&mut loader, 9).unwrap();
-    assert_eq!(completed, 5);
+    let (mut stream, loaded) = stream(&initial, &scene, &board);
+    let first = stream.poll().unwrap();
+    assert_eq!(stream.progress(), Some((3, 7)));
+    assert_eq!(loaded.lock().unwrap().0, ["a.step"]);
+    assert_eq!(first.meshes.len(), n + 3);
+    assert_eq!(first.missing_models, Vec::<String>::new());
+    let missing = stream.poll().unwrap();
+    assert_eq!(stream.progress(), Some((5, 7)));
     assert_eq!(missing.missing_models, ["missing.step"]);
-    let (last, completed, total) = batches.next_batch(&mut loader, 9).unwrap();
-    assert_eq!((completed, total), (7, 7));
-    assert!(batches.next_batch(&mut loader, 9).is_none());
-    assert_eq!(loader.0, ["a.step", "missing.step", "b.step"]);
+    let last = stream.poll().unwrap();
+    assert_eq!(stream.progress(), None);
+    assert!(stream.poll().is_none());
+    assert_eq!(
+        loaded.lock().unwrap().0,
+        ["a.step", "missing.step", "b.step"]
+    );
     assert_eq!(last.missing_models, ["missing.step"]);
     assert_eq!(
         last.meshes
@@ -113,7 +129,7 @@ fn batches_preserve_component_indices_missing_files_and_shared_geometry() {
             .collect::<Vec<_>>(),
         [1, 2, 3, 6]
     );
-    assert_eq!(first.meshes.len(), n + 2);
+    assert_eq!(first.meshes.len(), n + 3);
     assert_eq!(initial.meshes.len(), n);
     assert!(Arc::ptr_eq(
         &initial.meshes[0].vertices,
@@ -143,56 +159,28 @@ fn batches_preserve_component_indices_missing_files_and_shared_geometry() {
 }
 
 #[test]
-fn cancelling_a_callback_prevents_the_next_uncached_load() {
+fn a_dropped_stream_loads_no_further_model() {
     let (board, scene) = fixture();
-    let mut loader = Loader::default();
-    let mut updates = Vec::new();
-    Arc::new(Scene3dData::board_only(&scene)).load_components(
-        &scene,
-        &board,
-        &mut loader,
-        32,
-        |data, completed, total| {
-            updates.push((data.components.len(), completed, total));
-            false
-        },
+    let initial = Arc::new(Scene3dData::board_only(&scene));
+    let (mut stream, loaded) = stream(&initial, &scene, &board);
+    let data = stream.poll().unwrap();
+    assert_eq!(
+        (data.components.len(), stream.progress()),
+        (3, Some((3, 7)))
     );
-    assert_eq!(updates, [(3, 3, 7)]);
-    assert_eq!(loader.0, ["a.step"]);
+    drop(stream);
+    assert_eq!(loaded.lock().unwrap().0, ["a.step"]);
 }
 
 #[test]
-fn an_empty_scene_completes_once_and_zero_batch_size_makes_progress() {
-    let b = Board::default();
-    let scene = Scene::default();
-    let mut updates = Vec::new();
-    let mut loader = Loader::default();
-    Arc::new(Scene3dData::board_only(&scene)).load_components(
-        &scene,
-        &b,
-        &mut loader,
-        0,
-        |_, done, total| {
-            updates.push((done, total));
-            true
-        },
-    );
-    assert_eq!(updates, [(0, 0)]);
-    let (board, scene) = fixture();
-    updates.clear();
-    Arc::new(Scene3dData::board_only(&scene)).load_components(
-        &scene,
-        &board,
-        &mut loader,
-        0,
-        |_, done, total| {
-            updates.push((done, total));
-            true
-        },
-    );
-    assert_eq!(updates.len(), 7);
-    assert_eq!(updates[0], (1, 7));
-    assert_eq!(updates[6], (7, 7));
+fn an_empty_scene_completes_once() {
+    let scene = Arc::new(Scene::default());
+    let initial = Arc::new(Scene3dData::board_only(&scene));
+    let (mut stream, _) = stream(&initial, &scene, &Arc::new(Board::default()));
+    assert_eq!(stream.progress(), Some((0, 0)));
+    assert!(stream.poll().is_some());
+    assert_eq!(stream.progress(), None);
+    assert!(stream.poll().is_none());
 }
 
 #[test]
@@ -213,22 +201,16 @@ fn board_coordinates_keep_the_midplane_and_restored_camera_survives_loading() {
         view.show(ui, &selected);
     });
     assert_eq!(view.camera, camera);
-    initial.load_components(
-        &scene,
-        &board,
-        &mut Loader::default(),
-        4,
-        |snapshot, _, _| {
-            view.set_data(snapshot);
-            egui::__run_test_ui(|ui| {
-                view.show(ui, &selected);
-            });
-            assert_eq!(view.camera, camera);
-            assert!(!view.show_components);
-            assert!(!view.show_board);
-            true
-        },
-    );
+    let (mut stream, _) = stream(&initial, &scene, &board);
+    while view.load_from(&mut stream) {
+        egui::__run_test_ui(|ui| {
+            view.show(ui, &selected);
+        });
+        assert_eq!(view.camera, camera);
+        assert!(!view.show_components);
+        assert!(!view.show_board);
+    }
+    assert_eq!(stream.progress(), None);
     let data = view.data();
     for z in [-1.0, 0.0, 1.0] {
         let local = data.from_board([40.0, -10.0, z]);
@@ -249,10 +231,7 @@ fn board_coordinates_keep_the_midplane_and_restored_camera_survives_loading() {
 #[test]
 #[cfg(not(target_arch = "wasm32"))]
 fn blocked_first_decode_does_not_hold_up_other_placements() {
-    use std::{
-        sync::{Mutex, mpsc::channel},
-        time::Duration,
-    };
+    use std::{sync::mpsc::channel, time::Duration};
     let (board, scene) = fixture();
     let (release, wait) = channel();
     let wait = Mutex::new(wait);

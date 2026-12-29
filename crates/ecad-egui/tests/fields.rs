@@ -697,11 +697,8 @@ fn models_that_load_later_get_the_values_given_for_them() {
     let b = Arc::new(board());
     let built = Arc::new(build_scene(&b, &SceneOptions::default()));
     let first = Arc::new(Scene3dData::board_only(&built));
-    let mut batches = Arc::clone(&first).component_batches(built, b);
-    let mut last = Arc::clone(&first);
-    while let Some((data, _, _)) = batches.next_batch(&mut NoModels, 1) {
-        last = data;
-    }
+    let last = Arc::new(Scene3dData::from_scene(&built, &b, &mut NoModels));
+    let last = Arc::new(Arc::unwrap_or_clone(last).with_revision(first.revision()));
     assert_eq!(first.revision(), last.revision());
     let layer = at_vertices(&last, |_| true, linear);
     let mut shown = Shown::new(first, vec![layer]);
