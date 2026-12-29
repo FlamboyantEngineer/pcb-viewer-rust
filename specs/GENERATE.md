@@ -45,4 +45,4 @@ makes stands in its own repository.
   the user leaves its field.
 - **4.3** A list has a card for each row, with buttons to move it up and to remove it, and one to add a copy of the last
   row. It stays within the least and the largest number of rows.
-- **4.4** `figure_list` writes a figure with four digits and its unit. The note is in the tooltip.
+- **4.4** `figure_list` writes a figure with four digits and its unit. What rounds to nothing is `0`, also below zero. The note is in the tooltip.

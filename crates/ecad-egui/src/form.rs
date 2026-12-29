@@ -1,6 +1,7 @@
 //! The parameters of a generator as a form, and the figures of what it made.
 
 use ecad_generate::{Figure, Kind, Parameter, Value, Values};
+use ecad_scene::internal::trimmed;
 use egui::{Align, Label, Layout, RichText, Ui};
 use rusty_components::{
     Button, Decimal, Density, Glyph, Input, LabelLayout, NumberField, PropertyCard, PropertyRow,
@@ -36,12 +37,7 @@ pub fn figure_list(ui: &mut Ui, figures: &[Figure]) {
 fn shown(value: f64) -> String {
     let whole = value.abs().max(f64::MIN_POSITIVE).log10().floor() as i32 + 1;
     let decimals = usize::try_from(4 - whole).unwrap_or(0).min(6);
-    let text = format!("{value:.decimals$}");
-    if text.contains('.') {
-        text.trim_end_matches('0').trim_end_matches('.').to_owned()
-    } else {
-        text
-    }
+    trimmed(value, decimals)
 }
 
 /// The fields of `parameters`, with a section for each group and those that few need in a closed card. A field that
