@@ -99,7 +99,7 @@ fn each_kind_of_copper_counts() {
         size: Size::new(mm(2.0), mm(1.0)),
         position: at(4.0, 4.0),
         rotation: 30.0,
-        copper: Some(LayerSpan { from: TOP, to: TOP }),
+        copper: Some(LayerSpan::on(TOP)),
         ..Pad::default()
     });
     b.vias.push(Via::new(at(10.0, 5.0), mm(0.8), mm(0.4)));
@@ -214,7 +214,7 @@ fn exposed_copper_is_what_the_openings_show() {
         shape: PadShape::Rect,
         size: Size::new(mm(1.0), mm(1.0)),
         position: at(15.0, 5.0),
-        copper: Some(LayerSpan { from: TOP, to: TOP }),
+        copper: Some(LayerSpan::on(TOP)),
         mask: [true, false],
         mask_margin: Some(mm(0.1)),
         ..Pad::default()

@@ -768,7 +768,7 @@ fn holes_of_unknown_layers_are_told() {
     }
     // A land of its own shows that it is there.
     b.pads.push(Pad {
-        copper: Some(LayerSpan { from: TOP, to: TOP }),
+        copper: Some(LayerSpan::on(TOP)),
         ..pad(PadShape::Circle, 1.0, 1.0, round(0.4))
     });
     b.pads[0].position = at(5.0, 5.0);

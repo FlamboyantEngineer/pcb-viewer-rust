@@ -63,7 +63,7 @@ fn drill(x: f64, diameter: f64, layers: LayerSpan) -> Hole {
 fn from_below() -> Board {
     let mut b = board(&[0.5, 0.95]);
     b.vias.push(via(5.0));
-    b.holes.push(drill(5.0, 0.6, span(BOTTOM, BOTTOM)));
+    b.holes.push(drill(5.0, 0.6, LayerSpan::on(BOTTOM)));
     b
 }
 
@@ -166,7 +166,7 @@ fn a_back_drill_may_be_rounded_apart() {
 fn back_drills_enter_from_either_side() {
     let mut b = board(&[0.95, 0.5]);
     b.vias.push(via(5.0));
-    b.holes.push(drill(5.0, 0.6, span(TOP, TOP)));
+    b.holes.push(drill(5.0, 0.6, LayerSpan::on(TOP)));
     let s = drilling(&b);
     let h = &s.back_drilled.holes[0];
     assert_eq!(h.drills, [vec![Owner::Hole(0)], vec![]]);
@@ -178,8 +178,8 @@ fn back_drills_enter_from_either_side() {
     // 0.35 mm from the top, 0.45 mm from the bottom, and 0.80 mm between.
     let mut b = board(&[0.3, 0.7, 0.4]);
     b.vias.push(via(5.0));
-    b.holes.push(drill(5.0, 0.6, span(TOP, TOP)));
-    b.holes.push(drill(5.0, 0.7, span(BOTTOM, BOTTOM)));
+    b.holes.push(drill(5.0, 0.6, LayerSpan::on(TOP)));
+    b.holes.push(drill(5.0, 0.7, LayerSpan::on(BOTTOM)));
     let s = drilling(&b);
     let h = &s.back_drilled.holes[0];
     assert_eq!(h.drills, [vec![Owner::Hole(0)], vec![Owner::Hole(1)]]);
@@ -206,7 +206,7 @@ fn back_drills_enter_from_either_side() {
 fn a_stepped_back_drill_counts_each_depth_once() {
     let mut b = board(&[0.3, 0.7, 0.4]);
     b.vias.push(via(5.0));
-    b.holes.push(drill(5.0, 0.8, span(BOTTOM, BOTTOM)));
+    b.holes.push(drill(5.0, 0.8, LayerSpan::on(BOTTOM)));
     b.holes
         .push(drill(5.0, 0.6, span(Layer::Copper(2), BOTTOM)));
     let s = drilling(&b);
@@ -527,7 +527,7 @@ fn the_usual_plating_is_no_evidence() {
 #[test]
 fn a_back_drill_of_two_sizes_has_no_known_opening() {
     let mut b = from_below();
-    b.holes.push(drill(5.0, 0.8, span(BOTTOM, BOTTOM)));
+    b.holes.push(drill(5.0, 0.8, LayerSpan::on(BOTTOM)));
     b.fabrication.holes = vec![named(0), named(1)];
     let s = drilling(&b).back_drilled;
     let h = &s.holes[0];
@@ -573,7 +573,7 @@ fn a_slot_is_over_every_hole_at_its_centre() {
         blind(5.002, TOP, Layer::Copper(1)),
         blind(5.0, Layer::Copper(1), BOTTOM),
     ];
-    let mut slot = drill(5.0, 0.6, span(BOTTOM, BOTTOM));
+    let mut slot = drill(5.0, 0.6, LayerSpan::on(BOTTOM));
     slot.drill.slot_length = Some(mm(2.0));
     b.holes.push(slot);
     let of = |b: &Board| {
@@ -642,7 +642,7 @@ fn a_part_drill_is_no_hole_of_unknown_layers() {
     let mut plated = drill(5.0, 0.3, LayerSpan::THROUGH);
     plated.drill.plated = true;
     plated.span = None;
-    b.holes = vec![plated, drill(5.0, 0.6, span(BOTTOM, BOTTOM))];
+    b.holes = vec![plated, drill(5.0, 0.6, LayerSpan::on(BOTTOM))];
     b.fabrication.holes = vec![
         known(0, Evidence::Stated, Evidence::Unknown),
         known(1, Evidence::Stated, Evidence::Stated),
@@ -679,7 +679,7 @@ fn two_drills_share_their_room() {
     });
     b.holes = vec![
         drill(5.0, 0.6, LayerSpan::THROUGH),
-        drill(5.0, 0.8, span(BOTTOM, BOTTOM)),
+        drill(5.0, 0.8, LayerSpan::on(BOTTOM)),
     ];
     for i in 0..2 {
         b.fabrication.holes.push(HoleRecord {
@@ -718,7 +718,7 @@ fn a_known_barrel_says_how_it_is_known() {
     let mut plated = drill(5.0, 0.3, LayerSpan::THROUGH);
     plated.drill.plated = true;
     plated.protection = filled;
-    b.holes = vec![plated, drill(5.0, 0.6, span(BOTTOM, BOTTOM))];
+    b.holes = vec![plated, drill(5.0, 0.6, LayerSpan::on(BOTTOM))];
     b.fabrication.holes = vec![
         known(0, Evidence::Unknown, Evidence::Stated),
         known(1, Evidence::Stated, Evidence::Stated),

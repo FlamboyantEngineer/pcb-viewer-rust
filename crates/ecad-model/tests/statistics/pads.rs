@@ -28,7 +28,7 @@ fn smd(x: f64, y: f64, shape: PadShape, width: f64, height: f64) -> Pad {
         position: at(x, y),
         shape,
         size: Size::new(mm(width), mm(height)),
-        copper: Some(LayerSpan { from: TOP, to: TOP }),
+        copper: Some(LayerSpan::on(TOP)),
         mask: [true, false],
         ..Pad::default()
     }

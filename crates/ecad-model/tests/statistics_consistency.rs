@@ -132,7 +132,7 @@ fn land(x: f64, y: f64, w: f64, h: f64, layer: Layer, net: Option<NetId>) -> Pad
         position: at(x, y),
         shape: PadShape::Rect,
         size: Size::new(mm(w), mm(h)),
-        copper: Some(span(layer, layer)),
+        copper: Some(LayerSpan::on(layer)),
         mask: on,
         paste: on,
         paste_margin: Some(mm(-0.1)),
@@ -265,9 +265,9 @@ fn rigid() -> Board {
     b.vias[1].mask = [ViaMask::Open { diameter: mm(0.5) }; 2];
     b.holes = vec![
         hole(10.0, 15.0, 0.50, false, span(LOWER, BOTTOM)),
-        hole(13.0, 15.0, 0.51, false, span(TOP, TOP)),
-        hole(16.0, 15.0, 0.52, false, span(TOP, TOP)),
-        hole(16.0, 15.0, 0.53, false, span(BOTTOM, BOTTOM)),
+        hole(13.0, 15.0, 0.51, false, LayerSpan::on(TOP)),
+        hole(16.0, 15.0, 0.52, false, LayerSpan::on(TOP)),
+        hole(16.0, 15.0, 0.53, false, LayerSpan::on(BOTTOM)),
         // The slot of the second pad from its other end, the first via again, and one hole written down twice.
         Hole {
             position: at(20.0, 10.0),

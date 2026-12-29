@@ -16,7 +16,7 @@ use ecad_model::statistics::mass::{
 };
 use ecad_model::statistics::{DetailOptions, Measurements, Provenance, StatisticsOptions};
 
-use crate::common::{BOTTOM, MASK, TOP, at, disc, entry, land, only, rect};
+use crate::common::{BOTTOM, MASK, TOP, at, disc, entry, land, rect};
 
 /// A dielectric of 2 g/cm³ and 1 J/(g·K).
 fn laminate(thickness: f64) -> StackEntry {
@@ -895,7 +895,7 @@ fn a_back_drill_takes_the_wall_away() {
             diameter: mm(0.8),
             ..Drill::default()
         },
-        span: Some(only(BOTTOM)),
+        span: Some(LayerSpan::on(BOTTOM)),
         ..Hole::default()
     });
     assert!((volume(&b) - ring * 0.6).abs() < 1e-5);
@@ -1148,7 +1148,7 @@ fn a_back_drilled_hole_has_finish_on_what_is_left() {
             diameter: mm(0.8),
             ..Drill::default()
         },
-        span: Some(only(BOTTOM)),
+        span: Some(LayerSpan::on(BOTTOM)),
         ..Hole::default()
     });
     let volume = |b: &Board| mass(b).plated_finish.map(|f| f.volume_mm3);

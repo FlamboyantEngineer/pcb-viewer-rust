@@ -60,7 +60,7 @@ fn pad(x: f64, size: f64) -> Pad {
         shape: PadShape::Circle,
         size: Size::new(mm(size), mm(size)),
         position: at(x, 5.0),
-        copper: Some(LayerSpan { from: TOP, to: TOP }),
+        copper: Some(LayerSpan::on(TOP)),
         mask: [true, false],
         ..Pad::default()
     }
@@ -597,10 +597,7 @@ fn a_back_drill_takes_fill_and_cap_away() {
             diameter: mm(0.7),
             ..Drill::default()
         },
-        span: Some(LayerSpan {
-            from: BOTTOM,
-            to: BOTTOM,
-        }),
+        span: Some(LayerSpan::on(BOTTOM)),
         ..Hole::default()
     });
     // The upper foil is left, with one cap in it.

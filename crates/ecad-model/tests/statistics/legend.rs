@@ -181,7 +181,7 @@ fn overlaps_are_told_apart() {
         shape: PadShape::Rect,
         size: Size::new(mm(1.0), mm(3.0)),
         position: at(3.0, 5.0),
-        copper: Some(LayerSpan { from: TOP, to: TOP }),
+        copper: Some(LayerSpan::on(TOP)),
         mask: [true, false],
         mask_margin: Some(mm(0.5)),
         ..Pad::default()

@@ -13,7 +13,7 @@ use ecad_model::statistics::networks::{NetStatistics, NetworkStatistics, TestAcc
 use ecad_model::statistics::{DetailOptions, Measurements, MinimumState, StatisticsOptions};
 use ecad_model::{Board, Owner};
 
-use crate::common::{BOTTOM, TOP, at, disc, only, rect};
+use crate::common::{BOTTOM, TOP, at, disc, rect};
 
 /// A board of 40 mm by 20 mm with the nets A, B and C: 1 mm of laminate between foils of 0.1 mm.
 fn board() -> Board {
@@ -53,7 +53,7 @@ fn pad(b: &mut Board, designator: &str, number: &str, net: usize, place: Point, 
         position: place,
         shape: PadShape::Rect,
         size: Size::new(mm(1.0), mm(1.0)),
-        copper: Some(only(layer)),
+        copper: Some(LayerSpan::on(layer)),
         net: Some(net),
         ..Pad::default()
     });
@@ -1132,7 +1132,7 @@ fn a_missing_dielectric_leaves_the_stubs_unknown() {
 fn a_named_back_drill_is_a_certain_one() {
     let mut b = four_layers();
     b.holes.push(Hole {
-        span: Some(only(BOTTOM)),
+        span: Some(LayerSpan::on(BOTTOM)),
         ..hole_at(10.0, 0.6, false)
     });
     let record = HoleRecord {
@@ -1212,7 +1212,7 @@ fn what_no_doubtful_drill_reaches_is_joined() {
             plated: false,
             ..Drill::default()
         },
-        span: Some(only(BOTTOM)),
+        span: Some(LayerSpan::on(BOTTOM)),
         ..Hole::default()
     });
     b.fabrication.holes = vec![HoleRecord {
@@ -1237,7 +1237,7 @@ fn what_no_doubtful_drill_reaches_is_joined() {
     });
     assert_eq!((look(&b).0, look(&b).1), (2, 2));
     // Nor is anything certain when nobody knows its layers.
-    b.holes[0].span = Some(only(BOTTOM));
+    b.holes[0].span = Some(LayerSpan::on(BOTTOM));
     b.fabrication.holes[0].plating = Evidence::Stated;
     b.fabrication.holes[0].span = Evidence::Unknown;
     assert_eq!(look(&b), (2, 2, 1, Some(1)));

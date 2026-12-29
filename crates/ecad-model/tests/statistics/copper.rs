@@ -116,7 +116,7 @@ fn islands_have_neither_a_land_nor_a_plated_hole() {
         shape: PadShape::Rect,
         size: Size::new(mm(1.0), mm(1.0)),
         position: at(6.0, 2.0),
-        copper: Some(LayerSpan { from: TOP, to: TOP }),
+        copper: Some(LayerSpan::on(TOP)),
         ..Pad::default()
     });
     b.graphics.push(area(5.0, 1.0, 1.2, 3.0));
@@ -145,7 +145,7 @@ fn only_a_hole_to_another_layer_joins() {
     b.graphics.push(area(1.0, 1.0, 2.0, 2.0));
     b.graphics.push(area(5.0, 1.0, 2.0, 2.0));
     b.holes.push(Hole {
-        span: Some(LayerSpan { from: TOP, to: TOP }),
+        span: Some(LayerSpan::on(TOP)),
         ..hole(2.0, 2.0, true)
     });
     let mut capped = hole(6.0, 2.0, true);
@@ -217,7 +217,7 @@ fn islands_follow_the_joins_of_the_networks() {
     assert_eq!(counts(&b), (Some(0), 1));
     b.fabrication.holes.clear();
     b.holes.push(Hole {
-        span: Some(LayerSpan { from: TOP, to: TOP }),
+        span: Some(LayerSpan::on(TOP)),
         ..hole(2.0, 2.0, false)
     });
     b.holes[1].drill.diameter = mm(0.7);

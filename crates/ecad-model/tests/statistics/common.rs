@@ -81,24 +81,13 @@ pub fn span(from: Layer, to: Layer) -> LayerSpan {
     LayerSpan { from, to }
 }
 
-/// The span of one layer.
-pub fn only(layer: Layer) -> LayerSpan {
-    LayerSpan {
-        from: layer,
-        to: layer,
-    }
-}
-
 /// A rectangular pad on one layer.
 pub fn land(x: f64, y: f64, w: f64, h: f64, layer: Layer) -> Pad {
     Pad {
         position: at(x, y),
         shape: PadShape::Rect,
         size: Size::new(mm(w), mm(h)),
-        copper: Some(LayerSpan {
-            from: layer,
-            to: layer,
-        }),
+        copper: Some(LayerSpan::on(layer)),
         ..Pad::default()
     }
 }

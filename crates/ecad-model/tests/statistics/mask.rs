@@ -40,7 +40,7 @@ fn pad(x: f64, y: f64, size: f64, margin: f64, net: Option<usize>) -> Pad {
         shape: PadShape::Rect,
         size: Size::new(mm(size), mm(size)),
         position: at(x, y),
-        copper: Some(LayerSpan { from: TOP, to: TOP }),
+        copper: Some(LayerSpan::on(TOP)),
         mask: [true, false],
         mask_margin: Some(mm(margin)),
         net,

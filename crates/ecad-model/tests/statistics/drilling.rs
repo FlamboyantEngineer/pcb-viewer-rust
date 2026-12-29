@@ -993,7 +993,7 @@ fn empty_and_odd_boards_do_not_panic() {
     b.holes
         .push(slot(2.0, 2.0, 1.0, f64::from(u32::MAX), f64::NAN));
     b.holes.push(Hole {
-        span: Some(span(TOP, TOP)),
+        span: Some(LayerSpan::on(TOP)),
         ..hole(3.0, 3.0, 1.0, true)
     });
     b.fabrication.holes = vec![HoleRecord {
