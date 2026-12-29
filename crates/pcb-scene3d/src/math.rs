@@ -127,6 +127,17 @@ pub fn apply<T: Real>(m: &[T; 16], p: [T; 3]) -> [T; 3] {
     ]
 }
 
+/// The least and the greatest coordinates of some points, infinite the wrong way round when there are none.
+pub fn bounds<const N: usize>(points: impl IntoIterator<Item = [f64; N]>) -> ([f64; N], [f64; N]) {
+    let none = ([f64::INFINITY; N], [f64::NEG_INFINITY; N]);
+    points.into_iter().fold(none, |(low, high), p| {
+        (
+            std::array::from_fn(|k| low[k].min(p[k])),
+            std::array::from_fn(|k| high[k].max(p[k])),
+        )
+    })
+}
+
 /// Column-major normal matrix and whether the placement reverses winding.
 /// The result is proportional to the inverse transpose. Normalize the
 /// transformed normals afterwards. Works for non-uniform model scales.
@@ -248,6 +259,14 @@ mod tests {
 
     fn close(a: [f64; 3], b: [f64; 3]) -> bool {
         a.iter().zip(b).all(|(x, y)| (x - y).abs() < 1e-9)
+    }
+
+    #[test]
+    fn a_box_holds_all_points_and_is_empty_without_one() {
+        let points = [[1.0, 5.0], [3.0, -2.0], [2.0, 9.0]];
+        assert_eq!(bounds(points), ([1.0, -2.0], [3.0, 9.0]));
+        let (low, high) = bounds::<3>([]);
+        assert!(low.iter().zip(high).all(|(low, high)| *low > high));
     }
 
     #[test]
