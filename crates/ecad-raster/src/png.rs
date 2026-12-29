@@ -1,5 +1,7 @@
 //! Writes an [`Image`](crate::Image) as PNG: 8-bit RGBA, one `IDAT`, not interlaced.
 
+use ecad_model::crc::crc32;
+
 /// Deflate level: about what the common encoders use by default.
 const LEVEL: u8 = 6;
 /// Bytes of one pixel.
@@ -70,35 +72,6 @@ fn chunk(out: &mut Vec<u8>, kind: [u8; 4], data: &[u8]) {
     out.extend_from_slice(data);
     let crc = crc32(&out[start..]);
     out.extend_from_slice(&crc.to_be_bytes());
-}
-
-const fn crc_table() -> [u32; 256] {
-    let mut table = [0u32; 256];
-    let mut n = 0;
-    while n < 256 {
-        let mut c = n as u32;
-        let mut k = 0;
-        while k < 8 {
-            c = if c & 1 == 1 {
-                0xedb8_8320 ^ (c >> 1)
-            } else {
-                c >> 1
-            };
-            k += 1;
-        }
-        table[n] = c;
-        n += 1;
-    }
-    table
-}
-
-static CRC_TABLE: [u32; 256] = crc_table();
-
-/// The CRC-32 of ISO 3309 that PNG chunks end with.
-fn crc32(data: &[u8]) -> u32 {
-    !data.iter().fold(!0u32, |c, b| {
-        CRC_TABLE[usize::from((c as u8) ^ b)] ^ (c >> 8)
-    })
 }
 
 #[cfg(test)]

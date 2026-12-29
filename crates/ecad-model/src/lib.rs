@@ -57,6 +57,7 @@
 )]
 
 pub mod board;
+pub mod crc;
 pub mod fabrication;
 pub mod fields;
 pub mod files;
