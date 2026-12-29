@@ -376,6 +376,15 @@ impl Frame {
         [x * self.px_per_mm, (self.max[1] - p[1]) * self.px_per_mm]
     }
 
+    /// The pixels around `b`, `slack` more on every side, from `[left, top]` to before
+    /// `[right, bottom]`. They may lie past the image.
+    pub(crate) fn pixel_box(&self, b: &Bounds, slack: i64) -> [[i64; 2]; 2] {
+        let (p, q) = (self.to_px(b.min), self.to_px(b.max));
+        let least = |i: usize| (p[i].min(q[i]).floor() as i64).saturating_sub(slack);
+        let most = |i: usize| (p[i].max(q[i]).ceil() as i64).saturating_add(slack);
+        [[least(0), least(1)], [most(0), most(1)]]
+    }
+
     /// Board point of pixel position `px` (fractional, Y down).
     pub fn to_mm(&self, px: [f32; 2]) -> Pt {
         let dx = px[0] / self.px_per_mm;
