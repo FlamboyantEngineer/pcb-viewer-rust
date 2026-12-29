@@ -1,7 +1,7 @@
 //! KiCad labels: their overbars, the pen of their text and where the text sits.
 
 use ecad_draw::font::StrokeStyle;
-use ecad_draw::sheet::{SheetTheme, kicad_label, label_outline, sheet_drawing};
+use ecad_draw::sheet::{SheetTheme, label_outline, sheet_drawing};
 use ecad_draw::{Anchor, Bounds, Item, Prim, line_width};
 use ecad_model::geometry::{HAlign, Point, Text, TextMetrics, TextStyle, VAlign, mm};
 use ecad_model::schematic::{LabelKind, LabelShape, NetLabel, Pin, SchSymbol, Sheet};
@@ -150,13 +150,18 @@ fn an_absurd_text_offset_ratio_keeps_labels_near_their_anchor() {
             for rotation in [0.0, 90.0, 180.0, 270.0] {
                 let mut l = label(kind, "A", 1.27);
                 l.text.rotation = rotation;
-                let (_, text) = kicad_label(&l, ratio).expect("a KiCad label");
-                let away = [
-                    text.position.x - l.text.position.x,
-                    text.position.y - l.text.position.y,
-                ];
+                let sheet = Sheet {
+                    labels: vec![l],
+                    label_offset_ratio: Some(ratio),
+                    ..Sheet::default()
+                };
+                let drawing = sheet_drawing(&sheet, &SheetTheme::kicad());
+                let Prim::Text { position, .. } = text_prim(&drawing.layers[0].items) else {
+                    unreachable!("only texts are looked for");
+                };
+                let away = position.map(|v| v - 10.0);
                 assert!(
-                    away.iter().all(|d| d.abs() <= mm(1.27) * 12),
+                    away.iter().all(|d| d.abs() <= 1.27 * 12.0),
                     "{ratio} {kind:?} {rotation}: {away:?}"
                 );
             }
@@ -172,7 +177,10 @@ fn an_absurd_text_offset_ratio_keeps_labels_near_their_anchor() {
     // A label at the edge of the coordinate range does not overflow either.
     let mut l = label(LabelKind::Local, "A", 1.27);
     l.text.position = Point::new(i64::MAX, i64::MAX);
-    assert!(kicad_label(&l, 0.15).is_some());
+    assert!(matches!(
+        text_prim(&draw(&l, &SheetTheme::kicad())),
+        Prim::Text { .. }
+    ));
 }
 
 /// DS8-13: a port whose angle is not finite is drawn level, at its own place.

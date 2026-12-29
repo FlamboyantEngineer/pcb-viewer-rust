@@ -21,7 +21,6 @@ pub struct DesignIndex {
     components: HashMap<String, usize>,
     placements: HashMap<String, Vec<usize>>,
     of_symbol: HashMap<(usize, usize), usize>,
-    of_placement: HashMap<usize, usize>,
     pins: HashMap<usize, HashSet<String>>,
     /// Index into [`Project::nets`] by name.
     schematic_nets: HashMap<String, usize>,
@@ -35,7 +34,6 @@ pub struct DesignIndex {
     on_board: HashMap<usize, Vec<NetId>>,
     /// Name to answer with for each board net; `None` for one without a name.
     shown: Vec<Option<String>>,
-    pads: HashMap<NetId, Vec<usize>>,
     /// Longest name in bytes, of parts and nets.
     longest: usize,
     /// Of the names with a space in them, such as those below a sheet `Power Supply`, the longest for each text up to the
@@ -75,9 +73,6 @@ impl DesignIndex {
             for s in &part.symbols {
                 out.of_symbol.insert((s.instance, s.symbol), i);
             }
-            if let Some(board) = part.board {
-                out.of_placement.insert(board, i);
-            }
         }
         for pin in &project.pins {
             if let Some(part) = pin.component {
@@ -96,11 +91,6 @@ impl DesignIndex {
                 if !part.designator.is_empty() {
                     let placed = out.placements.entry(part.designator.clone()).or_default();
                     placed.push(i);
-                }
-            }
-            for (i, pad) in board.pads.iter().enumerate() {
-                if let Some(net) = pad.net {
-                    out.pads.entry(net).or_default().push(i);
                 }
             }
             for (i, net) in board.nets.iter().enumerate() {
@@ -156,11 +146,6 @@ impl DesignIndex {
     /// are no parts.
     pub fn component_of_symbol(&self, instance: usize, symbol: usize) -> Option<usize> {
         self.of_symbol.get(&(instance, symbol)).copied()
-    }
-
-    /// The part of a component of the board. There is none for artwork that only the board has.
-    pub fn component_of_placement(&self, placement: usize) -> Option<usize> {
-        self.of_placement.get(&placement).copied()
     }
 
     /// All components of the board with a designator, in board order.
@@ -234,11 +219,6 @@ impl DesignIndex {
         nets.sort_unstable();
         nets.dedup();
         nets
-    }
-
-    /// The pads on a board net, as indices into the board's pads.
-    pub fn pads_of_net(&self, net: NetId) -> &[usize] {
-        self.pads.get(&net).map_or(&[], Vec::as_slice)
     }
 
     /// The part and the net of an object of the board. A footprint hole identifies its part,

@@ -100,7 +100,7 @@ in `ecad_project::codes`.
 
 ## PV-PRJ-7 Index
 
-- **7.1** `DesignIndex` finds a part by designator, by symbol or by placement, all placements of a
+- **7.1** `DesignIndex` finds a part by designator or by symbol, all placements of a
   designator, and the sheets that a part is drawn on. Supply symbols and board-only artwork are no parts.
 - **7.2** It gives the net of a drawn pin, wire or label and the shown name of a board net: the name of
   its schematic net, or its own. Of several schematic nets on one board net the first in the net list
@@ -137,4 +137,4 @@ in `ecad_project::codes`.
   together first, so that of two pads with one number the one that changed is named.
 - **9.2** What counts is where copper, openings, holes and lines are, on every copper layer, within a tolerance. Order, where an
   outline begins, its direction and half turns of a slot do not. Expansions of mask and paste count when both sides
-  give them. Texts, 3D models and the fills of zones are not compared.
+  give them. Texts, 3D models and the fills of zones are not compared. Coordinates can be as far apart as their type allows.

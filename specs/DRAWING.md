@@ -254,7 +254,8 @@ Sources: `crates/ecad-draw/src/`. Tests: `crates/ecad-draw/tests/`, mainly `draw
   component is taken item by item.
 - **10.3** `Drawing::gap` is the least distance between two objects from edge to edge, with the nearest points and a
   tolerance: 5 µm for each of the two that is a curve drawn as chords (1.5), and none for straight edges, round pads, vias and
-  the ends of tracks. It is 0 when they touch or when one lies within the other.
+  the ends of tracks. It is 0 when they touch or when one lies within the other. Of places that are equally near, as along
+  parallel edges, it is one.
 - **10.4** The distance is seen from above, so objects on different layers can be compared. An object that is on the
   layer of the other one too, such as a via, is measured there. A hole is not the copper around it. The board ends at its edge or at
   the middle of its outline. What clear items take away is no part of an object.

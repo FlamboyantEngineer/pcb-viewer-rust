@@ -161,6 +161,14 @@ New:
   its source.
 - `rules::{NetRule, Rules}`, which were in `ecad-edit`; the old path stays.
 
+Removed: `schematic::DEFAULT_WIRE_WIDTH`, which nothing used. A program that needs it writes 152 400 nm.
+
+- The ratsnest takes an ellipse at most 1 µm from its curve, as it is drawn. Before, its chords were up to 9.5 µm off at a radius
+  of 10 mm, and a track that ends on such an edge counted as open.
+- The outline of a chamfered pad and of a scaled tiny ellipse has no segment without length any more. Area and corners are the same.
+- `FlatRegion::contains_point` and `Sheet::masked` test points like `outline::point_in_polygon`. Only a point on an edge can
+  change sides.
+
 A design in JSON can leave out empty lists and most settings.
 
 ### Stack-up
@@ -196,7 +204,18 @@ fill `Board::lengths`: `Board::update_lengths` does it when somebody needs them.
 `Project::not_fitted` gives the parts that a variant leaves out. `Named` with `DesignIndex::describe_board` and `describe_sheet` says
 what an object is called, and `compare_footprints` compares a part with its library.
 
+`compare_footprints` no longer overflows when coordinates are as far apart as their type allows, and no longer rounds the nearest
+place of a line to 1 nm.
+
+Removed: `DesignIndex::component_of_placement` and `DesignIndex::pads_of_net`, whose maps were filled at every opening. The
+part of a placement is the one in `Project::components` whose `board` is its index, and the pads of a net are those in
+`Board::pads` whose `net` it is.
+
 ### Bulk edits
+
+Curves of drawings are checked as they are drawn (`Shape::lines`), so a gap beside an ellipse or a Bézier curve can differ by less
+than 0.5 µm. An ellipse whose angle is not finite is no longer overlooked. Distances of other copper differ by less than 1 nm,
+and along parallel edges `Violation::at` can be another of the places that are equally near.
 
 | Before | Now |
 | --- | --- |
@@ -245,6 +264,13 @@ gives its ring. `Prim::text` is a text with neutral values for what it does not 
 default colours, `FieldError::check_length` and `FieldError::check_above_zero`. `Level` is the plane of `cut_lines` in the
 frame of a mesh, with its tolerance `cut::ON_PLANE`. `Validity` is ordered by which reason is given first.
 
+`ecad_field::phasor::sin_cos` gives the sine and the cosine of an angle in degrees, exact at quarter turns.
+
+Along parallel edges many places are equally near. `Drawing::gap` can now name another of them than before, so that the line of
+the ruler is at the other end. The distance is the same.
+
+Removed: `sheet::kicad_label` and `sheet::kicad_global_label`. `sheet_drawing` draws the labels.
+
 ### The 2D view
 
 | Before | Now |
@@ -279,6 +305,8 @@ Layers that have no one colour have no square in the list: the markers of the ho
 | A net without tracks is missing in a return path | It is in `not_checked`, in the crosstalk report too |
 
 The return path check no longer takes a signal such as `GND_SENSE` for a ground, and takes `EARTH` for one.
+
+Removed: `Mask::and_not`, which nothing used. `Mask::bits` are there for what `and` and `or` do not do.
 
 `checks::Request::from_json` and `CaptureRequest::from_json` read nets, layers and parts by name.
 `render_drawing_on` draws any display list on a `Frame`. `CheckColors` are the colours of the check pictures.
@@ -534,6 +562,8 @@ New: `assembly::{AlignSession, AlignStage}` are the steps of the tool without a 
 `assembly::expression` reads typed lengths and angles. `Shape::{name, middle, axis, normal, radius}`. `MeshId` and `FeatureId` are written
 as text and read back, and `FeatureId::rebound` finds the same in a scene that was built again, as long as `Features::VERSION` is the
 same. `serde` covers `Shape`, `Feature`, `SuppliedFeature`, `AssemblyError`, and the settings, states and events of assembly editing.
+
+The matrix of a `Pose` can differ from before in the 16th digit where an angle is no quarter turn. Saved poses are angles and stay.
 
 ### Measuring
 
