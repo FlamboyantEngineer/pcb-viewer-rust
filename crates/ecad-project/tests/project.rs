@@ -3,40 +3,22 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use ecad_model::board::{Board, Component, Pad};
-use ecad_model::geometry::{Point, Text, TextStyle, mm};
+use ecad_model::geometry::{Point, mm};
 use ecad_model::schematic::UnitBody;
 use ecad_model::schematic::{
-    LabelKind, LabelShape, NetLabel, Pin, SchSymbol, Schematic, Sheet, SheetSymbol, Wire,
+    LabelKind, LabelShape, NetLabel, Pin, SchSymbol, Schematic, Sheet, SheetSymbol,
 };
 use ecad_model::{AlternatePart, Design, SourceFormat, Variant, VariantPart};
 use ecad_project::{Project, Reconciliation};
 
-fn p(x: f64, y: f64) -> Point {
-    Point::new(mm(x), mm(y))
-}
+mod common;
+use common::{board_of, kicad, label, p, sheet, wire};
 
 fn pin(number: &str, at: Point) -> Pin {
     Pin {
         number: number.into(),
         position: at,
         ..Pin::default()
-    }
-}
-
-fn label(kind: LabelKind, name: &str, at: Point) -> NetLabel {
-    NetLabel {
-        kind,
-        shape: LabelShape::None,
-        text: Text {
-            text: name.into(),
-            position: at,
-            rotation: 0.0,
-            style: TextStyle::default(),
-            visible: true,
-        },
-        graphics: Vec::new(),
-        length: None,
-        parameters: BTreeMap::new(),
     }
 }
 
@@ -47,13 +29,6 @@ fn resistor(des: &str, value: &str, a: Point, b: Point) -> SchSymbol {
         footprint: Some("R_0603".into()),
         pins: vec![pin("1", a), pin("2", b)],
         ..SchSymbol::default()
-    }
-}
-
-fn wire(a: Point, b: Point) -> Wire {
-    Wire {
-        points: vec![a, b],
-        ..Wire::default()
     }
 }
 
@@ -396,50 +371,6 @@ fn net_rows_list_pins_and_wires() {
     assert!(with_wires > 0, "some net carries a wire");
 }
 
-fn sheet(name: &str) -> Sheet {
-    Sheet {
-        name: name.into(),
-        file_name: format!("{name}.sch"),
-        ..Sheet::default()
-    }
-}
-
-fn flat(sheets: Vec<Sheet>, board: Option<Board>) -> Design {
-    let mut schematic = Schematic {
-        sheets,
-        ..Schematic::default()
-    };
-    schematic.build_instances();
-    let mut d = Design::new(SourceFormat::KiCad, "test");
-    d.schematic = Some(schematic);
-    d.board = board;
-    d
-}
-
-/// A board with the given parts, each pad `(designator, number, net)`.
-fn board_of(pads: &[(&str, &str, &str)]) -> Board {
-    let mut b = Board::default();
-    for &(des, number, net) in pads {
-        let ci = if let Some(i) = b.components.iter().position(|c| c.designator == des) {
-            i
-        } else {
-            b.components.push(Component {
-                designator: des.into(),
-                ..Component::default()
-            });
-            b.components.len() - 1
-        };
-        let net = b.intern_net(net);
-        b.pads.push(Pad {
-            component: Some(ci),
-            number: number.into(),
-            net: Some(net),
-            ..Pad::default()
-        });
-    }
-    b
-}
-
 fn net_of(project: &Project, des: &str, number: &str) -> Option<String> {
     project
         .pins
@@ -473,7 +404,7 @@ fn a_board_net_fed_by_two_schematic_nets_is_reported() {
         ("R2", "1", "AB"),
         ("R2", "2", "Y"),
     ]);
-    let project = Project::analyze(&flat(vec![s], Some(board)), None);
+    let project = Project::analyze(&kicad(vec![s], Some(board)), None);
     let found = codes(&project, "NET_JOINED");
     assert_eq!(found.len(), 1, "{found:?}");
     assert!(found[0].contains("Board net AB"), "{found:?}");
@@ -505,7 +436,7 @@ fn stacked_pins_under_a_no_connect_stay_apart() {
         ("U8", "10", "unconnected-(U8-GL-Pad10)"),
         ("U8", "11", "unconnected-(U8-GL-Pad11)"),
     ]);
-    let project = Project::analyze(&flat(vec![s], Some(board)), None);
+    let project = Project::analyze(&kicad(vec![s], Some(board)), None);
     let mismatches = project.net_mismatches();
     assert!(mismatches.is_empty(), "{mismatches:?}");
     assert!(project.nets.is_empty(), "{:?}", project.nets);
@@ -552,7 +483,7 @@ fn bus_design(bus_pin: &str, member: &str, aliases: &[(&str, &[&str])]) -> Desig
     child
         .labels
         .push(label(LabelKind::Hierarchical, bus_pin, p(50.0, 50.0)));
-    flat(vec![root, child], None)
+    kicad(vec![root, child], None)
 }
 
 #[test]
@@ -606,7 +537,7 @@ fn net_names_prefer_the_shallower_sheet_before_the_alphabet() {
         .labels
         .push(label(LabelKind::Hierarchical, "P", p(0.0, 0.0)));
     child.labels.push(label(LabelKind::Local, "A", p(0.0, 0.0)));
-    let project = Project::analyze(&flat(vec![root, child], None), None);
+    let project = Project::analyze(&kicad(vec![root, child], None), None);
     assert_eq!(net_of(&project, "R2", "1").as_deref(), Some("/zz"));
     assert_eq!(net_of(&project, "R1", "1").as_deref(), Some("/zz"));
 }
@@ -635,7 +566,7 @@ fn board_only_and_unannotated_parts_raise_no_reconciliation_noise() {
             ..Component::default()
         });
     }
-    let project = Project::analyze(&flat(vec![s], Some(board)), None);
+    let project = Project::analyze(&kicad(vec![s], Some(board)), None);
     assert!(project.component("LOGO1").is_none());
     let ambiguous = codes(&project, "AMBIGUOUS_REFERENCE");
     assert!(ambiguous.is_empty(), "{ambiguous:?}");
@@ -658,7 +589,7 @@ fn generated_net_names_show_the_board_name_when_one_to_one() {
         .push(resistor("R2", "1k", p(20.0, 0.0), p(30.0, 0.0)));
     s.wires.push(wire(p(10.0, 0.0), p(20.0, 0.0)));
     let board = board_of(&[("R1", "2", "Net-(U1-CAP+)"), ("R2", "1", "Net-(U1-CAP+)")]);
-    let project = Project::analyze(&flat(vec![s.clone()], Some(board)), None);
+    let project = Project::analyze(&kicad(vec![s.clone()], Some(board)), None);
     let rows = project.net_rows();
     let row = rows
         .iter()
@@ -667,7 +598,7 @@ fn generated_net_names_show_the_board_name_when_one_to_one() {
     assert_eq!(row.name, "Net-(U1-CAP+)");
     assert_eq!(row.schematic_name.as_deref(), Some("Net-(R1-Pad2)"));
     // Without a board the generated name stays.
-    let alone = Project::analyze(&flat(vec![s], None), None);
+    let alone = Project::analyze(&kicad(vec![s], None), None);
     assert!(alone.net_rows().iter().any(|r| r.name == "Net-(R1-Pad2)"));
 }
 
@@ -687,7 +618,7 @@ fn board_only_pads_join_the_row_shown_under_the_board_name() {
         ("R2", "3", "Net-(U1-CAP+)"),
         ("TP1", "1", "Net-(U1-CAP+)"),
     ]);
-    let project = Project::analyze(&flat(vec![s], Some(board)), None);
+    let project = Project::analyze(&kicad(vec![s], Some(board)), None);
     let rows = project.net_rows();
     let shown: Vec<_> = rows.iter().filter(|r| r.name == "Net-(U1-CAP+)").collect();
     assert_eq!(shown.len(), 1, "{shown:?}");
@@ -727,7 +658,7 @@ fn generated_names_are_unique_across_sheet_instances() {
         .symbols
         .push(resistor("R2", "1k", p(20.0, 0.0), p(30.0, 0.0)));
     child.wires.push(wire(p(10.0, 0.0), p(20.0, 0.0)));
-    let project = Project::analyze(&flat(vec![root, child], None), None);
+    let project = Project::analyze(&kicad(vec![root, child], None), None);
     let mut names: Vec<&str> = project.nets.iter().map(|n| n.name.as_str()).collect();
     assert_eq!(names.len(), 2, "{names:?}");
     names.dedup();
@@ -782,7 +713,7 @@ fn label_kinds_keep_their_scope() {
     child
         .labels
         .push(label(LabelKind::Hierarchical, "PORT", p(10.0, 20.0)));
-    let project = Project::analyze(&flat(vec![root, child], None), None);
+    let project = Project::analyze(&kicad(vec![root, child], None), None);
     assert_ne!(net_of(&project, "R1", "1"), net_of(&project, "R2", "1"));
     assert_eq!(net_of(&project, "R1", "2"), net_of(&project, "R2", "2"));
     assert_eq!(net_of(&project, "R1", "2").as_deref(), Some("GND"));
@@ -822,7 +753,7 @@ fn a_wired_hidden_power_pin_still_joins_the_global_net() {
     s.symbols
         .push(resistor("R1", "1k", p(100.0, 10.0), p(100.0, 20.0)));
     s.wires.push(wire(p(100.0, 0.0), p(100.0, 10.0)));
-    let project = Project::analyze(&flat(vec![s], None), None);
+    let project = Project::analyze(&kicad(vec![s], None), None);
     assert_eq!(net_of(&project, "U1", "8").as_deref(), Some("VDD"));
     assert_eq!(net_of(&project, "U2", "8").as_deref(), Some("VDD"));
     assert_eq!(net_of(&project, "U3", "8").as_deref(), Some("VDD"));
@@ -851,7 +782,7 @@ fn a_large_flat_sheet_is_analysed_in_near_linear_time() {
         }
     }
     let start = std::time::Instant::now();
-    let project = Project::analyze(&flat(vec![s], None), None);
+    let project = Project::analyze(&kicad(vec![s], None), None);
     assert_eq!(project.components.len(), 4000);
     let _ = project.net_rows();
     assert!(start.elapsed().as_secs() < 20, "{:?}", start.elapsed());
@@ -905,7 +836,7 @@ fn text_markup_braces_are_not_bus_groups() {
     root.buses.push(wire(p(0.0, 50.0), p(100.0, 50.0)));
     let a = bus_child("csi", "I2C_{CAM}{I2C}", "I2C_{CAM}.SCL", "R1");
     let b = bus_child("som", "I2C_{CAM}{I2C}", "I2C_{CAM}.SCL", "R2");
-    let project = Project::analyze(&flat(vec![root, a, b], None), None);
+    let project = Project::analyze(&kicad(vec![root, a, b], None), None);
     assert_eq!(
         net_of(&project, "R1", "1").as_deref(),
         Some("/csi/I2C_{CAM}.SCL")
@@ -936,7 +867,7 @@ fn group_buses_of_different_names_meet_member_by_member() {
         ("R1", "1", "/cm5/DPHY0_P.C_N"),
         ("R2", "1", "/cm5/DPHY0_P.C_N"),
     ]);
-    let project = Project::analyze(&flat(vec![root, cm5, dsi], Some(board)), None);
+    let project = Project::analyze(&kicad(vec![root, cm5, dsi], Some(board)), None);
     assert_eq!(
         net_of(&project, "R2", "1").as_deref(),
         Some("/cm5/DPHY0_P.C_N")
@@ -981,7 +912,7 @@ fn vector_buses_meet_by_position_and_take_the_strongest_name() {
     let mux = bus_child("mux", "DPC[0..7]", "DPC1", "R2");
     let drv1 = bus_child("drv1", "F[0..7]", "F0", "R3");
     let drv0 = bus_child("drv0", "F[0..7]", "F0", "R4");
-    let project = Project::analyze(&flat(vec![root, mux, drv1, drv0], None), None);
+    let project = Project::analyze(&kicad(vec![root, mux, drv1, drv0], None), None);
     assert_eq!(net_of(&project, "R2", "1").as_deref(), Some("/DQ1"));
     assert_eq!(net_of(&project, "R1", "1"), net_of(&project, "R2", "1"));
     assert_eq!(net_of(&project, "R3", "1").as_deref(), Some("/F8"));
@@ -1019,7 +950,7 @@ fn a_local_label_meets_a_power_net_of_its_name_on_the_same_sheet() {
         .labels
         .push(label(LabelKind::Local, "BAT-", p(10.0, 0.0)));
     root.sheet_symbols.push(sheet_symbol("other", Vec::new()));
-    let project = Project::analyze(&flat(vec![root, bat, other], None), None);
+    let project = Project::analyze(&kicad(vec![root, bat, other], None), None);
     for r in ["R1", "R2", "R3", "R4"] {
         assert_eq!(net_of(&project, r, "2").as_deref(), Some("BAT-"), "{r}");
     }
@@ -1282,7 +1213,7 @@ fn unannotated_placements_count_apart_and_duplicates_are_reported() {
         .push(resistor("R1", "1k", p(0.0, 40.0), p(10.0, 40.0)));
     s.symbols
         .push(resistor("R1", "1k", p(0.0, 60.0), p(10.0, 60.0)));
-    let project = Project::analyze(&flat(vec![s], None), None);
+    let project = Project::analyze(&kicad(vec![s], None), None);
     let des: Vec<&str> = project
         .components
         .iter()
@@ -1334,7 +1265,7 @@ fn compile_masked_symbols_wires_and_labels_are_left_out() {
         collapsed: false,
     });
     let board = board_of(&[("R1", "1", "A"), ("R1", "2", "B")]);
-    let project = Project::analyze(&flat(vec![s], Some(board)), None);
+    let project = Project::analyze(&kicad(vec![s], Some(board)), None);
     assert!(project.component("R2").is_none());
     assert_eq!(project.bom[0].quantity, 1);
     let unmatched = codes(&project, "UNMATCHED_REFERENCE");
@@ -1356,7 +1287,7 @@ fn generated_names_stay_unique_within_one_instance() {
         s.symbols.push(resistor("C?", "1u", p(20.0, y), p(30.0, y)));
         s.wires.push(wire(p(10.0, y), p(20.0, y)));
     }
-    let project = Project::analyze(&flat(vec![s], None), None);
+    let project = Project::analyze(&kicad(vec![s], None), None);
     let names: BTreeSet<&str> = project.nets.iter().map(|n| n.name.as_str()).collect();
     assert_eq!(names.len(), 2, "{names:?}");
     assert_eq!(project.net_rows().len(), 2);
@@ -1372,7 +1303,7 @@ fn digitless_designators_match_between_schematic_and_board() {
         s.symbols.push(resistor(des, "x", p(0.0, y), p(10.0, y)));
     }
     let board = board_of(&[("ANT", "1", "A"), ("BT", "1", "B"), ("R1", "1", "C")]);
-    let project = Project::analyze(&flat(vec![s], Some(board)), None);
+    let project = Project::analyze(&kicad(vec![s], Some(board)), None);
     let rows: Vec<_> = project
         .components
         .iter()
@@ -1417,7 +1348,7 @@ fn a_collapsed_compile_mask_compiles_what_it_covers() {
         collapsed: true,
     });
     let board = board_of(&[("R1", "1", "A"), ("R1", "2", "B")]);
-    let project = Project::analyze(&flat(vec![s], Some(board)), None);
+    let project = Project::analyze(&kicad(vec![s], Some(board)), None);
     assert_eq!(
         project.component("R1").map(|c| c.reconciliation),
         Some(Reconciliation::Matched)
@@ -1441,7 +1372,7 @@ fn bom_groups_library_qualified_and_bare_footprints() {
         c.value = "10k".into();
         c.footprint = "R_0603".into();
     }
-    let project = Project::analyze(&flat(vec![s], Some(board)), None);
+    let project = Project::analyze(&kicad(vec![s], Some(board)), None);
     assert_eq!(project.bom.len(), 1, "{:?}", project.bom);
     assert_eq!(project.bom[0].designators, ["R1", "R2", "R3"]);
     assert_eq!(project.bom[0].footprint, "Resistor_SMD:R_0603");
@@ -1503,7 +1434,7 @@ fn harness_members_cross_a_pair_of_sheet_entries_without_shorting_the_trunk() {
         ("J2", "1", "CLK"),
         ("J2", "2", "DATA"),
     ]);
-    let mut design = flat([root].into_iter().chain(children).collect(), Some(board));
+    let mut design = kicad([root].into_iter().chain(children).collect(), Some(board));
     design.source.format = SourceFormat::Altium;
     let project = Project::analyze(&design, None);
     assert_eq!(project.nets.len(), 2);
@@ -1529,7 +1460,7 @@ fn logical_pin_pairs_with_every_mapped_pad_and_keeps_its_own_number_for_naming()
     s.symbols.push(resistor("R2", "1k", p(0., 0.), p(20., 0.)));
     let name = "Net-(A1-Pad1)";
     let board = board_of(&[("A1", "5", name), ("A1", "7", name), ("R2", "1", name)]);
-    let project = Project::analyze(&flat(vec![s], Some(board)), None);
+    let project = Project::analyze(&kicad(vec![s], Some(board)), None);
     for n in ["5", "7"] {
         assert_eq!(net_of(&project, "A1", n).as_deref(), Some(name));
     }
@@ -1552,7 +1483,7 @@ fn automatic_net_names_use_the_source_tools_pin_priority_and_ordering() {
         .push(resistor("R103", "x", p(0., 10.), p(10., 10.)));
     s.symbols
         .push(resistor("R21", "x", p(0., 10.), p(20., 10.)));
-    let mut d = flat(vec![s], None);
+    let mut d = kicad(vec![s], None);
     let k = Project::analyze(&d, None);
     assert_eq!(net_of(&k, "C105", "1").as_deref(), Some("Net-(U102-CAP+)"));
     assert_eq!(net_of(&k, "R21", "1").as_deref(), Some("Net-(R103-Pad1)"));
@@ -1571,7 +1502,7 @@ fn kicad_names_named_and_unnamed_unit_pins_like_the_netlist() {
     driver.pins[0].name = "SIGNAL".into();
     s.symbols.push(driver);
     s.symbols.push(resistor("Z1", "x", p(0., 0.), p(10., 0.)));
-    let project = Project::analyze(&flat(vec![s], None), None);
+    let project = Project::analyze(&kicad(vec![s], None), None);
     assert_eq!(
         net_of(&project, "U4", "1").as_deref(),
         Some("Net-(U4C-SIGNAL)")
@@ -1597,7 +1528,7 @@ fn kicad_names_after_a_real_pin_even_with_a_power_flag() {
         }],
         ..SchSymbol::default()
     });
-    let project = Project::analyze(&flat(vec![s], None), None);
+    let project = Project::analyze(&kicad(vec![s], None), None);
     assert_eq!(
         net_of(&project, "U4", "1").as_deref(),
         Some("Net-(U4-SIGNAL)")
@@ -1618,7 +1549,7 @@ fn kicad_distinguishes_pins_with_no_number() {
         ],
         ..SchSymbol::default()
     });
-    let project = Project::analyze(&flat(vec![s], None), None);
+    let project = Project::analyze(&kicad(vec![s], None), None);
     let names: BTreeSet<_> = project
         .pins
         .iter()
@@ -1648,7 +1579,7 @@ fn kicad_names_isolated_pins_without_adding_wired_nets() {
     });
     s.symbols.push(driver);
     s.no_connects.push(p(0., 0.));
-    let project = Project::analyze(&flat(vec![s], None), None);
+    let project = Project::analyze(&kicad(vec![s], None), None);
     assert_eq!(project.nets, []);
     for (number, expected) in [
         ("1", "unconnected-(U4C-SIGNAL-Pad1)"),
@@ -1671,7 +1602,7 @@ fn kicad_uses_unit_letters_and_disambiguates_repeated_pin_names() {
     }
     s.symbols.push(driver);
     s.symbols.push(resistor("Z2", "x", p(0., 0.), p(10., 0.)));
-    let mut d = flat(vec![s], None);
+    let mut d = kicad(vec![s], None);
     let project = Project::analyze(&d, None);
     assert_eq!(
         net_of(&project, "U1", "2").as_deref(),
@@ -1695,7 +1626,7 @@ fn hidden_power_uses_the_saved_connect_to_net_over_the_pin_name() {
     s.symbols.push(resistor("R1", "x", p(50., 0.), p(60., 0.)));
     s.labels.push(label(LabelKind::Power, "VDD", p(50., 0.)));
     s.labels.push(label(LabelKind::Power, "VCC", p(60., 0.)));
-    let mut design = flat(vec![s], None);
+    let mut design = kicad(vec![s], None);
     design.source.format = SourceFormat::Altium;
     let project = Project::analyze(&design, None);
     assert_eq!(net_of(&project, "U1", "1").as_deref(), Some("VDD"));
@@ -1745,7 +1676,7 @@ fn an_untyped_harness_passes_through_an_intermediate_sheet() {
         ));
         sheets.push(s);
     }
-    let mut d = flat(sheets, None);
+    let mut d = kicad(sheets, None);
     d.source.format = SourceFormat::Altium;
     let project = Project::analyze(&d, None);
     assert_eq!(project.nets.len(), 1);
@@ -1777,7 +1708,7 @@ fn an_altium_power_port_connected_to_a_child_port_stays_local_to_that_sheet() {
     child
         .symbols
         .push(resistor("R2", "x", p(20., 0.), p(30., 0.)));
-    let mut d = flat(vec![top, child], None);
+    let mut d = kicad(vec![top, child], None);
     d.source.format = SourceFormat::Altium;
     let project = Project::analyze(&d, None);
     assert_eq!(net_of(&project, "R1", "1").as_deref(), Some("VDD"));
@@ -1807,7 +1738,7 @@ fn altium_room_labels_compete_by_compiled_name_and_keep_placed_spelling() {
         .instance_designators
         .insert("/B".into(), "R2".into());
     let board = board_of(&[("R1", "1", "IO_a"), ("R2", "1", "DIFFERENT")]);
-    let mut d = flat(vec![root, leaf], Some(board));
+    let mut d = kicad(vec![root, leaf], Some(board));
     d.source.format = SourceFormat::Altium;
     let project = Project::analyze(&d, None);
     assert_eq!(net_of(&project, "R1", "1").as_deref(), Some("IO_a"));
@@ -1839,7 +1770,7 @@ fn altium_unique_parent_label_beats_a_reused_local_supply_name() {
             .push(label(LabelKind::Hierarchical, "VDD", p(0., 0.)));
         sheets.push(supply);
     }
-    let mut d = flat(sheets, None);
+    let mut d = kicad(sheets, None);
     d.source.format = SourceFormat::Altium;
     let project = Project::analyze(&d, None);
     assert_eq!(net_of(&project, "R1", "1").as_deref(), Some("PIO2"));
@@ -1918,7 +1849,7 @@ fn net_labels_can_name_nets_ahead_of_power_ports() {
             s.labels
                 .push(label(LabelKind::Global, "SHIELD", p(0.0, 0.0)));
         }
-        let mut d = flat(vec![s], None);
+        let mut d = kicad(vec![s], None);
         d.source.format = SourceFormat::Altium;
         d.schematic.as_mut().unwrap().labels_name_nets_before_power = labels_first;
         let project = Project::analyze(&d, None);
@@ -1948,7 +1879,7 @@ fn local_power_outranks_a_local_label() {
         if global_power {
             s.labels.push(label(LabelKind::Power, "VCC", p(0.0, 0.0)));
         }
-        let mut d = flat(vec![s], None);
+        let mut d = kicad(vec![s], None);
         d.source.format = format;
         let project = Project::analyze(&d, None);
         net_of(&project, "R1", "1")
@@ -1981,7 +1912,7 @@ fn port_probe(ports_name_nets: Option<bool>, net_label: bool, power: bool) -> Op
     if power {
         s.labels.push(label(LabelKind::Power, "PWR", p(0.0, 15.0)));
     }
-    let mut d = flat(vec![s], None);
+    let mut d = kicad(vec![s], None);
     d.source.format = SourceFormat::Altium;
     let sch = d.schematic.as_mut().unwrap();
     sch.labels_name_nets_before_power = true;
@@ -2046,7 +1977,7 @@ fn ports_that_do_not_name_nets_leave_their_labels_and_pins_alone() {
         s.symbols
             .push(resistor("R2", "1k", p(30.0, 0.0), p(40.0, 0.0)));
         s.labels.push(out);
-        let mut d = flat(vec![s, other], None);
+        let mut d = kicad(vec![s, other], None);
         d.source.format = SourceFormat::Altium;
         let sch = d.schematic.as_mut().unwrap();
         sch.labels_name_nets_before_power = true;
@@ -2106,7 +2037,7 @@ fn higher_level_names_win_only_when_the_schematic_says_so() {
         child
             .labels
             .push(label(LabelKind::Local, child_name, p(15.0, 0.0)));
-        let mut d = flat(vec![root, child], None);
+        let mut d = kicad(vec![root, child], None);
         d.source.format = SourceFormat::Altium;
         let sch = d.schematic.as_mut().unwrap();
         sch.labels_name_nets_before_power = true;
