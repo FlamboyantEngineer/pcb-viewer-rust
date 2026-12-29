@@ -10,7 +10,7 @@ use super::align::{relations, usable};
 use super::infer::{ALIKE, Boxes, Model, NONE, Topology};
 use super::{AssemblyError, Relation};
 use crate::ParseNameError;
-use crate::scene3d::{BufferKey, CpuMesh, MeshId, Scene3dData, Surface};
+use crate::scene3d::{BufferKey, Buffers, CpuMesh, MeshId, Scene3dData, Surface};
 
 /// What a feature is, in millimetres. Which frame it is in depends on where it comes from: a
 /// [`Feature`] has it in the scene, a [`SuppliedFeature`] in the frame of its instance.
@@ -430,7 +430,7 @@ type Key = (BufferKey, [u32; 16], [u64; 2]);
 #[derive(Clone)]
 struct Known {
     /// Kept so that the address in the key names no other buffer.
-    _source: (Arc<[f32]>, Arc<[u32]>),
+    _source: Buffers,
     topology: Arc<Topology>,
 }
 
@@ -506,24 +506,15 @@ impl std::fmt::Debug for Features {
 /// are left out: they are no more than its surface, and full of edges.
 pub fn is_body(mesh: &CpuMesh) -> bool {
     if mesh.id.component.is_some() {
-        return mesh.color[3] > 0.0;
+        return mesh.has_pixels();
     }
-    match mesh.surface {
-        Surface::Laminate | Surface::FlexLaminate | Surface::Model => true,
-        _ => &*mesh.name == "hole_plating",
-    }
+    mesh.surface.is_laminate() || mesh.surface == Surface::Model || &*mesh.name == "hole_plating"
 }
 
 fn key(model: &Model) -> Key {
     let frame = model.frame.matrix().map(|v| (v as f32).to_bits());
     let coats = model.coats.map(f64::to_bits);
     (BufferKey::of(&model.mesh), frame, coats)
-}
-
-/// One of the features that a host gave, which are in the order of their numbers.
-fn numbered(given: &[SuppliedFeature], number: u32) -> Option<&SuppliedFeature> {
-    let i = given.binary_search_by_key(&number, |f| f.number).ok()?;
-    given.get(i)
 }
 
 impl Features {
@@ -598,6 +589,23 @@ impl Features {
         self.supplied(scene, instance).map_or(&[], |s| &s.features)
     }
 
+    /// One of the features that the host gave, by its number.
+    pub(crate) fn given_one(
+        &self,
+        scene: &Scene3dData,
+        instance: u32,
+        number: u32,
+    ) -> Option<&SuppliedFeature> {
+        let given = self.given(scene, instance);
+        let i = given.binary_search_by_key(&number, |f| f.number).ok()?;
+        given.get(i)
+    }
+
+    /// The model of a mesh as the scene has it, and where its frame is in that of the instance.
+    fn model(scene: &Scene3dData, mesh: &CpuMesh) -> (Model, Transform) {
+        Model::new(mesh, &scene.place_in_instance(mesh), scene.coats(mesh))
+    }
+
     /// All that the host gave of an instance, if that holds for its geometry.
     pub(crate) fn supply_of(
         &self,
@@ -611,8 +619,7 @@ impl Features {
     /// Whether the faces and edges of a mesh were found before.
     #[doc(hidden)]
     pub fn is_known(&self, scene: &Scene3dData, mesh: &CpuMesh) -> bool {
-        let (model, _) = Model::new(mesh, &scene.place_in_instance(mesh), scene.coats(mesh));
-        self.known.contains_key(&key(&model))
+        self.known.contains_key(&key(&Self::model(scene, mesh).0))
     }
 
     /// Takes over the faces and edges that another one found, as far as `scene` has the meshes. What the
@@ -628,8 +635,7 @@ impl Features {
     /// Of how many triangles, or points of a line, a feature is made whose mesh is known.
     pub(crate) fn size(&mut self, scene: &Scene3dData, id: FeatureId) -> usize {
         if let FeaturePart::Supplied(number) = id.part {
-            let given = self.given(scene, id.mesh.instance).iter();
-            let found = given.into_iter().find(|f| f.number == number);
+            let found = self.given_one(scene, id.mesh.instance, number);
             return found.map_or(0, |f| f.triangles.len() + f.outline.len());
         }
         let Some(mesh) = scene.mesh(id.mesh) else {
@@ -660,9 +666,7 @@ impl Features {
             return vec![mesh];
         }
         let is_under = |m: &&CpuMesh| {
-            m.id.instance == mesh.instance
-                && m.id.component.is_none()
-                && matches!(m.surface, Surface::Laminate | Surface::FlexLaminate)
+            m.id.instance == mesh.instance && m.id.component.is_none() && m.surface.is_laminate()
         };
         let under = scene.meshes.iter().filter(is_under);
         under.map(|m| m.id).collect()
@@ -671,13 +675,11 @@ impl Features {
     /// The faces and edges of a mesh, found when they are first asked for.
     #[doc(hidden)]
     pub fn topology(&mut self, scene: &Scene3dData, mesh: &CpuMesh) -> Found {
-        if let Some(found) = self.found(scene, mesh) {
-            return found;
-        }
-        let place = scene.place_in_instance(mesh);
-        let (model, place) = Model::new(mesh, &place, scene.coats(mesh));
+        let (model, place) = Self::model(scene, mesh);
+        let known = self.known.get(&key(&model));
+        let known = known.map(|known| Arc::clone(&known.topology));
         Found {
-            topology: self.keep(&model, model.topology()),
+            topology: known.unwrap_or_else(|| self.keep(&model, model.topology())),
             place,
             frame: model.frame,
         }
@@ -685,8 +687,7 @@ impl Features {
 
     /// The same if they were found before.
     fn found(&self, scene: &Scene3dData, mesh: &CpuMesh) -> Option<Found> {
-        let place = scene.place_in_instance(mesh);
-        let (model, place) = Model::new(mesh, &place, scene.coats(mesh));
+        let (model, place) = Self::model(scene, mesh);
         let known = self.known.get(&key(&model))?;
         Some(Found {
             topology: Arc::clone(&known.topology),
@@ -699,10 +700,7 @@ impl Features {
     pub(crate) fn keep(&mut self, model: &Model, topology: Topology) -> Arc<Topology> {
         let topology = Arc::new(topology);
         let known = Known {
-            _source: (
-                Arc::clone(&model.mesh.vertices),
-                Arc::clone(&model.mesh.indices),
-            ),
+            _source: model.mesh.buffers(),
             topology: Arc::clone(&topology),
         };
         self.known.insert(key(model), known);
@@ -740,22 +738,16 @@ impl Features {
             .collect();
         for mesh in meshes {
             let found = self.topology(scene, mesh);
-            let feature = |part, kind| {
-                Some(Feature {
-                    id: FeatureId {
-                        mesh: mesh.id,
-                        revision,
-                        part,
-                    },
-                    kind,
-                    shape: found.shape(part)?.placed(&place),
-                    certainty: Certainty::Inferred,
-                })
-            };
             let faces = (0..found.topology.faces.len() as u32).map(FeaturePart::Face);
-            out.extend(faces.filter_map(|part| feature(part, FeatureKind::Face)));
             let edges = (0..found.topology.edges.len() as u32).map(FeaturePart::Edge);
-            out.extend(edges.filter_map(|part| feature(part, FeatureKind::Edge)));
+            out.extend(faces.chain(edges).filter_map(|part| {
+                let id = FeatureId {
+                    mesh: mesh.id,
+                    revision,
+                    part,
+                };
+                found.feature(id, &place).ok()
+            }));
         }
         Ok(out)
     }
@@ -847,7 +839,7 @@ impl Features {
         place: &Transform,
     ) -> Result<Feature, AssemblyError> {
         let given = match id.part {
-            FeaturePart::Supplied(number) => numbered(self.given(scene, id.mesh.instance), number),
+            FeaturePart::Supplied(number) => self.given_one(scene, id.mesh.instance, number),
             FeaturePart::Face(_) | FeaturePart::Edge(_) => None,
         };
         given
@@ -904,7 +896,7 @@ impl Features {
         let facing = scene.place_in_instance(hit).direction([a, b, c]);
         let mut under: Vec<(f64, MeshId, u32, bool)> = Vec::new();
         for body in bodies.into_iter().filter(|m| m.id.component.is_none()) {
-            if !matches!(body.surface, Surface::Laminate | Surface::FlexLaminate) {
+            if !body.surface.is_laminate() {
                 continue;
             }
             let Found {
@@ -969,7 +961,7 @@ impl Features {
             return seen(&id.mesh);
         };
         let instance = id.mesh.instance;
-        let feature = numbered(self.given(scene, instance), number);
+        let feature = self.given_one(scene, instance, number);
         let mut meshes = feature.into_iter().flat_map(|f| &f.triangles);
         // Those of one mesh mostly follow each other.
         let mut last = None;
@@ -986,7 +978,7 @@ impl Features {
     pub fn drawn(&mut self, scene: &Scene3dData, id: FeatureId) -> Drawn {
         let instance = id.mesh.instance;
         if let FeaturePart::Supplied(number) = id.part {
-            let Some(feature) = numbered(self.given(scene, instance), number) else {
+            let Some(feature) = self.given_one(scene, instance, number) else {
                 return Drawn::default();
             };
             let corners = |(mesh, triangle): &(MeshId, u32)| {

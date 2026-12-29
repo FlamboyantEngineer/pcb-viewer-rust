@@ -8,7 +8,7 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 use ecad_draw::board::{BoardOptions, board_drawing};
 use ecad_draw::sheet::{SheetTheme, sheet_drawing};
 use ecad_draw::tess::Mesh2;
-use ecad_model::board::{Board, BoardText, Graphic, Pad, PadShape, TextFrame, TextRole, Track};
+use ecad_model::board::{Board, BoardText, Graphic, Pad, PadShape, TextFrame, Track};
 use ecad_model::geometry::{
     Contour, Fill, HAlign, PathSegment, Point, Polygon, Shape, Size, Stroke, Text, TextStyle,
     VAlign, mm,
@@ -135,42 +135,18 @@ fn small_board(mut b: Board) -> Board {
             (Layer::Silkscreen(Side::Top), false),
         ] {
             b.graphics.push(Graphic {
-                layer,
-                shape: shape.clone(),
-                stroke: stroke(),
                 filled,
-                component: None,
-                net: None,
-                clear: false,
-                keepout: None,
-                id: None,
+                ..Graphic::new(layer, shape.clone(), stroke())
             });
         }
         if let Shape::Arc { .. } = shape {
             b.tracks.push(Track {
-                layer: Layer::TOP_COPPER,
-                width: mm(0.2),
-                shape,
                 net: Some(0),
-                component: None,
-                id: None,
+                ..Track::new(Layer::TOP_COPPER, mm(0.2), shape)
             });
         }
     }
     b.texts.push(BoardText {
-        layer: Layer::TOP_COPPER,
-        text: Text {
-            text: "Label text".into(),
-            position: p(5.0, 12.0),
-            rotation: 90.0,
-            style: TextStyle {
-                height: mm(1.0),
-                ..TextStyle::default()
-            },
-            visible: true,
-        },
-        role: TextRole::Plain,
-        component: None,
         knockout: true,
         frame: Some(TextFrame {
             size: Size::new(mm(6.0), mm(2.0)),
@@ -178,7 +154,19 @@ fn small_board(mut b: Board) -> Board {
             horizontal: HAlign::Left,
             vertical: VAlign::Bottom,
         }),
-        id: None,
+        ..BoardText::new(
+            Layer::TOP_COPPER,
+            Text {
+                text: "Label text".into(),
+                position: p(5.0, 12.0),
+                rotation: 90.0,
+                style: TextStyle {
+                    height: mm(1.0),
+                    ..TextStyle::default()
+                },
+                visible: true,
+            },
+        )
     });
     for pad in &mut b.pads {
         pad.component = pad.component.filter(|&c| c < b.components.len());

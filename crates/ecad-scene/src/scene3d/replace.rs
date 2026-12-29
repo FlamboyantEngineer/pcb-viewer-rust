@@ -17,7 +17,7 @@ fn placed_like(new: &CpuMesh, old: &CpuMesh, prepared: &CpuMesh) -> CpuMesh {
     mesh.transform = old.transform;
     mesh.component = old.component;
     mesh.layer = old.layer;
-    if prepared.color[3] > 0.0 {
+    if prepared.has_pixels() {
         mesh.color[3] *= old.color[3] / prepared.color[3];
     }
     mesh.bounds = exact(&mesh, &old.transform);
@@ -39,12 +39,9 @@ impl Scene3dData {
     /// `Scene3dView::set_data`: the view uploads and indexes only what is
     /// new then.
     pub fn reuse_buffers(&mut self, before: &Self) {
-        let index = before.index();
         for mesh in &mut self.meshes {
-            let old = index.get(&mesh.id).and_then(|i| before.meshes.get(*i));
-            if let Some(old) = old.filter(|old| is_same(mesh, old)) {
-                mesh.vertices = Arc::clone(&old.vertices);
-                mesh.indices = Arc::clone(&old.indices);
+            if let Some(old) = before.mesh(mesh.id).filter(|old| is_same(mesh, old)) {
+                (mesh.vertices, mesh.indices) = old.buffers();
             }
         }
     }

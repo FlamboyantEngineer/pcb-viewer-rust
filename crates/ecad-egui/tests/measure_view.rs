@@ -9,8 +9,7 @@ use std::collections::BTreeSet;
 use std::sync::Arc;
 
 use ecad_egui::assembly::{
-    AssemblyError, AssemblyEvent, Axis, Feature, FeatureId, FeatureKind, FeaturePart, Features,
-    Handle, Pose, Shape,
+    AssemblyError, AssemblyEvent, Axis, FeatureKind, FeaturePart, Features, Handle, Pose, Shape,
 };
 use ecad_egui::measure::{
     Anchor, MeasureError, MeasureEvent, PickFilter, Quantity, Query, Spot, Subject,
@@ -149,13 +148,6 @@ impl Shown {
             self.hover(at);
         }
         self.quick(at)
-    }
-
-    fn feature(&mut self, instance: u32, fits: impl Fn(&Feature) -> bool) -> FeatureId {
-        let all = self.view.features(instance).unwrap().into_iter();
-        let found: Vec<Feature> = all.filter(fits).collect();
-        assert_eq!(found.len(), 1, "{found:?}");
-        found[0].id
     }
 
     fn look(&mut self, target: V3, distance: f32, [yaw, pitch]: [f32; 2]) {
@@ -484,7 +476,7 @@ fn labels_make_room_for_each_other_also_at_the_lower_border() {
         .collect();
     let mut shown = Shown::new(scene(&parts));
     let walls = [1, 2, 3, 4, 5, 6]
-        .map(|i| shown.feature(i, |f| matches!(f.shape, Shape::Cylinder { .. })))
+        .map(|i| shown.feature_id(i, |f| matches!(f.shape, Shape::Cylinder { .. })))
         .map(Subject::Feature);
     for wall in &walls[1..] {
         let query = Query::new(Quantity::Clearance, [walls[0], *wall]);

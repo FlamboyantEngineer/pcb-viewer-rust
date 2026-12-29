@@ -7,7 +7,7 @@ use std::sync::{Arc, Weak};
 use super::interface::places;
 use super::region::{Fingerprints, own_name, own_regions};
 use super::{Assignment, Basis, Feature, Interface, MaterialMap, Part, Region, RegionId};
-use crate::scene3d::{BufferKey, CpuMesh, MeshId, Scene3dData};
+use crate::scene3d::{BufferKey, CpuMesh, Scene3dData};
 
 /// What is known of the material of a region.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -231,11 +231,9 @@ impl MaterialMap {
     #[doc(hidden)]
     pub fn check_with(&self, scene: &Scene3dData, memory: &mut Memory) -> Checked {
         memory.sweep();
-        let index = scene.index();
         let mut work = Work {
             map: self,
             scene,
-            index,
             memory,
             claims: scene.meshes.iter().map(|_| Claims::default()).collect(),
             overlaps: BTreeSet::new(),
@@ -260,7 +258,6 @@ impl MaterialMap {
 struct Work<'a> {
     map: &'a MaterialMap,
     scene: &'a Scene3dData,
-    index: HashMap<MeshId, usize>,
     memory: &'a mut Memory,
     claims: Vec<Claims>,
     overlaps: BTreeSet<usize>,
@@ -277,15 +274,11 @@ enum Holds {
 
 impl Work<'_> {
     fn geometry(&mut self, parts: &[Part]) -> Option<super::GeometryRevision> {
-        let (scene, index) = (self.scene, &self.index);
-        let find = |id: MeshId| scene.meshes.get(*index.get(&id)?);
-        self.memory.prints.parts(parts, find)
+        self.memory.prints.parts(self.scene, parts)
     }
 
     fn area(&mut self, parts: &[Part]) -> f64 {
-        let (scene, index) = (self.scene, &self.index);
-        let find = |id: MeshId| scene.meshes.get(*index.get(&id)?);
-        self.memory.prints.area(parts, find)
+        self.memory.prints.area(self.scene, parts)
     }
 
     fn add(&mut self, region: Region, area: f64) -> usize {
@@ -315,8 +308,8 @@ impl Work<'_> {
             let is_bare = is_face && !self.assigned.contains_key(&region.id);
             let now = self.geometry(&region.parts);
             if now != Some(region.geometry) {
-                let there = region.parts.iter().filter_map(|p| self.index.get(&p.mesh));
-                let there: Vec<usize> = there.copied().collect();
+                let there = (region.parts.iter()).filter_map(|p| self.scene.mesh_index(p.mesh));
+                let there: Vec<usize> = there.collect();
                 self.out.problems.push(if there.is_empty() {
                     Problem::RegionNotFound(region.id)
                 } else {
@@ -345,7 +338,7 @@ impl Work<'_> {
     fn claim(&mut self, at: usize, region: &Region, is_face: bool) {
         let mut others = BTreeSet::new();
         for part in &region.parts {
-            let Some(&i) = self.index.get(&part.mesh) else {
+            let Some(i) = self.scene.mesh_index(part.mesh) else {
                 continue;
             };
             let count = self.scene.meshes[i].indices.len() / 3;
@@ -448,11 +441,7 @@ impl Work<'_> {
                 match self.holds(i, assignment, &region.region) {
                     Holds::Yes(material) => {
                         materials.insert(material);
-                        basis = match (basis, assignment.basis) {
-                            (Basis::Conflicting, _) | (_, Basis::Conflicting) => Basis::Conflicting,
-                            (Basis::Estimated, _) | (_, Basis::Estimated) => Basis::Estimated,
-                            (Basis::Confirmed, Basis::Confirmed) => Basis::Confirmed,
-                        };
+                        basis = basis.max(assignment.basis);
                     }
                     Holds::No(problem) => {
                         if !matches!(problem, Problem::MaterialUnknown(_)) {
@@ -493,7 +482,7 @@ impl Work<'_> {
         let mut kept: HashMap<BufferKey, Vec<Slices>> = HashMap::new();
         for (mesh, claims) in self.scene.meshes.iter().zip(&self.claims) {
             let count = mesh.indices.len() / 3;
-            if mesh.color[3] <= 0.0 || count == 0 {
+            if !mesh.has_pixels() || count == 0 {
                 self.out.cover.push(Cover::Nothing);
                 continue;
             }
@@ -534,7 +523,7 @@ impl Work<'_> {
     fn look_under_faces(&mut self) {
         for face in self.out.bare.values_mut() {
             for part in &face.region.parts {
-                let Some(&i) = self.index.get(&part.mesh) else {
+                let Some(i) = self.scene.mesh_index(part.mesh) else {
                     continue;
                 };
                 let claims = &self.claims[i];

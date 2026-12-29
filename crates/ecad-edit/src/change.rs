@@ -3,7 +3,7 @@
 use std::collections::{BTreeSet, HashMap};
 
 use ecad_model::board::{Board, ModelSource, Track, Via, ViaMask, ViaProtection};
-use ecad_model::geometry::{Contour, Coord, PathSegment, Point, Shape, normalize_degrees};
+use ecad_model::geometry::{Coord, Point, Polygon, Shape, normalize_degrees};
 use ecad_model::layer::{Layer, LayerSpan};
 #[cfg(feature = "serde")]
 use serde::{Deserialize, Serialize};
@@ -567,19 +567,6 @@ fn keep<T>(items: &mut Vec<T>, gone: &BTreeSet<usize>) {
     });
 }
 
-fn map_contour(contour: &mut Contour, f: &impl Fn(Point) -> Point) {
-    contour.start = f(contour.start);
-    for segment in &mut contour.segments {
-        match segment {
-            PathSegment::Line { to } => *to = f(*to),
-            PathSegment::Arc { center, to, .. } => {
-                *center = f(*center);
-                *to = f(*to);
-            }
-        }
-    }
-}
-
 /// Moves parts, by index, to a place and an angle.
 fn move_components(on: &mut Snapshot, moves: &HashMap<usize, (Point, f64)>) {
     if moves.is_empty() {
@@ -596,7 +583,7 @@ fn move_components(on: &mut Snapshot, moves: &HashMap<usize, (Point, f64)>) {
         let place = move |p: Point| position + (p - from).rotated(Point::ZERO, turn);
         for model in part.all_models_mut() {
             if let ModelSource::Extruded { outline, .. } = &mut model.source {
-                map_contour(outline, &place);
+                *outline = outline.mapped(place, false);
             }
         }
         motions.insert(index, (place, turn));
@@ -641,13 +628,12 @@ fn move_components(on: &mut Snapshot, moves: &HashMap<usize, (Point, f64)>) {
         let Some((place, _)) = motion(zone.component) else {
             continue;
         };
-        let fills = zone.fill.iter_mut();
-        let fills = fills.flat_map(|p| std::iter::once(&mut p.outline).chain(&mut p.holes));
+        let fills = zone.fill.iter_mut().flat_map(Polygon::rings_mut);
         for contour in std::iter::once(&mut zone.outline)
             .chain(&mut zone.holes)
             .chain(fills)
         {
-            map_contour(contour, place);
+            *contour = contour.mapped(place, false);
         }
     }
 }

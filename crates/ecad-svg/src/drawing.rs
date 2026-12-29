@@ -583,9 +583,11 @@ pub fn render_drawing_with(
                 held.push(it.bounds().expand(1e-3));
                 continue;
             }
-            let b = it.bounds();
-            if held.len() > MAX_HELD || held.iter().any(|h| h.intersects(&b)) {
-                flush(&mut w, &mut run, &mut held);
+            if !held.is_empty() {
+                let b = it.bounds();
+                if held.len() > MAX_HELD || held.iter().any(|h| h.intersects(&b)) {
+                    flush(&mut w, &mut run, &mut held);
+                }
             }
             w.item(it, l.color.with_alpha(255));
         }

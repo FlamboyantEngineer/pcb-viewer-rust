@@ -1,6 +1,6 @@
 //! A board as it was read, with the source's own ids and rules.
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::hash::{DefaultHasher, Hash, Hasher};
 
 use ecad_model::board::{Board, ModelSource, NetId};
@@ -27,6 +27,11 @@ pub struct BoardIds {
     /// Whether ids of tracks and vias stay with their item when the source is saved again. When not,
     /// such as for a place in a file, items are found again by what they are.
     pub stable: bool,
+}
+
+/// The id of an item, from the list for its kind in [`BoardIds`].
+pub(crate) fn id_at(ids: &[Option<ItemId>], index: usize) -> Option<&ItemId> {
+    ids.get(index)?.as_ref()
 }
 
 /// A board as it was read at one moment.
@@ -227,6 +232,12 @@ impl Snapshot {
         self.content_except(&Except::default())
     }
 
+    /// Whether two readings are the same design: equal boards, the usual case when nobody touched the board meanwhile,
+    /// or boards with the same [`Snapshot::content`], which takes longer to find out.
+    pub fn same_design(&self, other: &Self) -> bool {
+        self == other || self.content() == other.content()
+    }
+
     /// [`Snapshot::content`] without some items.
     pub(crate) fn content_except(&self, except: &Except) -> Content {
         let b = &self.board;
@@ -250,16 +261,23 @@ impl Snapshot {
         let nets = nets.filter(|(i, _)| !except.nets.contains(i));
         let nets = nets.map(|(_, n)| hashed(&(&n.name, &n.class, &n.classes)));
         add(Area::Nets, sorted(nets));
+        // The parts with one model share its bytes, which can be many. Nothing changes the board meanwhile, so that an
+        // address and a length stand for the same bytes.
+        let mut data_hashes: HashMap<(*const u8, usize), u64> = HashMap::new();
+        let mut data_hash = |data: &[u8]| {
+            let hash = data_hashes.entry((data.as_ptr(), data.len()));
+            *hash.or_insert_with(|| {
+                let mut hasher = DefaultHasher::new();
+                data.hash(&mut hasher);
+                hasher.finish()
+            })
+        };
         let components = b.components.iter().enumerate();
         let components = components.filter(|(i, _)| !except.has(Some(*i)));
         let components = components.map(|(_, c)| {
             let models = c.all_models().map(|m| {
                 let source = match &m.source {
-                    ModelSource::Embedded { name, data } => {
-                        let mut hasher = DefaultHasher::new();
-                        data.hash(&mut hasher);
-                        hashed(&(name, hasher.finish()))
-                    }
+                    ModelSource::Embedded { name, data } => hashed(&(name, data_hash(data))),
                     other => hashed(other),
                 };
                 hashed(&(

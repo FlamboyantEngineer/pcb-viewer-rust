@@ -123,12 +123,11 @@ impl GpuMesh {
     fn push_stencil(&mut self, rings: &[Vec<ecad_draw::Pt>], color: Color32, net: f32) {
         let color = color.to_array();
         let fan_start = self.indices.len() as u32;
-        let (mut lo, mut hi) = ([f32::INFINITY; 2], [f32::NEG_INFINITY; 2]);
+        let mut around = ecad_draw::Bounds::EMPTY;
         for ring in rings.iter().filter(|r| r.len() >= 3) {
             let first = self.vertices.len() as u32;
             for &pos in ring {
-                lo = [lo[0].min(pos[0]), lo[1].min(pos[1])];
-                hi = [hi[0].max(pos[0]), hi[1].max(pos[1])];
+                around.include(pos);
                 self.vertices.push(GpuVertex { pos, color, net });
             }
             for i in 1..ring.len() as u32 - 1 {
@@ -140,7 +139,7 @@ impl GpuMesh {
             return;
         }
         let first = self.vertices.len() as u32;
-        for pos in [lo, [hi[0], lo[1]], hi, [lo[0], hi[1]]] {
+        for pos in around.corners() {
             self.vertices.push(GpuVertex { pos, color, net });
         }
         let cover_start = self.indices.len() as u32;

@@ -221,15 +221,9 @@ impl Windows {
         }
     }
 
-    fn place(&self, layer: Option<Layer>, value: f64, [from, to]: [usize; 2]) -> Located {
-        let [from, to] = [from, to].map(|i| point(self.grid.center(i)));
-        Located {
-            value,
-            layer,
-            from,
-            to,
-            owners: Vec::new(),
-        }
+    fn place(&self, layer: Option<Layer>, value: f64, windows: [usize; 2]) -> Located {
+        let centers = windows.map(|i| point(self.grid.center(i)));
+        Located::new(value, layer, centers, Vec::new())
     }
 
     /// The window whose value ranks highest. The first one wins a tie.
@@ -261,8 +255,9 @@ impl Windows {
             .collect()
     }
 
-    fn density(&self, layer: Layer, copper: &Region, face: &[f64]) -> WindowDensity {
-        let coverage = self.map(&self.grid.areas(copper), face);
+    /// `copper` and `face` are the areas of the copper and of the drilled board in each window.
+    fn density(&self, layer: Layer, region: &Region, [copper, face]: [&[f64]; 2]) -> WindowDensity {
+        let coverage = self.map(copper, face);
         let coverage = self.of_values(
             // Rounding can take a full window a hair past the board.
             coverage
@@ -270,7 +265,7 @@ impl Windows {
                 .iter()
                 .map(|v| v.map(|v| (v * 100.0).min(100.0))),
         );
-        let boundary = self.map(&self.grid.lengths(copper), face);
+        let boundary = self.map(&self.grid.lengths(region), face);
         let gradients = self.gradients(&coverage);
         let steepest = gradients
             .iter()
@@ -308,11 +303,11 @@ impl Windows {
         }
     }
 
-    /// The moment in each window: the copper of every layer with its weight.
-    fn moment(&self, layers: &[(&Region, f64)]) -> WindowMoment {
+    /// The moment in each window: the area of the copper of every layer in each, with the weight of the layer.
+    fn moment<'a>(&self, layers: impl IntoIterator<Item = (&'a [f64], f64)>) -> WindowMoment {
         let mut sums = vec![0.0; self.board.len()];
         for (copper, weight) in layers {
-            for (sum, area) in sums.iter_mut().zip(self.grid.areas(copper)) {
+            for (sum, area) in sums.iter_mut().zip(copper) {
                 *sum += area * weight;
             }
         }
@@ -456,24 +451,48 @@ impl DensityStatistics {
             ));
         }
 
-        let mut out = Self::default();
-        for &layer in &layers {
-            notes.extend(measured.artwork_notes(layer));
+        let in_windows = |area: &Region| -> Vec<Vec<f64>> {
+            windows.iter().map(|w| w.grid.areas(area)).collect()
+        };
+        // Layers with the same holes share one drilled board.
+        let mut faces: Vec<(&Region, Vec<Vec<f64>>)> = Vec::new();
+        for face in layers.iter().filter_map(|&l| measured.drilled_board(l)) {
+            if !faces.iter().any(|(known, _)| std::ptr::eq(*known, face)) {
+                faces.push((face, in_windows(face)));
+            }
+        }
+        let measure = |layer: Layer| {
+            let copper = measured.copper_area(layer);
+            let areas = copper.map(in_windows);
             let face = measured.drilled_board(layer);
-            let face = face.zip(measured.copper_area(layer));
-            let local = |w: &Windows| {
-                face.map(|(face, copper)| w.density(layer, copper, &w.grid.areas(face)))
-            };
-            out.layers.push(LayerDensity {
+            let face = face.and_then(|f| faces.iter().find(|(known, _)| std::ptr::eq(*known, f)));
+            let both = face.zip(copper.zip(areas.as_ref()));
+            let local = both.map(|((_, faces), (copper, areas))| {
+                let areas = areas.iter().zip(faces);
+                let windows = windows.iter().zip(areas);
+                windows
+                    .map(|(w, (own, face))| w.density(layer, copper, [own, face]))
+                    .collect()
+            });
+            let density = LayerDensity {
                 layer,
                 name: source.layer_name(layer).into_owned(),
-                coverage_percent: face
-                    .and_then(|(face, copper)| percent(copper.area(), face.area()))
+                coverage_percent: both
+                    .and_then(|((face, _), (copper, _))| percent(copper.area(), face.area()))
                     .map(|p| p.min(100.0)),
-                largest_copper_free: face.and_then(|(f, copper)| largest_copper_free(f, copper)),
-                windows: windows.iter().filter_map(local).collect(),
-            });
-        }
+                largest_copper_free: both
+                    .and_then(|((face, _), (copper, _))| largest_copper_free(face, copper)),
+                windows: local.unwrap_or_default(),
+            };
+            (density, areas)
+        };
+        notes.extend(layers.iter().flat_map(|&l| measured.artwork_notes(l)));
+        let (found, areas): (_, Vec<Option<Vec<Vec<f64>>>>) =
+            measured.on_layers(measure).into_iter().unzip();
+        let mut out = Self {
+            layers: found,
+            ..Self::default()
+        };
 
         let half = out.layers.len() / 2;
         let pairs = out.layers.iter().zip(out.layers.iter().rev()).take(half);
@@ -497,13 +516,16 @@ impl DensityStatistics {
         if let Some(board) = &measured.board
             && let Some(weights) = weights(measured, &layers, &mut notes)
         {
-            let copper = layers.iter().map(|&l| measured.copper_area(l));
-            let copper = copper.zip(weights).filter_map(|(c, w)| Some((c?, w)));
-            let copper: Vec<(&Region, f64)> = copper.collect();
-            let sum: f64 = copper.iter().map(|(c, w)| c.area() * w).sum();
+            let copper = layers.iter().zip(&weights);
+            let copper = copper.filter_map(|(&l, w)| Some(measured.copper_area(l)?.area() * w));
+            let sum: f64 = copper.sum();
+            let local = windows.iter().enumerate().map(|(i, window)| {
+                let areas = areas.iter().zip(&weights);
+                window.moment(areas.filter_map(|(a, &w)| Some((a.as_ref()?.get(i)?.as_slice(), w))))
+            });
             out.moment = Some(CopperMoment {
                 overall_mm2: sum / board.area(),
-                windows: windows.iter().map(|w| w.moment(&copper)).collect(),
+                windows: local.collect(),
             });
         }
         out.notes = notes;

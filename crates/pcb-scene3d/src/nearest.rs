@@ -7,7 +7,7 @@
 use std::ops::ControlFlow;
 use std::task::Poll;
 
-use crate::math::{Mat4, apply, cross, dot, length, lerp, sub};
+use crate::math::{IDENTITY, Mat4, apply, cross, distance, dot, length, lerp, sub};
 
 /// A point or direction in millimetres.
 pub type V3 = [f64; 3];
@@ -204,6 +204,12 @@ impl Soup {
             }
         }
         best
+    }
+
+    /// [`nearest_within`] for two sets in one frame.
+    pub(crate) fn nearest_in(&self, other: &Self, limit: f64) -> Option<Nearest> {
+        let found = nearest_within(self, &IDENTITY, other, &IDENTITY, limit, || false);
+        found.continue_value().flatten()
     }
 
     /// Whether a triangle comes within `limit` of `p`, both in their own frame.
@@ -492,7 +498,7 @@ impl Pair {
                         }
                         let (p, q) = between(&ta, tb);
                         let found = Nearest {
-                            distance: length(sub(p, q)),
+                            distance: distance(p, q),
                             a: p,
                             b: q,
                             triangle_a: *place_a,
@@ -659,7 +665,7 @@ pub fn between_segments(a: (V3, V3), b: (V3, V3)) -> (V3, V3) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::math::{IDENTITY, add, mul, rotate_x, rotate_y, rotate_z, translate};
+    use crate::math::{add, mul, rotate_x, rotate_y, rotate_z, translate};
 
     /// The twelve triangles of a box around the origin.
     fn block(size: V3) -> Soup {
@@ -913,13 +919,13 @@ mod tests {
                 })
                 .collect();
             let p = numbers.point(25.0);
-            let to = |t: &[V3; 3]| length(sub(on_triangle(p, t), p));
+            let to = |t: &[V3; 3]| distance(on_triangle(p, t), p);
             let least = triangles.iter().map(to).fold(f64::INFINITY, f64::min);
             let soup = Soup::new(triangles.iter().copied());
             let found = soup.nearest_to(p, f64::INFINITY).unwrap();
             assert!((found.distance - least).abs() < 1e-12, "{round}: {found:?}");
             assert!((to(&triangles[found.triangle_b]) - least).abs() < 1e-12);
-            assert!((length(sub(found.b, p)) - least).abs() < 1e-12);
+            assert!((distance(found.b, p) - least).abs() < 1e-12);
             let point = Soup::new([[p; 3]]);
             let other = nearest(&soup, &IDENTITY, &point, &IDENTITY).unwrap();
             assert!((other.distance - least).abs() < 2.0 * SLACK, "{other:?}");

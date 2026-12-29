@@ -10,7 +10,7 @@ mod tests;
 use std::sync::Arc;
 
 use crate::arrows::at_points;
-use crate::geometry::{cross, dot, length, sub};
+use crate::geometry::{add, around, cross, dot, length, sub};
 use crate::{
     ArrowStyle, Arrows, Basis, FieldError, FieldInfo, Interpolation, Reading, Samples, V3,
     Validity, Value, Volume, VolumeHit,
@@ -76,10 +76,7 @@ impl Cuboid {
                 .sum::<f64>()
                 + 2.0 * self.roundoff()
         });
-        [
-            sub(self.center_mm, extent),
-            crate::geometry::add(self.center_mm, extent),
-        ]
+        [sub(self.center_mm, extent), add(self.center_mm, extent)]
     }
 
     fn contains(&self, p: V3) -> bool {
@@ -130,15 +127,7 @@ struct Index {
 
 impl Index {
     fn build(&mut self, ids: &mut [usize], boxes: &[[V3; 2]]) {
-        let bounds = ids.iter().map(|&i| boxes[i]).fold(
-            [[f64::INFINITY; 3], [f64::NEG_INFINITY; 3]],
-            |[lo, hi], [a, b]| {
-                [
-                    std::array::from_fn(|k| lo[k].min(a[k])),
-                    std::array::from_fn(|k| hi[k].max(b[k])),
-                ]
-            },
-        );
+        let bounds = around(ids.iter().flat_map(|&i| boxes[i]));
         let start = self.nodes.len();
         self.nodes.push(Node {
             bounds,
@@ -255,12 +244,7 @@ impl CellMesh {
         if revision != self.0.revision {
             return Err(FieldError::Revision);
         }
-        if samples.len() != self.cells().len() {
-            return Err(FieldError::Length {
-                expected: self.cells().len(),
-                got: samples.len(),
-            });
-        }
+        FieldError::check_length(self.cells().len(), samples.len())?;
         let valid = |s: &str| !s.trim().is_empty() && !s.contains(char::is_control);
         let frame = info.frame;
         if !valid(&info.id)
@@ -293,18 +277,9 @@ impl CellMesh {
         samples: Samples<[f32; 3]>,
     ) -> Result<CellField<[f32; 3]>, FieldError> {
         let field = self.field(revision, info, samples)?;
-        let world =
-            Samples::from_readings(
-                field
-                    .samples
-                    .iter()
-                    .zip(self.cells())
-                    .map(|(r, c)| match r {
-                        Reading::Value(v) => Reading::Value(c.world(v)),
-                        Reading::None(why) => Reading::None(why),
-                    }),
-            );
-        self.field(revision, field.info, world)
+        let placed = field.samples.iter().zip(self.cells());
+        let world = placed.map(|(r, c)| r.and_then(|v| Reading::Value(c.world(v))));
+        self.field(revision, field.info, Samples::from_readings(world))
     }
 }
 

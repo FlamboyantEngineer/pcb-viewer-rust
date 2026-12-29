@@ -34,10 +34,7 @@ fn sample() -> Board {
     let region = |x0, x1, is_flex, layers: &[StackEntry]| StackRegion {
         name: String::new(),
         stack_name: String::new(),
-        polygon: Polygon {
-            outline: extent(x0, x1),
-            holes: vec![],
-        },
+        polygon: Polygon::simple(extent(x0, x1)),
         layers: layers.to_vec(),
         materials: vec![String::new(); layers.len()],
         is_flex,
@@ -46,19 +43,16 @@ fn sample() -> Board {
     };
     let graphics = [Layer::TOP_COPPER, Layer::Copper(1), Layer::BOTTOM_COPPER]
         .map(|layer| Graphic {
-            layer,
-            shape: Shape::Rect {
-                min: Point::from_mm(-9.0, -1.0),
-                max: Point::from_mm(9.0, 1.0),
-                corner_radius: 0,
-            },
-            stroke: Stroke::default(),
             filled: true,
-            component: None,
-            net: None,
-            clear: false,
-            keepout: None,
-            id: None,
+            ..Graphic::new(
+                layer,
+                Shape::Rect {
+                    min: Point::from_mm(-9.0, -1.0),
+                    max: Point::from_mm(9.0, 1.0),
+                    corner_radius: 0,
+                },
+                Stroke::default(),
+            )
         })
         .into();
     Board {
@@ -258,9 +252,8 @@ fn shaft_at(scene: &pcb_scene3d::Scene, name: &str, x: f32) -> Option<(f32, f32)
 /// its laminate.
 #[test]
 fn through_drills_reach_sections_that_lack_some_of_their_layers() {
-    use ecad_model::board::{Drill, Pad, PadKind, PadShape, Via, ViaMask, ViaProtection};
+    use ecad_model::board::{Drill, Pad, PadKind, PadShape, Via};
     use ecad_model::geometry::Size;
-    use ecad_model::layer::LayerSpan;
     let mut board = sample();
     board.outlines = vec![Contour::rect(
         Point::from_mm(-10.0, -5.0),
@@ -273,18 +266,7 @@ fn through_drills_reach_sections_that_lack_some_of_their_layers() {
     tail.materials = vec![String::new(); tail.layers.len()];
     tail.top = mm(-0.35);
     board.stack_regions.push(tail);
-    let via = |x: f64| Via {
-        position: Point::from_mm(x, 0.0),
-        diameter: mm(0.8),
-        drill: mm(0.4),
-        span: LayerSpan::THROUGH,
-        net: None,
-        mask: [ViaMask::Covered; 2],
-        layer_diameters: Vec::new(),
-        protection: ViaProtection::default(),
-        component: None,
-        id: None,
-    };
+    let via = |x: f64| Via::new(Point::from_mm(x, 0.0), mm(0.8), mm(0.4));
     let pad = |x: f64| Pad {
         position: Point::from_mm(x, 0.0),
         shape: PadShape::Circle,

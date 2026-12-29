@@ -2,17 +2,11 @@
 
 use ecad_draw::Prim;
 use ecad_draw::sheet::{SheetTheme, sheet_drawing_in};
-use ecad_model::geometry::{Fill, Point, Stroke, Text, TextMetrics, TextStyle, mm};
+use ecad_model::geometry::{Fill, Point, Stroke, Text, TextMetrics, mm};
 use ecad_model::schematic::{BoxMargins, Field, FieldRole, SchSymbol, SchTextBox, Sheet};
 
 fn text(s: &str) -> Text {
-    Text {
-        text: s.into(),
-        position: Point::ZERO,
-        rotation: 0.0,
-        style: TextStyle::default(),
-        visible: true,
-    }
+    Text::new(s, Point::ZERO)
 }
 
 fn field(name: &str, value: &str, role: FieldRole) -> Field {

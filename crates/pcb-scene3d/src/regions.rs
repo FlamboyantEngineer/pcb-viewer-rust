@@ -4,17 +4,15 @@
 
 use ecad_model::board::StackRegion;
 use ecad_model::layer::StackMaterial;
-use i_overlay::core::{fill_rule::FillRule, overlay_rule::OverlayRule};
-use i_overlay::float::single::SingleFloatOverlay;
+use i_overlay::core::overlay_rule::OverlayRule;
 
 use crate::copper::{self, Foil};
 use crate::edges::Band;
 use crate::levels::Levels;
-use crate::mesh::{Xy, ring_area};
+use crate::mesh::ring_area;
+use crate::surface::{Region, combine};
 use crate::{Builder, Overlay};
 use ecad_model::layer::Side;
-
-pub(super) type Area = Vec<Vec<Vec<Xy>>>;
 
 /// A part of the board with one stack.
 pub(super) struct Section<'a> {
@@ -24,7 +22,7 @@ pub(super) struct Section<'a> {
     pub index: Option<usize>,
     pub levels: Levels,
     pub stack: Vec<Foil>,
-    pub area: Area,
+    pub area: Region,
 }
 
 impl<'a> Builder<'a> {
@@ -46,14 +44,14 @@ impl<'a> Builder<'a> {
     }
 
     /// The board area `remaining`, divided among the stack regions and the board's own stack.
-    pub(super) fn sections(&self, mut remaining: Area) -> Vec<Section<'a>> {
+    pub(super) fn sections(&self, mut remaining: Region) -> Vec<Section<'a>> {
         let mut sections = Vec::new();
         for (index, region) in self.board.stack_regions.iter().enumerate() {
             if !is_built(region) {
                 continue;
             }
             let rings = self.polygon_region(&region.polygon);
-            let area = remaining.overlay(&rings, OverlayRule::Intersect, FillRule::NonZero);
+            let area = combine(&remaining, &rings, OverlayRule::Intersect);
             if area.is_empty() {
                 continue;
             }
@@ -65,7 +63,7 @@ impl<'a> Builder<'a> {
                 levels,
                 area,
             });
-            remaining = remaining.overlay(&rings, OverlayRule::Difference, FillRule::NonZero);
+            remaining = combine(&remaining, &rings, OverlayRule::Difference);
         }
         if !self.board.stack_regions.is_empty() {
             // Rounded intersections along shared arcs can leave sub-micron
@@ -84,7 +82,7 @@ impl<'a> Builder<'a> {
         sections
     }
 
-    fn build_section(&mut self, stack: &[Foil], bands: &[Band], area: &Area) {
+    fn build_section(&mut self, stack: &[Foil], bands: &[Band], area: &Region) {
         let bores = self.drills(stack);
         let Some(filter) = self.overlay else {
             // The body, each foil's surface and the barrels only read the board and push

@@ -7,7 +7,7 @@ use ecad_draw::board::{BoardOptions, board_drawing};
 use ecad_draw::tess::Mesh2;
 use ecad_draw::{DrawLayer, Item, LayerKind, Owner, Prim, Pt, Rgba, point_in_ring};
 use ecad_model::Board;
-use ecad_model::board::{Graphic, Pad, PadShape, Via, ViaMask, ViaProtection, Zone};
+use ecad_model::board::{Graphic, Pad, PadShape, Via, Zone};
 use ecad_model::geometry::{Contour, Coord, Point, Polygon, Shape, Size, Stroke, mm};
 use ecad_model::layer::{Layer, LayerSpan};
 
@@ -60,34 +60,23 @@ fn contour(ring: &[Pt]) -> Contour {
 
 fn filled(shape: Shape) -> Graphic {
     Graphic {
-        layer: Layer::TOP_COPPER,
-        shape,
-        stroke: Stroke {
-            width: -1,
-            ..Stroke::default()
-        },
         filled: true,
-        component: None,
-        net: None,
-        clear: false,
-        keepout: None,
-        id: None,
+        ..Graphic::new(
+            Layer::TOP_COPPER,
+            shape,
+            Stroke {
+                width: -1,
+                ..Stroke::default()
+            },
+        )
     }
 }
 
 fn zone(layer: Layer, net: usize, outline: Contour, priority: i32) -> Zone {
     Zone {
-        layer,
         net: Some(net),
-        outline,
-        fill: vec![],
         priority,
-        holes: vec![],
-        keepout: None,
-        component: None,
-        name: None,
-        id: None,
-        settings: None,
+        ..Zone::new(layer, outline)
     }
 }
 
@@ -357,16 +346,8 @@ fn plane_zones_that_cross_themselves_are_drawn_by_the_same_rule() {
                 let n = coats(&m, at).len();
                 assert_eq!(n, usize::from(copper), "{name}: {at:?}");
                 b.vias = vec![Via {
-                    position: p(f64::from(at[0]), f64::from(at[1])),
-                    diameter: mm(0.2),
-                    drill: mm(0.1),
                     net: Some(0),
-                    span: LayerSpan::THROUGH,
-                    mask: [ViaMask::Covered; 2],
-                    layer_diameters: vec![],
-                    protection: ViaProtection::default(),
-                    component: None,
-                    id: None,
+                    ..Via::new(p(f64::from(at[0]), f64::from(at[1])), mm(0.2), mm(0.1))
                 }];
                 let plane = ecad_draw::board::negative_plane(&b, PLANE).expect("a plane");
                 assert_eq!(plane.antipads.is_empty(), copper, "{name}: via {at:?}");

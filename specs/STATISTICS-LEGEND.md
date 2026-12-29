@@ -4,7 +4,7 @@
 side. The shared measures are in [STATISTICS.md](STATISTICS.md), PV-STAT-7.
 
 Sources: `crates/ecad-model/src/statistics/legend.rs`, `artwork.rs` and `measure.rs`. Tests:
-`crates/ecad-model/tests/statistics_legend.rs`.
+`crates/ecad-model/tests/statistics/legend.rs`.
 
 ## PV-STAT-18 Legend dimensions and overlap
 

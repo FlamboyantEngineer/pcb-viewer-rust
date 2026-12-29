@@ -185,34 +185,19 @@ fn shapes() -> Vec<(&'static str, Polygon)> {
 
 fn zone(fill: Polygon) -> Zone {
     Zone {
-        layer: TOP,
-        net: None,
-        outline: Contour::default(),
-        holes: Vec::new(),
         fill: vec![fill],
-        priority: 0,
-        keepout: None,
-        component: None,
-        name: None,
-        id: None,
-        settings: None,
+        ..Zone::new(TOP, Contour::default())
     }
 }
 
 fn graphic(p: Polygon) -> Graphic {
+    let stroke = Stroke {
+        width: -1,
+        ..Stroke::default()
+    };
     Graphic {
-        layer: TOP,
-        shape: Shape::Polygon(p),
-        stroke: Stroke {
-            width: -1,
-            ..Stroke::default()
-        },
         filled: true,
-        component: None,
-        net: None,
-        clear: false,
-        keepout: None,
-        id: None,
+        ..Graphic::new(TOP, Shape::Polygon(p), stroke)
     }
 }
 

@@ -11,8 +11,7 @@ const COAT: f64 = 0.4;
 pub(super) type Coats = [f64; 2];
 
 fn is_laminate(mesh: &CpuMesh) -> bool {
-    let is_board = matches!(mesh.surface, Surface::Laminate | Surface::FlexLaminate);
-    mesh.id.component.is_none() && is_board
+    mesh.id.component.is_none() && mesh.surface.is_laminate()
 }
 
 impl Scene3dData {

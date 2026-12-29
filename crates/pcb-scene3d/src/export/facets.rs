@@ -2,6 +2,8 @@
 
 use std::collections::{BTreeMap, HashMap};
 
+use ecad_model::sets::Sets;
+
 use super::prism::Shapes;
 use crate::iges::curve::Curve;
 use crate::iges::sew::{Edge, SewnFace, Shell};
@@ -10,7 +12,6 @@ use crate::iges::write::{Body, Part};
 use crate::loaders::{LoadedModel, ModelError};
 use crate::math::{Mat4, apply, cross, is_mirrored, length, sub};
 use crate::mesh::Mesh;
-use crate::union::{join, root};
 
 /// The most triangles of a model that become faces. Each takes about 1 kB of the file, and CAD programs stop
 /// answering long before a model for pictures ends.
@@ -42,13 +43,13 @@ pub(super) fn shapes(name: &str, model: &LoadedModel, by: &Mat4) -> Result<Shape
     let mut edges: Vec<Edge> = Vec::new();
     let mut shared: HashMap<[usize; 2], Shared> = HashMap::new();
     let mut faces: Vec<SewnFace> = Vec::new();
-    let mut group: Vec<usize> = Vec::new();
+    let mut group = Sets::default();
     // Mirrored triangles would look inward.
     let is_mirrored = is_mirrored(by);
     for mesh in &model.meshes {
         let color = model.materials.get(mesh.material).map(|m| {
-            let [r, g, b, _] = m.color;
-            [r, g, b].map(crate::linear_to_srgb)
+            let [r, g, b, _] = m.to_srgb();
+            [r, g, b]
         });
         for triangle in mesh.indices.as_chunks::<3>().0 {
             let mut ids = [0; 3];
@@ -74,8 +75,7 @@ pub(super) fn shapes(name: &str, model: &LoadedModel, by: &Mat4) -> Result<Shape
             if length(normal) < LEAST {
                 continue;
             }
-            let own = faces.len();
-            group.push(own);
+            let own = group.add();
             let sides = [[ids[0], ids[1]], [ids[1], ids[2]], [ids[2], ids[0]]].map(|[a, b]| {
                 let ends = [a.min(b), a.max(b)];
                 let is_along = a < b;
@@ -93,7 +93,7 @@ pub(super) fn shapes(name: &str, model: &LoadedModel, by: &Mat4) -> Result<Shape
                 } else {
                     side.against += 1;
                 }
-                join(&mut group, own, side.first);
+                group.join(own, side.first);
                 (side.edge, is_along)
             });
             let surface = Surface::Plane(frame(a, normal));
@@ -105,12 +105,12 @@ pub(super) fn shapes(name: &str, model: &LoadedModel, by: &Mat4) -> Result<Shape
     }
     let mut open = vec![false; faces.len()];
     for side in shared.values() {
-        let at = root(&mut group, side.first);
+        let at = group.find(side.first);
         open[at] |= (side.along, side.against) != (1, 1);
     }
     let mut bodies: BTreeMap<usize, Shell> = BTreeMap::new();
     for (i, face) in faces.into_iter().enumerate() {
-        let at = root(&mut group, i);
+        let at = group.find(i);
         bodies.entry(at).or_default().faces.push(face);
     }
     for (at, mut shell) in bodies {

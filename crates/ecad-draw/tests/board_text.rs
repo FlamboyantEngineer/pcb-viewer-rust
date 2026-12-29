@@ -2,14 +2,14 @@
 
 use ecad_draw::board::board_text_prim;
 use ecad_draw::{Anchor, Item, Prim};
-use ecad_model::board::{BoardText, TextRole};
+use ecad_model::board::BoardText;
 use ecad_model::geometry::{HAlign, Point, Text, TextMetrics, TextStyle, VAlign, mm};
 use ecad_model::layer::{Layer, Side};
 
 fn board_text(layer: Layer, rotation: f64, h: HAlign, v: VAlign, mirrored: bool) -> BoardText {
-    BoardText {
+    BoardText::new(
         layer,
-        text: Text {
+        Text {
             text: "SFP1".into(),
             position: Point::new(mm(10.0), mm(20.0)),
             rotation,
@@ -24,12 +24,7 @@ fn board_text(layer: Layer, rotation: f64, h: HAlign, v: VAlign, mirrored: bool)
             },
             visible: true,
         },
-        role: TextRole::Plain,
-        component: None,
-        knockout: false,
-        frame: None,
-        id: None,
-    }
+    )
 }
 
 fn parts(p: &Prim) -> (f32, Anchor, bool) {
@@ -126,7 +121,7 @@ fn covered(mesh: &ecad_draw::tess::Mesh2, at: [f32; 2]) -> bool {
 /// DR3: KiCad knockout text is a filled plate with the glyph strokes removed.
 #[test]
 fn kicad_knockout_text_is_a_plate_with_the_glyphs_removed() {
-    use ecad_draw::board::{BoardOptions, board_drawing};
+    use ecad_draw::board::{BoardOptions, board_drawing, text_plate};
     use ecad_draw::tess::Mesh2;
     for rotation in [0.0, 30.0] {
         let mut board = ecad_model::Board::default();
@@ -143,7 +138,14 @@ fn kicad_knockout_text_is_a_plate_with_the_glyphs_removed() {
         let d = board_drawing(&board, &BoardOptions::default());
         let layer = d.layer(&Layer::Silkscreen(Side::Top).key()).unwrap();
         assert_eq!(layer.items.len(), 2);
-        assert!(matches!(layer.items[0].prim, Prim::Fill { .. }));
+        let prim = board_text_prim(&t);
+        let rings = text_plate(&t, &prim).expect("a plate");
+        assert_eq!(layer.items[0].prim, Prim::Fill { rings });
+        let plain = BoardText {
+            knockout: false,
+            ..t.clone()
+        };
+        assert_eq!(text_plate(&plain, &prim), None);
         assert!(layer.items[1].clear);
         let mesh = Mesh2::board_layer(layer);
         let laid = board_text_prim(&t).stroke_text().unwrap();

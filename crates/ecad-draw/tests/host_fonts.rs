@@ -17,11 +17,8 @@ fn prim(text: &str, font: Option<&str>, edit: impl FnOnce(&mut TextStyle)) -> Pr
     };
     edit(&mut style);
     let text = Text {
-        text: text.into(),
-        position: Point::from_mm(10.0, 20.0),
-        rotation: 0.0,
         style,
-        visible: true,
+        ..Text::new(text, Point::from_mm(10.0, 20.0))
     };
     let anchor = Anchor {
         h: HAlign::Left,
@@ -112,30 +109,25 @@ fn stroke_text_takes_a_missing_character_from_a_font_of_the_host() {
 fn board_text_with_a_missing_character_stays_text() {
     use ecad_draw::board::{BoardOptions, board_drawing};
     use ecad_model::Board;
-    use ecad_model::board::{BoardText, TextRole};
+    use ecad_model::board::BoardText;
     use ecad_model::layer::{Layer, Side};
     let layer = Layer::Silkscreen(Side::Top);
     let drawn = |text: &str, knockout| {
         let mut board = Board::default();
         board.texts.push(BoardText {
-            layer,
-            text: Text {
-                text: text.into(),
-                position: Point::ZERO,
-                rotation: 0.0,
-                style: TextStyle {
-                    height: mm(2.0),
-                    font: Some("Arial".into()),
-                    metrics: TextMetrics::Altium,
-                    ..TextStyle::default()
-                },
-                visible: true,
-            },
-            role: TextRole::Plain,
-            component: None,
             knockout,
-            frame: None,
-            id: None,
+            ..BoardText::new(
+                layer,
+                Text {
+                    style: TextStyle {
+                        height: mm(2.0),
+                        font: Some("Arial".into()),
+                        metrics: TextMetrics::Altium,
+                        ..TextStyle::default()
+                    },
+                    ..Text::new(text, Point::ZERO)
+                },
+            )
         });
         let drawing = board_drawing(&board, &BoardOptions::default());
         drawing.layer_of(layer).unwrap().items[0].prim.clone()

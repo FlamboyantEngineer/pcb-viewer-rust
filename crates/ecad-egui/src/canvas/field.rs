@@ -9,7 +9,7 @@ use egui::Rect;
 use super::DrawingView;
 use crate::camera::Camera2d;
 use crate::field::gpu::{FieldGpu, paint_flat};
-use crate::field::pick::{Bound, Candidate, Picker, bind, probe};
+use crate::field::pick::{Bound, Picker, bind, probe};
 use crate::field::{FieldLayer, Probe, same_layers};
 use crate::scene3d::{CpuMesh, Remembered, Scene3dData, SceneLayer};
 
@@ -147,14 +147,8 @@ impl DrawingView {
         let mut found: Option<Probe> = None;
         for &i in key.2.iter().rev() {
             let b = &f.bound[i];
-            let Some(mesh) = b.surface(&f.scene) else {
+            let Some(candidate) = b.candidate(&f.scene, None) else {
                 continue;
-            };
-            let candidate = Candidate {
-                mesh,
-                clip: None,
-                cut_face: false,
-                parts: vec![b],
             };
             if let Some((_, probe)) = probe(&mut f.picker, [candidate], origin, dir) {
                 let probe = probe.within(&f.scene);

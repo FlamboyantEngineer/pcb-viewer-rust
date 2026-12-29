@@ -1,12 +1,18 @@
 //! Areas of drawn shapes in square millimetres, with everything that overlaps counted once.
 
+use std::borrow::Cow;
+
+use i_overlay::core::overlay::ShapeType;
 use i_overlay::core::{fill_rule::FillRule, overlay_rule::OverlayRule};
-use i_overlay::float::single::SingleFloatOverlay;
+use i_overlay::float::overlay::FloatOverlay;
+use i_overlay::i_float::adapter::FloatPointAdapter;
+
+use super::boxes::{Boxes, around, bounds_of, is_near};
 
 use crate::geometry::{Contour, Coord, PathSegment, Point, Polygon, Shape, arc_steps};
 
-/// A point in millimetres.
-pub(super) type Xy = [f64; 2];
+pub(super) use crate::plane2d::Xy;
+use crate::plane2d::crosses_right_of;
 
 /// Shapes, each a counter-clockwise outline and its clockwise holes. They may overlap.
 #[derive(Debug, Clone, Default)]
@@ -15,10 +21,6 @@ pub(super) struct Region {
     /// Whether no two shapes overlap or touch, so that [`Region::merged`] and [`Region::area`] have nothing to join. That
     /// takes seconds for a plane with many holes.
     is_merged: bool,
-}
-
-fn xy(p: Point) -> Xy {
-    [p.x as f64 / 1e6, p.y as f64 / 1e6]
 }
 
 /// Twice the signed area of a ring.
@@ -44,7 +46,7 @@ fn disc(center: Point, radius: f64, tolerance: f64) -> Vec<Xy> {
     let n = chords(radius, 360.0, tolerance);
     let step = std::f64::consts::TAU / n as f64;
     let r = radius / 1e6 * (step / step.sin()).sqrt();
-    let [x, y] = xy(center);
+    let [x, y] = millimetres(center);
     (0..n)
         .map(|i| {
             let (sin, cos) = (step * i as f64).sin_cos();
@@ -72,7 +74,13 @@ fn full_circle(contour: &Contour) -> Option<(Point, f64)> {
 
 fn ring(contour: &Contour, tolerance: f64) -> Vec<Xy> {
     full_circle(contour).map_or_else(
-        || contour.flatten(tolerance).into_iter().map(xy).collect(),
+        || {
+            contour
+                .flatten(tolerance)
+                .into_iter()
+                .map(millimetres)
+                .collect()
+        },
         |(center, radius)| disc(center, radius, tolerance),
     )
 }
@@ -84,8 +92,8 @@ fn stadium(a: Point, b: Point, width: Coord, tolerance: f64) -> Vec<Xy> {
     let r = radius / 1e6;
     let along = ((b.y - a.y) as f64).atan2((b.x - a.x) as f64);
     let ends = [
-        (xy(b), along - std::f64::consts::FRAC_PI_2),
-        (xy(a), along + std::f64::consts::FRAC_PI_2),
+        (millimetres(b), along - std::f64::consts::FRAC_PI_2),
+        (millimetres(a), along + std::f64::consts::FRAC_PI_2),
     ];
     ends.into_iter()
         .flat_map(|([x, y], from)| {
@@ -97,17 +105,36 @@ fn stadium(a: Point, b: Point, width: Coord, tolerance: f64) -> Vec<Xy> {
         .collect()
 }
 
-/// `[min x, min y, max x, max y]` of some shapes.
-fn bounds<'a>(rings: impl IntoIterator<Item = &'a Vec<Xy>>) -> [f64; 4] {
-    let none = [
-        f64::INFINITY,
-        f64::INFINITY,
-        f64::NEG_INFINITY,
-        f64::NEG_INFINITY,
-    ];
-    rings.into_iter().flatten().fold(none, |b, &[x, y]| {
-        [b[0].min(x), b[1].min(y), b[2].max(x), b[3].max(y)]
-    })
+/// `[min x, min y, max x, max y]` of a shape.
+fn bounds(shape: &[Vec<Xy>]) -> [f64; 4] {
+    bounds_of(shape.iter().flatten().copied())
+}
+
+/// The numbers of the shapes with these boxes that can meet one of the `others`. Shapes that are not merged can cross each
+/// other, and the grid rounds where they do. So those that such a shape is connected with count too.
+fn meeting(own: &[[f64; 4]], is_merged: bool, others: &[[f64; 4]], margin: f64) -> Vec<usize> {
+    if own.len() < 2 {
+        return (0..own.len()).collect();
+    }
+    let filed = Boxes::new(own.iter().copied().enumerate());
+    let mut meets = vec![false; own.len()];
+    let mut open = Vec::new();
+    let mut find = |near: [f64; 4], open: &mut Vec<usize>| {
+        filed.visit(near, margin, |i| {
+            if !std::mem::replace(&mut meets[i], true) {
+                open.push(i);
+            }
+        });
+    };
+    for &other in others {
+        find(other, &mut open);
+    }
+    if !is_merged {
+        while let Some(i) = open.pop() {
+            find(own[i], &mut open);
+        }
+    }
+    (0..own.len()).filter(|&i| meets[i]).collect()
 }
 
 impl Region {
@@ -135,11 +162,7 @@ impl Region {
         if ring.len() < 3 {
             return Self::default();
         }
-        let none: Vec<Vec<Vec<Xy>>> = Vec::new();
-        Self {
-            shapes: vec![vec![ring]].overlay(&none, OverlayRule::Subject, FillRule::NonZero),
-            is_merged: true,
-        }
+        Self::one(ring).overlay(&Self::default(), OverlayRule::Subject)
     }
 
     pub fn contour(contour: &Contour, tolerance: f64) -> Self {
@@ -209,7 +232,7 @@ impl Region {
             Shape::Ellipse { .. } | Shape::Rect { .. } => {
                 let mut lines = shape.lines(tolerance).into_iter();
                 lines.next().map_or_else(Self::default, |line| {
-                    Self::enclosed(line.into_iter().map(xy).collect())
+                    Self::enclosed(line.into_iter().map(millimetres).collect())
                 })
             }
         }
@@ -224,9 +247,41 @@ impl Region {
         self.shapes.append(&mut other.shapes);
     }
 
+    /// The shapes of this region without those of `other`, or what both have in common. What lies far from all of the
+    /// other region is left out of the work where it does not count: of the holes near a long net few touch it.
     fn overlay(&self, other: &Self, rule: OverlayRule) -> Self {
+        let [ours, theirs] = [self, other].map(|r| -> Vec<[f64; 4]> {
+            let shapes = r.shapes.iter();
+            shapes.map(|shape| bounds(shape)).collect()
+        });
+        let [left, bottom, right, top] = around(ours.iter().chain(&theirs));
+        // The grid is that of all shapes, so that leaving some out changes no digit.
+        let corners = [[left, bottom], [right, top]];
+        let corners = corners.iter().filter(|_| left <= right);
+        let grid = FloatPointAdapter::with_iter_conservative(corners);
+        // Far above a step of the grid.
+        let margin = (right - left).max(top - bottom) * 1e-7;
+        let clip = meeting(&theirs, other.is_merged, &ours, margin);
+        let subject = if rule == OverlayRule::Intersect {
+            meeting(&ours, self.is_merged, &theirs, margin)
+        } else {
+            (0..ours.len()).collect()
+        };
+        let parts = [
+            (self, subject, ShapeType::Subject),
+            (other, clip, ShapeType::Clip),
+        ];
+        let rings = || {
+            let shapes = parts
+                .iter()
+                .flat_map(|(of, those, kind)| those.iter().map(move |&i| (&of.shapes[i], *kind)));
+            shapes.flat_map(|(shape, kind)| shape.iter().map(move |ring| (ring, kind)))
+        };
+        let count = rings().map(|(ring, _)| ring.len()).sum();
+        let overlay = FloatOverlay::<Xy>::with_adapter(grid, count);
+        let filled = rings().fold(overlay, |o, (ring, kind)| o.unsafe_add_contour(ring, kind));
         Self {
-            shapes: self.shapes.overlay(&other.shapes, rule, FillRule::NonZero),
+            shapes: { filled }.overlay(rule, FillRule::NonZero),
             is_merged: true,
         }
     }
@@ -247,14 +302,13 @@ impl Region {
     /// Takes `other` away. Shapes that no part of it comes near stay as they are, which keeps artwork with many
     /// clear objects quick.
     pub fn erase(&mut self, other: &Self) {
-        let b = bounds(other.shapes.iter().flatten());
+        let around = other.bounds();
         let whole = std::mem::take(self);
-        let is_near = |shape: &Vec<Vec<Xy>>| {
-            let a = bounds(shape);
-            a[0] <= b[2] && b[0] <= a[2] && a[1] <= b[3] && b[1] <= a[3]
-        };
         let is_merged = whole.is_merged;
-        let (shapes, far) = whole.shapes.into_iter().partition(is_near);
+        let (shapes, far) = whole
+            .shapes
+            .into_iter()
+            .partition(|shape: &Vec<_>| is_near(bounds(shape), around, 0.0));
         *self = Self {
             shapes: far,
             is_merged,
@@ -265,7 +319,7 @@ impl Region {
     /// The area, with overlapping shapes counted once.
     pub fn area(&self) -> f64 {
         if !self.is_merged {
-            return self.merged().area();
+            return self.as_merged().area();
         }
         // An empty sum of floats is -0.
         self.rings().fold(0.0, |sum, r| sum + doubled_area(r)) / 2.0
@@ -277,14 +331,28 @@ pub(super) fn point([x, y]: Xy) -> Point {
     Point::from_mm(x, y)
 }
 
+/// A place on the board in the millimetres of a [`Region`].
+pub(super) fn millimetres(p: Point) -> Xy {
+    [p.x as f64 / 1e6, p.y as f64 / 1e6]
+}
+
 impl Region {
     /// The same area without shapes that overlap or touch: each is one connected piece with its holes.
     #[must_use]
-    pub fn merged(&self) -> Self {
+    pub fn merged(self) -> Self {
         if self.is_merged {
-            return self.clone();
+            return self;
         }
         self.overlay(&Self::default(), OverlayRule::Subject)
+    }
+
+    /// The same as [`merged`](Self::merged) without a copy where nothing has to be joined.
+    pub fn as_merged(&self) -> Cow<'_, Self> {
+        if self.is_merged {
+            Cow::Borrowed(self)
+        } else {
+            Cow::Owned(self.overlay(&Self::default(), OverlayRule::Subject))
+        }
     }
 
     /// Every connected piece of a [merged](Region::merged) region.
@@ -397,28 +465,21 @@ impl Region {
 
     /// `[min x, min y, max x, max y]`, millimetres. The minimum is above the maximum for an empty region.
     pub fn bounds(&self) -> [f64; 4] {
-        bounds(self.shapes.iter().flatten())
+        bounds_of(self.rings().flatten().copied())
     }
 
     /// The shapes whose box comes within `margin` millimetres of `box_`, for work on a part of a large region.
     #[must_use]
     pub fn near(&self, box_: [f64; 4], margin: f64) -> Self {
-        let is_near = |shape: &&Vec<Vec<Xy>>| {
-            let a = bounds(shape.iter());
-            a[0] <= box_[2] + margin
-                && box_[0] - margin <= a[2]
-                && a[1] <= box_[3] + margin
-                && box_[1] - margin <= a[3]
-        };
-        self.some(self.shapes.iter().filter(is_near).cloned().collect())
+        let shapes = self.shapes.iter();
+        let near = shapes.filter(|shape| is_near(bounds(shape), box_, margin));
+        self.some(near.cloned().collect())
     }
 
     /// Whether a place in millimetres is inside a [merged](Region::merged) region.
-    pub fn contains(&self, [x, y]: Xy) -> bool {
-        self.edges().fold(false, |inside, [a, b]| {
-            let crosses = (a[1] > y) != (b[1] > y);
-            inside ^ (crosses && x < a[0] + (y - a[1]) * (b[0] - a[0]) / (b[1] - a[1]))
-        })
+    pub fn contains(&self, p: Xy) -> bool {
+        let edges = self.edges();
+        edges.fold(false, |inside, edge| inside ^ crosses_right_of(edge, p))
     }
 
     /// The centre of area of a [merged](Region::merged) region, millimetres. `None` without an area.
@@ -502,5 +563,28 @@ mod tests {
         assert_eq!(plate.filled(|_| true).rings().count(), 2);
         assert!((plate.filled(|_| true).area() - 100.0).abs() < 1e-6);
         assert!((plate.area() - 76.0).abs() < 1e-6);
+    }
+
+    /// PV-STAT-1.2: a boolean looks at the shapes that can meet the other side, and leaves the rest as they are.
+    #[test]
+    fn shapes_that_meet_nothing_stay_out_of_a_boolean() {
+        let boxes = [0.0, 1.0, 2.5, 8.0].map(|x| [x, 0.0, x + 1.0, 1.0]);
+        let other = [[0.0, 0.0, 0.5, 1.0]];
+        assert_eq!(meeting(&boxes, true, &other, 0.0), [0]);
+        // The first two of these touch, so without a union the second can change what the first gives.
+        assert_eq!(meeting(&boxes, false, &other, 0.0), [0, 1]);
+
+        let square = |x: f64| {
+            let corners = [Point::from_mm(x, 0.0), Point::from_mm(x + 1.0, 1.0)];
+            Region::contour(&Contour::rect(corners[0], corners[1]), 1000.0)
+        };
+        let mut row = square(0.0);
+        row.add(square(5.0));
+        let row = row.merged();
+        let half = square(0.5);
+        assert!((row.within(&half).area() - 0.5).abs() < 1e-6);
+        let rest = row.less(&half);
+        assert_eq!(rest.pieces().count(), 2);
+        assert!((rest.area() - 1.5).abs() < 1e-6);
     }
 }

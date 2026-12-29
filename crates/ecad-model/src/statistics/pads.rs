@@ -9,14 +9,14 @@ use super::area::{Region, Xy, point};
 use super::boxes::Boxes;
 use super::edges::{Gap, gap_between};
 use super::figures::least;
-use super::measure::{Land, note, outer_layer};
+use super::measure::{Land, SIDES, notes, on_sides};
 use super::rings::LandIndex;
 use super::{DetailOptions, Distribution, Interval, Located, Measurements, intervals};
 use crate::board::{Board, PadCopper, PadKind, PadShape};
 use crate::fabrication::{Evidence, HoleFunction, LandFunction};
 use crate::geometry::{BBox, Coord, Point, Size};
-use crate::layer::Side;
-use crate::length::Sets;
+use crate::layer::{Layer, Side};
+use crate::sets::Sets;
 use crate::{Diagnostic, Owner};
 
 /// How a pad takes its part.
@@ -431,12 +431,9 @@ impl<'a> Neighbours<'a> {
 fn pitch(pads: &[Found<'_>], lists: &[Vec<usize>], options: &DetailOptions) -> PadPitch {
     let mut pitches = Vec::new();
     let mut spacings = Vec::new();
-    let located = |value: f64, [from, to]: [Xy; 2], a: &Found<'_>, b: &Found<'_>| Located {
-        value,
-        layer: Some(a.land.layer),
-        from: point(from),
-        to: point(to),
-        owners: vec![a.land.owner, b.land.owner],
+    let located = |value: f64, ends: [Xy; 2], a: &Found<'_>, b: &Found<'_>| {
+        let owners = vec![a.land.owner, b.land.owner];
+        Located::new(value, Some(a.land.layer), ends.map(point), owners)
     };
     for list in lists {
         // Pads that all touch each other have no neighbour.
@@ -532,7 +529,7 @@ fn named_parts<'a>(measured: &Measurements<'a>) -> BTreeMap<Owner, &'a str> {
 fn holes_of(measured: &Measurements<'_>, lands: &LandIndex<'_>, side: Side) -> Vec<Option<Bored>> {
     let mut out = vec![None; lands.lands.len()];
     let passing = measured.bores.iter();
-    for bore in passing.filter(|b| measured.passes(b, outer_layer(side))) {
+    for bore in passing.filter(|b| measured.passes(b, Layer::outer_copper(side))) {
         let place = lands.of_hole(bore).and_then(|i| out.get_mut(i));
         // A plated hole tells more than an unplated one beside it.
         if let Some(place) = place
@@ -551,7 +548,7 @@ fn holes_of(measured: &Measurements<'_>, lands: &LandIndex<'_>, side: Side) -> V
 
 fn pad_side(measured: &Measurements<'_>, options: &DetailOptions, side: Side) -> PadSide {
     let board = measured.source;
-    let layer = outer_layer(side);
+    let layer = Layer::outer_copper(side);
     let index = LandIndex::of(measured, layer);
     let holes = holes_of(measured, &index, side);
     let parts = named_parts(measured);
@@ -621,10 +618,9 @@ fn pad_side(measured: &Measurements<'_>, options: &DetailOptions, side: Side) ->
 
 impl PadStatistics {
     pub(super) fn of(measured: &Measurements<'_>, options: &DetailOptions) -> Self {
-        let sides = [Side::Top, Side::Bottom].map(|side| {
-            measured
-                .knows_lands(side)
-                .then(|| pad_side(measured, options, side))
+        let sides = on_sides(|side| {
+            let is_known = measured.knows_lands(side);
+            is_known.then(|| pad_side(measured, options, side))
         });
         let sum = |of: fn(&PadSide) -> usize| sides.iter().flatten().map(of).sum::<usize>();
         let has_no_mask = |side: &&Side| {
@@ -653,17 +649,13 @@ impl PadStatistics {
                 "The source names no component for a pad, so it is not in the pitch among pads of one component.",
             ),
             (
-                [Side::Top, Side::Bottom].iter().filter(has_no_mask).count(),
+                SIDES.iter().filter(has_no_mask).count(),
                 "no-mask",
                 "The source has no solder mask on a side, so the exposed area of its pads is unknown.",
             ),
         ];
-        let found = found.into_iter().filter(|(count, _, _)| *count > 0);
-        let notes = found.map(|(count, code, text)| {
-            note(code, text).times(u32::try_from(count).unwrap_or(u32::MAX))
-        });
         Self {
-            notes: notes.collect(),
+            notes: notes(found),
             sides,
         }
     }

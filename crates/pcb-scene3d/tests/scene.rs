@@ -61,10 +61,7 @@ fn board() -> Board {
                 corner_radius: mm(0.1),
             },
             size: Size::new(mm(0.8), mm(0.9)),
-            copper: Some(LayerSpan {
-                from: Layer::TOP_COPPER,
-                to: Layer::TOP_COPPER,
-            }),
+            copper: Some(LayerSpan::on(Layer::TOP_COPPER)),
             mask: [true, false],
             ..Pad::default()
         });
@@ -84,17 +81,14 @@ fn board() -> Board {
         }),
         ..Pad::default()
     });
-    b.tracks.push(Track {
-        layer: Layer::TOP_COPPER,
-        width: mm(0.25),
-        shape: Shape::Line {
+    b.tracks.push(Track::new(
+        Layer::TOP_COPPER,
+        mm(0.25),
+        Shape::Line {
             start: Point::from_mm(5.8, 5.0),
             end: Point::from_mm(15.0, 5.0),
         },
-        net: None,
-        component: None,
-        id: None,
-    });
+    ));
     b
 }
 
@@ -219,23 +213,15 @@ fn bottom_models_keep_their_kicad_world_placement() {
 fn draws_silkscreen_text() {
     let mut b = board();
     let text = ecad_model::geometry::Text {
-        text: "R1".into(),
-        position: Point::from_mm(5.0, 7.0),
-        rotation: 0.0,
         style: ecad_model::geometry::TextStyle {
             height: mm(1.0),
             ..Default::default()
         },
-        visible: true,
+        ..ecad_model::geometry::Text::new("R1", Point::from_mm(5.0, 7.0))
     };
     b.texts.push(ecad_model::board::BoardText {
-        layer: Layer::Silkscreen(Side::Top),
-        text,
-        role: ecad_model::board::TextRole::Plain,
         component: Some(0),
-        knockout: false,
-        frame: None,
-        id: None,
+        ..ecad_model::board::BoardText::new(Layer::Silkscreen(Side::Top), text)
     });
     let scene = build_scene(&b, &SceneOptions::default());
     let silk = scene
@@ -268,10 +254,7 @@ fn rotated_bottom_pad_and_stencil_align_in_both_views() {
         position: Point::from_mm(15.0, 5.0),
         rotation: 90.0,
         layer_overrides: vec![(Layer::BOTTOM_COPPER, face.clone())],
-        copper: Some(LayerSpan {
-            from: Layer::BOTTOM_COPPER,
-            to: Layer::BOTTOM_COPPER,
-        }),
+        copper: Some(LayerSpan::on(Layer::BOTTOM_COPPER)),
         mask: [false, true],
         paste: [false, true],
         ..Default::default()
@@ -288,18 +271,16 @@ fn rotated_bottom_pad_and_stencil_align_in_both_views() {
     assert!(near(rings[1][0], [14.0, 7.1]), "{:?}", rings[1][0]);
     b.pads = vec![pad];
     b.graphics.push(Graphic {
-        layer: Layer::SolderPaste(Side::Top),
-        shape: Shape::Polygon(Polygon::simple(Contour::rect(
-            Point::from_mm(2.0, 2.0),
-            Point::from_mm(3.0, 4.0),
-        ))),
-        stroke: Stroke::default(),
         filled: true,
         component: Some(0),
-        net: None,
-        clear: false,
-        keepout: None,
-        id: None,
+        ..Graphic::new(
+            Layer::SolderPaste(Side::Top),
+            Shape::Polygon(Polygon::simple(Contour::rect(
+                Point::from_mm(2.0, 2.0),
+                Point::from_mm(3.0, 4.0),
+            ))),
+            Stroke::default(),
+        )
     });
     let scene = build_scene(&b, &SceneOptions::default());
     let mesh = |name: &str| scene.meshes.iter().find(|m| m.name == name).unwrap();
@@ -348,10 +329,7 @@ fn face_specific_pad_margins_and_stencil_only_pads() {
         Vec::<Polygon>::new()
     );
     b.pads = vec![pad.clone()];
-    pad.copper = Some(LayerSpan {
-        from: Layer::BOTTOM_COPPER,
-        to: Layer::BOTTOM_COPPER,
-    });
+    pad.copper = Some(LayerSpan::on(Layer::BOTTOM_COPPER));
     pad.position = Point::from_mm(8.0, 4.0);
     pad.paste = [true, false];
     pad.paste_margin = None;
@@ -568,17 +546,14 @@ fn a_board_with_one_copper_layer_has_a_bare_side() {
         "{height}"
     );
     // Copper drawn there makes the layer real, whatever the count says.
-    b.tracks.push(Track {
-        layer: Layer::BOTTOM_COPPER,
-        width: mm(0.2),
-        shape: Shape::Line {
+    b.tracks.push(Track::new(
+        Layer::BOTTOM_COPPER,
+        mm(0.2),
+        Shape::Line {
             start: Point::from_mm(-3.0, 3.0),
             end: Point::from_mm(3.0, 3.0),
         },
-        net: None,
-        component: None,
-        id: None,
-    });
+    ));
     let scene = build_scene(&b, &SceneOptions::default());
     assert!(on(&scene, SceneLayer::BottomCopper));
 }

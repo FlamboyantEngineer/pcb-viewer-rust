@@ -21,7 +21,7 @@ fn is_left_out(wireframe: bool, m: &CpuMesh) -> bool {
 
 /// Whether a mesh is the body of a board, or of a rigid or flexible region of one.
 pub(super) fn is_laminate(m: &CpuMesh) -> bool {
-    !m.is_model() && matches!(m.surface, Surface::Laminate | Surface::FlexLaminate)
+    !m.is_model() && m.surface.is_laminate()
 }
 
 /// How far [`Scene3dView::dim`](super::Scene3dView::dim) fades the rest of the scene by default while nets are

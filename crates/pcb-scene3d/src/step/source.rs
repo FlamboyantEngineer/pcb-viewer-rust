@@ -20,7 +20,7 @@ use super::{
 };
 use crate::feature::Feature;
 use crate::loaders::{LoadedModel, ModelError};
-use crate::math::{IDENTITY, Mat4, apply, cross, dot, length, mul, normalize, sub};
+use crate::math::{IDENTITY, Mat4, apply, cross, distance, dot, length, mul, normalize, sub};
 
 /// A point or a direction.
 pub type Vec3 = [f64; 3];
@@ -413,8 +413,9 @@ pub(crate) struct Shape {
     /// The faces that can be drawn. One too thin to see has no triangles.
     pub(crate) faces: BTreeMap<u64, Vec<[Vec3; 3]>>,
     pub(crate) edges: BTreeMap<u64, Vec<Vec3>>,
-    /// The faces of what looks like a thing of its own on a body.
-    features: Vec<Vec<u64>>,
+    /// The faces of each shell that has some to draw, by its id: first those of its body, then those of each thing
+    /// that looks like one of its own on it. The wall of a void is all one.
+    pub(crate) groups: BTreeMap<u64, Vec<Vec<u64>>>,
 }
 
 /// What is made of the records of a file, once for all copies of a [`Source`].
@@ -476,23 +477,13 @@ impl Source {
         let placements = index
             .shell_placements(fallback)
             .ok_or(ModelError::TooLarge("assembly placements"))?;
-        let mut ids: Vec<u64> = Vec::new();
         for (&id, records) in &index.records {
-            if records.iter().any(|r| is_shell(r)) {
-                ids.push(id);
-            }
-        }
-        for id in ids {
+            let Some(record) = records.iter().find(|r| is_shell(r)) else {
+                continue;
+            };
             let owner = index.solid_of_shell.get(&id).copied();
             let body = owner.unwrap_or(id);
             let is_void = index.void_shells.contains(&id);
-            let Some(record) = index
-                .records
-                .get(&id)
-                .and_then(|r| r.iter().find(|r| is_shell(r)))
-            else {
-                continue;
-            };
             let solid = |name| index.record(body, name).is_some();
             let is_solid = solid("MANIFOLD_SOLID_BREP") || solid("BREP_WITH_VOIDS");
             let placed = placements.get(&id);
@@ -931,21 +922,25 @@ impl Source {
     /// As [`Self::read`].
     pub fn inferred_groups(&self) -> Result<Vec<Group>, ModelError> {
         let shape = self.shape(&AtomicBool::new(false))?;
+        let mut sides: HashMap<u64, Vec<u64>> = HashMap::new();
+        for (&id, face) in &self.faces {
+            for e in face.edges() {
+                sides.entry(e.edge).or_default().push(id);
+            }
+        }
         let mut out = Vec::new();
-        for faces in &shape.features {
+        let standing = shape.groups.values().flat_map(|own| own.iter().skip(1));
+        for faces in standing {
             let Some(body) = (faces.first()).and_then(|f| self.body_of(Feature::Face(*f))) else {
                 continue;
             };
             let own: BTreeSet<u64> = faces.iter().copied().collect();
-            let edges = |faces: &BTreeSet<u64>| -> BTreeSet<u64> {
-                let faces = faces.iter().filter_map(|f| self.faces.get(f));
-                faces.flat_map(Face::edges).map(|e| e.edge).collect()
-            };
-            let beside = edges(&self.neighbours(&own));
-            let boundary = edges(&own).into_iter().filter(|e| beside.contains(e));
+            let edges = own.iter().filter_map(|f| self.faces.get(f));
+            let edges: BTreeSet<u64> = edges.flat_map(Face::edges).map(|e| e.edge).collect();
+            let is_boundary = |e: &u64| sides[e].iter().any(|f| !own.contains(f));
             out.push(Group {
                 body,
-                boundary: boundary.collect(),
+                boundary: edges.into_iter().filter(is_boundary).collect(),
                 faces: faces.clone(),
             });
         }
@@ -988,11 +983,14 @@ impl Source {
             }
             let edges = shell.edges.iter();
             (shape.edges).extend(edges.map(|(id, line)| (*id, line.iter().map(mm).collect())));
-            if !index.void_shells.contains(&shell.id) {
-                let groups = super::parts::features(index, &shell.faces);
-                let standing = groups.iter().skip(1);
-                (shape.features)
-                    .extend(standing.map(|g| g.iter().map(|&i| shell.faces[i].id).collect()));
+            if !shell.faces.is_empty() {
+                let groups = if index.void_shells.contains(&shell.id) {
+                    vec![(0..shell.faces.len()).collect()]
+                } else {
+                    super::parts::features(index, &shell.faces)
+                };
+                let ids = |g: &Vec<usize>| g.iter().map(|&i| shell.faces[i].id).collect();
+                (shape.groups).insert(shell.id, groups.iter().map(ids).collect());
             }
             shown.add(&shell);
             Ok(())
@@ -1050,6 +1048,20 @@ impl Source {
     /// As [`Self::read`].
     pub fn polyline(&self, edge: u64) -> Result<Vec<Vec3>, ModelError> {
         Ok(self.chords(self.shape(&AtomicBool::new(false))?, edge))
+    }
+
+    /// The points along a loop.
+    pub(crate) fn line(&self, shape: &Shape, edges: &[Coedge]) -> Vec<Vec3> {
+        let mut out: Vec<Vec3> = Vec::new();
+        for e in edges {
+            let mut points = self.chords(shape, e.edge);
+            if !e.forward {
+                points.reverse();
+            }
+            let skip = usize::from(!out.is_empty());
+            out.extend(points.into_iter().skip(skip));
+        }
+        out
     }
 
     pub(crate) fn chords(&self, shape: &Shape, edge: u64) -> Vec<Vec3> {
@@ -1141,9 +1153,8 @@ impl Index<'_> {
             };
             Some((occurrence, m))
         };
-        let related = (self.records.values().flatten())
-            .filter(|r| r.name == "CONTEXT_DEPENDENT_SHAPE_REPRESENTATION");
-        related.filter_map(|r| placement(r)).collect()
+        let related = (self.all()).filter(|r| r.name == "CONTEXT_DEPENDENT_SHAPE_REPRESENTATION");
+        related.filter_map(placement).collect()
     }
 
     fn frame(&self, id: u64, scale: f64) -> Frame {
@@ -1226,10 +1237,6 @@ fn read_edge(index: &Index, id: u64, scale: f64) -> Option<Edge> {
         vertices,
         curve,
     })
-}
-
-pub(crate) fn distance(a: Vec3, b: Vec3) -> f64 {
-    length(sub(a, b))
 }
 
 pub(crate) fn half(a: Vec3, b: Vec3) -> Vec3 {

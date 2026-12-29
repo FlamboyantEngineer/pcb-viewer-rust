@@ -8,7 +8,7 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 use super::cone;
 use super::geometry::{Cone, Conic, Curve, ElementarySurface, StepSurface, SweptCurve};
 use super::normalize_spline_domain;
-use truck_geometry::prelude::{Processor, RevolutedCurve};
+use truck_geometry::prelude::{BSplineSurface, KnotVec, Processor, RevolutedCurve};
 use truck_meshalgo::prelude::*;
 use truck_topology::compress::{CompressedFace, CompressedShell};
 
@@ -373,6 +373,51 @@ impl ParameterDivision2D for Surface {
     }
 }
 
+/// Where the search for `point` on a spline surface starts without a hint: the parameters of the nearest place among
+/// those of a grid. The kernel finds the same ones, but works out the basis of both directions again for each of the
+/// 2601 places. `place` gives the point that a sum of control points stands for.
+fn nearest_of_grid<P: control_point::ControlPoint<f64>>(
+    surface: &BSplineSurface<P>,
+    point: Point3,
+    place: impl Fn(P) -> Point3,
+) -> (f64, f64) {
+    /// As in the kernel.
+    const DIVISION: usize = 50;
+    // Each line of the grid in one direction, with the control points that count there.
+    let lines = |knots: &KnotVec, degree: usize| -> Vec<(f64, Vec<(usize, f64)>)> {
+        let (from, to) = (knots[0], knots[knots.len() - 1]);
+        let line = |i: usize| {
+            let part = i as f64 / DIVISION as f64;
+            let at = from * (1.0 - part) + to * part;
+            let basis = knots.bspline_basis_functions(degree, at).into_iter();
+            (at, basis.enumerate().filter(|(_, b)| *b != 0.0).collect())
+        };
+        (0..=DIVISION).map(line).collect()
+    };
+    let us = lines(surface.uknot_vec(), surface.udegree());
+    let vs = lines(surface.vknot_vec(), surface.vdegree());
+    let points = surface.control_points();
+    let mut nearest = (0.0, 0.0);
+    let mut least = f64::INFINITY;
+    for (u, rows) in &us {
+        for (v, columns) in &vs {
+            // Summed in the order of the kernel, for the same digits.
+            let mut sum = P::origin();
+            for (row, b0) in rows.iter().filter_map(|(i, b)| Some((points.get(*i)?, b))) {
+                for (p, b1) in columns.iter().filter_map(|(i, b)| Some((row.get(*i)?, b))) {
+                    sum += p.to_vec() * (b0 * b1);
+                }
+            }
+            let away = place(sum).distance2(point);
+            if away < least {
+                least = away;
+                nearest = (*u, *v);
+            }
+        }
+    }
+    nearest
+}
+
 impl SearchParameter<D2> for Surface {
     type Point = Point3;
     fn search_parameter<H: Into<SPHint2D>>(
@@ -387,6 +432,15 @@ impl SearchParameter<D2> for Surface {
         if !self.spline() {
             return self.0.search_parameter(point, hint, trials);
         }
+        let hint = match (hint.into(), &self.0) {
+            (SPHint2D::None, StepSurface::BSplineSurface(s)) => {
+                nearest_of_grid(s, point, |p| p).into()
+            }
+            (SPHint2D::None, StepSurface::NurbsSurface(s)) => {
+                nearest_of_grid(s.non_rationalized(), point, Homogeneous::to_point).into()
+            }
+            (hint, _) => hint,
+        };
         // A CAD edge can be within the requested tolerance without lying
         // exactly on its supporting surface. Reuse the preceding UV solution.
         let (u, v) = self
@@ -451,7 +505,7 @@ impl ParametricSurface3D for Surface {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use truck_geometry::prelude::{BSplineCurve, BSplineSurface, KnotVec, NurbsCurve, Plane};
+    use truck_geometry::prelude::{BSplineCurve, NurbsCurve, NurbsSurface, Plane};
     use truck_topology::compress::CompressedEdge;
 
     fn plane() -> StepSurface {
@@ -538,6 +592,43 @@ mod tests {
         let (xs, ys) = surface.parameter_division(((0., 1.), (0., 1.)), 1e-6);
         assert_eq!(xs.len(), 65);
         assert_eq!(ys, [0., 1.]);
+    }
+
+    #[test]
+    fn a_search_starts_where_the_kernel_starts_it() {
+        // Neither knot vector is even, and one has a corner within.
+        let knots = || {
+            let v = KnotVec::from(vec![0., 0., 0., 0.3, 0.3, 1., 1., 1.]);
+            (KnotVec::from(vec![-1., -1., -1., 0.5, 2., 2., 2.]), v)
+        };
+        let height = |i: usize, k: usize| ((i * 7 + k * 5) % 6) as f64 * 0.31;
+        let row = |i: usize| (0..5).map(move |k| Point3::new(i as f64, k as f64, height(i, k)));
+        let plain = BSplineSurface::new(knots(), (0..4).map(|i| row(i).collect()).collect());
+        let weighted = |i: usize| {
+            let weight = move |k: usize| 0.5 + ((i + 2 * k) % 3) as f64;
+            let points = row(i).enumerate();
+            points.map(move |(k, p)| Vector4::from_point_weight(p, weight(k)))
+        };
+        let rational = (0..4).map(|i| weighted(i).collect()).collect();
+        let rational = NurbsSurface::new(BSplineSurface::new(knots(), rational));
+        let kernel = |s: &dyn Fn(f64, f64) -> Point3, p: Point3| {
+            let mut best = (f64::INFINITY, (0., 0.));
+            for (i, j) in (0..=50).flat_map(|i| (0..=50).map(move |j| (i, j))) {
+                let (a, b) = (f64::from(i) / 50., f64::from(j) / 50.);
+                let at = (-(1. - a) + 2. * a, 0. * (1. - b) + b);
+                let away = s(at.0, at.1).distance2(p);
+                if away < best.0 {
+                    best = (away, at);
+                }
+            }
+            best.1
+        };
+        for p in (0..40).map(|n| Point3::new(f64::from(n % 7) * 0.6, f64::from(n % 9) * 0.5, 0.4)) {
+            let found = nearest_of_grid(&plain, p, |p| p);
+            assert_eq!(found, kernel(&|u, v| plain.subs(u, v), p));
+            let found = nearest_of_grid(rational.non_rationalized(), p, Homogeneous::to_point);
+            assert_eq!(found, kernel(&|u, v| rational.subs(u, v), p));
+        }
     }
 
     #[test]

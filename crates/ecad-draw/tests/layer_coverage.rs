@@ -44,17 +44,8 @@ fn a_back_layer_has_one_ink_over_a_zone_pad_and_round_ended_tracks() {
     });
     let zone = Contour::rect(Point::from_mm(5.0, 4.0), Point::from_mm(10.0, 6.0));
     board.zones.push(Zone {
-        layer,
-        net: None,
-        outline: zone.clone(),
-        fill: vec![Polygon::simple(zone)],
-        priority: 0,
-        holes: Vec::new(),
-        keepout: None,
-        component: None,
-        name: None,
-        id: None,
-        settings: None,
+        fill: vec![Polygon::simple(zone.clone())],
+        ..Zone::new(layer, zone)
     });
     board.pads.push(Pad {
         shape: PadShape::Rect,
@@ -64,17 +55,14 @@ fn a_back_layer_has_one_ink_over_a_zone_pad_and_round_ended_tracks() {
         ..Pad::default()
     });
     for (from, to) in [(1.0, 5.0), (5.0, 8.0)] {
-        board.tracks.push(Track {
+        board.tracks.push(Track::new(
             layer,
-            width: mm(1.0),
-            net: None,
-            component: None,
-            shape: Shape::Line {
+            mm(1.0),
+            Shape::Line {
                 start: Point::from_mm(from, 5.0),
                 end: Point::from_mm(to, 5.0),
             },
-            id: None,
-        });
+        ));
     }
     let d = board_drawing(&board, &BoardOptions::default());
     let bottom = d.layer(&layer.key()).unwrap();
@@ -261,7 +249,7 @@ fn substrate_covers_every_outline_and_islands_in_cutouts() {
 /// antipads of vias on another net; no via land is drawn.
 #[test]
 fn negative_plane_layers_draw_the_plane_minus_items_and_antipads() {
-    use ecad_model::board::{Via, ViaProtection};
+    use ecad_model::board::Via;
     let mut board = Board {
         copper_layer_count: 4,
         ..Board::default()
@@ -275,44 +263,27 @@ fn negative_plane_layers_draw_the_plane_minus_items_and_antipads() {
     let plane = Layer::Copper(1);
     board.negative_planes.push(plane);
     board.zones.push(Zone {
-        layer: plane,
         net: Some(gnd),
-        outline: Contour::rect(Point::from_mm(1.0, 1.0), Point::from_mm(19.0, 19.0)),
-        fill: Vec::new(),
-        priority: 0,
-        holes: Vec::new(),
-        keepout: None,
-        component: None,
-        name: None,
-        id: None,
-        settings: None,
+        ..Zone::new(
+            plane,
+            Contour::rect(Point::from_mm(1.0, 1.0), Point::from_mm(19.0, 19.0)),
+        )
     });
     for (x, net) in [(5.0, Some(sig)), (15.0, Some(gnd))] {
         board.vias.push(Via {
-            position: Point::from_mm(x, 10.0),
-            diameter: mm(0.6),
-            drill: mm(0.3),
-            span: LayerSpan::THROUGH,
             net,
-            mask: [ecad_model::board::ViaMask::Covered; 2],
-            layer_diameters: Vec::new(),
-            protection: ViaProtection::default(),
-            component: None,
-            id: None,
+            ..Via::new(Point::from_mm(x, 10.0), mm(0.6), mm(0.3))
         });
     }
     // A split line drawn on the plane removes copper.
-    board.tracks.push(Track {
-        layer: plane,
-        width: mm(0.5),
-        net: None,
-        component: None,
-        shape: Shape::Line {
+    board.tracks.push(Track::new(
+        plane,
+        mm(0.5),
+        Shape::Line {
             start: Point::from_mm(10.0, 1.0),
             end: Point::from_mm(10.0, 19.0),
         },
-        id: None,
-    });
+    ));
     let d = board_drawing(&board, &BoardOptions::default());
     let l = d.layer(&plane.key()).unwrap();
     let mesh = Mesh2::board_layer(l);
@@ -368,18 +339,15 @@ fn mask_and_paste_graphics_are_drawn_like_pad_openings() {
     };
     let mask = Layer::SolderMask(Side::Top);
     let graphic = |layer, shape, width, filled| Graphic {
-        layer,
-        shape,
-        stroke: Stroke {
-            width,
-            ..Stroke::default()
-        },
         filled,
-        component: None,
-        net: None,
-        clear: false,
-        keepout: None,
-        id: None,
+        ..Graphic::new(
+            layer,
+            shape,
+            Stroke {
+                width,
+                ..Stroke::default()
+            },
+        )
     };
     let square = |x: f64| Shape::Rect {
         min: Point::from_mm(x - 1.0, -1.0),
@@ -403,10 +371,7 @@ fn mask_and_paste_graphics_are_drawn_like_pad_openings() {
         position: Point::from_mm(-1.0, 0.0),
         shape: PadShape::Rect,
         size: Size::new(mm(2.0), mm(2.0)),
-        copper: Some(LayerSpan {
-            from: Layer::TOP_COPPER,
-            to: Layer::TOP_COPPER,
-        }),
+        copper: Some(LayerSpan::on(Layer::TOP_COPPER)),
         mask: [true, false],
         paste: [true, false],
         ..Pad::default()
@@ -440,17 +405,11 @@ fn unfilled_zones_and_keepouts_show_their_outline() {
     };
     for (keepout, x) in [(false, 0.0), (true, 20.0)] {
         board.zones.push(Zone {
-            layer: Layer::TOP_COPPER,
-            net: None,
-            outline: Contour::rect(Point::from_mm(x, 0.0), Point::from_mm(x + 10.0, 10.0)),
-            holes: Vec::new(),
-            fill: Vec::new(),
-            priority: 0,
             keepout: keepout.then_some(ecad_model::board::KeepOut::ALL),
-            component: None,
-            name: None,
-            id: None,
-            settings: None,
+            ..Zone::new(
+                Layer::TOP_COPPER,
+                Contour::rect(Point::from_mm(x, 0.0), Point::from_mm(x + 10.0, 10.0)),
+            )
         });
     }
     let d = board_drawing(&board, &BoardOptions::default());
@@ -470,20 +429,15 @@ fn zone_outlines_are_hairlines_and_include_their_holes() {
         ..Board::default()
     };
     board.zones.push(Zone {
-        layer: Layer::TOP_COPPER,
-        net: None,
-        outline: Contour::rect(Point::from_mm(0.0, 0.0), Point::from_mm(10.0, 10.0)),
         holes: vec![Contour::rect(
             Point::from_mm(4.0, 4.0),
             Point::from_mm(6.0, 6.0),
         )],
-        fill: Vec::new(),
-        priority: 0,
         keepout: Some(ecad_model::board::KeepOut::ALL),
-        component: None,
-        name: None,
-        id: None,
-        settings: None,
+        ..Zone::new(
+            Layer::TOP_COPPER,
+            Contour::rect(Point::from_mm(0.0, 0.0), Point::from_mm(10.0, 10.0)),
+        )
     });
     let d = board_drawing(&board, &BoardOptions::default());
     let copper = d.layer(&Layer::TOP_COPPER.key()).unwrap();
@@ -518,21 +472,18 @@ fn keepout_graphics_are_outlined_not_copper() {
             board.negative_planes.push(Layer::TOP_COPPER);
         }
         board.graphics.push(Graphic {
-            layer: Layer::TOP_COPPER,
-            shape: Shape::Line {
-                start: Point::from_mm(0.0, 0.0),
-                end: Point::from_mm(10.0, 0.0),
-            },
-            stroke: Stroke {
-                width: mm(2.0),
-                ..Stroke::default()
-            },
-            filled: false,
-            component: None,
-            net: None,
-            clear: false,
             keepout: Some(KeepOut::ALL),
-            id: None,
+            ..Graphic::new(
+                Layer::TOP_COPPER,
+                Shape::Line {
+                    start: Point::from_mm(0.0, 0.0),
+                    end: Point::from_mm(10.0, 0.0),
+                },
+                Stroke {
+                    width: mm(2.0),
+                    ..Stroke::default()
+                },
+            )
         });
         let d = board_drawing(&board, &BoardOptions::default());
         let copper = d.layer(&Layer::TOP_COPPER.key()).unwrap();
@@ -574,32 +525,21 @@ fn keepout_graphics_are_outlined_not_copper() {
 /// larger than the drill), and paste openings grow per axis with the paste ratio.
 #[test]
 fn via_lands_per_layer_and_paste_per_axis() {
-    use ecad_model::board::{Via, ViaMask, ViaProtection};
+    use ecad_model::board::Via;
     use ecad_model::layer::Side;
     let mut board = Board {
         copper_layer_count: 4,
         ..Board::default()
     };
     board.vias.push(Via {
-        position: Point::from_mm(0.0, 0.0),
-        diameter: mm(0.6),
-        drill: mm(0.3),
-        span: LayerSpan::THROUGH,
-        net: None,
-        mask: [ViaMask::Covered; 2],
         layer_diameters: vec![(Layer::Copper(1), mm(0.9)), (Layer::Copper(2), mm(0.3))],
-        protection: ViaProtection::default(),
-        component: None,
-        id: None,
+        ..Via::new(Point::from_mm(0.0, 0.0), mm(0.6), mm(0.3))
     });
     board.pads.push(Pad {
         shape: PadShape::Rect,
         position: Point::from_mm(10.0, 0.0),
         size: Size::new(mm(2.0), mm(1.0)),
-        copper: Some(LayerSpan {
-            from: Layer::TOP_COPPER,
-            to: Layer::TOP_COPPER,
-        }),
+        copper: Some(LayerSpan::on(Layer::TOP_COPPER)),
         paste: [true, false],
         paste_margin: Some(mm(0.1)),
         paste_margin_ratio: Some(0.1),
@@ -638,7 +578,7 @@ fn via_lands_per_layer_and_paste_per_axis() {
 /// not connected to the zone's net.
 #[test]
 fn negative_plane_zones_keep_their_holes() {
-    use ecad_model::board::{Via, ViaMask, ViaProtection};
+    use ecad_model::board::Via;
     let mut board = Board {
         copper_layer_count: 4,
         negative_planes: vec![Layer::Copper(1)],
@@ -646,33 +586,20 @@ fn negative_plane_zones_keep_their_holes() {
     };
     board.nets.push(ecad_model::board::Net::new("GND"));
     board.zones.push(Zone {
-        layer: Layer::Copper(1),
         net: Some(0),
-        outline: Contour::rect(Point::from_mm(0.0, 0.0), Point::from_mm(20.0, 20.0)),
         holes: vec![Contour::rect(
             Point::from_mm(5.0, 5.0),
             Point::from_mm(15.0, 15.0),
         )],
-        fill: Vec::new(),
-        priority: 0,
-        keepout: None,
-        component: None,
-        name: None,
-        id: None,
-        settings: None,
+        ..Zone::new(
+            Layer::Copper(1),
+            Contour::rect(Point::from_mm(0.0, 0.0), Point::from_mm(20.0, 20.0)),
+        )
     });
     for x in [2.0, 10.0] {
         board.vias.push(Via {
-            position: Point::from_mm(x, 10.0),
-            diameter: mm(0.6),
-            drill: mm(0.3),
-            span: LayerSpan::THROUGH,
             net: Some(0),
-            mask: [ViaMask::Covered; 2],
-            layer_diameters: Vec::new(),
-            protection: ViaProtection::default(),
-            component: None,
-            id: None,
+            ..Via::new(Point::from_mm(x, 10.0), mm(0.6), mm(0.3))
         });
     }
     let plane = ecad_draw::board::negative_plane(&board, Layer::Copper(1)).unwrap();
@@ -719,17 +646,11 @@ fn drill_centres_determine_plane_connections_after_pad_rotation() {
         ..Board::default()
     };
     board.zones.push(Zone {
-        layer: plane,
         net: Some(0),
-        outline: Contour::rect(Point::ZERO, Point::from_mm(10.0, 10.0)),
-        fill: Vec::new(),
-        priority: 0,
-        holes: Vec::new(),
-        keepout: None,
-        component: None,
-        name: None,
-        id: None,
-        settings: None,
+        ..Zone::new(
+            plane,
+            Contour::rect(Point::ZERO, Point::from_mm(10.0, 10.0)),
+        )
     });
     for (y, offset) in [(9.5, 1.0), (10.5, -1.0)] {
         board.pads.push(Pad {
@@ -760,17 +681,8 @@ fn a_split_plane_also_stops_at_routed_edges() {
         cutouts: vec![Contour::rect(p(3.0, 3.0), p(5.0, 5.0))],
         negative_planes: vec![Layer::TOP_COPPER],
         zones: vec![Zone {
-            layer: Layer::TOP_COPPER,
             net: Some(0),
-            outline: Contour::rect(p(1.0, 1.0), p(15.0, 9.0)),
-            fill: Vec::new(),
-            priority: 0,
-            holes: Vec::new(),
-            keepout: None,
-            component: None,
-            name: None,
-            id: None,
-            settings: None,
+            ..Zone::new(Layer::TOP_COPPER, Contour::rect(p(1.0, 1.0), p(15.0, 9.0)))
         }],
         ..Board::default()
     };

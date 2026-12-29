@@ -1,14 +1,14 @@
 //! Via spans, stacks and chains of boards small enough to work out by hand (`specs/STATISTICS-SPANS.md`).
-#![cfg(feature = "statistics")]
-
 use ecad_model::board::{Drill, Graphic, Hole, Net, Track, Via, ViaProtection, Zone};
 use ecad_model::fabrication::{Evidence, HoleFunction, HoleRecord};
-use ecad_model::geometry::{Contour, Point, Polygon, Shape, Stroke, mm};
+use ecad_model::geometry::{Contour, Polygon, Shape, Stroke, mm};
 use ecad_model::layer::{Layer, LayerSpan, StackEntry, StackMaterial};
 use ecad_model::stackup::{ViaKind, ViaSpan};
 use ecad_model::statistics::spans::{ChainCount, ViaSpanStatistics};
 use ecad_model::statistics::{DetailOptions, Measurements, Provenance, StatisticsOptions};
 use ecad_model::{Board, Owner};
+
+use crate::common::{at, near};
 
 /// The copper layers of a board of six, from the top.
 const L: [Layer; 6] = [
@@ -19,10 +19,6 @@ const L: [Layer; 6] = [
     Layer::Copper(4),
     Layer::BOTTOM_COPPER,
 ];
-
-fn at(x: f64, y: f64) -> Point {
-    Point::from_mm(x, y)
-}
 
 fn span(from: usize, to: usize) -> LayerSpan {
     LayerSpan {
@@ -70,7 +66,7 @@ fn rows(counts: &[ChainCount]) -> Vec<(usize, LayerSpan, usize)> {
 
 #[track_caller]
 fn close(value: f64, expected: f64) {
-    assert!((value - expected).abs() < 1e-6, "{value} is not {expected}");
+    near(value, expected, 1e-6);
 }
 
 /// PV-STAT-20.1, 20.2: vias by their layers, and how many spans of each kind there are.

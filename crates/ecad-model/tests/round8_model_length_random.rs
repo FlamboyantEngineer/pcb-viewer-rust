@@ -1,8 +1,6 @@
 //! Round 8: what must hold for any net, checked on random small ones.
 
-use ecad_model::board::{
-    Board, Drill, Net, Pad, PadKind, PadShape, Track, Via, ViaMask, ViaProtection,
-};
+use ecad_model::board::{Board, Drill, Net, Pad, PadKind, PadShape, Track, Via};
 use ecad_model::geometry::{Coord, Point, Shape, Size, mm};
 use ecad_model::layer::LayerSpan;
 use ecad_model::length::{NetLengths, compute};
@@ -78,26 +76,15 @@ fn random_net(r: &mut Random) -> Board {
             }
         };
         b.tracks.push(Track {
-            layer: l,
-            width: r.below(4) * mm(0.13),
-            shape,
             net: Some(0),
-            component: None,
-            id: None,
+            ..Track::new(l, r.below(4) * mm(0.13), shape)
         });
     }
     for _ in 0..r.below(4) {
         b.vias.push(Via {
-            position: r.point(),
-            diameter: mm(0.4),
-            drill: mm(0.2),
             span: LayerSpan::on(layer(r)),
             net: Some(0),
-            mask: [ViaMask::Covered; 2],
-            layer_diameters: Vec::new(),
-            protection: ViaProtection::default(),
-            component: None,
-            id: None,
+            ..Via::new(r.point(), mm(0.4), mm(0.2))
         });
     }
     b
@@ -186,27 +173,19 @@ fn lengths_do_not_depend_on_order_direction_place_or_the_index() {
         for i in 0..40 {
             let at = Point::new(mm(100.0) + i * mm(1.0), 0);
             c.tracks.push(Track {
-                layer: b.copper_layers()[0],
-                width: mm(0.2),
-                shape: Shape::Line {
-                    start: at,
-                    end: at + Point::new(0, mm(0.5)),
-                },
                 net: Some(0),
-                component: None,
-                id: None,
+                ..Track::new(
+                    b.copper_layers()[0],
+                    mm(0.2),
+                    Shape::Line {
+                        start: at,
+                        end: at + Point::new(0, mm(0.5)),
+                    },
+                )
             });
             c.vias.push(Via {
-                position: at + Point::new(0, mm(5.0)),
-                diameter: mm(0.4),
-                drill: mm(0.2),
-                span: LayerSpan::THROUGH,
                 net: Some(0),
-                mask: [ViaMask::Covered; 2],
-                layer_diameters: Vec::new(),
-                protection: ViaProtection::default(),
-                component: None,
-                id: None,
+                ..Via::new(at + Point::new(0, mm(5.0)), mm(0.4), mm(0.2))
             });
         }
         let indexed = net(&c);

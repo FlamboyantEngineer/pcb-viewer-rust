@@ -1,7 +1,5 @@
 //! KiCad labels: their overbars, the pen of their text and where the text sits.
 
-use std::collections::BTreeMap;
-
 use ecad_draw::font::StrokeStyle;
 use ecad_draw::sheet::{SheetTheme, kicad_label, label_outline, sheet_drawing};
 use ecad_draw::{Anchor, Bounds, Item, Prim, line_width};
@@ -10,22 +8,18 @@ use ecad_model::schematic::{LabelKind, LabelShape, NetLabel, Pin, SchSymbol, She
 
 fn label(kind: LabelKind, text: &str, height: f64) -> NetLabel {
     NetLabel {
-        kind,
         shape: LabelShape::Passive,
-        text: Text {
-            text: text.into(),
-            position: Point::from_mm(10.0, 10.0),
-            rotation: 0.0,
-            style: TextStyle {
-                height: mm(height),
-                width: mm(height),
-                ..TextStyle::default()
+        ..NetLabel::new(
+            kind,
+            Text {
+                style: TextStyle {
+                    height: mm(height),
+                    width: mm(height),
+                    ..TextStyle::default()
+                },
+                ..Text::new(text, Point::from_mm(10.0, 10.0))
             },
-            visible: true,
-        },
-        graphics: vec![],
-        length: None,
-        parameters: BTreeMap::default(),
+        )
     }
 }
 

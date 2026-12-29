@@ -1,11 +1,9 @@
 //! Back drilled holes of boards small enough to work out by hand (`specs/STATISTICS-DRILLING.md`).
-#![cfg(feature = "statistics")]
-
 use std::f64::consts::PI;
 
-use ecad_model::board::{Drill, Hole, Pad, PadShape, StackRegion, Via, ViaProtection};
+use ecad_model::board::{Drill, Hole, StackRegion, Via, ViaProtection};
 use ecad_model::fabrication::{DiameterBasis, Evidence, HoleFunction, HoleRecord};
-use ecad_model::geometry::{Contour, Point, Polygon, Size, mm};
+use ecad_model::geometry::{Contour, Polygon, mm};
 use ecad_model::layer::{Layer, LayerSpan, StackEntry, StackMaterial};
 use ecad_model::statistics::drilling::DrillingStatistics;
 use ecad_model::statistics::mass::{InterconnectKind, MassStatistics};
@@ -14,19 +12,10 @@ use ecad_model::statistics::{
 };
 use ecad_model::{Board, Owner};
 
-const TOP: Layer = Layer::TOP_COPPER;
-const BOTTOM: Layer = Layer::BOTTOM_COPPER;
+use crate::common::{BOTTOM, TOP, at, land, near, span};
 
 /// The area of a circle for each square millimetre of its diameter.
 const DISC: f64 = PI / 4.0;
-
-fn at(x: f64, y: f64) -> Point {
-    Point::from_mm(x, y)
-}
-
-fn span(from: Layer, to: Layer) -> LayerSpan {
-    LayerSpan { from, to }
-}
 
 /// Foils of 0.05 mm with these dielectrics between them, on a board of 20 mm by 10 mm that copper covers on every layer.
 fn board(between: &[f64]) -> Board {
@@ -54,16 +43,6 @@ fn board(between: &[f64]) -> Board {
     b
 }
 
-fn land(x: f64, y: f64, w: f64, h: f64, layer: Layer) -> Pad {
-    Pad {
-        position: at(x, y),
-        shape: PadShape::Rect,
-        size: Size::new(mm(w), mm(h)),
-        copper: Some(span(layer, layer)),
-        ..Pad::default()
-    }
-}
-
 fn via(x: f64) -> Via {
     Via::new(at(x, 5.0), mm(0.5), mm(0.3))
 }
@@ -84,7 +63,7 @@ fn drill(x: f64, diameter: f64, layers: LayerSpan) -> Hole {
 fn from_below() -> Board {
     let mut b = board(&[0.5, 0.95]);
     b.vias.push(via(5.0));
-    b.holes.push(drill(5.0, 0.6, span(BOTTOM, BOTTOM)));
+    b.holes.push(drill(5.0, 0.6, LayerSpan::on(BOTTOM)));
     b
 }
 
@@ -111,8 +90,7 @@ fn mass(b: &Board) -> MassStatistics {
 
 #[track_caller]
 fn close(value: impl Into<Option<f64>>, expected: f64) {
-    let value = value.into().expect("a value");
-    assert!((value - expected).abs() < 1e-6, "{value} is not {expected}");
+    near(value, expected, 1e-6);
 }
 
 fn has_note(s: &DrillingStatistics, code: &str) -> bool {
@@ -188,7 +166,7 @@ fn a_back_drill_may_be_rounded_apart() {
 fn back_drills_enter_from_either_side() {
     let mut b = board(&[0.95, 0.5]);
     b.vias.push(via(5.0));
-    b.holes.push(drill(5.0, 0.6, span(TOP, TOP)));
+    b.holes.push(drill(5.0, 0.6, LayerSpan::on(TOP)));
     let s = drilling(&b);
     let h = &s.back_drilled.holes[0];
     assert_eq!(h.drills, [vec![Owner::Hole(0)], vec![]]);
@@ -200,8 +178,8 @@ fn back_drills_enter_from_either_side() {
     // 0.35 mm from the top, 0.45 mm from the bottom, and 0.80 mm between.
     let mut b = board(&[0.3, 0.7, 0.4]);
     b.vias.push(via(5.0));
-    b.holes.push(drill(5.0, 0.6, span(TOP, TOP)));
-    b.holes.push(drill(5.0, 0.7, span(BOTTOM, BOTTOM)));
+    b.holes.push(drill(5.0, 0.6, LayerSpan::on(TOP)));
+    b.holes.push(drill(5.0, 0.7, LayerSpan::on(BOTTOM)));
     let s = drilling(&b);
     let h = &s.back_drilled.holes[0];
     assert_eq!(h.drills, [vec![Owner::Hole(0)], vec![Owner::Hole(1)]]);
@@ -228,7 +206,7 @@ fn back_drills_enter_from_either_side() {
 fn a_stepped_back_drill_counts_each_depth_once() {
     let mut b = board(&[0.3, 0.7, 0.4]);
     b.vias.push(via(5.0));
-    b.holes.push(drill(5.0, 0.8, span(BOTTOM, BOTTOM)));
+    b.holes.push(drill(5.0, 0.8, LayerSpan::on(BOTTOM)));
     b.holes
         .push(drill(5.0, 0.6, span(Layer::Copper(2), BOTTOM)));
     let s = drilling(&b);
@@ -549,7 +527,7 @@ fn the_usual_plating_is_no_evidence() {
 #[test]
 fn a_back_drill_of_two_sizes_has_no_known_opening() {
     let mut b = from_below();
-    b.holes.push(drill(5.0, 0.8, span(BOTTOM, BOTTOM)));
+    b.holes.push(drill(5.0, 0.8, LayerSpan::on(BOTTOM)));
     b.fabrication.holes = vec![named(0), named(1)];
     let s = drilling(&b).back_drilled;
     let h = &s.holes[0];
@@ -595,7 +573,7 @@ fn a_slot_is_over_every_hole_at_its_centre() {
         blind(5.002, TOP, Layer::Copper(1)),
         blind(5.0, Layer::Copper(1), BOTTOM),
     ];
-    let mut slot = drill(5.0, 0.6, span(BOTTOM, BOTTOM));
+    let mut slot = drill(5.0, 0.6, LayerSpan::on(BOTTOM));
     slot.drill.slot_length = Some(mm(2.0));
     b.holes.push(slot);
     let of = |b: &Board| {
@@ -664,7 +642,7 @@ fn a_part_drill_is_no_hole_of_unknown_layers() {
     let mut plated = drill(5.0, 0.3, LayerSpan::THROUGH);
     plated.drill.plated = true;
     plated.span = None;
-    b.holes = vec![plated, drill(5.0, 0.6, span(BOTTOM, BOTTOM))];
+    b.holes = vec![plated, drill(5.0, 0.6, LayerSpan::on(BOTTOM))];
     b.fabrication.holes = vec![
         known(0, Evidence::Stated, Evidence::Unknown),
         known(1, Evidence::Stated, Evidence::Stated),
@@ -701,7 +679,7 @@ fn two_drills_share_their_room() {
     });
     b.holes = vec![
         drill(5.0, 0.6, LayerSpan::THROUGH),
-        drill(5.0, 0.8, span(BOTTOM, BOTTOM)),
+        drill(5.0, 0.8, LayerSpan::on(BOTTOM)),
     ];
     for i in 0..2 {
         b.fabrication.holes.push(HoleRecord {
@@ -740,7 +718,7 @@ fn a_known_barrel_says_how_it_is_known() {
     let mut plated = drill(5.0, 0.3, LayerSpan::THROUGH);
     plated.drill.plated = true;
     plated.protection = filled;
-    b.holes = vec![plated, drill(5.0, 0.6, span(BOTTOM, BOTTOM))];
+    b.holes = vec![plated, drill(5.0, 0.6, LayerSpan::on(BOTTOM))];
     b.fabrication.holes = vec![
         known(0, Evidence::Unknown, Evidence::Stated),
         known(1, Evidence::Stated, Evidence::Stated),

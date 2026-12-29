@@ -1,8 +1,8 @@
 //! Pictures embedded in a drawing: their pixels with the feature `images`, or else a frame that
 //! says that and what kind of picture is there.
 
-use ecad_draw::{Anchor, Prim, Pt, TextFont, image_corners};
-use ecad_model::geometry::{HAlign, TextMetrics, VAlign};
+use ecad_draw::{Anchor, Prim, Pt, image_corners};
+use ecad_model::geometry::{HAlign, VAlign};
 use tiny_skia::{Paint, Pixmap, Transform};
 
 use crate::Frame;
@@ -70,27 +70,16 @@ fn placeholder(corners: [Pt; 4], kind: &str, pen: f32) -> Vec<Prim> {
         return out;
     }
     let inset = [height / width, 1.0 - height / depth];
-    out.push(Prim::Text {
-        text: kind.to_owned(),
-        position: [0, 1].map(|k| bl[k] + along[k] * inset[0] + up[k] * inset[1]),
-        height,
-        rotation: along[1].atan2(along[0]).to_degrees(),
-        anchor: Anchor {
-            h: HAlign::Left,
-            v: VAlign::Top,
-        },
-        mirrored: false,
-        bold: false,
-        italic: false,
-        font: TextFont::Stroke,
-        metrics: TextMetrics::KiCad,
-        width: 0.0,
-        thickness: 0.0,
-        fit: 0.0,
-        net_bars: false,
-        line_spacing: 1.0,
-        kicad_em: false,
-    });
+    let position = [0, 1].map(|k| bl[k] + along[k] * inset[0] + up[k] * inset[1]);
+    let anchor = Anchor {
+        h: HAlign::Left,
+        v: VAlign::Top,
+    };
+    let mut text = Prim::text(kind, position, height, anchor);
+    if let Prim::Text { rotation, .. } = &mut text {
+        *rotation = along[1].atan2(along[0]).to_degrees();
+    }
+    out.push(text);
     out
 }
 

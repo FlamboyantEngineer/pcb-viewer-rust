@@ -24,7 +24,7 @@ use ecad_field::Transform;
 use ecad_field::geometry::{V3, length, sub};
 use ecad_model::Board;
 use ecad_model::board::{Component, Drill, Hole, Pad, Track};
-use ecad_model::geometry::{Contour, Point, Size, mm};
+use ecad_model::geometry::{Contour, Size, mm};
 use ecad_model::layer::{Layer, LayerSpan};
 use egui::{Event, Key, Modifiers, Pos2, Vec2, vec2};
 use fixture::p;
@@ -56,15 +56,9 @@ fn board() -> Scene3dData {
             position: p(120.0 + x * HOLE[0], 65.0 + y * HOLE[1]),
             drill: Drill {
                 diameter: mm(3.2),
-                slot_length: None,
-                slot_rotation: 0.0,
-                offset: Point::default(),
-                plated: false,
+                ..Drill::default()
             },
-            span: None,
-            protection: ecad_model::board::ViaProtection::default(),
-            component: None,
-            id: None,
+            ..Hole::default()
         });
     }
     b.components.push(Component {
@@ -74,27 +68,21 @@ fn board() -> Scene3dData {
     });
     // Under the solder mask, which is as high as the board is thick over copper only.
     for layer in [Layer::TOP_COPPER, Layer::BOTTOM_COPPER] {
-        b.tracks.push(Track {
+        b.tracks.push(Track::new(
             layer,
-            width: mm(1.0),
-            shape: ecad_model::geometry::Shape::Line {
+            mm(1.0),
+            ecad_model::geometry::Shape::Line {
                 start: p(105.0, 60.0),
                 end: p(135.0, 60.0),
             },
-            net: None,
-            component: None,
-            id: None,
-        });
+        ));
     }
     for x in [-3.0, 3.0] {
         b.pads.push(Pad {
             component: Some(0),
             position: p(120.0 + x, 65.0),
             size: Size::new(mm(2.0), mm(5.0)),
-            copper: Some(LayerSpan {
-                from: Layer::TOP_COPPER,
-                to: Layer::TOP_COPPER,
-            }),
+            copper: Some(LayerSpan::on(Layer::TOP_COPPER)),
             ..Pad::default()
         });
     }
@@ -206,14 +194,6 @@ impl Shown {
         let mut to = pivot;
         to[axis.index()] += 1.0;
         self.seen(to) - self.seen(pivot)
-    }
-
-    /// The only feature of an instance that fits.
-    fn feature(&mut self, instance: u32, fits: impl Fn(&Feature) -> bool) -> Feature {
-        let all = self.view.features(instance).unwrap();
-        let found: Vec<_> = all.into_iter().filter(fits).collect();
-        assert_eq!(found.len(), 1, "{found:?}");
-        found[0]
     }
 
     /// The flat face of an instance that faces along Z at a height.

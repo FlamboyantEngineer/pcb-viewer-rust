@@ -1,8 +1,6 @@
 //! Round 8: which copper joins, which route is measured and what is listed beside it.
 
-use ecad_model::board::{
-    Board, Component, Drill, Net, Pad, PadKind, PadShape, Track, Via, ViaMask, ViaProtection,
-};
+use ecad_model::board::{Board, Component, Drill, Net, Pad, PadKind, PadShape, Track, Via};
 use ecad_model::geometry::{Contour, Coord, Point, Polygon, Shape, Size, mm};
 use ecad_model::layer::{Layer, LayerSpan};
 use ecad_model::length::{NetLengths, PadToPad, compute};
@@ -49,12 +47,8 @@ fn pad(b: &mut Board, part: usize, at: Point, layer: Layer, (w, h): (f64, f64)) 
 
 fn track(b: &mut Board, layer: Layer, width: f64, shape: Shape) {
     b.tracks.push(Track {
-        layer,
-        width: mm(width),
-        shape,
         net: Some(0),
-        component: None,
-        id: None,
+        ..Track::new(layer, mm(width), shape)
     });
 }
 
@@ -64,16 +58,9 @@ fn line(b: &mut Board, layer: Layer, width: f64, start: Point, end: Point) {
 
 fn via(b: &mut Board, at: Point, diameter: f64, from: Layer, to: Layer) {
     b.vias.push(Via {
-        position: at,
-        diameter: mm(diameter),
-        drill: mm(diameter / 2.0),
         span: LayerSpan { from, to },
         net: Some(0),
-        mask: [ViaMask::Covered; 2],
-        layer_diameters: Vec::new(),
-        protection: ViaProtection::default(),
-        component: None,
-        id: None,
+        ..Via::new(at, mm(diameter), mm(diameter / 2.0))
     });
 }
 
@@ -281,10 +268,7 @@ fn a_track_joins_a_pad_it_crosses_far_from_the_centre() {
 
     // An L whose anchor is in one arm, crossed at the other, by a line and by an arc.
     let mut b = base();
-    let corner = |a: Point, c: Point| Polygon {
-        outline: Contour::rect(a, c),
-        holes: Vec::new(),
-    };
+    let corner = |a: Point, c: Point| Polygon::simple(Contour::rect(a, c));
     let l = pad(&mut b, 0, p(0.0, 0.0), TOP, (1.0, 1.0));
     b.pads[l].shape = PadShape::Custom {
         polygons: vec![

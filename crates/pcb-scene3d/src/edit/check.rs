@@ -10,9 +10,9 @@ use super::overlap::{Skin, open_sides};
 use super::reason::Inferred;
 use crate::feature::Feature;
 use crate::loaders::ModelError;
-use crate::math::{Mat4, apply};
+use crate::math::{Mat4, apply, distance};
 use crate::step::TOLERANCE_MM;
-use crate::step::source::{BodyKind, Bounds, Face, Source, bounds, distance};
+use crate::step::source::{BodyKind, Bounds, Face, Source, bounds};
 use crate::step::surgery::{Edited, pieces};
 
 /// What a [`Check`] is about.

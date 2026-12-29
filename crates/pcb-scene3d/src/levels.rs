@@ -10,15 +10,15 @@ use ecad_model::board::{Board, StackRegion};
 use ecad_model::layer::{Layer, Side, StackEntry, StackMaterial};
 
 /// Outer copper thickness when the stack-up gives none, mm (1 oz, KiCad's default).
-pub(crate) const DEFAULT_COPPER: f64 = 0.035;
+pub const DEFAULT_COPPER: f64 = 0.035;
 /// Solder mask thickness when the stack-up gives none, mm (KiCad's 3D viewer default).
 pub(crate) const DEFAULT_MASK: f64 = 0.025;
 /// Thinnest coat drawn, mm, so that copper, mask film and raised mask stay apart in depth.
-const MIN_MASK: f64 = 0.01;
+pub const MIN_MASK: f64 = 0.01;
 /// Surface finish above the outer copper, mm.
-const FINISH: f64 = 0.006;
+pub const FINISH: f64 = 0.006;
 /// Solder paste above the outer copper, mm (KiCad's 3D viewer paste thickness).
-const PASTE: f64 = 0.04;
+pub const PASTE: f64 = 0.04;
 /// Gap between stacked coats drawn on top of each other, mm.
 const GAP: f64 = 0.006;
 
@@ -64,11 +64,7 @@ impl Levels {
     /// The heights of the uniform board, with this thickness for outer copper that the stack-up
     /// gives none, mm. A face without copper has none.
     pub(crate) fn board(board: &Board, default_copper: f64) -> Self {
-        let total = mm(if board.thickness > 0 {
-            board.thickness
-        } else {
-            ecad_model::layer::DEFAULT_BOARD_THICKNESS
-        });
+        let total = mm(board.thickness_or_default());
         let outer = |side: Side| {
             thickness(board.stackup.iter().filter(|r| {
                 r.material == StackMaterial::Copper && r.layer.and_then(Layer::side) == Some(side)

@@ -4,6 +4,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::f64::consts::PI;
+use std::num::NonZeroUsize;
 
 use ecad_model::board::{
     Drill, EdgeContour, Graphic, Hole, HoleFill, Net, NetId, Pad, PadKind, PadShape, PlatedEdge,
@@ -19,7 +20,7 @@ use ecad_model::statistics::{
     BoardStatistics, DetailOptions, DetailedStatistics, Distribution, Measurements, Provenance,
     StatisticsOptions, Surface,
 };
-use ecad_model::{Board, Diagnostic, Owner};
+use ecad_model::{Board, Diagnostic, Owner, jobs};
 
 const TOP: Layer = Layer::TOP_COPPER;
 const UPPER: Layer = Layer::Copper(1);
@@ -131,7 +132,7 @@ fn land(x: f64, y: f64, w: f64, h: f64, layer: Layer, net: Option<NetId>) -> Pad
         position: at(x, y),
         shape: PadShape::Rect,
         size: Size::new(mm(w), mm(h)),
-        copper: Some(span(layer, layer)),
+        copper: Some(LayerSpan::on(layer)),
         mask: on,
         paste: on,
         paste_margin: Some(mm(-0.1)),
@@ -264,9 +265,9 @@ fn rigid() -> Board {
     b.vias[1].mask = [ViaMask::Open { diameter: mm(0.5) }; 2];
     b.holes = vec![
         hole(10.0, 15.0, 0.50, false, span(LOWER, BOTTOM)),
-        hole(13.0, 15.0, 0.51, false, span(TOP, TOP)),
-        hole(16.0, 15.0, 0.52, false, span(TOP, TOP)),
-        hole(16.0, 15.0, 0.53, false, span(BOTTOM, BOTTOM)),
+        hole(13.0, 15.0, 0.51, false, LayerSpan::on(TOP)),
+        hole(16.0, 15.0, 0.52, false, LayerSpan::on(TOP)),
+        hole(16.0, 15.0, 0.53, false, LayerSpan::on(BOTTOM)),
         // The slot of the second pad from its other end, the first via again, and one hole written down twice.
         Hole {
             position: at(20.0, 10.0),
@@ -1769,6 +1770,20 @@ fn the_order_of_the_board_changes_nothing() {
         let mut found = Vec::new();
         differences("", &one, &other, &mut found);
         assert!(found.is_empty(), "{}: {found:#?}", c.name);
+    }
+}
+
+/// PV-STAT-7.13: a bound on the threads changes no figure, no place and no note.
+#[test]
+fn any_number_of_threads_gives_the_same() {
+    for c in cases() {
+        let again = || case(c.name, c.board.clone());
+        assert_eq!(
+            saved(&jobs::with_limit(NonZeroUsize::MIN, again)),
+            saved(&c),
+            "{}",
+            c.name
+        );
     }
 }
 

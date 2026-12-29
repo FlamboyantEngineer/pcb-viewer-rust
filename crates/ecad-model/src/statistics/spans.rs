@@ -5,12 +5,11 @@ use std::collections::{BTreeMap, BTreeSet};
 #[cfg(feature = "serde")]
 use serde::{Deserialize, Serialize};
 
-use super::area::{Region, Xy};
+use super::area::{Region, Xy, millimetres};
 use super::boxes::Boxes;
-use super::edges::Edges;
 use super::figures::least;
 use super::holes::{Bore, weakest};
-use super::measure::millimetres;
+use super::measure;
 use super::{DetailOptions, Distribution, Located, Measurements, Provenance};
 use crate::board::NetId;
 use crate::layer::{Layer, LayerSpan};
@@ -153,8 +152,7 @@ struct Pieces {
 
 impl Pieces {
     fn new(measured: &Measurements<'_>, layer: Layer, vias: &[Via]) -> Option<Self> {
-        let pieces: Vec<Region> = measured.copper_area(layer)?.pieces().collect();
-        let edges = Edges::new(pieces.iter().enumerate());
+        let copper = measured.split(layer)?;
         let mut of = BTreeMap::new();
         // Vias whose hole leaves no edge near them, by height: a cap, or an option, leaves the copper whole.
         let mut whole: Vec<(Xy, usize)> = Vec::new();
@@ -163,23 +161,24 @@ impl Pieces {
                 continue;
             }
             let limit = via.bore.radius() + COAXIAL;
-            if let Some(own) = edges.from_place(via.center, limit, |_| true) {
+            if let Some(own) = copper.edges.from_place(via.center, limit, |_| true) {
                 of.insert(i, own.tag);
             } else {
                 whole.push((via.center, i));
             }
         }
         whole.sort_by(|(a, _), (b, _)| a[1].total_cmp(&b[1]));
-        for (piece, region) in pieces.iter().enumerate().filter(|_| !whole.is_empty()) {
+        for (piece, region) in copper
+            .regions
+            .iter()
+            .enumerate()
+            .filter(|_| !whole.is_empty())
+        {
             of.extend(inside(region, &whole).map(|via| (via, piece)));
         }
-        let source = measured.source;
-        let is_unfilled =
-            |z: &crate::board::Zone| z.layer == layer && z.keepout.is_none() && z.fill.is_empty();
         Some(Self {
             of,
-            is_incomplete: !crate::plane::is_negative_plane(source, layer)
-                && source.zones.iter().any(is_unfilled),
+            is_incomplete: measured.unfilled_zones(layer) > 0,
         })
     }
 
@@ -420,7 +419,7 @@ impl ViaSpanStatistics {
         out.join(measured, &vias, reach);
         let uncertain = out.uncertain_stacks.iter().chain(&out.uncertain_chains);
         let uncertain = uncertain.map(|c| c.count).sum();
-        out.notes = super::holes::notes([
+        out.notes = measure::notes([
             (
                 out.unidentified_holes,
                 "unidentified-hole",
@@ -528,13 +527,9 @@ impl ViaSpanStatistics {
         self.offset_um = Distribution::of(beside.iter().map(|l| l.offset * 1e3));
         let offset = |link: &&Link| {
             let [a, b] = [link.upper, link.lower].map(|i| &vias[i]);
-            Located {
-                value: link.offset * 1e3,
-                layer: Some(a.span.to),
-                from: a.bore.center,
-                to: b.bore.center,
-                owners: vec![a.bore.via(), b.bore.via()],
-            }
+            let owners = vec![a.bore.via(), b.bore.via()];
+            let ends = [a.bore.center, b.bore.center];
+            Located::new(link.offset * 1e3, Some(a.span.to), ends, owners)
         };
         self.least_offset_um = least(beside.iter().map(offset));
         // The links are sorted by offset.

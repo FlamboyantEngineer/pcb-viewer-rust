@@ -1,6 +1,8 @@
 //! The look, the words and the unit of the tools of the 3D view (`specs/VIEW-3D.md`, PV-V3D-4).
 
 mod fixture;
+#[path = "fixture/shown.rs"]
+mod shown;
 
 use std::collections::BTreeSet;
 use std::sync::Arc;
@@ -11,12 +13,12 @@ use ecad_egui::scene3d::{AlignStep, Scene3dData, Scene3dLook, Scene3dView, Scene
 use ecad_egui::{
     Pin, PlaneGrip, PlaneHandle, Probe, Projection, SectionPlane, ViewCube, section_controls,
 };
-use ecad_field::geometry::V3;
 use ecad_field::{FieldInfo, Plane, Reading, Validity};
 use egui::{Color32, Pos2, Shape, Vec2, vec2};
 use fixture::Harness;
 use pcb_scene3d::Material;
 use pcb_scene3d::mesh::{Mesh, circle};
+use shown::{Shown, shapes};
 
 fn part(rings: &[Vec<[f64; 2]>], height: f64) -> Scene3dData {
     let mut mesh = Mesh::new("part", 0);
@@ -27,11 +29,6 @@ fn part(rings: &[Vec<[f64; 2]>], height: f64) -> Scene3dData {
 
 fn square() -> Vec<[f64; 2]> {
     vec![[-10.0, -10.0], [10.0, -10.0], [10.0, 10.0], [-10.0, 10.0]]
-}
-
-struct Shown {
-    harness: Harness,
-    view: Scene3dView,
 }
 
 impl Shown {
@@ -48,56 +45,27 @@ impl Shown {
             let place = Pose::at(at).transform().unwrap();
             scene.append(part, &place, i, 0).unwrap();
         }
-        let mut shown = Self {
-            harness: Harness::new(),
-            view: Scene3dView::new(Arc::new(scene)),
-        };
+        let mut shown = Self::showing(Scene3dView::new(Arc::new(scene)));
         shown.view.camera.yaw = -60.0;
         shown.frame();
         shown
     }
 
     /// What is painted over the scene.
-    fn frame(&mut self) -> Vec<Shape> {
-        fn walk(shape: Shape, out: &mut Vec<Shape>) {
-            if let Shape::Vec(all) = shape {
-                for shape in all {
-                    walk(shape, out);
-                }
-            } else {
-                out.push(shape);
-            }
-        }
-        let view = &mut self.view;
-        let output = (self.harness).output(|ui| drop(view.show(ui, &BTreeSet::new())));
-        let mut out = Vec::new();
-        for clipped in output.shapes {
-            walk(clipped.shape, &mut out);
-        }
-        out
+    fn painted(&mut self) -> Vec<Shape> {
+        shapes(&self.output().1)
     }
 
     fn hover(&mut self, at: Pos2) -> Vec<Shape> {
         self.harness.hover(at.x, at.y);
-        self.frame()
+        self.painted()
     }
 
     /// Takes hold of a place and moves it, without letting go.
     fn drag(&mut self, at: Pos2, by: Vec2) -> Vec<Shape> {
-        self.hover(at);
-        self.harness.primary(at.x, at.y, true);
-        self.frame();
+        self.press(at);
         self.hover(at + by / 2.0);
         self.hover(at + by)
-    }
-
-    fn release(&mut self, at: Pos2) {
-        self.harness.primary(at.x, at.y, false);
-        self.frame();
-    }
-
-    fn seen(&self, p: V3) -> Pos2 {
-        self.view.project(p.map(|v| v as f32)).unwrap()
     }
 
     fn hole(&mut self, instance: u32) -> Subject {
@@ -158,7 +126,7 @@ fn tour(look: Option<Scene3dLook>) -> Vec<Shape> {
     shown.view.background = Color32::from_rgb(1, 1, 1);
     let mut all = Vec::new();
     shown.view.view_cube = Some(ViewCube::default());
-    all.extend(shown.frame().split_off(1));
+    all.extend(shown.painted().split_off(1));
     shown.view.view_cube = None;
     shown.select(1);
     let arrow = shown.view.handle_position(Handle::Move(Axis::X)).unwrap();
@@ -231,7 +199,7 @@ fn every_tool_takes_its_colours_from_the_look() {
         let mut shown = Shown::new();
         shown.view.view_cube = Some(ViewCube::default());
         shown.view.look = look;
-        colors(&shown.frame()).into_iter().collect()
+        colors(&shown.painted()).into_iter().collect()
     };
     let none = Color32::TRANSPARENT.to_array();
     let kept = found.intersection(&before);
@@ -247,10 +215,10 @@ fn an_axis_has_one_colour_on_the_cube_and_on_the_handles() {
     let mut shown = Shown::new();
     let axes = shown.view.look.axes.map(|c| c.to_array());
     shown.view.view_cube = Some(ViewCube::default());
-    let cube = colors(&shown.frame());
+    let cube = colors(&shown.painted());
     shown.view.view_cube = None;
     shown.select(1);
-    let handles = colors(&shown.frame());
+    let handles = colors(&shown.painted());
     for axis in axes {
         assert!(cube.contains(&axis) && handles.contains(&axis), "{axis:?}");
     }
@@ -323,7 +291,7 @@ fn a_host_writes_the_words_in_its_own_language() {
         });
     }
     let has = |shapes: &[Shape], text: &str| texts(shapes).iter().any(|(t, _)| t.contains(text));
-    let english = shown.frame();
+    let english = shown.painted();
     let expected = [
         "touching or crossing",
         "Centre to centre",
@@ -340,7 +308,7 @@ fn a_host_writes_the_words_in_its_own_language() {
         SceneWord::NoValue(Validity::Masked) => "ausgenommen".into(),
         other => other.to_string().into(),
     };
-    let german = shown.frame();
+    let german = shown.painted();
     for word in ["berührt", "Mitte zu Mitte ≈ 25", "kein Feld", "ausgenommen"] {
         assert!(has(&german, word), "{word}: {:?}", texts(&german));
     }

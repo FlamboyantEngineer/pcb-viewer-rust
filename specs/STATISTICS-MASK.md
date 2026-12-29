@@ -4,7 +4,7 @@
 shared measures are in [STATISTICS.md](STATISTICS.md), PV-STAT-7.
 
 Sources: `crates/ecad-model/src/statistics/mask.rs`, `artwork.rs` and `measure.rs`. Tests:
-`crates/ecad-model/tests/statistics_mask.rs`.
+`crates/ecad-model/tests/statistics/mask.rs`.
 
 ## PV-STAT-17 Solder mask openings, webs and coverage
 

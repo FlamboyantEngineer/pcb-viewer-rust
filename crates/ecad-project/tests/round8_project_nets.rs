@@ -4,36 +4,18 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::time::Instant;
 
 use ecad_model::board::{Board, Component, Pad};
-use ecad_model::geometry::{Contour, Fill, Point, Polygon, Shape, Stroke, Text, TextStyle, mm};
+use ecad_model::geometry::{Contour, Fill, Point, Polygon, Shape, Stroke};
 use ecad_model::schematic::{
     Junction, LabelKind, LabelShape, NetLabel, Pin, PinElectrical, SchArea, SchAreaKind,
-    SchGraphic, SchSymbol, Schematic, Sheet, SheetSymbol, Wire,
+    SchGraphic, SchSymbol, Schematic, Sheet, SheetSymbol,
 };
 use ecad_model::{Design, SourceFormat};
 use ecad_project::{LabelRef, Project, label_links, schematic_nets};
 
+mod common;
+use common::{label, p, sheet, wire};
+
 const TOOLS: [SourceFormat; 2] = [SourceFormat::KiCad, SourceFormat::Altium];
-
-fn p(x: f64, y: f64) -> Point {
-    Point::new(mm(x), mm(y))
-}
-
-fn label(kind: LabelKind, name: &str, at: Point) -> NetLabel {
-    NetLabel {
-        kind,
-        shape: LabelShape::None,
-        text: Text {
-            text: name.into(),
-            position: at,
-            rotation: 0.0,
-            style: TextStyle::default(),
-            visible: true,
-        },
-        graphics: vec![],
-        length: None,
-        parameters: BTreeMap::new(),
-    }
-}
 
 fn local(name: &str, at: Point) -> NetLabel {
     label(LabelKind::Local, name, at)
@@ -73,21 +55,6 @@ fn labelled_part(sheet: &mut Sheet, des: &str, name: &str) {
     let y = -10.0 * (sheet.symbols.len() + 1) as f64;
     sheet.symbols.push(part(des, p(0.0, y), p(10.0, y)));
     sheet.labels.push(local(name, p(0.0, y)));
-}
-
-fn wire(a: Point, b: Point) -> Wire {
-    Wire {
-        points: vec![a, b],
-        ..Wire::default()
-    }
-}
-
-fn sheet(name: &str) -> Sheet {
-    Sheet {
-        name: name.into(),
-        file_name: format!("{name}.sch"),
-        ..Sheet::default()
-    }
 }
 
 /// A sheet symbol `name` of the sheet `file` with entries.

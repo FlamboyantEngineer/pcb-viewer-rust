@@ -24,22 +24,21 @@ fn same_corners(got: &[[f32; 2]], want: &[[f32; 2]]) {
 
 fn global(shape: LabelShape, rotation: f64) -> NetLabel {
     NetLabel {
-        kind: LabelKind::Global,
         shape,
-        text: Text {
-            text: "Bus_7".into(),
-            position: Point::from_mm(40.0, 30.0),
-            rotation,
-            style: TextStyle {
-                height: mm(2.0),
-                thickness: mm(0.2),
-                ..TextStyle::default()
+        ..NetLabel::new(
+            LabelKind::Global,
+            Text {
+                text: "Bus_7".into(),
+                position: Point::from_mm(40.0, 30.0),
+                rotation,
+                style: TextStyle {
+                    height: mm(2.0),
+                    thickness: mm(0.2),
+                    ..TextStyle::default()
+                },
+                visible: true,
             },
-            visible: true,
-        },
-        graphics: Vec::new(),
-        length: None,
-        parameters: std::collections::BTreeMap::new(),
+        )
     }
 }
 

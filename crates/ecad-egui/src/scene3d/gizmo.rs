@@ -1,10 +1,9 @@
 //! The handles that move and turn an instance: three arrows and three arcs around its pivot.
 
-use ecad_field::geometry::{V3, add, dot, scaled};
+use ecad_field::geometry::{V3, add, corners, dot, scaled};
 use egui::{Align2, FontId, Painter, Pos2, Rect, Stroke};
 
 use super::hold::{Held, Lens, Spot};
-use super::instance::corners;
 use super::{Axis, Handle, Projection, Scene3dLook, Scene3dView};
 
 /// How long an arrow is on the screen when it is seen from the side, in points.

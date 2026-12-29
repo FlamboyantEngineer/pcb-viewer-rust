@@ -176,11 +176,8 @@ impl StreamLines {
         let lines = paths
             .into_iter()
             .map(|(points, magnitudes)| {
-                if let Some(m) = magnitudes.as_ref().filter(|m| m.len() != points.len()) {
-                    return Err(FieldError::Length {
-                        expected: points.len(),
-                        got: m.len(),
-                    });
+                if let Some(m) = &magnitudes {
+                    FieldError::check_length(points.len(), m.len())?;
                 }
                 if !points.as_flattened().iter().all(|v| v.is_finite()) {
                     return Err(FieldError::Range);

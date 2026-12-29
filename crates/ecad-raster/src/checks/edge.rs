@@ -99,10 +99,8 @@ pub(super) fn edge_in(on: &BoardRenderer<'_>, request: &EdgeRequest) -> Result<E
     if board.outlines.is_empty() {
         return Err(Error::new(ErrorCode::NoOutline, "The board has no outline"));
     }
-    let mut extent = Bounds::EMPTY;
-    for p in board_area(board).iter().flatten().flatten() {
-        extent.include(*p);
-    }
+    let area = board_area(board);
+    let extent = Bounds::of(area.iter().flatten().flatten().copied());
     if extent.is_empty() {
         return Err(Error::new(
             ErrorCode::NoOutline,

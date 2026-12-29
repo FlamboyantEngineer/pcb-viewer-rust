@@ -3,9 +3,9 @@
 use ecad_draw::board::{BoardOptions, board_drawing};
 use ecad_draw::{Item, Owner, Prim, Pt, point_in_ring};
 use ecad_model::Board;
-use ecad_model::board::{Graphic, StackRegion, Track, Via, ViaMask, ViaProtection};
+use ecad_model::board::{Graphic, StackRegion, Track, Via};
 use ecad_model::geometry::{Contour, Coord, Point, Polygon, Shape, Stroke, mm};
-use ecad_model::layer::{Layer, LayerSpan, StackEntry, StackMaterial};
+use ecad_model::layer::{Layer, StackEntry, StackMaterial};
 
 const TOP: Layer = Layer::TOP_COPPER;
 const BOTTOM: Layer = Layer::BOTTOM_COPPER;
@@ -70,17 +70,14 @@ fn top_items(b: &Board) -> Vec<Item> {
 fn a_dot_beside_a_region_stays_and_one_in_it_goes() {
     for (x, y, stays) in [(12.0, 5.0, true), (12.0, 1.0, false), (5.0, 1.0, true)] {
         let mut b = rigid_flex();
-        b.tracks.push(Track {
-            layer: TOP,
-            shape: Shape::Line {
+        b.tracks.push(Track::new(
+            TOP,
+            mm(0.2),
+            Shape::Line {
                 start: p(x, y),
                 end: p(x, y),
             },
-            width: mm(0.2),
-            net: None,
-            component: None,
-            id: None,
-        });
+        ));
         let items = top_items(&b);
         assert_eq!(items.len(), usize::from(stays), "({x}, {y}): {items:?}");
     }
@@ -88,21 +85,18 @@ fn a_dot_beside_a_region_stays_and_one_in_it_goes() {
 
 fn circle(x: f64, radius: f64, width: Coord, filled: bool) -> Graphic {
     Graphic {
-        layer: TOP,
-        shape: Shape::Circle {
-            center: p(x, 1.0),
-            radius: mm(radius),
-        },
-        stroke: Stroke {
-            width,
-            ..Stroke::default()
-        },
         filled,
-        component: None,
-        net: None,
-        clear: false,
-        keepout: None,
-        id: None,
+        ..Graphic::new(
+            TOP,
+            Shape::Circle {
+                center: p(x, 1.0),
+                radius: mm(radius),
+            },
+            Stroke {
+                width,
+                ..Stroke::default()
+            },
+        )
     }
 }
 
@@ -167,18 +161,7 @@ fn circles_are_cut_at_a_region_wherever_their_centre_is() {
 fn via_lands_go_by_their_centre() {
     for (x, lands) in [(9.9, 1), (10.1, 0)] {
         let mut b = rigid_flex();
-        b.vias.push(Via {
-            position: p(x, 1.0),
-            diameter: mm(0.8),
-            drill: mm(0.3),
-            span: LayerSpan::THROUGH,
-            net: None,
-            mask: [ViaMask::Covered; 2],
-            layer_diameters: vec![],
-            protection: ViaProtection::default(),
-            component: None,
-            id: None,
-        });
+        b.vias.push(Via::new(p(x, 1.0), mm(0.8), mm(0.3)));
         let items = top_items(&b);
         let vias = items
             .iter()

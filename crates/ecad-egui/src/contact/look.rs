@@ -7,7 +7,9 @@ use pcb_scene3d::contact::{Class, ContactShape, PairResult, V3};
 use crate::MeshId;
 use crate::assembly::LengthUnit;
 use crate::plate::Plate;
-use crate::scene3d::{HighlightedMesh, MeshHighlight, Scene3dData, Scene3dView, SceneWord};
+use crate::scene3d::{
+    EMPTY_BOX, HighlightedMesh, MeshHighlight, Scene3dData, Scene3dView, SceneWord, grow,
+};
 
 /// The colours a pair is shown in.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -95,15 +97,11 @@ impl PairLook {
     /// Moves the camera so that a pair is seen from the direction it has, near enough to tell the
     /// contact and far enough to see what is around it.
     pub fn focus(&self, view: &mut Scene3dView, pair: &PairResult) {
-        let places = places(pair);
-        let mut low = [f32::INFINITY; 3];
-        let mut high = [f32::NEG_INFINITY; 3];
-        for p in places.into_iter().map(small) {
-            for i in 0..3 {
-                low[i] = low[i].min(p[i]);
-                high[i] = high[i].max(p[i]);
-            }
+        let mut around = EMPTY_BOX;
+        for p in places(pair) {
+            grow(&mut around, small(p));
         }
+        let (low, high) = around;
         let size = (0..3).fold(LEAST_SIZE, |size: f32, i| size.max(high[i] - low[i]));
         let mut camera = view.camera;
         camera.target = [0, 1, 2].map(|i| f32::midpoint(low[i], high[i]));

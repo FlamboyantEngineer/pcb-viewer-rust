@@ -1,6 +1,7 @@
 //! Planar coverage for a PCB layer. The electrical objects stay separate in the
 //! display list. Only their paint is combined, once, in board coordinates.
 
+use ecad_model::plane2d;
 use i_overlay::{
     core::{fill_rule::FillRule, overlay_rule::OverlayRule},
     float::{simplify::SimplifyShape, single::SingleFloatOverlay},
@@ -27,21 +28,8 @@ impl Group {
 }
 
 fn ring_bounds(rings: &[Ring]) -> [f64; 4] {
-    let mut b = [
-        f64::INFINITY,
-        f64::INFINITY,
-        f64::NEG_INFINITY,
-        f64::NEG_INFINITY,
-    ];
-    for p in rings.iter().flatten() {
-        b = [
-            b[0].min(p[0]),
-            b[1].min(p[1]),
-            b[2].max(p[0]),
-            b[3].max(p[1]),
-        ];
-    }
-    b
+    let [[x0, y0], [x1, y1]] = plane2d::bounds(rings.iter().flatten().copied());
+    [x0, y0, x1, y1]
 }
 
 fn overlaps(a: &[f64; 4], b: &[f64; 4]) -> bool {

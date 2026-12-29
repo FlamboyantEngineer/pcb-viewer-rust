@@ -3,54 +3,44 @@
 use ecad_draw::board::{BoardOptions, board_drawing, negative_plane};
 use ecad_draw::{Owner, Prim};
 use ecad_model::Board;
-use ecad_model::board::{
-    BoardText, Component, Drill, Graphic, Hole, TextRole, Via, ViaMask, ViaProtection,
-};
+use ecad_model::board::{BoardText, Component, Drill, Graphic, Hole, Via};
 use ecad_model::geometry::{Contour, HAlign, Point, Shape, Stroke, Text, TextStyle, VAlign, mm};
-use ecad_model::layer::{Layer, LayerSpan, Side};
+use ecad_model::layer::{Layer, Side};
 
 const SILK: Layer = Layer::Silkscreen(Side::Top);
 
 fn text(at: Point, component: Option<usize>) -> BoardText {
     BoardText {
-        layer: SILK,
-        text: Text {
-            text: "H".into(),
-            position: at,
-            rotation: 0.0,
-            style: TextStyle {
-                height: mm(2.0),
-                h_align: HAlign::Center,
-                v_align: VAlign::Middle,
-                ..TextStyle::default()
-            },
-            visible: true,
-        },
-        role: TextRole::Plain,
         component,
-        knockout: false,
-        frame: None,
-        id: None,
+        ..BoardText::new(
+            SILK,
+            Text {
+                style: TextStyle {
+                    height: mm(2.0),
+                    h_align: HAlign::Center,
+                    v_align: VAlign::Middle,
+                    ..TextStyle::default()
+                },
+                ..Text::new("H", at)
+            },
+        )
     }
 }
 
 fn line(y: f64, component: Option<usize>) -> Graphic {
     Graphic {
-        layer: SILK,
-        shape: Shape::Line {
-            start: Point::from_mm(0.0, y),
-            end: Point::from_mm(5.0, y),
-        },
-        stroke: Stroke {
-            width: mm(0.2),
-            ..Stroke::default()
-        },
-        filled: false,
         component,
-        net: None,
-        clear: false,
-        keepout: None,
-        id: None,
+        ..Graphic::new(
+            SILK,
+            Shape::Line {
+                start: Point::from_mm(0.0, y),
+                end: Point::from_mm(5.0, y),
+            },
+            Stroke {
+                width: mm(0.2),
+                ..Stroke::default()
+            },
+        )
     }
 }
 
@@ -100,18 +90,9 @@ fn antipads_keep_the_clearance_of_the_board() {
         negative_planes: vec![plane],
         ..Board::default()
     };
-    board.vias.push(Via {
-        position: Point::from_mm(10.0, 5.0),
-        diameter: mm(0.6),
-        drill: mm(0.3),
-        span: LayerSpan::THROUGH,
-        net: None,
-        mask: [ViaMask::Covered; 2],
-        layer_diameters: Vec::new(),
-        protection: ViaProtection::default(),
-        component: None,
-        id: None,
-    });
+    board
+        .vias
+        .push(Via::new(Point::from_mm(10.0, 5.0), mm(0.6), mm(0.3)));
     for (clearance, radius) in [(None, 0.658), (Some(mm(0.2)), 0.35), (Some(-mm(1.0)), 0.15)] {
         board.plane_clearance = clearance;
         let antipads = negative_plane(&board, plane).unwrap().antipads;

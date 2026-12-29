@@ -24,7 +24,8 @@ negative planes are in `ecad_model::plane`; `ecad_draw::board` still has them. S
 
 `DetailedStatistics` has fifteen parts beyond these: the profile, copper pieces, local density, holes and vias, widths and clearances,
 annular rings, via protection, solder mask, legend, stack-up, via spans, mass, networks, pads and paste. `Measurements`
-measures one part alone. [STATISTICS.md](specs/STATISTICS.md) has the list.
+measures one part alone. [STATISTICS.md](specs/STATISTICS.md) has the list. Layers and sides are measured on up to eight threads;
+`jobs::with_limit` sets a lower bound.
 
 `Provenance` says whether a figure is stated, inferred, assumed or unavailable, and `Completeness` whether a least distance is
 exact, only a lower bound at the reach of the search, or without a pair. Networks, islands and chains count confirmed joins
@@ -62,9 +63,11 @@ colours. See [EXPORT.md](specs/EXPORT.md).
 them have into solids. The model loaders, `edit` and `refine` take `.igs` and `.iges` files too. `ModelFormat` has the new
 variant `Iges`, so a `match` on it needs an arm for it. `MODEL_EXTENSIONS` has nine names.
 
-### Matrices
+### Matrices and colours
 
 `pcb_scene3d::math::is_mirrored` tells whether a matrix turns a body into its mirror image.
+
+`Material::to_srgb` gives the colour of a material as model files and pictures write it.
 
 ### View cube
 
@@ -149,11 +152,11 @@ New:
   with `Board::layer_pairs` gives the other side of a layer. `Board::plane_clearance` sizes the antipads of negative planes.
 - `SchSymbol::local_to_sheet` and its inverse, `SchSymbol::stack_of` and `Schematic::instance_titles`.
 - `jobs` shares work between threads; `pcb_scene3d::jobs` has the same functions. `sets::Sets` groups what is joined two by two,
-  `plane2d` has distances, nearest points, areas and point tests for `[f64; 2]`, `base64` and `crc::crc32` are for files.
+  `plane2d` has distances, nearest points, boxes, areas and point tests for `[f64; 2]`, `base64` and `crc::crc32` are for files.
 - `Point::distance_to_segment`, `BBox::contains`, `contains_box` and `meets`, `Polygon::rings`, `rings_mut` and `mapped`,
   `geometry::finite_angle` and `degrees_apart`, `HAlign::flipped` and `VAlign::flipped`.
 - `Layer::outer_copper`, `LayerSpan::on`, `Pad::own_copper`, `copper_bbox` and `mask_polygons`, `Model3d::embedded`,
-  `Board::thickness_or_default`, `nets::is_unconnected` and `schematic::UniqueNames`.
+  `Board::thickness_or_default`, `nets::is_unconnected`, `plane::lacks_fill` and `schematic::UniqueNames`.
 - `Shape::lines`, `Color` from text and `hex_alpha`, `fields::find`, `nets::is_ground`, `files::Folder`, and a `Tracked` that borrows
   its source.
 - `rules::{NetRule, Rules}`, which were in `ecad-edit`; the old path stays.
@@ -209,8 +212,9 @@ what an object is called, and `compare_footprints` compares a part with its libr
 | `Applied::notes`, `Report::notes`, sentences | `diagnostics`, a list of `Diagnostic` |
 
 New: `run_with`, which can be stopped before anything is written; `Report::written`, the board before the tool's own check;
-`Snapshot::violations`; `ecad_edit::fields`; `ecad_edit::file::replace`, which replaces a file of any kind safely. An id that is there
-twice on the current board is a conflict, not a panic.
+`Snapshot::violations`; `Snapshot::same_design`, which compares the contents of two readings only when the boards are not equal;
+`ecad_edit::fields`; `ecad_edit::file::replace`, which replaces a file of any kind safely. An id that is there twice on the current
+board is a conflict, not a panic.
 
 ### Drawings and SVG
 
@@ -231,6 +235,15 @@ New: `SvgOptions` writes text as shapes, in fonts of the host too, and names the
 `Drawing::enclosed_in` finds what is in an area. `ecad_draw::emphasis` has the looks of a selection and of nets as plain meshes.
 `ecad-draw` has a feature `serde` that writes a drawing as JSON.
 `Rgba::faded` scales the opacity of a colour.
+
+`Bounds::of`, `Bounds::around_all` and `Bounds::from` make a box from points, boxes and the box of the model, and `Bounds::corners`
+gives its ring. `Prim::text` is a text with neutral values for what it does not take, `Rgba::toward` mixes two colours, and
+`board::text_plate` gives the plate behind the letters of knockout text.
+
+`ecad-field` has small helpers for what its users wrote out: `geometry::around` and `geometry::corners` for boxes,
+`Transform::axes` and `Transform::of_axes`, `Grid2::outline` for what a grid covers, `Reading::and_then`, `Mapping::palette` for the
+default colours, `FieldError::check_length` and `FieldError::check_above_zero`. `Level` is the plane of `cut_lines` in the
+frame of a mesh, with its tolerance `cut::ON_PLANE`. `Validity` is ordered by which reason is given first.
 
 ### The 2D view
 
@@ -359,6 +372,8 @@ New:
   a scene. `Raycaster::pick` finds what a ray meets, `ModelStream` loads models beside any window, and
   `Scene3dData::from_model` makes a scene of one model file. `to_board_of`, `from_board_of` and `instance_board` give the
   coordinates of each board of an assembly.
+- `Surface::is_laminate` tells the body of a board, rigid or flexible. `pcb_scene3d::levels` has the usual thicknesses of copper,
+  finish, mask and paste.
 - **Contacts**: `contact::clearances` and `contact::bodies_of` check a scene, `contact::ClearanceChecker` checks one again after
   each move, and `Clearances::body` names the bodies of a pair.
 - **JSON**: `serde` covers `Clip`, `ReviewState`, `GeometryRevision` and what the sections below name. `Clearances` are written only.

@@ -253,12 +253,16 @@ impl LengthUnit {
     /// its end. It is rounded: never read a position back from it.
     #[must_use]
     pub fn number(self, mm: f64) -> String {
-        let decimals = match self {
+        trimmed(self.from_mm(mm), self.decimals())
+    }
+
+    /// The most decimals that are written of a length.
+    pub(crate) fn decimals(self) -> usize {
+        match self {
             Self::Mm => 4,
             Self::Inch => 6,
             Self::Mil => 3,
-        };
-        trimmed(self.from_mm(mm), decimals)
+        }
     }
 
     /// [`Self::number`] with the symbol, such as `0.5 in`.

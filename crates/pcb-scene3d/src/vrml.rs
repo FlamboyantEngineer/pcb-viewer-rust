@@ -784,8 +784,8 @@ pub(crate) fn write(model: &LoadedModel) -> String {
                 n => format!("DEF {}_{n} ", f.id),
             }
         });
-        let [r, g, b, a] = material.color;
-        let rgb = [r, g, b].map(crate::linear_to_srgb);
+        let [r, g, b, a] = material.to_srgb();
+        let rgb = [r, g, b];
         // The metals of KiCad's own models reflect in their colour and are darker without a light.
         let shine = if material.metallic > 0.5 { 0.9 } else { 0.12 };
         let [r, g, b] = rgb.map(short::<4>);

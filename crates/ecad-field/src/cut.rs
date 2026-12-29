@@ -4,13 +4,13 @@ use std::cmp::Ordering;
 use std::collections::BinaryHeap;
 use std::ops::Range;
 
-use crate::chain::{join_equal, join_near, walk};
+use crate::chain::{join_equal, join_near, tidy, walk};
 use crate::geometry::{V3, dot, sub};
 use crate::{FieldError, Plane, Transform};
 
 /// A corner this near to the plane, in millimetres, lies on it. It is what is lost of a place
 /// 100 mm from the origin in an `f32`.
-const ON_PLANE: f64 = 1e-5;
+pub const ON_PLANE: f64 = 1e-5;
 
 /// Loose ends this near to each other, in millimetres, are joined: neighbouring faces of a model
 /// are often divided differently along their common edge.
@@ -33,6 +33,58 @@ pub struct CutLine {
     /// Where the triangles run counter-clockwise seen from outside, the inside of the body is to the
     /// left of the line: it runs counter-clockwise around a body and clockwise around a hole.
     pub closed: bool,
+}
+
+impl CutLine {
+    /// The line through joined pieces. Two points alone go there and back, and close nothing.
+    fn of(mut points: Vec<[f64; 2]>, closed: bool) -> Self {
+        tidy(&mut points, closed);
+        Self {
+            closed: closed && points.len() > 2,
+            points,
+        }
+    }
+}
+
+/// A plane in the frame of a mesh: how far a point of the mesh lies in front of it, in the scene.
+/// [`cut_lines`] goes by it. What leaves triangles out before has to keep all that come within
+/// [`ON_PLANE`].
+#[derive(Debug, Clone, Copy)]
+pub struct Level {
+    /// What a millimetre along each axis of the mesh adds to the distance.
+    pub across: V3,
+    /// The distance of the origin of the mesh.
+    height: f64,
+}
+
+impl Level {
+    /// `plane` as the mesh that `placement` puts into the scene has it.
+    #[must_use]
+    pub fn new(placement: &Transform, plane: &Plane) -> Self {
+        let n = plane.normal();
+        Self {
+            across: placement.axes().map(|axis| dot(n, axis)),
+            height: dot(n, sub(placement.point([0.0; 3]), plane.origin())),
+        }
+    }
+
+    /// How far a point of the mesh lies in front of the plane, negative behind it.
+    #[must_use]
+    pub fn distance(&self, p: V3) -> f64 {
+        dot(self.across, p) + self.height
+    }
+
+    /// Whether a box of the mesh has a point within `reach` of the plane. One without an end does.
+    #[must_use]
+    pub fn comes_near(&self, (low, high): &([f32; 3], [f32; 3]), reach: f64) -> bool {
+        let mut ends = [self.height; 2];
+        for (k, across) in self.across.iter().enumerate() {
+            let sides = [low[k], high[k]].map(|v| across * f64::from(v));
+            ends[0] += sides[0].min(sides[1]);
+            ends[1] += sides[0].max(sides[1]);
+        }
+        !(ends[0] > reach || ends[1] < -reach)
+    }
 }
 
 /// Where a corner is, by the bits of its coordinates. Meshes repeat a corner for each face.
@@ -67,15 +119,10 @@ pub fn cut_lines<const N: usize>(
             got: indices.len(),
         });
     }
-    // The plane in the frame of the mesh, so that most corners need no transform.
-    let n = plane.normal();
-    let moved = placement.point([0.0; 3]);
-    let across: V3 =
-        [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]].map(|e| dot(n, placement.direction(e)));
-    let height = dot(n, sub(moved, plane.origin()));
+    // In the frame of the mesh most corners need no transform.
+    let level = Level::new(placement, plane);
     // A mirror turns the triangles round.
     let is_mirrored = placement.determinant() < 0.0;
-    let distance = |p: [f32; 3]| dot(across, p.map(f64::from)) + height;
 
     let mut keys: Vec<(Corner, Corner)> = Vec::new();
     let mut ends: Vec<[f64; 2]> = Vec::new();
@@ -92,7 +139,7 @@ pub fn cut_lines<const N: usize>(
                 })?;
                 *corner = [vertex[0], vertex[1], vertex[2]];
             }
-            let far = corners.map(distance);
+            let far = corners.map(|p| level.distance(p.map(f64::from)));
             let front = far.map(|d| d >= -ON_PLANE);
             if front[0] == front[1] && front[1] == front[2] {
                 continue;
@@ -126,14 +173,8 @@ pub fn cut_lines<const N: usize>(
         if line.first().is_some_and(|e| e % 2 == 1) {
             points.reverse();
         }
-        points.dedup();
-        if closed && points.len() > 1 && points.first() == points.last() {
-            points.pop();
-        }
-        (points.len() > 1).then_some(CutLine {
-            closed: closed && points.len() > 2,
-            points,
-        })
+        let line = CutLine::of(points, closed);
+        (line.points.len() > 1).then_some(line)
     });
     Ok(Some(lines.collect()))
 }
@@ -166,14 +207,7 @@ pub fn join_lines(lines: impl IntoIterator<Item = CutLine>) -> Vec<CutLine> {
                 points.extend(piece.iter().rev());
             }
         }
-        points.dedup();
-        if closed && points.len() > 1 && points.first() == points.last() {
-            points.pop();
-        }
-        joined.push(CutLine {
-            closed: closed && points.len() > 2,
-            points,
-        });
+        joined.push(CutLine::of(points, closed));
     }
     joined
 }

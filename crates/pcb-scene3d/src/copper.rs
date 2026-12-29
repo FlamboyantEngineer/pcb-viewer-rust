@@ -20,10 +20,7 @@ pub(super) struct Foil {
 /// Whether a face of the board has no copper: a layer that the board does not count, its stack-up does not
 /// list and nothing is drawn on. A pad or via through all layers has no land there.
 pub(super) fn is_bare(board: &Board, side: Side) -> bool {
-    let layer = match side {
-        Side::Top => Layer::TOP_COPPER,
-        Side::Bottom => Layer::BOTTOM_COPPER,
-    };
+    let layer = Layer::outer_copper(side);
     let is_row = |r: &StackEntry| r.material == StackMaterial::Copper && r.layer == Some(layer);
     // A count of 0 says nothing: most boards have two.
     let is_counted = board.copper_layer_count == 0 || board.copper_layers().contains(&layer);

@@ -36,16 +36,15 @@ fn size(body: &SectionBody) -> (f64, f64) {
 
 /// 20 × 10 mm and 1.6 mm thick, with a track of 1 mm on the top along X and one on the bottom.
 fn board() -> Scene3dData {
-    let track = |layer| Track {
-        layer,
-        width: mm(1.0),
-        shape: Shape::Line {
-            start: Point::from_mm(-5.0, 0.0),
-            end: Point::from_mm(5.0, 0.0),
-        },
-        net: None,
-        component: None,
-        id: None,
+    let track = |layer| {
+        Track::new(
+            layer,
+            mm(1.0),
+            Shape::Line {
+                start: Point::from_mm(-5.0, 0.0),
+                end: Point::from_mm(5.0, 0.0),
+            },
+        )
     };
     let corner = |x, y| Point::from_mm(x, y);
     let board = Board {

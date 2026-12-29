@@ -4,13 +4,16 @@ use std::collections::{HashMap, HashSet};
 
 use ecad_model::Owner;
 use ecad_model::board::{Board, BoardText, Drill, EdgeContour, Graphic, NetId, Pad, Zone};
-use ecad_model::geometry::{Contour, Coord, Point, Polygon, Shape, arc_steps, flatten_arc_into};
+use ecad_model::geometry::{
+    BBox, Contour, Coord, Point, Polygon, Shape, arc_steps, flatten_arc_into,
+};
 use ecad_model::layer::Layer;
+use ecad_model::plane2d::{Xy, along, cross, distance, less, nearest_on, ring_contains};
 #[cfg(feature = "serde")]
 use serde::{Deserialize, Serialize};
 
 use crate::change::{After, Made};
-use crate::snapshot::hashed;
+use crate::snapshot::{hashed, id_at};
 use crate::{Change, ChangeError, ItemId, Snapshot};
 
 /// How far straight pieces may be off a curve, in nanometres.
@@ -133,9 +136,7 @@ pub struct Violation {
     pub needed: Coord,
 }
 
-type P = [f64; 2];
-
-fn p(point: Point) -> P {
+fn p(point: Point) -> Xy {
     [point.x as f64, point.y as f64]
 }
 
@@ -146,8 +147,8 @@ struct Bounds([f64; 4]);
 impl Bounds {
     const NOTHING: Self = Self([f64::MAX, f64::MAX, f64::MIN, f64::MIN]);
 
-    fn of<'a>(points: impl IntoIterator<Item = &'a P>, radius: f64) -> Self {
-        let around = |[x, y]: &P| Self([x - radius, y - radius, x + radius, y + radius]);
+    fn of<'a>(points: impl IntoIterator<Item = &'a Xy>, radius: f64) -> Self {
+        let around = |[x, y]: &Xy| Self([x - radius, y - radius, x + radius, y + radius]);
         let boxes = points.into_iter().map(around);
         boxes.fold(Self::NOTHING, Self::and)
     }
@@ -168,43 +169,26 @@ impl Bounds {
     }
 }
 
-/// The point of a line that is nearest to `q`.
-fn on_segment(q: P, a: P, b: P) -> P {
-    let (dx, dy) = (b[0] - a[0], b[1] - a[1]);
-    let length = dx * dx + dy * dy;
-    let t = if length > 0.0 {
-        (((q[0] - a[0]) * dx + (q[1] - a[1]) * dy) / length).clamp(0.0, 1.0)
-    } else {
-        0.0
-    };
-    [a[0] + t * dx, a[1] + t * dy]
-}
-
 /// Where the first line crosses the second.
-fn crossing(a: P, b: P, c: P, d: P) -> Option<P> {
-    let side = |o: P, p: P, q: P| (p[0] - o[0]) * (q[1] - o[1]) - (p[1] - o[1]) * (q[0] - o[0]);
+fn crossing(a: Xy, b: Xy, c: Xy, d: Xy) -> Option<Xy> {
+    let side = |o: Xy, p: Xy, q: Xy| cross(less(p, o), less(q, o));
     let (s1, s2) = (side(a, b, c), side(a, b, d));
     let (s3, s4) = (side(c, d, a), side(c, d, b));
     let t = s3 / (s3 - s4);
-    let at = [a[0] + t * (b[0] - a[0]), a[1] + t * (b[1] - a[1])];
-    (s1 * s2 < 0.0 && s3 * s4 < 0.0).then_some(at)
-}
-
-fn apart(a: P, b: P) -> f64 {
-    (a[0] - b[0]).hypot(a[1] - b[1])
+    (s1 * s2 < 0.0 && s3 * s4 < 0.0).then(|| along(a, less(b, a), t))
 }
 
 /// The distance between two lines, and the point of the first one that is nearest to the second.
-fn segment_distance(a: P, b: P, c: P, d: P) -> (f64, P) {
+fn segment_distance(a: Xy, b: Xy, c: Xy, d: Xy) -> (f64, Xy) {
     if let Some(at) = crossing(a, b, c, d) {
         return (0.0, at);
     }
-    let ends = [a, b].map(|q| (apart(q, on_segment(q, c, d)), q));
-    let sides = [c, d].map(|q| on_segment(q, a, b));
+    let ends = [a, b].map(|q| (distance(q, nearest_on([c, d], q)), q));
+    let sides = [c, d].map(|q| nearest_on([a, b], q));
     let sides = sides
         .into_iter()
         .zip([c, d])
-        .map(|(at, q)| (apart(at, q), at));
+        .map(|(at, q)| (distance(at, q), at));
     let mut nearest = ends[0];
     for other in std::iter::once(ends[1]).chain(sides) {
         if other.0 < nearest.0 {
@@ -217,7 +201,7 @@ fn segment_distance(a: P, b: P, c: P, d: P) -> (f64, P) {
 /// Lines, or an area, drawn with a round pen.
 struct Form {
     /// One line; or the outline of an area and its holes, each without its first point again at the end.
-    rings: Vec<Vec<P>>,
+    rings: Vec<Vec<Xy>>,
     area: bool,
     /// Half the width of the pen.
     radius: f64,
@@ -225,7 +209,7 @@ struct Form {
 }
 
 impl Form {
-    fn new(rings: Vec<Vec<P>>, area: bool, radius: f64) -> Self {
+    fn new(rings: Vec<Vec<Xy>>, area: bool, radius: f64) -> Self {
         Self {
             bounds: Bounds::of(rings.iter().flatten(), radius),
             rings,
@@ -234,7 +218,7 @@ impl Form {
         }
     }
 
-    fn line(points: Vec<P>, width: Coord) -> Self {
+    fn line(points: Vec<Xy>, width: Coord) -> Self {
         Self::new(vec![points], false, width.max(0) as f64 / 2.0)
     }
 
@@ -266,7 +250,7 @@ impl Form {
 
     /// A shape drawn with a pen. Open lines are only filled when `filled` says so.
     fn drawn(shape: &Shape, pen: Coord, filled: bool) -> Self {
-        let closed = |ring: Vec<P>| {
+        let closed = |ring: Vec<Xy>| {
             let area = Self::new(vec![ring], true, pen.max(0) as f64 / 2.0);
             if filled { area } else { area.edges_of() }
         };
@@ -313,13 +297,9 @@ impl Form {
                 max,
                 corner_radius,
             } => {
-                let low = Point::new(min.x.min(max.x), min.y.min(max.y));
-                let high = Point::new(min.x.max(max.x), min.y.max(max.y));
-                closed(ring(&if *corner_radius > 0 {
-                    Contour::rounded_rect(low, high, *corner_radius)
-                } else {
-                    Contour::rect(low, high)
-                }))
+                let corners = BBox::from_iter([*min, *max]);
+                let outline = Contour::rounded_rect(corners.min, corners.max, *corner_radius);
+                closed(ring(&outline))
             }
             Shape::Polyline { points } => {
                 let points = points.iter().copied().map(p).collect();
@@ -335,7 +315,7 @@ impl Form {
             }
             Shape::Bezier { points } => {
                 let [a, b, c, d] = points.map(p);
-                let long = [(a, b), (b, c), (c, d)].map(|(a, b)| (b[0] - a[0]).hypot(b[1] - a[1]));
+                let long = [(a, b), (b, c), (c, d)].map(|(a, b)| distance(a, b));
                 // A chord strays an eighth of the second derivative over the steps squared, and that is at most
                 // twelve times the length of the control lines.
                 let steps = (long.iter().sum::<f64>() * 1.5 / TOLERANCE).sqrt().ceil();
@@ -351,11 +331,11 @@ impl Form {
         }
     }
 
-    fn first(&self) -> Option<P> {
+    fn first(&self) -> Option<Xy> {
         self.rings.first()?.first().copied()
     }
 
-    fn edges(&self) -> impl Iterator<Item = (P, P)> {
+    fn edges(&self) -> impl Iterator<Item = (Xy, Xy)> {
         self.rings.iter().flat_map(|ring| {
             let ends = ring.last().copied().zip(ring.first().copied());
             let ends = ends.filter(|_| self.area || ring.len() == 1);
@@ -364,23 +344,16 @@ impl Form {
     }
 
     /// Whether a point is in the area and in none of its holes.
-    fn holds(&self, q: P) -> bool {
-        let mut odd = false;
-        for (a, b) in self.edges().filter(|_| self.area) {
-            if (a[1] > q[1]) != (b[1] > q[1])
-                && q[0] < (b[0] - a[0]) * (q[1] - a[1]) / (b[1] - a[1]) + a[0]
-            {
-                odd = !odd;
-            }
-        }
-        odd
+    fn holds(&self, q: Xy) -> bool {
+        let around = self.rings.iter().filter(|ring| ring_contains(ring, q));
+        self.area && around.count() % 2 == 1
     }
 
     /// The distance between two forms: 0 when they touch, and anything above `limit` when they are farther apart
     /// than that. With it comes the point of this form, without its pen, that is nearest to the other.
-    fn distance(&self, other: &Self, limit: f64) -> (f64, P) {
+    fn distance(&self, other: &Self, limit: f64) -> (f64, Xy) {
         let (Some(a), Some(b)) = (self.first(), other.first()) else {
-            return (f64::MAX, P::default());
+            return (f64::MAX, Xy::default());
         };
         if !self.bounds.near(&other.bounds, limit) {
             return (f64::MAX, a);
@@ -413,7 +386,7 @@ impl Form {
     }
 }
 
-fn ring(contour: &Contour) -> Vec<P> {
+fn ring(contour: &Contour) -> Vec<Xy> {
     contour.flatten(TOLERANCE).into_iter().map(p).collect()
 }
 
@@ -658,8 +631,8 @@ struct Checker<'a> {
 }
 
 /// The least of distances, with its place.
-fn closest(distances: impl Iterator<Item = (f64, P)>) -> (f64, P) {
-    distances.fold((f64::MAX, P::default()), |least, here| {
+fn closest(distances: impl Iterator<Item = (f64, Xy)>) -> (f64, Xy) {
+    distances.fold((f64::MAX, Xy::default()), |least, here| {
         if here.0 < least.0 { here } else { least }
     })
 }
@@ -734,10 +707,9 @@ pub(crate) fn violations(before: &Snapshot, after: &After) -> Vec<Found> {
     let mut items: Vec<Item> = Vec::new();
     let named = |place: Option<&usize>, owner: fn(usize) -> Owner, ids: &[Option<ItemId>]| {
         let place = *place?;
-        let id = ids.get(place).cloned().flatten();
         Some(Obstacle::Item {
             owner: owner(place),
-            id,
+            id: id_at(ids, place).cloned(),
         })
     };
     items.extend(board.tracks.iter().enumerate().map(|(i, t)| {
@@ -866,7 +838,7 @@ impl Checker<'_> {
         let clearance = each.map(|nets| now.rules.clearance(&now.board, nets));
         let clearance = clearance.max().unwrap_or(0);
         let limit = self.reach;
-        let mut note = |kind, (gap, [x, y]): (f64, P), needed: Coord, holes: bool| {
+        let mut note = |kind, (gap, [x, y]): (f64, Xy), needed: Coord, holes: bool| {
             out.push(Found {
                 identity: hashed(&(other.identity(now), holes)),
                 violation: Violation {
@@ -918,7 +890,7 @@ impl Checker<'_> {
     }
 
     fn against_areas(&self, change: usize, item: &Item, part: Option<usize>, out: &mut Vec<Found>) {
-        let mut note = |kind, other: Obstacle, (gap, [x, y]): (f64, P), needed, identity| {
+        let mut note = |kind, other: Obstacle, (gap, [x, y]): (f64, Xy), needed, identity| {
             out.push(Found {
                 identity,
                 violation: Violation {
@@ -947,7 +919,7 @@ impl Checker<'_> {
                 let other = Obstacle::Edge { contour };
                 note(ViolationKind::Edge, other, near, edge, identity);
             }
-            let around = |list: &[Form], q: P| list.iter().filter(|area| area.holds(q)).count();
+            let around = |list: &[Form], q: Xy| list.iter().filter(|area| area.holds(q)).count();
             if let Some(at) = first.form.first()
                 && !self.outlines.is_empty()
                 && around(&self.outlines, at) <= around(&self.cutouts, at)

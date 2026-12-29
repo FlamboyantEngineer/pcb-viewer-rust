@@ -3,7 +3,7 @@
 `DetailedStatistics::drilling`, or `Measurements::drilling`, gives the holes of a board by kind, size, depth and place.
 
 Sources: `crates/ecad-model/src/statistics/drilling.rs`, `back_drills.rs`, `holes.rs`, `coincident.rs` and `boxes.rs`.
-Tests: `crates/ecad-model/tests/statistics_drilling.rs` and `statistics_back_drills.rs`.
+Tests: `crates/ecad-model/tests/statistics/drilling.rs` and `back_drills.rs`.
 
 A hole counts once, whatever number of objects describe it (PV-STAT-3.4). Its nominal size is the one that the source gives. The
 records are those of `Board::fabrication` (`HoleRecord`).

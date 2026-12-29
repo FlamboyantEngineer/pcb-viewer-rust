@@ -272,12 +272,62 @@ impl std::fmt::Display for StateError {
 
 impl std::error::Error for StateError {}
 
-fn on_off(value: &str) -> Option<bool> {
-    match value {
-        "on" => Some(true),
-        "off" => Some(false),
-        _ => None,
-    }
+/// The words of a setting with what each stands for, both to read and to write it.
+pub(crate) type Words<T, const N: usize> = [(&'static str, T); N];
+
+/// What a word stands for.
+pub(crate) fn named<T: Copy>(words: &[(&str, T)], value: &str) -> Option<T> {
+    let mut words = words.iter();
+    words.find(|(word, _)| *word == value).map(|(_, of)| *of)
+}
+
+/// The word for a value.
+pub(crate) fn word<T: Copy + PartialEq>(words: &[(&'static str, T)], value: T) -> &'static str {
+    let mut words = words.iter();
+    words
+        .find(|(_, of)| *of == value)
+        .map_or("", |(word, _)| *word)
+}
+
+const PANES: Words<Panes, 4> = [
+    ("both", Panes::Both),
+    ("3d", Panes::Scene),
+    ("2d", Panes::Drawing),
+    ("section", Panes::Section),
+];
+const SIDES: Words<Side, 2> = [("top", Side::Top), ("bottom", Side::Bottom)];
+const PROJECTIONS: Words<Projection, 2> = [
+    ("perspective", Projection::Perspective),
+    ("parallel", Projection::Parallel),
+];
+const COVERED: Words<Covered, 4> = [
+    ("copper", Covered::Copper),
+    ("top", Covered::Top),
+    ("all", Covered::All),
+    ("none", Covered::Nothing),
+];
+const SEEDS: Words<Seeds, 4> = [
+    ("click", Seeds::Click),
+    ("line", Seeds::Line),
+    ("plane", Seeds::Plane),
+    ("copper", Seeds::Copper),
+];
+const LENGTHS: Words<Length, 3> = [
+    ("direction", Length::Direction),
+    ("proportional", Length::Proportional),
+    ("log", Length::Log),
+];
+const CUTS: Words<Cuts, 2> = [("all", Cuts::All), ("lid", Cuts::Lid)];
+const SOURCES: Words<Source, 2> = [("formula", Source::Formula), ("layers", Source::Layers)];
+const COMPARES: Words<Compare, 3> = [
+    ("off", Compare::Off),
+    ("pair", Compare::Pair),
+    ("difference", Compare::Difference),
+];
+const SWITCH: Words<bool, 2> = [("on", true), ("off", false)];
+
+pub(crate) fn on_off(value: &str) -> Option<bool> {
+    named(&SWITCH, value)
 }
 
 fn numbers<T: std::str::FromStr + Copy + Into<f64>, const N: usize>(value: &str) -> Option<[T; N]> {
@@ -399,22 +449,8 @@ impl State {
                 }
                 self.parts = parts;
             }
-            "view" => {
-                self.panes = match value {
-                    "both" => Panes::Both,
-                    "3d" => Panes::Scene,
-                    "2d" => Panes::Drawing,
-                    "section" => Panes::Section,
-                    _ => return None,
-                }
-            }
-            "side" => {
-                self.side = match value {
-                    "top" => Side::Top,
-                    "bottom" => Side::Bottom,
-                    _ => return None,
-                }
-            }
+            "view" => self.panes = named(&PANES, value)?,
+            "side" => self.side = named(&SIDES, value)?,
             "camera" => {
                 let mut camera = OrbitCamera::default();
                 camera.preset(match value {
@@ -430,13 +466,7 @@ impl State {
             "pitch" => self.orbit.pitch = number(value).filter(|v| v.abs() <= 89.9)?,
             "distance" => self.orbit.distance = Some(positive(value)?),
             "target" => self.orbit.target = Some(numbers(value)?),
-            "projection" => {
-                self.orbit.projection = match value {
-                    "perspective" => Projection::Perspective,
-                    "parallel" => Projection::Parallel,
-                    _ => return None,
-                }
-            }
+            "projection" => self.orbit.projection = named(&PROJECTIONS, value)?,
             "center" => self.center = Some(numbers(value)?),
             "scale" => self.scale = Some(positive(value)?),
             "hide" => {
@@ -450,15 +480,7 @@ impl State {
             "components" => self.components = on_off(value)?,
             "field" if value == "off" => self.field = None,
             "field" => self.field = Some(*Field::ALL.iter().find(|f| f.key() == value)?),
-            "on" => {
-                self.on = match value {
-                    "copper" => Covered::Copper,
-                    "top" => Covered::Top,
-                    "all" => Covered::All,
-                    "none" => Covered::Nothing,
-                    _ => return None,
-                }
-            }
+            "on" => self.on = named(&COVERED, value)?,
             "around" => {
                 self.around = match value {
                     "solid" => Surroundings::Solid,
@@ -486,36 +508,15 @@ impl State {
             "lines" => self.lines = Some(vector(value)?),
             "phase" => self.phase = number(value).filter(|v| (0.0..360.0).contains(v))?,
             "retrace" => self.retrace = on_off(value)?,
-            "seeds" => {
-                self.seeds = match value {
-                    "click" => Seeds::Click,
-                    "line" => Seeds::Line,
-                    "plane" => Seeds::Plane,
-                    "copper" => Seeds::Copper,
-                    _ => return None,
-                }
-            }
-            "length" => {
-                self.length = match value {
-                    "direction" => Length::Direction,
-                    "proportional" => Length::Proportional,
-                    "log" => Length::Log,
-                    _ => return None,
-                }
-            }
+            "seeds" => self.seeds = named(&SEEDS, value)?,
+            "length" => self.length = named(&LENGTHS, value)?,
             "spacing" => self.spacing = number(value).filter(|v| (0.25..=10.0).contains(v))?,
             "ontop" => self.on_top = on_off(value)?,
             "cut" if value == "off" => self.cut = None,
             "cut" => self.cut = Some(turned(self.cut.unwrap_or_default(), value)?),
             "cutat" => self.cut.as_mut()?.offset = numbers::<f64, 1>(value)?[0],
             "cutflip" => self.cut.as_mut()?.reversed = on_off(value)?,
-            "cuts" => {
-                self.cuts = match value {
-                    "all" => Cuts::All,
-                    "lid" => Cuts::Lid,
-                    _ => return None,
-                }
-            }
+            "cuts" => self.cuts = named(&CUTS, value)?,
             "slab" if value == "off" => self.slab = None,
             "slab" => self.slab = Some(numbers::<f64, 1>(value).filter(|[v]| *v > 0.0)?[0]),
             "plane" if value == "off" => self.plane = Sampled::Off,
@@ -526,25 +527,12 @@ impl State {
             }
             "planeat" => self.own_plane()?.offset = numbers::<f64, 1>(value)?[0],
             "planeflip" => self.own_plane()?.reversed = on_off(value)?,
-            "source" => {
-                self.source = match value {
-                    "formula" => Source::Formula,
-                    "layers" => Source::Layers,
-                    _ => return None,
-                }
-            }
+            "source" => self.source = named(&SOURCES, value)?,
             "seccenter" => self.sec_center = Some(numbers(value)?),
             "secscale" => self.sec_scale = Some(positive(value)?),
             "frame" => self.frame = value.parse().ok().filter(|i| *i < FRAMES)?,
             "play" => self.play = on_off(value)?,
-            "compare" => {
-                self.compare = match value {
-                    "off" => Compare::Off,
-                    "pair" => Compare::Pair,
-                    "difference" => Compare::Difference,
-                    _ => return None,
-                }
-            }
+            "compare" => self.compare = named(&COMPARES, value)?,
             "restore" => self.restore = on_off(value)?,
             "handle" => self.handle = on_off(value)?,
             _ => return self.checks.change(key, value),
@@ -556,17 +544,9 @@ impl State {
 /// The words that set this state from the default one.
 impl std::fmt::Display for State {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        let on = |v: bool| if v { "on" } else { "off" };
-        let view = match self.panes {
-            Panes::Both => "both",
-            Panes::Scene => "3d",
-            Panes::Drawing => "2d",
-            Panes::Section => "section",
-        };
-        let side = match self.side {
-            Side::Top => "top",
-            Side::Bottom => "bottom",
-        };
+        let on = |v| word(&SWITCH, v);
+        let view = word(&PANES, self.panes);
+        let side = word(&SIDES, self.side);
         if let Some(case) = self.case {
             write!(f, "case={} ", case.key())?;
         }
@@ -590,8 +570,9 @@ impl std::fmt::Display for State {
         if let Some([x, y, z]) = self.orbit.target {
             write!(f, " target={x},{y},{z}")?;
         }
-        if self.orbit.projection == Projection::Parallel {
-            write!(f, " projection=parallel")?;
+        if self.orbit.projection != Projection::Perspective {
+            let projection = word(&PROJECTIONS, self.orbit.projection);
+            write!(f, " projection={projection}")?;
         }
         if let Some([x, y]) = self.center {
             write!(f, " center={x},{y}")?;
@@ -612,12 +593,7 @@ impl std::fmt::Display for State {
         if let Some(field) = self.field {
             write!(f, " field={}", field.key())?;
         }
-        let covered = match self.on {
-            Covered::Copper => "copper",
-            Covered::Top => "top",
-            Covered::All => "all",
-            Covered::Nothing => "none",
-        };
+        let covered = word(&COVERED, self.on);
         write!(f, " on={covered} around=")?;
         match self.around {
             Surroundings::Solid => write!(f, "solid")?,
@@ -647,25 +623,16 @@ impl std::fmt::Display for State {
         if let Some(lines) = self.lines {
             write!(f, " lines={}", lines.key())?;
         }
-        let seeds = match self.seeds {
-            Seeds::Click => "click",
-            Seeds::Line => "line",
-            Seeds::Plane => "plane",
-            Seeds::Copper => "copper",
-        };
-        let length = match self.length {
-            Length::Direction => "direction",
-            Length::Proportional => "proportional",
-            Length::Log => "log",
-        };
+        let seeds = word(&SEEDS, self.seeds);
+        let length = word(&LENGTHS, self.length);
         write!(f, " phase={} retrace={}", self.phase, on(self.retrace))?;
         write!(f, " seeds={seeds} length={length} spacing={}", self.spacing)?;
         write!(f, " ontop={}", on(self.on_top))?;
         if let Some(cut) = &self.cut {
             write_section(f, "cut", cut)?;
         }
-        if self.cuts == Cuts::Lid {
-            write!(f, " cuts=lid")?;
+        if self.cuts != Cuts::All {
+            write!(f, " cuts={}", word(&CUTS, self.cuts))?;
         }
         if let Some(slab) = self.slab {
             write!(f, " slab={slab}")?;
@@ -675,8 +642,8 @@ impl std::fmt::Display for State {
             Sampled::Linked => write!(f, " plane=linked")?,
             Sampled::Own(section) => write_section(f, "plane", section)?,
         }
-        if self.source == Source::Layers {
-            write!(f, " source=layers")?;
+        if self.source != Source::Formula {
+            write!(f, " source={}", word(&SOURCES, self.source))?;
         }
         if !self.handle {
             write!(f, " handle=off")?;
@@ -690,10 +657,8 @@ impl std::fmt::Display for State {
         if self.frame > 0 || self.play {
             write!(f, " frame={} play={}", self.frame, on(self.play))?;
         }
-        match self.compare {
-            Compare::Off => {}
-            Compare::Pair => write!(f, " compare=pair")?,
-            Compare::Difference => write!(f, " compare=difference")?,
+        if self.compare != Compare::Off {
+            write!(f, " compare={}", word(&COMPARES, self.compare))?;
         }
         if self.restore {
             write!(f, " restore=on")?;
@@ -726,6 +691,29 @@ mod tests {
         assert_eq!(read(&state.to_string()).unwrap(), state);
         let plain = State::default();
         assert_eq!(read(&plain.to_string()).unwrap(), plain);
+    }
+
+    /// Every word of a setting is written as it was read, and none is written as nothing.
+    #[test]
+    fn every_word_of_a_setting_reads_back() {
+        for words in [
+            "view=both view=3d view=2d view=section side=top side=bottom",
+            "projection=perspective projection=parallel on=copper on=top on=all on=none",
+            "seeds=click seeds=line seeds=plane seeds=copper cuts=all cuts=lid",
+            "length=direction length=proportional length=log source=formula source=layers",
+            "compare=off compare=pair compare=difference",
+            "marks=off marks=all marks=gaps marks=near along=surface along=plane along=volume",
+            "hotspots=off hotspots=high hotspots=low hotspots=size",
+        ] {
+            for word in words.split(' ') {
+                let state = read(word).unwrap();
+                let written = state.to_string();
+                assert_eq!(read(&written).unwrap(), state, "{word}");
+                let is_plain = state == State::default();
+                let named = written.split(' ').any(|w| w == word);
+                assert!(is_plain || named, "{word} in {written}");
+            }
+        }
     }
 
     #[test]

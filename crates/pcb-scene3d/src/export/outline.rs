@@ -6,6 +6,8 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use ecad_model::plane2d::distance;
+
 use crate::mesh::Xy;
 
 /// How far a corner may be off the circle through its run, millimetres.
@@ -59,10 +61,6 @@ pub(super) struct Outline {
 /// To the nanometre that boards are drawn in.
 fn rounded(v: f64) -> f64 {
     (v * 1e6).round() / 1e6
-}
-
-fn distance(a: Xy, b: Xy) -> f64 {
-    (a[0] - b[0]).hypot(a[1] - b[1])
 }
 
 /// The circle through three points.

@@ -42,17 +42,14 @@ fn board() -> Board {
         ..Board::default()
     };
     for layer in [Layer::TOP_COPPER, Layer::BOTTOM_COPPER] {
-        b.tracks.push(Track {
+        b.tracks.push(Track::new(
             layer,
-            width: mm(8.0),
-            shape: Shape::Line {
+            mm(8.0),
+            Shape::Line {
                 start: p(104.0, -30.0),
                 end: p(126.0, -30.0),
             },
-            net: None,
-            component: None,
-            id: None,
-        });
+        ));
     }
     b.components.push(Component {
         designator: "U1".into(),
@@ -63,10 +60,7 @@ fn board() -> Board {
         component: Some(0),
         position: p(115.0, -30.0),
         size: Size::new(mm(2.0), mm(2.0)),
-        copper: Some(LayerSpan {
-            from: Layer::TOP_COPPER,
-            to: Layer::TOP_COPPER,
-        }),
+        copper: Some(LayerSpan::on(Layer::TOP_COPPER)),
         ..Pad::default()
     });
     b

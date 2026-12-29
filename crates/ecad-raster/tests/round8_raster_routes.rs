@@ -151,7 +151,7 @@ fn routes_end_at_pads_and_vias() {
         kind: PadKind::Smd,
         position: Point::from_mm(10.2, 10.1),
         size: Size::new(mm(1.0), mm(1.0)),
-        copper: Some(LayerSpan { from: TOP, to: TOP }),
+        copper: Some(LayerSpan::on(TOP)),
         net: Some(1),
         ..Pad::default()
     });

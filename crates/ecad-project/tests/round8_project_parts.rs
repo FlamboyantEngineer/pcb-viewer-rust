@@ -1,18 +1,12 @@
 //! Parts and pins that share a designator or a number (PV-PRJ).
 
-use std::collections::BTreeMap;
-
-use ecad_model::board::{Board, Component, Pad};
-use ecad_model::geometry::{Point, Text, TextStyle, mm};
-use ecad_model::schematic::{
-    LabelKind, LabelShape, NetLabel, Pin, SchSymbol, Schematic, Sheet, SheetSymbol,
-};
+use ecad_model::board::Board;
+use ecad_model::schematic::{LabelKind, Pin, SchSymbol, Schematic, Sheet, SheetSymbol};
 use ecad_model::{Design, SourceFormat};
 use ecad_project::Project;
 
-fn p(x: f64, y: f64) -> Point {
-    Point::new(mm(x), mm(y))
-}
+mod common;
+use common::{board_of, kicad, label, p, sheet};
 
 /// Adds a part with one pin for each `(number, global net)`.
 fn part(sheet: &mut Sheet, des: &str, pins: &[(&str, &str)]) {
@@ -30,68 +24,13 @@ fn part(sheet: &mut Sheet, des: &str, pins: &[(&str, &str)]) {
             position,
             ..Pin::default()
         });
-        sheet.labels.push(NetLabel {
-            kind: LabelKind::Global,
-            shape: LabelShape::None,
-            text: Text {
-                text: (*net).into(),
-                position,
-                rotation: 0.0,
-                style: TextStyle::default(),
-                visible: true,
-            },
-            graphics: vec![],
-            length: None,
-            parameters: BTreeMap::new(),
-        });
+        sheet.labels.push(label(LabelKind::Global, net, position));
     }
     sheet.symbols.push(symbol);
 }
 
-fn sheet(name: &str) -> Sheet {
-    Sheet {
-        name: name.into(),
-        file_name: format!("{name}.sch"),
-        ..Sheet::default()
-    }
-}
-
-/// A board with the pads `(designator, number, net)`.
-fn board(pads: &[(&str, &str, &str)]) -> Board {
-    let mut b = Board::default();
-    for (des, number, net) in pads {
-        let component = b
-            .components
-            .iter()
-            .position(|c| c.designator == *des)
-            .unwrap_or_else(|| {
-                b.components.push(Component {
-                    designator: (*des).into(),
-                    ..Component::default()
-                });
-                b.components.len() - 1
-            });
-        let net = Some(b.intern_net(net));
-        b.pads.push(Pad {
-            component: Some(component),
-            number: (*number).into(),
-            net,
-            ..Pad::default()
-        });
-    }
-    b
-}
-
 fn analyze(sheets: Vec<Sheet>, board: Option<Board>) -> Project {
-    let mut s = Schematic {
-        sheets,
-        ..Schematic::default()
-    };
-    s.build_instances();
-    let mut d = Design::new(SourceFormat::KiCad, "t");
-    d.schematic = Some(s);
-    d.board = board;
-    Project::analyze(&d, None)
+    Project::analyze(&kicad(sheets, board), None)
 }
 
 fn messages(project: &Project, code: &str) -> Vec<String> {
@@ -171,7 +110,7 @@ fn pads_of_one_number_on_two_nets_are_both_checked() {
     part(&mut s, "R1", &[("1", "X")]);
     part(&mut s, "R2", &[("1", "X")]);
     for nets in [["X", "Z"], ["Z", "X"]] {
-        let b = board(&[("R1", "1", nets[0]), ("R1", "1", nets[1]), ("R2", "1", "X")]);
+        let b = board_of(&[("R1", "1", nets[0]), ("R1", "1", nets[1]), ("R2", "1", "X")]);
         let project = analyze(vec![s.clone()], Some(b));
         assert_eq!(pins(&project, "R1"), [("1", "X", "X"), ("1", "X", "Z")]);
         assert_eq!(
@@ -187,7 +126,7 @@ fn pads_of_one_number_on_two_nets_are_both_checked() {
         assert_eq!(rows[0].board_names, ["X", "Z"]);
     }
     // Pads that agree stay one row.
-    let b = board(&[("R1", "1", "X"), ("R1", "1", "X"), ("R2", "1", "X")]);
+    let b = board_of(&[("R1", "1", "X"), ("R1", "1", "X"), ("R2", "1", "X")]);
     let project = analyze(vec![s], Some(b));
     assert_eq!(pins(&project, "R1"), [("1", "X", "X")]);
     assert!(project.checks.is_empty(), "{:?}", project.checks);
@@ -201,12 +140,12 @@ fn pins_of_one_number_on_two_nets_keep_both() {
     let project = analyze(vec![s.clone()], None);
     assert_eq!(pins(&project, "U1"), [("1", "X", "-"), ("1", "Y", "-")]);
     assert_eq!(project.nets_of("U1").len(), 2);
-    let project = analyze(vec![s.clone()], Some(board(&[("U1", "1", "X")])));
+    let project = analyze(vec![s.clone()], Some(board_of(&[("U1", "1", "X")])));
     assert_eq!(
         messages(&project, "NET_JOINED"),
         ["Board net X joins schematic nets X, Y. U1.1 is on X, U1.1 is on Y."]
     );
-    let both = board(&[("U1", "1", "Y"), ("U1", "1", "X")]);
+    let both = board_of(&[("U1", "1", "Y"), ("U1", "1", "X")]);
     let project = analyze(vec![s], Some(both));
     assert_eq!(pins(&project, "U1"), [("1", "X", "X"), ("1", "Y", "Y")]);
     assert!(project.checks.is_empty(), "{:?}", project.checks);
@@ -215,7 +154,7 @@ fn pins_of_one_number_on_two_nets_keep_both() {
 /// PJ8-18, PV-PRJ-5.1: a schematic without parts is still a schematic.
 #[test]
 fn an_empty_schematic_reports_the_parts_of_the_board() {
-    let b = board(&[("R1", "1", "X")]);
+    let b = board_of(&[("R1", "1", "X")]);
     let project = analyze(vec![sheet("root")], Some(b.clone()));
     assert_eq!(
         messages(&project, "UNMATCHED_REFERENCE"),

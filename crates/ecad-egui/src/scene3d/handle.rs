@@ -1,16 +1,14 @@
 //! The frame of a plane in the 3D view, with a handle that moves it and two that turn it.
 
-use ecad_field::geometry::{V3, add, cross, dot, length, scaled, sub};
-use ecad_field::{Plane, plane_box};
-use egui::{Color32, Painter, Pos2, Rect, Stroke, Vec2, vec2};
-
 use super::edit::write;
 use super::gizmo::{pos, spot};
 use super::hold::{Held, Lens, turned};
-use super::instance::corners;
 use super::press::{Grip, Press};
 use super::{HandlesOf, PlaneEvent, Scene3dData, Scene3dLook, Scene3dView};
 use crate::assembly::{LengthStep, Snap, trimmed};
+use ecad_field::geometry::{V3, add, around, corners, cross, dot, length, scaled, sub};
+use ecad_field::{Plane, plane_box};
+use egui::{Color32, Painter, Pos2, Rect, Stroke, Vec2, vec2};
 
 /// How far from its middle a handle can be taken hold of, in points.
 const TOUCH: f32 = 15.0;
@@ -137,14 +135,7 @@ fn frame(plane: &Plane, scene: &Scene3dData) -> Option<[V3; 4]> {
     let (low, high) = (low.map(|v| v - more), high.map(|v| v + more));
     let (from, to) = plane_box([low, high], plane).unwrap_or_else(|| {
         // Beside the scene: its shadow on the plane.
-        let mut from = [f64::INFINITY; 2];
-        let mut to = [f64::NEG_INFINITY; 2];
-        for corner in corners(low, high) {
-            let at = plane.project(corner);
-            from = [0, 1].map(|k| from[k].min(at[k]));
-            to = [0, 1].map(|k| to[k].max(at[k]));
-        }
-        (from, to)
+        around(corners(low, high).map(|corner| plane.project(corner))).into()
     });
     let corners = [from, [to[0], from[1]], to, [from[0], to[1]]];
     Some(corners.map(|c| plane.point(c)))

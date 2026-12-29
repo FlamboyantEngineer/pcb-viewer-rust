@@ -4,7 +4,7 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 use std::sync::{Arc, OnceLock};
 
 use ecad_field::Transform;
-use ecad_field::geometry::{V3, add, sub};
+use ecad_field::geometry::{V3, add, corners, sub};
 use ecad_model::layer::Side;
 use pcb_scene3d::math::{apply, mul};
 
@@ -139,11 +139,6 @@ pub(super) struct Whole {
     pub own: Box3,
     /// What lies on the laminates of instance 0.
     pub coats: Arc<HashMap<MeshId, Coats>>,
-}
-
-/// The eight corners of a box. The bits of the place of a corner tell the axes on which it is high.
-pub fn corners<T: Copy>(low: [T; 3], high: [T; 3]) -> [[T; 3]; 8] {
-    std::array::from_fn(|i| [0, 1, 2].map(|k| if i >> k & 1 == 0 { low[k] } else { high[k] }))
 }
 
 /// The box around boxes, of which some may be empty.

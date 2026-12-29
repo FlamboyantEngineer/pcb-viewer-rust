@@ -5,6 +5,7 @@ use std::collections::HashMap;
 
 use ecad_model::Point;
 use ecad_model::schematic::Wire;
+use ecad_model::sets::Sets;
 
 /// Most slopes that get an index of their own. Sheets are drawn with a few (45 degrees); the
 /// wires of any other slope are found by their X range.
@@ -13,9 +14,75 @@ const MAX_SLOPES: usize = 16;
 /// Lines with no more segments than this are scanned.
 const SCAN: usize = 8;
 
+/// Whether a wire lies wholly inside compile masks and is left out.
+pub(super) fn wholly_masked(wire: &Wire, masked: impl Fn(Point) -> bool) -> bool {
+    wire.points.iter().all(|p| masked(*p))
+}
+
+/// The nodes of the wires, buses or harnesses of one sheet. The caller keeps the [`Sets`] that joins them, and
+/// passes the same one each time.
+pub(super) struct Lines {
+    nodes: HashMap<Point, usize>,
+    segments: Segments,
+}
+
+impl Lines {
+    /// Makes a node of every vertex, and joins those of one line and of lines that end on another.
+    pub(super) fn new<'w>(lines: impl Iterator<Item = &'w Wire> + Clone, sets: &mut Sets) -> Self {
+        let mut out = Self {
+            nodes: HashMap::new(),
+            segments: Segments::new(lines.clone()),
+        };
+        for line in lines.clone() {
+            let mut before = None;
+            for p in &line.points {
+                let node = out.node(*p, sets);
+                if let Some(before) = before.replace(node) {
+                    sets.join(before, node);
+                }
+            }
+        }
+        for line in lines {
+            let ends = [line.points.first(), line.points.last()];
+            for p in ends.into_iter().flatten() {
+                out.anchor(*p, sets);
+            }
+        }
+        out
+    }
+
+    /// The node at a point, a new one when there is none.
+    pub(super) fn node(&mut self, p: Point, sets: &mut Sets) -> usize {
+        *self.nodes.entry(p).or_insert_with(|| sets.add())
+    }
+
+    /// [`Lines::node`], joined with the segments that pass through the point.
+    pub(super) fn anchor(&mut self, p: Point, sets: &mut Sets) -> usize {
+        let node = self.node(p, sets);
+        self.segments.join_through(p, |start| {
+            if let Some(&other) = self.nodes.get(&start) {
+                sets.join(node, other);
+            }
+        });
+        node
+    }
+
+    /// Whether a segment passes through `p` between its ends.
+    pub(super) fn pass(&self, p: Point) -> bool {
+        !self.segments.one_per_line(p).is_empty()
+    }
+
+    /// The node at `p`, then one for each line that passes through it.
+    pub(super) fn nodes_at(&self, p: Point) -> Vec<usize> {
+        let through = self.segments.one_per_line(p);
+        let places = std::iter::once(&p).chain(&through);
+        places.filter_map(|p| self.nodes.get(p).copied()).collect()
+    }
+}
+
 /// Wire segments of one sheet, indexed by the line they lie on: horizontal ones by their Y,
 /// vertical ones by their X, the others by slope and offset.
-pub(super) struct Segments {
+struct Segments {
     all: Vec<(Point, Point)>,
     horizontal: HashMap<i64, Spans>,
     vertical: HashMap<i64, Spans>,
@@ -25,7 +92,7 @@ pub(super) struct Segments {
 }
 
 impl Segments {
-    pub(super) fn new<'w>(wires: impl IntoIterator<Item = &'w Wire>) -> Self {
+    fn new<'w>(wires: impl IntoIterator<Item = &'w Wire>) -> Self {
         let mut out = Self {
             all: Vec::new(),
             horizontal: HashMap::new(),
@@ -92,7 +159,7 @@ impl Segments {
     /// their ends. The caller must join all of them to one net: segments that an earlier call
     /// has reported together are later reported by one of them. That keeps the work near
     /// linear when many wires lie over each other.
-    pub(super) fn join_through(&self, p: Point, mut join: impl FnMut(Point)) {
+    fn join_through(&self, p: Point, mut join: impl FnMut(Point)) {
         for (spans, at) in self.lines(p) {
             spans.visit(at, true, &mut |id| {
                 join(self.all[id].0);
@@ -109,7 +176,7 @@ impl Segments {
     }
 
     /// The start of one segment through `p` for each line that passes there.
-    pub(super) fn one_per_line(&self, p: Point) -> Vec<Point> {
+    fn one_per_line(&self, p: Point) -> Vec<Point> {
         let mut out = Vec::new();
         for (spans, at) in self.lines(p) {
             spans.visit(at, false, &mut |id| {

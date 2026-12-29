@@ -4,12 +4,13 @@ use std::cmp::Reverse;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use ecad_model::Design;
-use ecad_model::geometry::normalize_degrees;
+use ecad_model::geometry::degrees_apart;
+use ecad_model::nets::is_unconnected;
 
 #[cfg(feature = "serde")]
 use serde::Serialize;
 
-use crate::{ComponentRow, NetRow, Project, annotated, footprint_name, natural_cmp};
+use crate::{ComponentRow, NetRow, Project, annotated, by_pin, footprint_name, natural_cmp};
 
 /// A property of a part that [`compare`] or [`compare_designs`] looks at.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -163,6 +164,14 @@ pub struct NetChange {
     pub added: Vec<(String, String)>,
 }
 
+impl NetChange {
+    /// The name in the first design, else that in the second.
+    fn name(&self) -> &str {
+        let name = self.left.as_deref().or(self.right.as_deref());
+        name.unwrap_or_default()
+    }
+}
+
 /// Compares two designs with their analyses, such as two revisions of one: parts by designator, and nets by their pins,
 /// so that a new name is one change of one net.
 ///
@@ -192,8 +201,7 @@ type Place = (ecad_model::Point, f64, ecad_model::Side);
 
 /// Whether two places differ by more than what a file can round.
 fn moved(a: Place, b: Place) -> bool {
-    let turn = normalize_degrees(a.1 - b.1);
-    a.2 != b.2 || a.0.distance(b.0) >= 10.0 || turn.min(360.0 - turn) > 0.001
+    a.2 != b.2 || a.0.distance(b.0) >= 10.0 || degrees_apart(a.1, b.1) > 0.001
 }
 
 type Pin<'a> = (&'a str, &'a str);
@@ -221,7 +229,7 @@ fn nets_of<'a>(project: &Project, rows: &'a [NetRow], shared: &HashSet<&str>) ->
     let named: HashMap<&str, bool> = named.collect();
     let wired = rows.iter().filter(|row| {
         let isolated = |name: &String| !named.contains_key(name.as_str());
-        !row.schematic_name.as_ref().is_some_and(isolated) && !row.name.starts_with("unconnected-(")
+        !row.schematic_name.as_ref().is_some_and(isolated) && !is_unconnected(&row.name)
     });
     wired
         .map(|row| {
@@ -238,13 +246,14 @@ fn nets_of<'a>(project: &Project, rows: &'a [NetRow], shared: &HashSet<&str>) ->
         .collect()
 }
 
+/// The designators that name one part, of those with pins.
+fn parts_with_pins(project: &Project) -> HashSet<&str> {
+    let parts = project.pins.iter().map(|p| p.designator.as_str());
+    parts.filter(|d| annotated(d)).collect()
+}
+
 fn net_changes(left: &Project, right: &Project) -> Vec<NetChange> {
-    let parts = |project: &'_ Project| -> HashSet<String> {
-        let parts = project.pins.iter().map(|p| &p.designator);
-        parts.filter(|d| annotated(d)).cloned().collect()
-    };
-    let (ours, theirs) = (parts(left), parts(right));
-    let shared: HashSet<&str> = ours.intersection(&theirs).map(String::as_str).collect();
+    let shared = &parts_with_pins(left) & &parts_with_pins(right);
     let (left_rows, right_rows) = (left.net_rows(), right.net_rows());
     let lefts = nets_of(left, &left_rows, &shared);
     let rights = nets_of(right, &right_rows, &shared);
@@ -299,15 +308,7 @@ fn net_changes(left: &Project, right: &Project) -> Vec<NetChange> {
         .filter(|(r, _)| !taken.contains(r));
     let all = of_lefts.chain(new.map(|(_, net)| (None, Some(net))));
     let mut out: Vec<NetChange> = all.filter_map(|(l, r)| net_change(l, r)).collect();
-    out.sort_by(|a, b| {
-        let name = |c: &'_ NetChange| {
-            c.left
-                .clone()
-                .or_else(|| c.right.clone())
-                .unwrap_or_default()
-        };
-        natural_cmp(&name(a), &name(b))
-    });
+    out.sort_by(|a, b| natural_cmp(a.name(), b.name()));
     out
 }
 
@@ -319,7 +320,7 @@ fn net_change(left: Option<&Net<'_>>, right: Option<&Net<'_>>) -> Option<NetChan
         let mut own: Vec<_> = own
             .map(|(part, pin)| ((*part).to_owned(), (*pin).to_owned()))
             .collect();
-        own.sort_by(|a, b| natural_cmp(&a.0, &b.0).then_with(|| natural_cmp(&a.1, &b.1)));
+        own.sort_by(by_pin);
         own
     };
     let (removed, added) = (only(left, right), only(right, left));

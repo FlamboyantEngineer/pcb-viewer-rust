@@ -13,7 +13,7 @@ use pcb_scene3d::math::{Mat4, apply, mul};
 use pcb_scene3d::mesh::Mesh;
 use pcb_scene3d::{SceneOptions, build_scene};
 
-use super::{SceneLayer, Surface, instance, picking};
+use super::{Buffers, SceneLayer, Surface, instance, picking};
 use crate::ParseNameError;
 use crate::assembly::AssemblyError;
 
@@ -115,6 +115,11 @@ impl CpuMesh {
         self.color[3] > 0.0
     }
 
+    /// Its vertices and its triangles, to keep them and with them the addresses in its [`BufferKey`].
+    pub(crate) fn buffers(&self) -> Buffers {
+        (Arc::clone(&self.vertices), Arc::clone(&self.indices))
+    }
+
     /// The [`SceneLayer::id`] of a board mesh; `None` for a component or another body.
     pub fn layer_id(&self) -> Option<&'static str> {
         (self.id.component.is_none() && !self.is_model()).then(|| self.layer.id())
@@ -135,10 +140,7 @@ impl CpuMesh {
     /// The same places in the scene.
     pub fn scene_points(&self) -> impl ExactSizeIterator<Item = V3> {
         let m = self.transform.map(f64::from);
-        self.positions().map(move |p| {
-            let [x, y, z] = p.map(f64::from);
-            [0, 1, 2].map(|k| m[k] * x + m[4 + k] * y + m[8 + k] * z + m[12 + k])
-        })
+        self.positions().map(move |p| apply(&m, p.map(f64::from)))
     }
 
     /// The corners of a triangle given by its indices, in the mesh's own frame.
@@ -219,7 +221,7 @@ impl CpuMesh {
             roughness: material.map_or(0.5, |m| m.roughness),
             vertices: vertices.into(),
             indices: Arc::from(m.indices.as_slice()),
-            color: material.map_or([0.7, 0.7, 0.7, 1.0], |m| to_srgb(m.color)),
+            color: material.map_or([0.7, 0.7, 0.7, 1.0], pcb_scene3d::Material::to_srgb),
             transform: m32(&pcb_scene3d::math::IDENTITY),
             component: None,
             layer: if model { SceneLayer::Models } else { m.layer },
@@ -265,11 +267,6 @@ pub struct Scene3dData {
     pub(super) index: OnceLock<HashMap<MeshId, usize>>,
     /// What it was before meshes were left out.
     pub(super) whole: Option<instance::Whole>,
-}
-
-fn to_srgb(c: [f32; 4]) -> [f32; 4] {
-    let [r, g, b] = [c[0], c[1], c[2]].map(pcb_scene3d::linear_to_srgb);
-    [r, g, b, c[3]]
 }
 
 #[doc(hidden)]
@@ -628,21 +625,16 @@ pub(super) mod tests {
     use pcb_scene3d::math::normalize;
 
     pub(in crate::scene3d) fn mesh(component: Option<usize>, x: f32) -> CpuMesh {
+        let transform = m32(&pcb_scene3d::math::IDENTITY);
         CpuMesh {
-            id: MeshId::default(),
-            name: "".into(),
-            pin: None,
             component,
             layer: component.map_or(SceneLayer::Board, |_| SceneLayer::Models),
-            requires: None,
             bounds: ([x, 0.0, 0.0], [x + 1.0, 1.0, 1.0]),
             color: [0.2, 0.8, 0.1, 1.0],
-            surface: Surface::Model,
-            metallic: 0.0,
-            roughness: 0.5,
+            // Empty lists are one allocation, so all of these have the same buffers.
             vertices: Arc::default(),
             indices: Arc::default(),
-            transform: m32(&pcb_scene3d::math::IDENTITY),
+            ..CpuMesh::plain(MeshId::default(), "", &[], &[], transform)
         }
     }
 
@@ -673,20 +665,12 @@ pub(super) mod tests {
 
     pub(in crate::scene3d) fn cube(layer: SceneLayer, surface: Surface, x: f32) -> CpuMesh {
         CpuMesh {
-            id: MeshId::default(),
-            name: "".into(),
-            pin: None,
-            vertices: Arc::default(),
-            indices: Arc::default(),
-            color: [1.0; 4],
             surface,
-            metallic: 0.0,
-            roughness: 0.5,
-            transform: [0.0; 16],
-            component: None,
             layer,
-            requires: None,
             bounds: ([x, -1.0, -1.0], [x + 2.0, 1.0, 1.0]),
+            color: [1.0; 4],
+            transform: [0.0; 16],
+            ..mesh(None, x)
         }
     }
 

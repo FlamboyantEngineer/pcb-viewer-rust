@@ -3,6 +3,18 @@
 /// A box in a plane: its lowest x and y, then its highest.
 pub(crate) type Flat = [f64; 4];
 
+/// The box around boxes.
+pub(crate) fn hull(boxes: impl Iterator<Item = Flat>) -> Option<Flat> {
+    boxes.reduce(|a, b| {
+        [
+            a[0].min(b[0]),
+            a[1].min(b[1]),
+            a[2].max(b[2]),
+            a[3].max(b[3]),
+        ]
+    })
+}
+
 /// Calls `meet` once for every two boxes that are no farther apart than `reach` along either axis,
 /// in no particular order.
 ///

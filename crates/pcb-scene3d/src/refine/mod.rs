@@ -45,10 +45,11 @@ use marks::Found;
 pub use pieces::{FaceShape, ModelFace, ModelPart, Pieces, Select, Spread, pieces};
 use skin::Skin;
 
+use crate::Material;
 use crate::loaders::{LoadedModel, ModelError, UNCOLORED, read_bytes};
 use crate::math::{cross, length, normalize, sub};
 use crate::mesh::Mesh;
-use crate::{Material, linear_to_srgb};
+use crate::nearest::around;
 
 type Vec3 = [f64; 3];
 
@@ -75,7 +76,7 @@ pub struct ColorUse {
 impl ColorUse {
     /// Names it in [`Choices::finishes`]: `#rrggbb`, or [`NO_COLOR`].
     pub fn key(&self) -> String {
-        self.color.map_or_else(|| NO_COLOR.to_owned(), key_of)
+        self.color.map_or_else(|| NO_COLOR.to_owned(), |c| c.hex())
     }
 }
 
@@ -426,15 +427,9 @@ fn chosen(skin: &Skin, ids: &BTreeSet<String>) -> Result<Vec<(String, Found)>, R
     Ok(found)
 }
 
-/// `#rrggbb` of a colour.
-pub(crate) fn key_of(c: Color) -> String {
-    format!("#{:02x}{:02x}{:02x}", c.r, c.g, c.b)
-}
-
 /// The sRGB colour of a material.
 pub(crate) fn color_of(material: &Material) -> Color {
-    let [r, g, b, _] = material.color;
-    let [r, g, b] = [r, g, b].map(|v| (linear_to_srgb(v).clamp(0.0, 1.0) * 255.0).round() as u8);
+    let [r, g, b, _] = (material.to_srgb()).map(|v| (v.clamp(0.0, 1.0) * 255.0).round() as u8);
     Color { r, g, b, a: 255 }
 }
 
@@ -482,15 +477,9 @@ fn area_of(mesh: &Mesh) -> f64 {
     twice.sum::<f64>() / 2.0
 }
 
-/// The box around some points.
+/// The box around some points; at the origin without any.
 fn bounds(points: impl Iterator<Item = [f64; 3]>) -> ([f64; 3], [f64; 3]) {
-    let nothing = ([f64::INFINITY; 3], [f64::NEG_INFINITY; 3]);
-    let (lo, hi) = points.fold(nothing, |(lo, hi), p| {
-        (
-            [0, 1, 2].map(|k| lo[k].min(p[k])),
-            [0, 1, 2].map(|k| hi[k].max(p[k])),
-        )
-    });
+    let (lo, hi) = around(points);
     if lo[0] > hi[0] {
         ([0.0; 3], [0.0; 3])
     } else {

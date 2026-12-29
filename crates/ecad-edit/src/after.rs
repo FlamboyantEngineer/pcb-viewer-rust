@@ -2,10 +2,10 @@
 
 use std::collections::{BTreeSet, HashMap};
 
-use ecad_model::geometry::{Coord, Point, Shape};
+use ecad_model::geometry::{Coord, Point, Shape, degrees_apart};
 
 use crate::change::{Lookup, Made};
-use crate::snapshot::Except;
+use crate::snapshot::{Except, id_at};
 use crate::{Area, Change, Snapshot};
 
 /// How far a file or a tool may round what it was given, in nanometres.
@@ -96,14 +96,12 @@ pub(crate) fn changed_after(before: &Snapshot, changes: &[Change], after: &Snaps
             Made::Component(i) => {
                 let part = &expected.board.components[i];
                 ours.parts.insert(i);
-                let id = expected.ids.components.get(i).and_then(Option::as_deref);
+                let id = id_at(&expected.ids.components, i);
                 let found = id.and_then(|id| lookup.component(id).ok());
                 let there = found.map(|i| &after.board.components[i]);
                 theirs.parts.extend(found);
                 if there.is_none_or(|c| {
-                    let turned =
-                        ecad_model::geometry::normalize_degrees(c.rotation - part.rotation);
-                    let turned = turned.min(360.0 - turned) > 0.001;
+                    let turned = degrees_apart(c.rotation, part.rotation) > 0.001;
                     turned || c.side != part.side || !near(c.position, part.position)
                 }) {
                     changed.extend([Area::Components, Area::Pads]);

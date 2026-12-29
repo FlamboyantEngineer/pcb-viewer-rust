@@ -6,14 +6,14 @@ pub static SANS: &[u8] = include_bytes!("../fonts/LiberationSans-Regular.ttf");
 #[cfg(feature = "liberation-fonts")]
 pub static SERIF: &[u8] = include_bytes!("../fonts/LiberationSerif-Regular.ttf");
 
-use crate::board::{board_text_prim, knockout_plate, text_frame_ring};
+use crate::board::{board_text_prim, text_plate};
 use crate::truetype::{Face, Outline};
-use crate::{Prim, Pt, TextFont, font, len, pt};
+use crate::{Prim, Pt, TextFont, font, len, pt, turned};
 use ecad_model::{
     Board,
     board::{BoardText, Graphic},
     fabrication::DrawnText,
-    geometry::{Contour, HAlign, Point, Polygon, Shape, Stroke, TextMetrics, VAlign},
+    geometry::{Contour, HAlign, Point, Polygon, Shape, Stroke, TextMetrics, VAlign, finite_angle},
 };
 use i_overlay::{
     core::{fill_rule::FillRule, overlay_rule::OverlayRule},
@@ -325,17 +325,13 @@ pub fn ink(t: &BoardText) -> Option<Vec<Vec<Vec<Pt>>>> {
     if t.knockout {
         ink = background.overlay(&ink, OverlayRule::Difference, FillRule::NonZero);
     }
-    let [ox, oy] = pt(text.position);
-    let rotation = if text.rotation.is_finite() {
-        text.rotation
-    } else {
-        0.
-    };
-    let (sin, cos) = (rotation.rem_euclid(360.) as f32).to_radians().sin_cos();
+    let position = pt(text.position);
+    let turn = (finite_angle(text.rotation).rem_euclid(360.) as f32)
+        .to_radians()
+        .sin_cos();
     for p in ink.iter_mut().flatten().flatten() {
         let x = if style.mirrored { -p[0] } else { p[0] };
-        let y = p[1];
-        *p = [ox + cos * x - sin * y, oy + sin * x + cos * y];
+        *p = turned(position, [x, p[1]], turn);
     }
     Some(ink)
 }
@@ -388,14 +384,7 @@ pub fn text_graphics(t: &BoardText) -> Vec<Graphic> {
     let Some(laid) = prim.stroke_text() else {
         return Vec::new();
     };
-    let plate = t.knockout.then(|| match text_frame_ring(t) {
-        Some(ring) => Some(Prim::Fill { rings: vec![ring] }),
-        None => knockout_plate(&prim),
-    });
-    let plate = match plate.flatten() {
-        Some(Prim::Fill { rings }) => Some(area(&rings)),
-        _ => None,
-    };
+    let plate = text_plate(t, &prim).map(|rings| area(&rings));
     let clear = plate.is_some();
     let pen = Point::from_mm(f64::from(laid.pen), 0.0).x;
     let letters = laid.strokes.iter().map(|stroke| {
@@ -520,13 +509,10 @@ pub fn text_ink_with(prim: &Prim, fonts: &Fonts<'_>) -> Option<Vec<Vec<Vec<Pt>>>
     }
     let grow = bold.then_some(em * font.cap_ratio() * BOLD_GROWTH);
     let mut ink = merged(&pen.rings, grow);
-    let (sin, cos) = rotation.to_radians().sin_cos();
+    let turn = rotation.to_radians().sin_cos();
     for p in ink.iter_mut().flatten().flatten() {
-        let (x, y) = (if *mirrored { -p[0] } else { p[0] } * stretch, p[1]);
-        *p = [
-            position[0] + cos * x - sin * y,
-            position[1] + sin * x + cos * y,
-        ];
+        let x = if *mirrored { -p[0] } else { p[0] } * stretch;
+        *p = turned(*position, [x, p[1]], turn);
     }
     Some(ink)
 }
@@ -576,29 +562,12 @@ mod tests {
     use super::*;
     use crate::{Anchor, Bounds, text_prim};
     use ecad_model::{
-        board::{TextFrame, TextRole},
+        board::TextFrame,
         geometry::{Point, Size, Text, TextStyle, mm},
         layer::{Layer, Side},
     };
     fn label() -> BoardText {
         BoardText {
-            layer: Layer::Silkscreen(Side::Bottom),
-            text: Text {
-                text: "O".into(),
-                position: Point::from_mm(20., 5.),
-                rotation: 360.,
-                visible: true,
-                style: TextStyle {
-                    height: mm(1.),
-                    metrics: TextMetrics::Altium,
-                    font: Some("Arial".into()),
-                    mirrored: true,
-                    bold: true,
-                    ..TextStyle::default()
-                },
-            },
-            role: TextRole::Plain,
-            component: None,
             knockout: true,
             frame: Some(TextFrame {
                 size: Size::new(mm(6.), mm(2.)),
@@ -606,7 +575,23 @@ mod tests {
                 horizontal: HAlign::Center,
                 vertical: VAlign::Middle,
             }),
-            id: None,
+            ..BoardText::new(
+                Layer::Silkscreen(Side::Bottom),
+                Text {
+                    text: "O".into(),
+                    position: Point::from_mm(20., 5.),
+                    rotation: 360.,
+                    visible: true,
+                    style: TextStyle {
+                        height: mm(1.),
+                        metrics: TextMetrics::Altium,
+                        font: Some("Arial".into()),
+                        mirrored: true,
+                        bold: true,
+                        ..TextStyle::default()
+                    },
+                },
+            )
         }
     }
     #[test]
@@ -644,10 +629,6 @@ mod tests {
     /// Outline text at (10, 20): 2 mm, KiCad metrics.
     fn prim(text: &str, edit: impl FnOnce(&mut TextStyle), rotation: f32) -> Prim {
         let mut t = Text {
-            text: text.into(),
-            position: Point::from_mm(10., 20.),
-            rotation: 0.,
-            visible: true,
             style: TextStyle {
                 height: mm(2.),
                 font: Some("Arial".into()),
@@ -655,6 +636,7 @@ mod tests {
                 v_align: VAlign::Middle,
                 ..TextStyle::default()
             },
+            ..Text::new(text, Point::from_mm(10., 20.))
         };
         edit(&mut t.style);
         let anchor = Anchor {
@@ -665,11 +647,7 @@ mod tests {
     }
 
     fn bounds(shapes: &[Vec<Vec<Pt>>]) -> Bounds {
-        let mut b = Bounds::EMPTY;
-        for p in shapes.iter().flatten().flatten() {
-            b.include(*p);
-        }
-        b
+        Bounds::of(shapes.iter().flatten().flatten().copied())
     }
 
     #[test]

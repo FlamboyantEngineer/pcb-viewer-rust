@@ -2556,17 +2556,11 @@ mod tests {
 
         // The board and sheet boxes over such arcs finish.
         let mut board = crate::board::Board::default();
-        board.graphics.push(crate::board::Graphic {
-            layer: crate::layer::Layer::User(0),
-            shape: arc(0, 0.0, f64::INFINITY),
-            stroke: Stroke::default(),
-            filled: false,
-            component: None,
-            net: None,
-            clear: false,
-            keepout: None,
-            id: None,
-        });
+        board.graphics.push(crate::board::Graphic::new(
+            crate::layer::Layer::User(0),
+            arc(0, 0.0, f64::INFINITY),
+            Stroke::default(),
+        ));
         assert_eq!(board.bbox().min, center);
         let mut sheet = crate::schematic::Sheet::default();
         sheet.graphics.push(crate::schematic::SchGraphic {

@@ -3,9 +3,8 @@
 
 use std::collections::BTreeSet;
 
-use ecad_model::board::{Component, Graphic, Net, Track, Via, ViaProtection, Zone};
+use ecad_model::board::{Component, Graphic, Net, Track, Via, Zone};
 use ecad_model::geometry::{Contour, Point, Polygon, Shape, Stroke, mm};
-use ecad_model::layer::LayerSpan;
 use ecad_model::{Board, Layer, Side};
 use ecad_raster::FrameSpec;
 use ecad_raster::checks::{ReturnPathReport, ReturnPathRequest, return_path};
@@ -24,48 +23,32 @@ pub fn base(nets: &[&str]) -> Board {
 pub fn zone(layer: Layer, net: usize, [x0, y0, x1, y1]: [f64; 4]) -> Zone {
     let c = Contour::rect(Point::from_mm(x0, y0), Point::from_mm(x1, y1));
     Zone {
-        layer,
         net: Some(net),
-        outline: c.clone(),
-        holes: Vec::new(),
-        fill: vec![Polygon::simple(c)],
-        priority: 0,
-        keepout: None,
-        component: None,
-        name: None,
-        id: None,
-        settings: None,
+        fill: vec![Polygon::simple(c.clone())],
+        ..Zone::new(layer, c)
     }
 }
 
 /// A 0.2 mm track from `a` to `b`.
 pub fn track(layer: Layer, net: usize, a: [f64; 2], b: [f64; 2]) -> Track {
     Track {
-        layer,
-        width: mm(0.2),
-        shape: Shape::Line {
-            start: Point::from_mm(a[0], a[1]),
-            end: Point::from_mm(b[0], b[1]),
-        },
         net: Some(net),
-        component: None,
-        id: None,
+        ..Track::new(
+            layer,
+            mm(0.2),
+            Shape::Line {
+                start: Point::from_mm(a[0], a[1]),
+                end: Point::from_mm(b[0], b[1]),
+            },
+        )
     }
 }
 
 /// A 0.6 / 0.3 mm through via.
 pub fn via(x: f64, y: f64, net: usize) -> Via {
     Via {
-        position: Point::from_mm(x, y),
-        diameter: mm(0.6),
-        drill: mm(0.3),
-        span: LayerSpan::THROUGH,
         net: Some(net),
-        mask: Default::default(),
-        layer_diameters: Vec::new(),
-        protection: ViaProtection::default(),
-        component: None,
-        id: None,
+        ..Via::new(Point::from_mm(x, y), mm(0.6), mm(0.3))
     }
 }
 
@@ -91,18 +74,15 @@ pub fn courtyard(b: &mut Board, [x0, y0, x1, y1]: [f64; 4]) {
 /// An unfilled graphic with a stroke of `width` millimetres.
 pub fn graphic(layer: Layer, shape: Shape, width: f64, component: Option<usize>) -> Graphic {
     Graphic {
-        layer,
-        shape,
-        stroke: Stroke {
-            width: mm(width),
-            ..Stroke::default()
-        },
-        filled: false,
         component,
-        net: None,
-        clear: false,
-        keepout: None,
-        id: None,
+        ..Graphic::new(
+            layer,
+            shape,
+            Stroke {
+                width: mm(width),
+                ..Stroke::default()
+            },
+        )
     }
 }
 

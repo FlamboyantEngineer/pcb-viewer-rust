@@ -20,22 +20,18 @@ fn p(x: f64, y: f64) -> Point {
 
 fn label(kind: LabelKind, shape: LabelShape, text: &str, metrics: TextMetrics) -> NetLabel {
     NetLabel {
-        kind,
         shape,
-        text: Text {
-            text: text.into(),
-            position: p(100.0, 50.0),
-            rotation: 0.0,
-            style: TextStyle {
-                height: mm(1.27),
-                metrics,
-                ..TextStyle::default()
+        ..NetLabel::new(
+            kind,
+            Text {
+                style: TextStyle {
+                    height: mm(1.27),
+                    metrics,
+                    ..TextStyle::default()
+                },
+                ..Text::new(text, p(100.0, 50.0))
             },
-            visible: true,
-        },
-        graphics: Vec::new(),
-        length: None,
-        parameters: std::collections::BTreeMap::new(),
+        )
     }
 }
 
@@ -264,24 +260,18 @@ fn dashed_board_graphics_and_buses_are_dashed() {
     b.outlines.push(Contour::rect(p(0.0, 0.0), p(30.0, 30.0)));
     b.copper_layer_count = 2;
     let silk = Layer::Silkscreen(Side::Top);
-    b.graphics.push(Graphic {
-        layer: silk,
-        shape: Shape::Line {
+    b.graphics.push(Graphic::new(
+        silk,
+        Shape::Line {
             start: p(2.0, 2.0),
             end: p(22.0, 2.0),
         },
-        stroke: Stroke {
+        Stroke {
             width: mm(0.15),
             dash: Dash::Dash,
             ..Stroke::default()
         },
-        filled: false,
-        component: None,
-        net: None,
-        clear: false,
-        keepout: None,
-        id: None,
-    });
+    ));
     let d = board_drawing(&b, &BoardOptions::default());
     let layer = d
         .layers

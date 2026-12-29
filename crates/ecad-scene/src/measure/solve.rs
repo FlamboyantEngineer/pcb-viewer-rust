@@ -5,7 +5,7 @@ mod round;
 use std::sync::Arc;
 
 use ecad_field::Transform;
-use ecad_field::geometry::{V3, add, cross, dot, length, scaled, sub, unit};
+use ecad_field::geometry::{V3, add, corners, cross, dot, length, scaled, sub, unit};
 use pcb_scene3d::nearest::Soup;
 
 use super::desk::Work;
@@ -361,8 +361,8 @@ const ENDLESS: (f64, f64) = (f64::NEG_INFINITY, f64::INFINITY);
 /// in pieces, so that the tree of the others need not be searched for the whole of it.
 fn stick((on, along): Line, reach: (f64, f64), (low, high): (V3, V3), at: &Transform) -> Soup {
     const PIECES: u32 = 64;
-    let corner = |i: usize| [0, 1, 2].map(|k| if i >> k & 1 == 0 { low[k] } else { high[k] });
-    let (from, to) = range((0..8).map(|i| dot(sub(at.point(corner(i)), on), along)));
+    let corners = corners(low, high).into_iter();
+    let (from, to) = range(corners.map(|p| dot(sub(at.point(p), on), along)));
     let [from, to] = [from, to].map(|far| far.max(reach.0).min(reach.1));
     let place = |i: u32| {
         let part = f64::from(i) / f64::from(PIECES);

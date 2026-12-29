@@ -34,8 +34,8 @@ impl Material {
     }
 }
 
-/// How sure the host is of an assignment.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+/// How sure the host is of an assignment, the surest first.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Default)]
 #[cfg_attr(
     feature = "serde",
     derive(serde::Serialize, serde::Deserialize),

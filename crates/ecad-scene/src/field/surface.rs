@@ -132,9 +132,7 @@ impl SurfaceMesh {
     /// number above 0, [`FieldError::Size`] when it takes more than 4 million triangles and
     /// [`FieldError::Transform`] when a place is not finite.
     pub fn divided(scene: &Scene3dData, mesh: MeshId, step: f64) -> Result<Self, FieldError> {
-        if !(step.is_finite() && step > 0.0) {
-            return Err(FieldError::Range);
-        }
+        FieldError::check_above_zero(step)?;
         let from = scene.mesh(mesh).ok_or(FieldError::Index {
             index: mesh.index as usize,
             len: scene.meshes.len(),

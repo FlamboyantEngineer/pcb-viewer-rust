@@ -16,7 +16,7 @@ use eframe::egui::{self, Color32, RichText, Ui};
 
 use crate::fields::{NOTICE, PAD};
 use crate::heatmap::info;
-use crate::state::{Compare, Covered, State};
+use crate::state::{Compare, Covered, State, Words, named, on_off, word};
 
 /// Which samples are marked.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -61,12 +61,23 @@ pub struct Checks {
     pub figure: bool,
 }
 
-fn on_off(value: &str) -> Option<bool> {
-    ["off", "on"]
-        .iter()
-        .position(|v| *v == value)
-        .map(|i| i == 1)
-}
+const MARKS: Words<Marked, 4> = [
+    ("off", Marked::Off),
+    ("all", Marked::All),
+    ("gaps", Marked::Gaps),
+    ("near", Marked::Near),
+];
+const HOTSPOTS: Words<Option<Extreme>, 4> = [
+    ("off", None),
+    ("high", Some(Extreme::Highest)),
+    ("low", Some(Extreme::Lowest)),
+    ("size", Some(Extreme::Magnitude)),
+];
+const ALONG: Words<Along, 3> = [
+    ("surface", Along::Surface),
+    ("plane", Along::Plane),
+    ("volume", Along::Volume),
+];
 
 impl Checks {
     /// Changes one setting. `None` for a key or a value it does not know.
@@ -75,32 +86,9 @@ impl Checks {
             "edges" => self.inspect.edges = on_off(value)?,
             "onlygaps" => self.inspect.only_gaps = on_off(value)?,
             "figure" => self.figure = on_off(value)?,
-            "marks" => {
-                self.marks = match value {
-                    "off" => Marked::Off,
-                    "all" => Marked::All,
-                    "gaps" => Marked::Gaps,
-                    "near" => Marked::Near,
-                    _ => return None,
-                }
-            }
-            "hotspots" => {
-                self.hotspots = match value {
-                    "off" => None,
-                    "high" => Some(Extreme::Highest),
-                    "low" => Some(Extreme::Lowest),
-                    "size" => Some(Extreme::Magnitude),
-                    _ => return None,
-                }
-            }
-            "along" => {
-                self.along = match value {
-                    "surface" => Along::Surface,
-                    "plane" => Along::Plane,
-                    "volume" => Along::Volume,
-                    _ => return None,
-                }
-            }
+            "marks" => self.marks = named(&MARKS, value)?,
+            "hotspots" => self.hotspots = named(&HOTSPOTS, value)?,
+            "along" => self.along = named(&ALONG, value)?,
             "profile" if value == "off" => self.profile.clear(),
             "profile" => {
                 let numbers: Vec<f64> = value
@@ -131,22 +119,14 @@ impl std::fmt::Display for Checks {
                 write!(f, " {key}=on")?;
             }
         }
-        match self.marks {
-            Marked::Off => {}
-            Marked::All => write!(f, " marks=all")?,
-            Marked::Gaps => write!(f, " marks=gaps")?,
-            Marked::Near => write!(f, " marks=near")?,
-        }
-        match self.hotspots {
-            None => {}
-            Some(Extreme::Highest) => write!(f, " hotspots=high")?,
-            Some(Extreme::Lowest) => write!(f, " hotspots=low")?,
-            Some(Extreme::Magnitude) => write!(f, " hotspots=size")?,
-        }
-        match self.along {
-            Along::Surface => {}
-            Along::Plane => write!(f, " along=plane")?,
-            Along::Volume => write!(f, " along=volume")?,
+        for (key, word, plain) in [
+            ("marks", word(&MARKS, self.marks), "off"),
+            ("hotspots", word(&HOTSPOTS, self.hotspots), "off"),
+            ("along", word(&ALONG, self.along), "surface"),
+        ] {
+            if word != plain {
+                write!(f, " {key}={word}")?;
+            }
         }
         if !self.profile.is_empty() {
             let numbers: Vec<_> = (self.profile.iter().flatten())
@@ -171,22 +151,12 @@ struct From {
 
 impl From {
     fn same(&self, other: &Self) -> bool {
-        let alike = |a: &Option<Arc<FieldPlane>>, b: &Option<Arc<FieldPlane>>| match (a, b) {
-            (Some(a), Some(b)) => Arc::ptr_eq(a, b),
-            (None, None) => true,
-            _ => false,
-        };
-        let layers = match (&self.layer, &other.layer) {
-            (Some(a), Some(b)) => Arc::ptr_eq(a, b),
-            (None, None) => true,
-            _ => false,
-        };
         self.checks == other.checks
             && self.probe == other.probe
             && self.clip == other.clip
             && Arc::ptr_eq(&self.scene, &other.scene)
-            && layers
-            && alike(&self.plane, &other.plane)
+            && self.layer.as_ref().map(Arc::as_ptr) == other.layer.as_ref().map(Arc::as_ptr)
+            && self.plane.as_ref().map(Arc::as_ptr) == other.plane.as_ref().map(Arc::as_ptr)
     }
 }
 

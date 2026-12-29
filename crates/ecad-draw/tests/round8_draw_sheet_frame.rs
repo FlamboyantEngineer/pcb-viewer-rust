@@ -32,14 +32,11 @@ fn altium_sheet(entries: &[(&str, &str)]) -> Sheet {
 
 fn special(name: &str) -> Text {
     Text {
-        text: name.into(),
-        position: Point::from_mm(1.0, 1.0),
-        rotation: 0.0,
         style: TextStyle {
             metrics: TextMetrics::Altium,
             ..TextStyle::default()
         },
-        visible: true,
+        ..Text::new(name, Point::from_mm(1.0, 1.0))
     }
 }
 

@@ -2,7 +2,7 @@
 
 use std::time::{Duration, Instant};
 
-use ecad_model::board::{Board, Net, Pad, PadKind, PadShape, Track, Via, ViaMask, ViaProtection};
+use ecad_model::board::{Board, Net, Pad, PadKind, PadShape, Track, Via};
 use ecad_model::geometry::{Coord, Point, Shape, Size, mm};
 use ecad_model::layer::{Layer, LayerSpan};
 use ecad_model::length::{Lengths, compute};
@@ -36,15 +36,15 @@ fn row(pieces: Coord, step: Coord, width: Coord) -> Board {
     }
     for i in 0..pieces {
         b.tracks.push(Track {
-            layer: TOP,
-            width,
-            shape: Shape::Line {
-                start: Point::new(i * step, 0),
-                end: Point::new((i + 1) * step, 0),
-            },
             net: Some(0),
-            component: None,
-            id: None,
+            ..Track::new(
+                TOP,
+                width,
+                Shape::Line {
+                    start: Point::new(i * step, 0),
+                    end: Point::new((i + 1) * step, 0),
+                },
+            )
         });
     }
     b
@@ -64,16 +64,8 @@ fn a_stitched_net_is_measured_in_linear_time() {
     let mut b = row(n, mm(1.0), mm(0.2));
     for i in 0..n {
         b.vias.push(Via {
-            position: Point::new(i * mm(1.0), 0),
-            diameter: mm(0.5),
-            drill: mm(0.3),
-            span: LayerSpan::THROUGH,
             net: Some(0),
-            mask: [ViaMask::Covered; 2],
-            layer_diameters: Vec::new(),
-            protection: ViaProtection::default(),
-            component: None,
-            id: None,
+            ..Via::new(Point::new(i * mm(1.0), 0), mm(0.5), mm(0.3))
         });
     }
     let lengths = timed(&b);

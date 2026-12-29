@@ -33,17 +33,11 @@ fn reaches(points: &[[f32; 2]]) -> f32 {
 #[test]
 fn board_graphics_draw_their_arrowheads() {
     let mut b = Board::default();
-    b.graphics.push(Graphic {
-        layer: Layer::Silkscreen(Side::Top),
-        shape: line(),
-        stroke: arrowed(Dash::Solid),
-        filled: false,
-        component: None,
-        net: None,
-        clear: false,
-        keepout: None,
-        id: None,
-    });
+    b.graphics.push(Graphic::new(
+        Layer::Silkscreen(Side::Top),
+        line(),
+        arrowed(Dash::Solid),
+    ));
     let d = board_drawing(&b, &BoardOptions::default());
     let items: Vec<&Prim> = d
         .layers

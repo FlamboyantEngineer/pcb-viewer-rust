@@ -22,21 +22,13 @@ fn square(x: f64, y: f64, half: f64) -> Contour {
 }
 
 fn pad(number: &str, x: f64, side: Side, component: usize) -> Pad {
-    let copper = if side == Side::Top {
-        Layer::TOP_COPPER
-    } else {
-        Layer::BOTTOM_COPPER
-    };
     Pad {
         number: number.into(),
         component: Some(component),
         shape: PadShape::Rect,
         size: Size::new(mm(2.0), mm(1.0)),
         position: Point::from_mm(x, 5.0),
-        copper: Some(LayerSpan {
-            from: copper,
-            to: copper,
-        }),
+        copper: Some(LayerSpan::on(Layer::outer_copper(side))),
         net: Some(1),
         ..Pad::default()
     }
@@ -45,21 +37,18 @@ fn pad(number: &str, x: f64, side: Side, component: usize) -> Pad {
 /// A part on each side of a four-layer board, a track, a via, a pour and a hole.
 fn board() -> Board {
     let line = |layer, component| Graphic {
-        layer,
-        shape: Shape::Line {
-            start: Point::from_mm(1.0, 2.0),
-            end: Point::from_mm(4.0, 2.0),
-        },
-        stroke: Stroke {
-            width: mm(0.1),
-            ..Stroke::default()
-        },
-        filled: false,
         component,
-        net: None,
-        clear: false,
-        keepout: None,
-        id: None,
+        ..Graphic::new(
+            layer,
+            Shape::Line {
+                start: Point::from_mm(1.0, 2.0),
+                end: Point::from_mm(4.0, 2.0),
+            },
+            Stroke {
+                width: mm(0.1),
+                ..Stroke::default()
+            },
+        )
     };
     Board {
         copper_layer_count: 4,
@@ -73,43 +62,29 @@ fn board() -> Board {
             .into(),
         pads: vec![pad("1", 4.0, Side::Top, 0), pad("2", 12.0, Side::Bottom, 1)],
         tracks: vec![Track {
-            layer: Layer::Copper(1),
-            width: mm(0.2),
-            shape: Shape::Line {
-                start: Point::from_mm(4.0, 5.0),
-                end: Point::from_mm(12.0, 5.0),
-            },
             net: Some(1),
-            component: None,
-            id: None,
+            ..Track::new(
+                Layer::Copper(1),
+                mm(0.2),
+                Shape::Line {
+                    start: Point::from_mm(4.0, 5.0),
+                    end: Point::from_mm(12.0, 5.0),
+                },
+            )
         }],
         vias: vec![Via {
-            position: Point::from_mm(20.0, 5.0),
-            span: LayerSpan::THROUGH,
-            drill: mm(0.3),
-            diameter: mm(0.6),
             net: Some(0),
-            mask: Default::default(),
-            layer_diameters: Vec::new(),
             protection: ViaProtection {
                 filled: true,
                 ..ViaProtection::default()
             },
-            component: None,
-            id: None,
+            ..Via::new(Point::from_mm(20.0, 5.0), mm(0.6), mm(0.3))
         }],
         zones: vec![Zone {
-            layer: Layer::BOTTOM_COPPER,
             net: Some(0),
-            outline: square(24.0, 5.0, 3.0),
-            holes: Vec::new(),
             fill: vec![Polygon::simple(square(24.0, 5.0, 3.0))],
-            priority: 0,
-            keepout: None,
             component: Some(1),
-            name: None,
-            id: None,
-            settings: None,
+            ..Zone::new(Layer::BOTTOM_COPPER, square(24.0, 5.0, 3.0))
         }],
         graphics: vec![
             line(Layer::Fabrication(Side::Top), Some(0)),

@@ -77,12 +77,7 @@ pub fn hotspots(
     count: usize,
     separation: f64,
 ) -> Result<Vec<Hotspot>, FieldError> {
-    if positions.len() != samples.len() {
-        return Err(FieldError::Length {
-            expected: samples.len(),
-            got: positions.len(),
-        });
-    }
+    FieldError::check_length(samples.len(), positions.len())?;
     if !positions.iter().flatten().all(|v| v.is_finite()) {
         return Err(FieldError::Range);
     }

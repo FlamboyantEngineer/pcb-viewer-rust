@@ -74,15 +74,8 @@ impl Skin {
             let triangles: Vec<_> = own.iter().map(|t| t.map(|p| apply(place, p))).collect();
             let mut rings: Vec<Ring> = Vec::new();
             for ring in &face.loops {
-                let mut line: Vec<Vec3> = Vec::new();
-                for e in &ring.edges {
-                    let mut points = source.chords(shape, e.edge);
-                    if !e.forward {
-                        points.reverse();
-                    }
-                    let points = points.into_iter().skip(usize::from(!line.is_empty()));
-                    line.extend(points.map(|p| apply(place, p)));
-                }
+                let line = source.line(shape, &ring.edges).into_iter();
+                let line = line.map(|p| apply(place, p)).collect();
                 let mut own = Vec::new();
                 for e in &ring.edges {
                     let next = edges.len();
@@ -264,8 +257,8 @@ impl Skin {
     }
 
     /// Groups of faces that hang together without crossing the inner outlines of a face: for each
-    /// face its group.
-    pub fn groups(&self) -> Vec<usize> {
+    /// face its group, and the faces of each group.
+    pub fn groups(&self) -> (Vec<usize>, Vec<Vec<usize>>) {
         let mut cut = vec![false; self.sides.len()];
         for ring in self.faces.iter().flat_map(|f| &f.rings) {
             for e in ring.edges.iter().filter(|_| ring.is_inner) {
@@ -292,7 +285,11 @@ impl Skin {
             }
             count += 1;
         }
-        group
+        let mut members = vec![Vec::new(); count];
+        for (face, g) in group.iter().enumerate() {
+            members[*g].push(face);
+        }
+        (group, members)
     }
 
     /// What is left of the triangles without some faces, as points.
@@ -388,6 +385,6 @@ fn find_inner(rings: &mut [Ring], is_flat: bool, triangles: &[[Vec3; 3]]) {
 }
 
 /// A point to compare by, to a tenth of a micrometre.
-fn rounded(p: &Vec3) -> [i64; 3] {
+pub(super) fn rounded(p: &Vec3) -> [i64; 3] {
     p.map(|v| (v * 1e4).round() as i64)
 }

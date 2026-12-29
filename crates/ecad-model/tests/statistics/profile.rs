@@ -1,6 +1,4 @@
 //! The outlines of boards small enough to work out by hand (`specs/STATISTICS-PROFILE.md`).
-#![cfg(feature = "statistics")]
-
 use std::f64::consts::{PI, SQRT_2};
 
 use ecad_model::Board;
@@ -10,13 +8,7 @@ use ecad_model::layer::{Layer, LayerSpan, StackEntry, StackMaterial};
 use ecad_model::statistics::profile::ProfileStatistics;
 use ecad_model::statistics::{DetailOptions, Measurements, StatisticsOptions};
 
-fn at(x: f64, y: f64) -> Point {
-    Point::from_mm(x, y)
-}
-
-fn rect(x: f64, y: f64, w: f64, h: f64) -> Contour {
-    Contour::rect(at(x, y), at(x + w, y + h))
-}
+use crate::common::{at, rect};
 
 fn contour(corners: &[[f64; 2]]) -> Contour {
     let corners: Vec<Point> = corners.iter().map(|&[x, y]| at(x, y)).collect();

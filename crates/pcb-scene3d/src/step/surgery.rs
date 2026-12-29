@@ -8,7 +8,7 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use super::source::{
-    BodyKind, Coedge, Flat, Frame, OpenLoop, SEW_MM, Shape, Source, Surface, Vec3, distance, half,
+    BodyKind, Coedge, Flat, Frame, OpenLoop, SEW_MM, Shape, Source, Surface, Vec3, half,
     plane_through,
 };
 use super::text::{Draft, Name, last_name, real, string};
@@ -16,7 +16,7 @@ use super::{Index, TOLERANCE_MM};
 use crate::edit::{EditError, Inferred, Mismatch, Missing, Obstacle};
 use crate::feature::Feature;
 use crate::loaders::ModelError;
-use crate::math::{Mat4, apply, cross, dot, sub};
+use crate::math::{Mat4, apply, cross, distance, dot, sub};
 use crate::nearest::between_segments;
 
 /// What an edit made.
@@ -126,20 +126,6 @@ struct Cap {
     loops: Vec<OpenLoop>,
 }
 
-/// The points along a loop.
-fn line_of(source: &Source, shape: &Shape, edges: &[Coedge]) -> Vec<Vec3> {
-    let mut out: Vec<Vec3> = Vec::new();
-    for e in edges {
-        let mut points = source.chords(shape, e.edge);
-        if !e.forward {
-            points.reverse();
-        }
-        let skip = usize::from(!out.is_empty());
-        out.extend(points.into_iter().skip(skip));
-    }
-    out
-}
-
 fn is_inside(plane: &Frame, outline: &[Vec3], p: Vec3) -> bool {
     let y = cross(plane.axis, plane.reference);
     let flat = |p: Vec3| {
@@ -188,7 +174,7 @@ fn caps(source: &Source, shape: &Shape, loops: Vec<OpenLoop>) -> Result<Vec<Cap>
         if !open.is_closed {
             return Err(boundary(Mismatch::OpenLoop, ids));
         }
-        let line = line_of(source, shape, &open.edges);
+        let line = source.line(shape, &open.edges);
         let Some(Flat { frame, off, area }) = plane_through(&line) else {
             return Err(boundary(Mismatch::NoArea, ids));
         };
@@ -245,6 +231,12 @@ fn caps(source: &Source, shape: &Shape, loops: Vec<OpenLoop>) -> Result<Vec<Cap>
     Ok(caps)
 }
 
+/// A `CARTESIAN_POINT` or a `DIRECTION`.
+fn triple(kind: &str, v: Vec3) -> String {
+    let [x, y, z] = v.map(real);
+    format!("{kind}('',({x},{y},{z}))")
+}
+
 /// Writes a flat face. `edge` gives the entity for each edge, and `is_turned` is that of the shell.
 fn write_cap(
     draft: &mut Draft,
@@ -253,10 +245,6 @@ fn write_cap(
     is_turned: bool,
     edge: impl Fn(u64) -> u64,
 ) -> u64 {
-    let triple = |kind: &str, v: Vec3| {
-        let [x, y, z] = v.map(real);
-        format!("{kind}('',({x},{y},{z}))")
-    };
     let sign = if is_turned { -1.0 } else { 1.0 };
     let origin = cap.plane.origin.map(|v| v / mm_per_unit);
     let origin = draft.add(&triple("CARTESIAN_POINT", origin));
@@ -1134,10 +1122,6 @@ fn moved_with(
         let scale = source.bodies()[&body].mm_per_unit;
         let mut turn = *by;
         turn[12..15].fill(0.0);
-        let triple = |kind: &str, v: Vec3| {
-            let [x, y, z] = v.map(real);
-            format!("{kind}('',({x},{y},{z}))")
-        };
         match draft.kind(id).as_str() {
             kind @ ("CARTESIAN_POINT" | "DIRECTION") => {
                 let Some(v) = index.triple(id) else { continue };

@@ -2,9 +2,8 @@
 
 use std::collections::BTreeSet;
 
-use ecad_model::board::{Component, Graphic, KeepOut, Net, Track, Via, ViaProtection, Zone};
+use ecad_model::board::{Component, Graphic, KeepOut, Net, Track, Via, Zone};
 use ecad_model::geometry::{Contour, Point, Shape, Stroke, mm};
-use ecad_model::layer::LayerSpan;
 use ecad_model::{Board, Layer, Side};
 
 use crate::checks::*;
@@ -21,26 +20,14 @@ fn busy_board() -> Board {
         end: Point::from_mm(x1, y1),
     };
     let track = |shape, net| Track {
-        layer: Layer::BOTTOM_COPPER,
-        width: mm(0.4),
-        shape,
         net: Some(net),
-        component: None,
-        id: None,
+        ..Track::new(Layer::BOTTOM_COPPER, mm(0.4), shape)
     };
     b.tracks.push(track(line(12.0, 8.0, 12.0, 12.0), 2));
     b.tracks.push(track(line(35.0, 10.0, 35.0, 13.0), 1));
     let via = |x, y, net| Via {
-        position: Point::from_mm(x, y),
-        diameter: mm(0.6),
-        drill: mm(0.3),
-        span: LayerSpan::THROUGH,
         net: Some(net),
-        mask: Default::default(),
-        layer_diameters: Vec::new(),
-        protection: ViaProtection::default(),
-        component: None,
-        id: None,
+        ..Via::new(Point::from_mm(x, y), mm(0.6), mm(0.3))
     };
     b.vias.extend([via(35.0, 10.0, 1), via(37.0, 11.0, 0)]);
     b.components.push(Component {
@@ -48,35 +35,26 @@ fn busy_board() -> Board {
         ..Component::default()
     });
     let yard = |a: [f64; 2], c: [f64; 2]| Graphic {
-        layer: Layer::Courtyard(Side::Top),
-        shape: line(a[0], a[1], c[0], c[1]),
-        stroke: Stroke {
-            width: mm(0.1),
-            ..Stroke::default()
-        },
-        filled: false,
         component: Some(0),
-        net: None,
-        clear: false,
-        keepout: None,
-        id: None,
+        ..Graphic::new(
+            Layer::Courtyard(Side::Top),
+            line(a[0], a[1], c[0], c[1]),
+            Stroke {
+                width: mm(0.1),
+                ..Stroke::default()
+            },
+        )
     };
     let corners = [[24.0, 8.0], [28.0, 8.0], [28.0, 11.0], [24.0, 11.0]];
     for i in 0..4 {
         b.graphics.push(yard(corners[i], corners[(i + 1) % 4]));
     }
     b.zones.push(Zone {
-        layer: Layer::TOP_COPPER,
-        net: None,
-        outline: Contour::rect(Point::from_mm(30.0, 9.0), Point::from_mm(32.0, 12.0)),
-        holes: Vec::new(),
-        fill: Vec::new(),
-        priority: 0,
         keepout: Some(KeepOut::ALL),
-        component: None,
-        name: None,
-        id: None,
-        settings: None,
+        ..Zone::new(
+            Layer::TOP_COPPER,
+            Contour::rect(Point::from_mm(30.0, 9.0), Point::from_mm(32.0, 12.0)),
+        )
     });
     b
 }

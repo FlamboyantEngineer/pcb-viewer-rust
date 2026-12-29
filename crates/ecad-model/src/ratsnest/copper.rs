@@ -8,6 +8,7 @@ use crate::board::{Board, Graphic, NetId, Pad, Via, Zone};
 use crate::geometry::{BBox, Contour, Point, Polygon, Shape, bezier_point, flatten_arc_into};
 use crate::layer::Layer;
 use crate::length::{endpoints, half};
+use crate::plane2d::bounds;
 use crate::sets::Sets;
 
 /// Copper no further apart than this touches: coordinates are rounded in the source.
@@ -110,26 +111,19 @@ impl Objects {
     }
 
     fn add(&mut self, object: usize, layer: Layer, half: f64, form: Form) {
-        let mut ink = Ink {
-            object,
-            layer,
-            min: [f64::INFINITY; 2],
-            max: [f64::NEG_INFINITY; 2],
-            half,
-            form,
+        let [min, max] = match &form {
+            Form::Line(points) => bounds(points.iter().copied()),
+            Form::Area(area) => bounds(area.edges.iter().map(|e| e.a)),
         };
-        let reach = |p: [f64; 2]| {
-            for (axis, v) in p.into_iter().enumerate() {
-                ink.min[axis] = ink.min[axis].min(v - half);
-                ink.max[axis] = ink.max[axis].max(v + half);
-            }
-        };
-        match &ink.form {
-            Form::Line(points) => points.iter().copied().for_each(reach),
-            Form::Area(area) => area.edges.iter().map(|e| e.a).for_each(reach),
-        }
-        if ink.min[0] <= ink.max[0] {
-            self.ink.push(ink);
+        if min[0] <= max[0] {
+            self.ink.push(Ink {
+                object,
+                layer,
+                min: min.map(|v| v - half),
+                max: max.map(|v| v + half),
+                half,
+                form,
+            });
         }
     }
 

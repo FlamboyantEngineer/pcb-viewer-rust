@@ -751,7 +751,7 @@ pub(crate) fn board_mask_in(board: &Board, frame: &Frame) -> Mask {
 pub(crate) mod tests {
     use super::*;
     use ecad_draw::Bounds;
-    use ecad_model::board::{BoardText, Net, TextRole, Track, ViaProtection, Zone};
+    use ecad_model::board::{BoardText, Net, Track, Zone};
     use ecad_model::geometry::{
         Contour, HAlign, Point, Polygon, Shape as MShape, Text, TextMetrics, TextStyle, VAlign, mm,
     };
@@ -771,29 +771,21 @@ pub(crate) mod tests {
         for (x0, x1) in [(1.0, 19.0), (21.0, 39.0)] {
             let c = Contour::rect(Point::from_mm(x0, 1.0), Point::from_mm(x1, 19.0));
             b.zones.push(Zone {
-                layer: Layer::BOTTOM_COPPER,
                 net: Some(0),
-                outline: c.clone(),
-                holes: Vec::new(),
-                fill: vec![Polygon::simple(c)],
-                priority: 0,
-                keepout: None,
-                component: None,
-                name: None,
-                id: None,
-                settings: None,
+                fill: vec![Polygon::simple(c.clone())],
+                ..Zone::new(Layer::BOTTOM_COPPER, c)
             });
         }
         b.tracks.push(Track {
-            layer: Layer::TOP_COPPER,
-            width: mm(0.2),
-            shape: MShape::Line {
-                start: Point::from_mm(5.0, 10.0),
-                end: Point::from_mm(35.0, 10.0),
-            },
             net: Some(1),
-            component: None,
-            id: None,
+            ..Track::new(
+                Layer::TOP_COPPER,
+                mm(0.2),
+                MShape::Line {
+                    start: Point::from_mm(5.0, 10.0),
+                    end: Point::from_mm(35.0, 10.0),
+                },
+            )
         });
         b
     }
@@ -856,19 +848,12 @@ pub(crate) mod tests {
             ..Pad::default()
         });
         b.vias.push(Via {
-            position: Point::from_mm(7.0, 10.0),
             span: LayerSpan {
                 from: Layer::TOP_COPPER,
                 to: Layer::Copper(1),
             },
-            drill: drill.diameter,
-            diameter: mm(1.4),
             net: Some(0),
-            mask: Default::default(),
-            layer_diameters: Vec::new(),
-            protection: ViaProtection::default(),
-            component: None,
-            id: None,
+            ..Via::new(Point::from_mm(7.0, 10.0), mm(1.4), drill.diameter)
         });
         b.holes.push(Hole {
             position: Point::from_mm(12.0, 10.0),
@@ -877,9 +862,7 @@ pub(crate) mod tests {
                 to: Layer::Copper(1),
             }),
             drill,
-            protection: ViaProtection::default(),
-            component: None,
-            id: None,
+            ..Hole::default()
         });
         for layer in b.copper_layers() {
             let mask = layer_mask(&b, &f, layer, None, None);
@@ -917,21 +900,18 @@ pub(crate) mod tests {
         let mut fenced = slot_board();
         // A keep-out line on top copper, 0.2 mm inside the left edge.
         fenced.graphics.push(Graphic {
-            layer: Layer::TOP_COPPER,
-            shape: MShape::Line {
-                start: Point::from_mm(0.2, 1.0),
-                end: Point::from_mm(0.2, 19.0),
-            },
-            stroke: Stroke {
-                width: mm(0.2),
-                ..Stroke::default()
-            },
-            filled: false,
-            component: None,
-            net: None,
-            clear: false,
             keepout: Some(KeepOut::ALL),
-            id: None,
+            ..Graphic::new(
+                Layer::TOP_COPPER,
+                MShape::Line {
+                    start: Point::from_mm(0.2, 1.0),
+                    end: Point::from_mm(0.2, 19.0),
+                },
+                Stroke {
+                    width: mm(0.2),
+                    ..Stroke::default()
+                },
+            )
         });
         let f = frame_10();
         for layer in [Layer::TOP_COPPER, Layer::BOTTOM_COPPER] {
@@ -961,13 +941,9 @@ pub(crate) mod tests {
         let mut b = slot_board();
         b.zones.clear();
         b.tracks.clear();
-        b.texts.push(BoardText {
-            layer: Layer::TOP_COPPER,
-            text: Text {
-                text: "HELLO 123".into(),
-                position: Point::from_mm(0.2, 10.0),
-                rotation: 0.0,
-                visible: true,
+        b.texts.push(BoardText::new(
+            Layer::TOP_COPPER,
+            Text {
                 style: TextStyle {
                     height: mm(1.5),
                     metrics,
@@ -976,13 +952,9 @@ pub(crate) mod tests {
                     v_align: VAlign::Bottom,
                     ..TextStyle::default()
                 },
+                ..Text::new("HELLO 123", Point::from_mm(0.2, 10.0))
             },
-            role: TextRole::Plain,
-            component: None,
-            knockout: false,
-            frame: None,
-            id: None,
-        });
+        ));
         b
     }
 

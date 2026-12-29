@@ -90,30 +90,22 @@ fn the_line_under_a_link_is_as_long_as_its_text() {
 fn control_characters_are_no_question_marks() {
     use ecad_draw::TextFont;
     use ecad_draw::lettering::{ink, line_width};
-    use ecad_model::board::{BoardText, TextRole};
+    use ecad_model::board::BoardText;
     use ecad_model::layer::{Layer, Side};
 
     let shapes = |text: &str| {
-        ink(&BoardText {
-            layer: Layer::Silkscreen(Side::Top),
-            text: Text {
-                text: text.into(),
-                position: Point::ZERO,
-                rotation: 0.0,
+        ink(&BoardText::new(
+            Layer::Silkscreen(Side::Top),
+            Text {
                 style: TextStyle {
                     height: mm(1.0),
                     metrics: TextMetrics::Altium,
                     font: Some("Arial".into()),
                     ..TextStyle::default()
                 },
-                visible: true,
+                ..Text::new(text, Point::ZERO)
             },
-            role: TextRole::Plain,
-            component: None,
-            knockout: false,
-            frame: None,
-            id: None,
-        })
+        ))
     };
     for (written, drawn) in [("A\tB", "A B"), ("A\u{7}B\r", "AB")] {
         assert_eq!(shapes(written), shapes(drawn), "{written:?}");

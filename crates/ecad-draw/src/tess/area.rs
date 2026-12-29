@@ -1,5 +1,6 @@
 //! What a filled polygon covers: one rule for every renderer, whatever the rings do.
 
+use ecad_model::plane2d::crosses_right_of;
 use i_overlay::{
     core::{fill_rule::FillRule, overlay_rule::OverlayRule},
     float::{simplify::SimplifyShape, single::SingleFloatOverlay},
@@ -178,9 +179,7 @@ impl Segment {
 
     /// Whether a ray from `p` towards positive x crosses the segment.
     fn right_of(&self, p: [f64; 2]) -> bool {
-        (self.a[1] > p[1]) != (self.b[1] > p[1])
-            && p[0]
-                < (self.b[0] - self.a[0]) * (p[1] - self.a[1]) / (self.b[1] - self.a[1]) + self.a[0]
+        crosses_right_of([self.a, self.b], p)
     }
 }
 

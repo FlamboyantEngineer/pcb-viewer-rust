@@ -4,6 +4,8 @@
 use ecad_model::board::{Board, Pad, PadCopper, PadShape};
 use ecad_model::geometry::{Color, Dash, Point, Shape};
 use ecad_model::layer::{Layer, Side};
+use ecad_model::plane::zone_area;
+use ecad_model::plane2d;
 use ecad_model::stackup::{FinishKind, SurfaceFinish};
 use i_overlay::core::{fill_rule::FillRule, overlay_rule::OverlayRule};
 use i_overlay::float::{clip::FloatClip, single::SingleFloatOverlay};
@@ -12,7 +14,8 @@ use i_overlay::string::clip::ClipRule;
 use crate::copper::Foil;
 use crate::drills::{Bore, widest_disc};
 use crate::edges::Band;
-use crate::mesh::{Mesh, Xy, ring_area};
+use crate::mesh::{Mesh, Xy, pen, ring_area};
+use crate::sweep::{Flat, hull};
 use crate::{Builder, Material, Overlay, SceneLayer, SceneOptions, mat};
 
 pub(super) type Region = Vec<Vec<Vec<Xy>>>;
@@ -180,16 +183,8 @@ pub(super) fn clipped(mut shapes: Region, area: &Region, holes: &Region) -> Regi
 
 /// `[min x, min y, max x, max y]` of every ring, `None` when there are none.
 pub(super) fn bounds(rings: &[Vec<Xy>]) -> Option<[f64; 4]> {
-    let mut b = [
-        f64::INFINITY,
-        f64::INFINITY,
-        f64::NEG_INFINITY,
-        f64::NEG_INFINITY,
-    ];
-    for &[x, y] in rings.iter().flatten() {
-        b = [b[0].min(x), b[1].min(y), b[2].max(x), b[3].max(y)];
-    }
-    (b[0] <= b[2]).then_some(b)
+    let [[x0, y0], [x1, y1]] = plane2d::bounds(rings.iter().flatten().copied());
+    (x0 <= x1).then_some([x0, y0, x1, y1])
 }
 
 pub(super) fn overlaps(a: &[f64; 4], b: &[f64; 4]) -> bool {
@@ -244,36 +239,24 @@ fn foil_edges(mesh: &mut Mesh, artwork: &Region, holes: &Region, a: f64, b: f64)
 
 /// Where some artwork is, for asking whether something else can meet it.
 #[derive(Default)]
-struct Reach {
-    around: Option<[f64; 4]>,
-    boxes: Vec<[f64; 4]>,
+pub(super) struct Reach {
+    around: Option<Flat>,
+    boxes: Vec<Flat>,
 }
 
 impl Reach {
-    fn of(region: &Region) -> Self {
+    pub(super) fn of(region: &Region) -> Self {
+        let boxes: Vec<_> = region.iter().filter_map(|shape| bounds(shape)).collect();
         Self {
-            around: bounds_of(region),
-            boxes: region.iter().filter_map(|shape| bounds(shape)).collect(),
+            around: hull(boxes.iter().copied()),
+            boxes,
         }
     }
 
-    fn meets(&self, b: &[f64; 4]) -> bool {
+    pub(super) fn meets(&self, b: &Flat) -> bool {
         self.around.is_some_and(|all| overlaps(&all, b))
             && self.boxes.iter().any(|own| overlaps(own, b))
     }
-}
-
-/// The box around all shapes of a region.
-fn bounds_of(region: &Region) -> Option<[f64; 4]> {
-    let boxes = region.iter().filter_map(|shape| bounds(shape));
-    boxes.reduce(|a, b| {
-        [
-            a[0].min(b[0]),
-            a[1].min(b[1]),
-            a[2].max(b[2]),
-            a[3].max(b[3]),
-        ]
-    })
 }
 
 #[cfg(test)]
@@ -424,15 +407,7 @@ impl Builder<'_> {
             // Knockout text (DR3), as the 2D drawing builds it: the plate (the text's frame
             // when it has one, D4-8), with the glyphs removed from it and from everything
             // drawn on the layer before it.
-            let plate = t
-                .knockout
-                .then(|| {
-                    ecad_draw::board::text_frame_ring(t)
-                        .map(|ring| ecad_draw::Prim::Fill { rings: vec![ring] })
-                        .or_else(|| ecad_draw::board::knockout_plate(&prim))
-                })
-                .flatten();
-            if let Some(ecad_draw::Prim::Fill { rings }) = plate {
+            if let Some(rings) = ecad_draw::board::text_plate(t, &prim) {
                 let mut plate: Region = vec![
                     rings
                         .into_iter()
@@ -445,7 +420,8 @@ impl Builder<'_> {
                 if !erase_only {
                     merged = combine(&merged, &plate, OverlayRule::Union);
                 }
-                if !is_part || bounds_of(&glyphs).is_some_and(|b| Reach::of(&merged).meets(&b)) {
+                let glyph_box = || hull(glyphs.iter().filter_map(|shape| bounds(shape)));
+                if !is_part || glyph_box().is_some_and(|b| Reach::of(&merged).meets(&b)) {
                     #[cfg(test)]
                     count_erased(glyphs.len());
                     merged = combine(&merged, &glyphs, OverlayRule::Difference);
@@ -519,16 +495,7 @@ impl Builder<'_> {
                     if let [only] = path.as_slice() {
                         out.push(vec![crate::mesh::circle(*only, w / 2.0, half * 2)]);
                     }
-                    let n = path.len();
-                    let segs = if *closed { n } else { n.saturating_sub(1) };
-                    for i in 0..segs {
-                        out.push(vec![crate::mesh::stadium(
-                            path[i],
-                            path[(i + 1) % n],
-                            w,
-                            half,
-                        )]);
-                    }
+                    out.extend(pen(&path, *closed, w, half));
                 }
                 ecad_draw::Prim::Circle {
                     center,
@@ -567,14 +534,8 @@ impl Builder<'_> {
         let Some(shared) = ecad_draw::board::negative_plane(self.board, layer) else {
             return self.artwork(layer);
         };
-        let area_of = |i: usize| -> Region {
-            // A zone's area is its outline minus its holes (KP18, R5), as in 2D.
-            filled_area(
-                ecad_draw::board::zone_area(&self.board.zones[i])
-                    .map(|c| self.ring(c))
-                    .collect(),
-            )
-        };
+        // A zone's area is its outline minus its holes (KP18, R5), as in 2D.
+        let area_of = |i: usize| self.area_of(zone_area(&self.board.zones[i]));
         let mut plane = if shared.zones.is_empty() {
             // A plane with no zones has no net to match.
             if !self.on_net(None) {
@@ -968,29 +929,27 @@ mod tests {
     #[test]
     fn a_net_is_cut_only_by_the_clear_artwork_that_meets_it() {
         let line = |net: usize| Track {
-            layer: Layer::TOP_COPPER,
-            width: mm(0.2),
-            shape: Shape::Line {
-                start: Point::from_mm(0.0, net as f64),
-                end: Point::from_mm(10.0, net as f64),
-            },
             net: Some(net),
-            component: None,
-            id: None,
+            ..Track::new(
+                Layer::TOP_COPPER,
+                mm(0.2),
+                Shape::Line {
+                    start: Point::from_mm(0.0, net as f64),
+                    end: Point::from_mm(10.0, net as f64),
+                },
+            )
         };
         let hole = |i: usize| Graphic {
-            layer: Layer::TOP_COPPER,
-            shape: Shape::Circle {
-                center: Point::from_mm(5.0, i as f64 / 3.0),
-                radius: mm(0.05),
-            },
-            stroke: Stroke::default(),
             filled: true,
-            component: None,
-            net: None,
             clear: true,
-            keepout: None,
-            id: None,
+            ..Graphic::new(
+                Layer::TOP_COPPER,
+                Shape::Circle {
+                    center: Point::from_mm(5.0, i as f64 / 3.0),
+                    radius: mm(0.05),
+                },
+                Stroke::default(),
+            )
         };
         let board = Board {
             copper_layer_count: 2,

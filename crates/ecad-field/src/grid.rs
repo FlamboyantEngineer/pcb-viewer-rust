@@ -16,6 +16,16 @@ pub enum Interpolation {
     Linear,
 }
 
+impl Interpolation {
+    /// How far the outermost cells reach past their samples, in steps.
+    pub(crate) fn margin(self) -> f64 {
+        match self {
+            Self::Nearest => 0.5,
+            Self::Linear => 0.0,
+        }
+    }
+}
+
 /// Samples at `origin + i * step_u + j * step_v`, `i` running first. The steps need not be
 /// perpendicular or equal.
 #[derive(Debug, Clone)]
@@ -23,7 +33,7 @@ pub enum Interpolation {
 #[cfg_attr(
     feature = "serde",
     serde(
-        try_from = "crate::json::RawGrid<T, 2>",
+        try_from = "crate::json::RawGrid<Samples<T>, 2>",
         bound(deserialize = "T: Value + serde::Deserialize<'de>")
     )
 )]
@@ -40,8 +50,8 @@ pub struct Grid2<T = f32> {
 
 /// How many samples a grid of this size has. `None` without any or above [`MAX_SAMPLES`]. A side
 /// can be as long as that allows: a renderer that keeps grids as textures has its own limit.
-fn count(size: [usize; 2]) -> Option<usize> {
-    let count = size[0].checked_mul(size[1])?;
+pub(crate) fn count<const N: usize>(size: [usize; N]) -> Option<usize> {
+    let count = (size.iter()).try_fold(1_usize, |n, side| n.checked_mul(*side))?;
     (1..=MAX_SAMPLES).contains(&count).then_some(count)
 }
 
@@ -228,11 +238,7 @@ pub(crate) fn stretch<const N: usize>(
             let index = std::array::from_fn(|k| samples[k][corner >> k & 1]);
             validity(index)
         });
-        // In the order of `blend`.
-        let gap = corners
-            .filter(|v| *v != Validity::Valid)
-            .min_by_key(|v| *v as u8);
-        if let Some(why) = gap {
+        if let Some(why) = Validity::reason(corners) {
             return Stretch::Gap { at, why };
         }
         let Some(k) = crossed else {
@@ -290,12 +296,7 @@ impl<T: Value> Grid2<T> {
         samples: Samples<T>,
     ) -> Result<Self, FieldError> {
         let expected = count(size).ok_or(FieldError::Size)?;
-        if samples.len() != expected {
-            return Err(FieldError::Length {
-                expected,
-                got: samples.len(),
-            });
-        }
+        FieldError::check_length(expected, samples.len())?;
         let [u, v] = step;
         let across = cross(u, v);
         let area = length(across);
@@ -383,6 +384,15 @@ impl<T: Value> Grid2<T> {
             self.origin,
             add(scaled(self.step[0], a), scaled(self.step[1], b)),
         )
+    }
+
+    /// The corners of what the grid covers, in turning order. With [`Interpolation::Nearest`] that is
+    /// half a step more on each side than its outermost samples.
+    #[must_use]
+    pub fn outline(&self) -> [V3; 4] {
+        let more = self.interpolation.margin();
+        let [w, h] = self.size.map(|n| (n - 1) as f64 + more);
+        [[-more, -more], [w, -more], [w, h], [-more, h]].map(|c| self.at(c))
     }
 
     /// The direction the grid faces: `step_u` × `step_v`.
@@ -532,6 +542,17 @@ mod tests {
         );
         let beside = grid.sample_cyclic([0.5, 0.3, 1.0], 0.1, [-180.0, 180.0]);
         assert_eq!(beside.reading, Reading::None(Validity::Missing));
+    }
+
+    #[test]
+    fn cells_around_the_samples_reach_half_a_step_past_them() {
+        let steps = [[2.0, 0.0, 0.0], [0.0, 1.0, 0.0]];
+        let samples = Samples::new(vec![0.0_f32; 6]);
+        let grid = Grid2::new([3, 2], [0.0; 3], steps, samples).unwrap();
+        assert_eq!(grid.outline(), grid.corners());
+        let outline = grid.with_interpolation(Interpolation::Nearest).outline();
+        let [low, _, high, _] = outline;
+        assert_eq!((low, high), ([-1.0, -0.5, 0.0], [5.0, 1.5, 0.0]));
     }
 
     fn linear(p: V3) -> f32 {

@@ -2,23 +2,15 @@
 
 use ecad_draw::Rgba;
 use ecad_draw::board::{BoardOptions, board_drawing, hole_color};
-use ecad_model::board::{Board, Drill, Hole, Ipc4761, Pad, PadKind, Via, ViaMask, ViaProtection};
+use ecad_model::board::{Board, Drill, Hole, Ipc4761, Pad, PadKind, Via, ViaProtection};
 use ecad_model::geometry::{Point, mm};
-use ecad_model::layer::{LayerSpan, Side};
+use ecad_model::layer::Side;
 
 fn colors(protection: ViaProtection) -> Vec<Option<Rgba>> {
     let mut board = Board::default();
     board.vias.push(Via {
-        position: Point::ZERO,
-        diameter: mm(0.6),
-        drill: mm(0.3),
-        span: LayerSpan::THROUGH,
-        net: None,
-        mask: [ViaMask::Covered; 2],
-        layer_diameters: Vec::new(),
         protection,
-        component: None,
-        id: None,
+        ..Via::new(Point::ZERO, mm(0.6), mm(0.3))
     });
     board.holes.push(Hole {
         position: Point::from_mm(2.0, 0.0),
@@ -27,10 +19,8 @@ fn colors(protection: ViaProtection) -> Vec<Option<Rgba>> {
             plated: true,
             ..Drill::default()
         },
-        span: None,
         protection,
-        component: None,
-        id: None,
+        ..Hole::default()
     });
     let drawing = board_drawing(&board, &BoardOptions::default());
     let holes = drawing.layer("holes").unwrap();
@@ -87,10 +77,8 @@ fn open_holes_without_plating_stand_out_from_the_board() {
     let hole = |plated, protection| Hole {
         position: Point::ZERO,
         drill: drill(plated),
-        span: None,
         protection,
-        component: None,
-        id: None,
+        ..Hole::default()
     };
     let filled = ViaProtection::from_ipc4761(Ipc4761::V, Side::Top);
     let mut board = Board::default();

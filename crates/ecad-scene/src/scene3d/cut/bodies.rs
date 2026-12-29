@@ -4,17 +4,15 @@ use std::collections::HashMap;
 
 use ecad_field::geometry::dot;
 use ecad_field::{Plane, Transform, V3};
+// What the parts of a board measure when the scene does not tell (PV-SCN-2.2 and 2.3).
+use pcb_scene3d::levels::{DEFAULT_COPPER, FINISH, MIN_MASK, PASTE};
 
 use super::Rank;
+use crate::measure::solid::range;
+use crate::scene3d::instance::extent;
 use crate::scene3d::picking::padded;
 use crate::scene3d::{CpuMesh, MeshId, Scene3dData};
 
-/// What the parts of a board measure when the scene does not tell, in millimetres
-/// (PV-SCN-2.2 and 2.3).
-const FOIL: f64 = 0.035;
-const FINISH: f64 = 0.006;
-const COVER: f64 = 0.01;
-const PASTE: f64 = 0.04;
 /// The usual plating of a hole. The scene has its inner wall only.
 const PLATING: f64 = 0.025;
 
@@ -72,7 +70,7 @@ impl Body {
             named.fill(all);
         }
         for (is_cut, mesh) in named.iter_mut().zip(meshes) {
-            *is_cut &= mesh.color[3] > 0.0;
+            *is_cut &= mesh.has_pixels();
         }
         named
     }
@@ -84,10 +82,8 @@ fn is_flat(mesh: &CpuMesh) -> bool {
 
 /// How high the walls of a mesh are, in its own frame.
 fn height(mesh: &CpuMesh) -> f64 {
-    let none = (f32::INFINITY, f32::NEG_INFINITY);
-    let (low, high) =
-        (mesh.positions()).fold(none, |(low, high), [_, _, z]| (low.min(z), high.max(z)));
-    f64::from(high) - f64::from(low)
+    let (low, high) = range(mesh.positions().map(|p| p[2].into()));
+    high - low
 }
 
 /// The height of the outer face of a mesh of the board, and 1 when it faces up or -1.
@@ -185,7 +181,7 @@ pub(super) fn bodies(scene: &Scene3dData) -> Vec<Body> {
                     continue;
                 }
                 let edges = next.filter(|m| m.name.contains("copper_") && !is_flat(m));
-                let thick = edges.map_or(FOIL, height);
+                let thick = edges.map_or(DEFAULT_COPPER, height);
                 foil = Some((outer(mesh).0, thick));
                 (Kind::Sheet(thick), Rank::Body)
             }
@@ -193,10 +189,12 @@ pub(super) fn bodies(scene: &Scene3dData) -> Vec<Body> {
             "mask_top" | "mask_bottom" => {
                 // It lies on the laminate, and over the foil.
                 let (z, up) = outer(mesh);
-                let thick = foil.map_or(FOIL, |(top, thick)| (z - (top - thick * up)).abs());
+                let thick = foil.map_or(DEFAULT_COPPER, |(top, thick)| {
+                    (z - (top - thick * up)).abs()
+                });
                 (Kind::Sheet(thick), Rank::Coating)
             }
-            "mask_relief_top" | "mask_relief_bottom" => (above_foil(COVER), Rank::Coating),
+            "mask_relief_top" | "mask_relief_bottom" => (above_foil(MIN_MASK), Rank::Coating),
             "paste_top" | "paste_bottom" => (above_foil(PASTE), Rank::Coating),
             "silkscreen_top" | "silkscreen_bottom" => (Kind::Sheet(FINISH), Rank::Coating),
             _ => (Kind::Closed, Rank::Body),
@@ -214,15 +212,9 @@ pub(super) fn bodies(scene: &Scene3dData) -> Vec<Body> {
 
 /// Whether a plane passes through a box.
 pub(super) fn crosses(plane: &Plane, bounds: &([f32; 3], [f32; 3])) -> bool {
-    let (low, high) = padded(bounds);
-    let n = plane.normal();
-    let reach = |far: bool| {
-        (0..3).fold(-dot(n, plane.origin()), |sum, k| {
-            let v = if (n[k] > 0.0) == far { high[k] } else { low[k] };
-            sum + n[k] * f64::from(v)
-        })
-    };
-    reach(false) <= 0.0 && reach(true) >= 0.0
+    let [near, far] = extent(&padded(bounds), plane.normal());
+    let height = dot(plane.normal(), plane.origin());
+    near <= height && far >= height
 }
 
 /// The box of a mesh with the layer it is the face of.

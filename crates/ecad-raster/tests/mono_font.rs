@@ -3,7 +3,7 @@
 
 use ecad_draw::lettering::{SANS, SERIF, mono, set_mono};
 use ecad_model::Board;
-use ecad_model::board::{BoardText, TextRole};
+use ecad_model::board::BoardText;
 use ecad_model::geometry::{Contour, Point, Text, TextStyle, mm};
 use ecad_model::layer::Side;
 use ecad_model::schematic::Sheet;
@@ -13,15 +13,12 @@ use ecad_raster::{
 
 fn text(font: &str) -> Text {
     Text {
-        text: "WiWi".into(),
-        position: Point::from_mm(3.0, 5.0),
-        rotation: 0.0,
-        visible: true,
         style: TextStyle {
             height: mm(3.0),
             font: Some(font.into()),
             ..TextStyle::default()
         },
+        ..Text::new("WiWi", Point::from_mm(3.0, 5.0))
     }
 }
 
@@ -29,15 +26,10 @@ fn text(font: &str) -> Text {
 fn pictures(font: &str) -> [Image; 3] {
     let board = Board {
         outlines: vec![Contour::rect(Point::ZERO, Point::from_mm(40.0, 10.0))],
-        texts: vec![BoardText {
-            layer: ecad_model::Layer::Silkscreen(Side::Top),
-            text: text(font),
-            role: TextRole::Plain,
-            component: None,
-            knockout: false,
-            frame: None,
-            id: None,
-        }],
+        texts: vec![BoardText::new(
+            ecad_model::Layer::Silkscreen(Side::Top),
+            text(font),
+        )],
         ..Board::default()
     };
     let request = CaptureRequest {

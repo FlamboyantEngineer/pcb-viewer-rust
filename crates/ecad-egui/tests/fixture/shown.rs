@@ -3,9 +3,10 @@
 
 use std::collections::BTreeSet;
 
-use ecad_egui::{Scene3dEvents, Scene3dView};
+use ecad_egui::assembly::{Feature, FeatureId};
+use ecad_egui::{Overlay3d, PlaneEvent, Scene3dEvents, Scene3dView};
 use ecad_field::V3;
-use egui::{CursorIcon, Event, Key, Modifiers, PointerButton, Pos2};
+use egui::{CursorIcon, Event, FullOutput, Key, Modifiers, PointerButton, Pos2, Shape};
 
 use crate::fixture::Harness;
 
@@ -13,6 +14,12 @@ use crate::fixture::Harness;
 pub struct Shown {
     pub harness: Harness,
     pub view: Scene3dView,
+    /// What the host shows over the scene.
+    pub markers: Vec<Overlay3d>,
+    /// Whether the host does with the plane what it is told.
+    pub is_following: bool,
+    /// All that was told of the plane.
+    pub told: Vec<PlaneEvent>,
     /// The pointer that the last frame asked for.
     pub cursor: CursorIcon,
 }
@@ -23,18 +30,36 @@ impl Shown {
         Self {
             harness: Harness::new(),
             view,
+            markers: Vec::new(),
+            is_following: false,
+            told: Vec::new(),
             cursor: CursorIcon::Default,
         }
     }
 
     pub fn frame(&mut self) -> Scene3dEvents {
+        let events = self.output().0;
+        for event in &events.plane {
+            if let PlaneEvent::Previewed { plane, .. } | PlaneEvent::Cancelled { plane } = event
+                && self.is_following
+                && let Some(handle) = &mut self.view.plane_handle
+            {
+                handle.plane = *plane;
+            }
+        }
+        self.told.extend(&events.plane);
+        events
+    }
+
+    /// A frame, with all that egui gives back for it.
+    pub fn output(&mut self) -> (Scene3dEvents, FullOutput) {
         let mut events = Scene3dEvents::default();
-        let (view, cursor) = (&mut self.view, &mut self.cursor);
-        self.harness.frame_only(|ui| {
-            events = view.show(ui, &BTreeSet::new());
+        let (view, markers, cursor) = (&mut self.view, &self.markers, &mut self.cursor);
+        let output = self.harness.output(|ui| {
+            events = view.show_with(ui, &BTreeSet::new(), markers);
             *cursor = ui.ctx().output(|o| o.cursor_icon);
         });
-        events
+        (events, output)
     }
 
     /// Where a point of the scene is on the screen.
@@ -79,4 +104,31 @@ impl Shown {
         }
         self.frame()
     }
+
+    /// The only feature of an instance that fits.
+    pub fn feature(&mut self, instance: u32, fits: impl Fn(&Feature) -> bool) -> Feature {
+        let all = self.view.features(instance).unwrap();
+        let found: Vec<_> = all.into_iter().filter(fits).collect();
+        assert_eq!(found.len(), 1, "{found:?}");
+        found[0]
+    }
+
+    pub fn feature_id(&mut self, instance: u32, fits: impl Fn(&Feature) -> bool) -> FeatureId {
+        self.feature(instance, fits).id
+    }
+}
+
+/// The single shapes of a picture, in the order in which they are painted.
+pub fn shapes(output: &FullOutput) -> Vec<Shape> {
+    fn walk(shape: &Shape, out: &mut Vec<Shape>) {
+        match shape {
+            Shape::Vec(all) => all.iter().for_each(|shape| walk(shape, out)),
+            single => out.push(single.clone()),
+        }
+    }
+    let mut out = Vec::new();
+    for clipped in &output.shapes {
+        walk(&clipped.shape, &mut out);
+    }
+    out
 }

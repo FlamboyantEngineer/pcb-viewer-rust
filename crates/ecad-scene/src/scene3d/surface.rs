@@ -55,6 +55,11 @@ impl Surface {
         }
     }
 
+    /// Whether this is the body of a board, or of a flexible region of one.
+    pub fn is_laminate(self) -> bool {
+        matches!(self, Self::Laminate | Self::FlexLaminate)
+    }
+
     /// Whether this is bare or finished copper. Copper seen through the mask is the mask's.
     pub fn is_copper(self) -> bool {
         matches!(self, Self::Copper | Self::Gold | Self::Tin)
@@ -92,6 +97,7 @@ mod tests {
             ("via_fill", Surface::ViaFill),
         ] {
             assert_eq!(Surface::from_name(name), surface);
+            assert_eq!(surface.is_laminate(), name.ends_with("laminate"));
             if matches!(
                 surface,
                 Surface::Mask | Surface::CoveredCopper | Surface::Silkscreen

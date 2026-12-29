@@ -3,16 +3,18 @@
 use std::collections::BTreeMap;
 
 use ecad_model::board::{Board, Component, Hole, Net, Pad, TestPoint, Track, Via};
-use ecad_model::geometry::{Point, Text, TextStyle};
+use ecad_model::geometry::Point;
 use ecad_model::schematic::{
-    LabelKind, LabelShape, NetLabel, NetRules, Pin, SchSymbol, Schematic, Sheet, SheetInstance,
-    SheetSymbol, Wire,
+    LabelKind, NetRules, Pin, SchSymbol, Schematic, Sheet, SheetInstance, SheetSymbol,
 };
 use ecad_model::{Design, Owner, SourceFormat, Variant, VariantPart};
 use ecad_project::{
     ChangedField, DesignIndex, Hit, LabelRef, Mention, NetChange, PinRef, Project, bom_by, compare,
     compare_designs, label_links, schematic_nets,
 };
+
+mod common;
+use common::{label, wire};
 
 /// A fitted part with a part number, or none when it is empty.
 fn part(designator: &str, value: &str, footprint: &str, number: &str) -> Component {
@@ -146,23 +148,6 @@ fn at(x: i64, y: i64) -> Point {
     Point::new(x * 1_000_000, y * 1_000_000)
 }
 
-fn label(kind: LabelKind, name: &str, position: Point) -> NetLabel {
-    NetLabel {
-        kind,
-        shape: LabelShape::None,
-        text: Text {
-            text: name.into(),
-            position,
-            rotation: 0.0,
-            style: TextStyle::default(),
-            visible: true,
-        },
-        graphics: vec![],
-        length: None,
-        parameters: BTreeMap::new(),
-    }
-}
-
 fn symbol(designator: &str, pins: &[(&str, Point)]) -> SchSymbol {
     SchSymbol {
         designator: designator.into(),
@@ -175,13 +160,6 @@ fn symbol(designator: &str, pins: &[(&str, Point)]) -> SchSymbol {
             })
             .collect(),
         ..SchSymbol::default()
-    }
-}
-
-fn wire(a: Point, b: Point) -> Wire {
-    Wire {
-        points: vec![a, b],
-        ..Wire::default()
     }
 }
 
@@ -479,12 +457,9 @@ fn a_click_selects_a_part_or_a_net_in_every_view() {
         end: Point::from_mm(1.0, 0.0),
     };
     let track = |net, component| Track {
-        layer: ecad_model::Layer::TOP_COPPER,
-        width: 1,
-        shape: line.clone(),
         net: Some(net),
         component,
-        id: None,
+        ..Track::new(ecad_model::Layer::TOP_COPPER, 1, line.clone())
     };
     board.tracks = vec![track(0, None), track(3, Some(0))];
     let loose = Pad {

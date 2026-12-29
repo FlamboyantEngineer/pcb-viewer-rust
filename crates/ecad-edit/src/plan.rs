@@ -7,6 +7,7 @@ use ecad_model::geometry::{BBox, Coord, Point, Shape};
 use ecad_model::layer::{Layer, LayerSpan};
 
 use crate::change::LARGEST;
+use crate::snapshot::id_at;
 use crate::{Change, ChangeError, ItemId, NetRule, Snapshot};
 
 /// Why a [`Plan`] or a lookup in a [`Snapshot`] fails.
@@ -73,7 +74,7 @@ impl Snapshot {
     /// # Errors
     /// [`PlanError::UnknownPart`] and [`PlanError::SeveralParts`].
     pub fn part(&self, name: &str) -> Result<usize, PlanError> {
-        let id = |i: usize| self.ids.components.get(i).and_then(Option::as_deref);
+        let id = |i: usize| id_at(&self.ids.components, i);
         let parts = self.board.components.iter().enumerate();
         let named = parts.filter(|(_, c)| c.designator == name && !name.is_empty());
         let named: Vec<usize> = named.map(|(i, _)| i).collect();
@@ -83,15 +84,11 @@ impl Snapshot {
         if !named.is_empty() {
             return Err(PlanError::SeveralParts {
                 name: name.to_owned(),
-                ids: named
-                    .into_iter()
-                    .filter_map(id)
-                    .map(str::to_owned)
-                    .collect(),
+                ids: named.into_iter().filter_map(id).cloned().collect(),
             });
         }
         (0..self.board.components.len())
-            .find(|&i| id(i) == Some(name))
+            .find(|&i| id(i).is_some_and(|id| id == name))
             .ok_or_else(|| PlanError::UnknownPart {
                 name: name.to_owned(),
             })
@@ -177,7 +174,7 @@ impl<'a> Plan<'a> {
 
     fn movable(&self, name: &str) -> Result<usize, PlanError> {
         let i = self.on.part(name)?;
-        let free = self.on.ids.components.get(i).is_some_and(Option::is_some);
+        let free = id_at(&self.on.ids.components, i).is_some();
         free.then_some(i).ok_or_else(|| PlanError::FixedPart {
             name: name.to_owned(),
         })
@@ -241,13 +238,12 @@ impl<'a> Plan<'a> {
     pub fn unroute(&mut self, net: &str) -> Result<(), PlanError> {
         let net = Some(self.on.net_named(net)?);
         let (board, ids) = (&self.on.board, &self.on.ids);
-        let has_id = |ids: &[Option<ItemId>], i: usize| ids.get(i).is_some_and(Option::is_some);
         let tracks = board.tracks.iter().enumerate();
         let tracks = tracks.filter(|(_, t)| t.net == net);
-        let tracks = tracks.map(|(i, _)| (Copper::Track(i), has_id(&ids.tracks, i)));
+        let tracks = tracks.map(|(i, _)| (Copper::Track(i), id_at(&ids.tracks, i).is_some()));
         let vias = board.vias.iter().enumerate();
         let vias = vias.filter(|(_, v)| v.net == net);
-        let vias = vias.map(|(i, _)| (Copper::Via(i), has_id(&ids.vias, i)));
+        let vias = vias.map(|(i, _)| (Copper::Via(i), id_at(&ids.vias, i).is_some()));
         for (item, free) in tracks.chain(vias) {
             let list = if free {
                 &mut self.gone
@@ -359,13 +355,12 @@ impl<'a> Plan<'a> {
     /// When there are none, or one does not go with the board.
     pub fn finish(self) -> Result<Planned, PlanError> {
         let ids = &self.on.ids;
-        let id = |list: &[Option<ItemId>], i: usize| list.get(i).cloned().flatten();
         let moves = self
             .moves
             .into_iter()
             .filter_map(|(i, (position, rotation))| {
                 Some(Change::MoveComponent {
-                    id: id(&ids.components, i)?,
+                    id: id_at(&ids.components, i)?.clone(),
                     position,
                     rotation: rotation.rem_euclid(360.0),
                 })
@@ -373,10 +368,10 @@ impl<'a> Plan<'a> {
         let gone = self.gone.into_iter().filter_map(|item| {
             Some(match item {
                 Copper::Track(i) => Change::RemoveTrack {
-                    id: id(&ids.tracks, i)?,
+                    id: id_at(&ids.tracks, i)?.clone(),
                 },
                 Copper::Via(i) => Change::RemoveVia {
-                    id: id(&ids.vias, i)?,
+                    id: id_at(&ids.vias, i)?.clone(),
                 },
             })
         });

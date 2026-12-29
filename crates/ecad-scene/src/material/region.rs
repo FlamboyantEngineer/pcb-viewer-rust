@@ -181,15 +181,11 @@ impl Fingerprints {
         self.known.entry(BufferKey::of(mesh)).or_insert_with(read)
     }
 
-    /// The geometry of parts of the meshes that `find` knows.
-    pub fn parts<'a>(
-        &mut self,
-        parts: &[Part],
-        find: impl Fn(MeshId) -> Option<&'a CpuMesh>,
-    ) -> Option<GeometryRevision> {
+    /// The geometry of parts of a scene. `None` as for [`Scene3dData::geometry_of`].
+    pub fn parts(&mut self, scene: &Scene3dData, parts: &[Part]) -> Option<GeometryRevision> {
         let mut hash = SEED;
         for part in parts {
-            let mesh = find(part.mesh)?;
+            let mesh = scene.mesh(part.mesh)?;
             hash = mix(hash, self.mesh(mesh).2);
             let count = mesh.indices.len() / 3;
             if let Some(triangles) = &part.triangles {
@@ -207,15 +203,11 @@ impl Fingerprints {
         (!parts.is_empty()).then_some(GeometryRevision(hash))
     }
 
-    /// The area of parts, those that `find` does not know left out.
-    pub fn area<'a>(
-        &mut self,
-        parts: &[Part],
-        find: impl Fn(MeshId) -> Option<&'a CpuMesh>,
-    ) -> f64 {
+    /// The area of parts, those that are not in the scene left out.
+    pub fn area(&mut self, scene: &Scene3dData, parts: &[Part]) -> f64 {
         let mut sum = 0.0;
         for part in parts {
-            let Some(mesh) = find(part.mesh) else {
+            let Some(mesh) = scene.mesh(part.mesh) else {
                 continue;
             };
             sum += match &part.triangles {
@@ -262,7 +254,7 @@ pub fn own_regions(scene: &Scene3dData) -> Vec<(RegionId, Vec<usize>)> {
     let mut places: HashMap<RegionId, usize> = HashMap::new();
     let mut found: Vec<(RegionId, Vec<usize>)> = Vec::new();
     for (i, mesh) in scene.meshes.iter().enumerate() {
-        if mesh.color[3] <= 0.0 {
+        if !mesh.has_pixels() {
             continue;
         }
         let id = own_region(mesh);
@@ -281,8 +273,6 @@ impl Scene3dData {
     /// The solids that the scene shows by itself, in its order: each layer of a board, each mesh of a
     /// component and each added body. A mesh without a visible pixel is left out.
     pub fn regions(&self) -> Vec<Region> {
-        let index = self.index();
-        let find = |id: MeshId| self.meshes.get(*index.get(&id)?);
         let mut prints = Fingerprints::default();
         let regions = own_regions(self).into_iter().filter_map(|(id, meshes)| {
             let own = || meshes.iter().filter_map(|i| self.meshes.get(*i));
@@ -290,7 +280,7 @@ impl Scene3dData {
             Some(Region {
                 id,
                 name: own_name(own().next()?),
-                geometry: prints.parts(&parts, find)?,
+                geometry: prints.parts(self, &parts)?,
                 parts,
             })
         });
@@ -300,13 +290,6 @@ impl Scene3dData {
     /// The geometry that parts of the scene have now. `None` without parts, or when a mesh or a
     /// triangle is not in the scene.
     pub fn geometry_of(&self, parts: &[Part]) -> Option<GeometryRevision> {
-        Fingerprints::default().parts(parts, |id| self.mesh(id))
-    }
-
-    /// The place of each mesh in the list.
-    #[doc(hidden)]
-    pub fn index(&self) -> HashMap<MeshId, usize> {
-        let meshes = self.meshes.iter().enumerate();
-        meshes.map(|(i, m)| (m.id, i)).collect()
+        Fingerprints::default().parts(self, parts)
     }
 }

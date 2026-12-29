@@ -484,19 +484,15 @@ mod tests {
     #[cfg(feature = "liberation-fonts")]
     #[test]
     fn styled_kicad_outline_text_is_painted() {
-        use ecad_model::board::{BoardText, TextRole};
+        use ecad_model::board::BoardText;
         use ecad_model::geometry::{HAlign, Point, Text, TextStyle, VAlign, mm};
         let mut b = slot_board();
         b.tracks.clear();
         b.zones.clear();
         let bare = capture(&b, &req(vec![ImageSpec::default()])).unwrap();
-        b.texts.push(BoardText {
-            layer: Layer::TOP_COPPER,
-            text: Text {
-                text: "HHH".into(),
-                position: Point::from_mm(10.0, 10.0),
-                rotation: 0.0,
-                visible: true,
+        b.texts.push(BoardText::new(
+            Layer::TOP_COPPER,
+            Text {
                 style: TextStyle {
                     height: mm(3.0),
                     font: Some("Arial".into()),
@@ -504,13 +500,9 @@ mod tests {
                     v_align: VAlign::Bottom,
                     ..TextStyle::default()
                 },
+                ..Text::new("HHH", Point::from_mm(10.0, 10.0))
             },
-            role: TextRole::Plain,
-            component: None,
-            knockout: false,
-            frame: None,
-            id: None,
-        });
+        ));
         let drawn = capture(&b, &req(vec![ImageSpec::default()])).unwrap();
         let f = drawn.frame;
         let mut ink = Mask::new(&f);

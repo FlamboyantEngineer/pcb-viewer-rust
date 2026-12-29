@@ -16,6 +16,7 @@ use crate::camera::Camera2d;
 use crate::field::gpu::{FieldGpu, paint_flat};
 use crate::field::pick::{Bound, Candidate, Picker, bind_planes, probe};
 use crate::field::{FieldPlane, Pin, Probe, pins};
+use crate::glsl::paint_with;
 use crate::navigation::{self, Keys, NavigationScheme, let_go_at};
 use crate::scene3d::cut::{Cutter, Placed, Rank, muted};
 use crate::scene3d::{CpuMesh, MeshId, Scene3dData, Scene3dLook, SceneWord};
@@ -199,16 +200,13 @@ impl SectionView {
     fn frame(&mut self, rect: Rect, section: &Section<'_>) {
         let (low, high) = section.scene.bounds;
         let scene = [low, high].map(|c| c.map(f64::from));
-        let mut out = ecad_draw::Bounds::EMPTY;
         let field = shown_field(section);
         let boxes = [
             plane_box(scene, section.plane),
             field.map(|f| f.extent(section.plane)),
         ];
-        for (from, to) in boxes.into_iter().flatten() {
-            out.include(single(from));
-            out.include(single(to));
-        }
+        let corners = boxes.into_iter().flatten().flat_map(|(a, b)| [a, b]);
+        let out = ecad_draw::Bounds::of(corners.map(single));
         self.camera = Camera2d::default();
         // Room for the names of the axes and the bar.
         self.camera
@@ -274,14 +272,8 @@ impl SectionView {
             cut_face: true,
             parts: Vec::new(),
         });
-        let field = self.bound.iter().filter_map(|b| {
-            Some(Candidate {
-                mesh: b.surface(section.scene)?,
-                clip: None,
-                cut_face: false,
-                parts: vec![b],
-            })
-        });
+        let bound = self.bound.iter();
+        let field = bound.filter_map(|b| b.candidate(section.scene, None));
         let hit = probe(&mut self.picker, faces.chain(field), from, scaled(n, -1.0));
         hit.map(|(_, probe)| probe.within(section.scene))
     }
@@ -518,23 +510,16 @@ impl SectionView {
 
     fn paint_faces(&self, painter: &Painter, rect: Rect, section: &Section<'_>) {
         let vp = view_proj(&self.camera, rect, section.plane);
-        let (bodies, gpu) = (Arc::clone(&self.bodies), Arc::clone(&self.faces));
-        let ctx = painter.ctx().clone();
-        let paint = egui_glow::CallbackFn::new(move |_, painter| {
-            let Ok(mut gpu) = gpu.lock() else {
-                return;
-            };
-            crate::scene3d::free_orphans(painter.gl());
-            let was_refused = gpu.is_refused();
-            gpu.paint(painter.gl(), faces(&bodies), &vp);
-            if gpu.is_refused() != was_refused {
-                ctx.request_repaint();
-            }
-        });
-        painter.add(egui::PaintCallback {
+        let bodies = Arc::clone(&self.bodies);
+        paint_with(
+            painter,
             rect,
-            callback: Arc::new(paint),
-        });
+            &self.faces,
+            FaceGpu::is_refused,
+            move |gpu, gl| {
+                gpu.paint(gl, faces(&bodies), &vp);
+            },
+        );
     }
 
     fn paint_field(&self, painter: &Painter, rect: Rect, section: &Section<'_>) {

@@ -8,7 +8,7 @@ use ecad_draw::{Drawing, Owner, Prim, Pt};
 use ecad_model::Board;
 use ecad_model::board::{
     BoardText, Component, Drill, Graphic, Hole, KeepOut, Pad, PadShape, TextFrame, TextRole, Track,
-    ViaProtection, Zone,
+    Zone,
 };
 use ecad_model::geometry::{
     Contour, HAlign, Point, Polygon, Shape, Size, Stroke, Text, TextStyle, VAlign, mm,
@@ -51,34 +51,25 @@ fn plane_board() -> Board {
 
 fn graphic(layer: Layer, shape: Shape, clear: bool) -> Graphic {
     Graphic {
-        layer,
-        shape,
-        stroke: Stroke {
-            width: -1,
-            ..Stroke::default()
-        },
         filled: true,
-        component: None,
-        net: None,
         clear,
-        keepout: None,
-        id: None,
+        ..Graphic::new(
+            layer,
+            shape,
+            Stroke {
+                width: -1,
+                ..Stroke::default()
+            },
+        )
     }
 }
 
 fn zone(layer: Layer, net: Option<usize>, a: Point, b: Point, priority: i32) -> Zone {
     Zone {
-        layer,
         net,
-        outline: Contour::rect(a, b),
         fill: vec![Polygon::simple(Contour::rect(a, b))],
         priority,
-        holes: Vec::new(),
-        keepout: None,
-        component: None,
-        name: None,
-        id: None,
-        settings: None,
+        ..Zone::new(layer, Contour::rect(a, b))
     }
 }
 
@@ -93,10 +84,7 @@ fn free_holes_get_no_antipad_on_a_negative_plane() {
             diameter: mm(0.5),
             ..Drill::default()
         },
-        span: None,
-        protection: ViaProtection::default(),
-        component: None,
-        id: None,
+        ..Hole::default()
     });
     let plane = negative_plane(&b, PLANE).unwrap();
     assert!(plane.antipads.is_empty(), "{:?}", plane.antipads);
@@ -192,16 +180,8 @@ fn equal_priority_plane_islands_own_their_vias_in_both_orders() {
         z.fill.clear();
     }
     b.vias.push(ecad_model::board::Via {
-        position: p(7.0, 7.0),
-        drill: mm(0.4),
-        diameter: mm(0.8),
-        span: LayerSpan::THROUGH,
         net: Some(island),
-        mask: [ecad_model::board::ViaMask::Covered; 2],
-        layer_diameters: Vec::new(),
-        protection: ViaProtection::default(),
-        component: None,
-        id: None,
+        ..ecad_model::board::Via::new(p(7.0, 7.0), mm(0.8), mm(0.4))
     });
     for _ in 0..2 {
         let plane = negative_plane(&b, PLANE).unwrap();
@@ -242,22 +222,19 @@ fn equal_priority_plane_partial_overlaps_keep_the_existing_order() {
 
 fn knockout_designator(b: &mut Board) {
     b.texts.push(BoardText {
-        layer: Layer::Silkscreen(Side::Top),
-        text: Text {
-            text: "R1".into(),
-            position: Point::from_mm(20.0, 15.0),
-            rotation: 0.0,
-            style: TextStyle {
-                height: mm(1.0),
-                ..TextStyle::default()
-            },
-            visible: true,
-        },
         role: TextRole::Designator,
         component: Some(0),
         knockout: true,
-        frame: None,
-        id: None,
+        ..BoardText::new(
+            Layer::Silkscreen(Side::Top),
+            Text {
+                style: TextStyle {
+                    height: mm(1.0),
+                    ..TextStyle::default()
+                },
+                ..Text::new("R1", Point::from_mm(20.0, 15.0))
+            },
+        )
     });
 }
 
@@ -325,10 +302,7 @@ fn a_component_on_hidden_layers_is_not_pickable() {
         position: Point::from_mm(10.0, 10.0),
         shape: PadShape::Rect,
         size: Size::new(mm(0.5), mm(0.5)),
-        copper: Some(LayerSpan {
-            from: Layer::TOP_COPPER,
-            to: Layer::TOP_COPPER,
-        }),
+        copper: Some(LayerSpan::on(Layer::TOP_COPPER)),
         ..Pad::default()
     });
     let d = board_drawing(&b, &BoardOptions::default());
@@ -359,13 +333,7 @@ fn shared_designators_get_no_unit_letter() {
         position: Point::from_mm(x, 0.0),
         fields: vec![Field {
             name: "Reference".into(),
-            text: Text {
-                text: "R?".into(),
-                position: Point::from_mm(x, 2.0),
-                rotation: 0.0,
-                style: TextStyle::default(),
-                visible: true,
-            },
+            text: Text::new("R?", Point::from_mm(x, 2.0)),
             role: FieldRole::Reference,
             show_name: false,
         }],
@@ -392,16 +360,15 @@ fn shared_designators_get_no_unit_letter() {
 /// drawn.
 #[test]
 fn every_layer_with_objects_is_drawn() {
-    let track = |layer| Track {
-        layer,
-        width: mm(0.2),
-        shape: Shape::Line {
-            start: Point::ZERO,
-            end: Point::from_mm(5.0, 0.0),
-        },
-        net: None,
-        component: None,
-        id: None,
+    let track = |layer| {
+        Track::new(
+            layer,
+            mm(0.2),
+            Shape::Line {
+                start: Point::ZERO,
+                end: Point::from_mm(5.0, 0.0),
+            },
+        )
     };
     let mut b = Board {
         copper_layer_count: 1,
@@ -485,17 +452,14 @@ fn many_clear_runs_stay_local() {
     // Plenty of other copper first, which a clear run elsewhere must not rework.
     for i in 0..3000u32 {
         let (x, y) = (f64::from(i % 60), 70.0 + f64::from(i / 60));
-        b.tracks.push(Track {
-            layer: Layer::TOP_COPPER,
-            width: mm(0.3),
-            shape: Shape::Line {
+        b.tracks.push(Track::new(
+            Layer::TOP_COPPER,
+            mm(0.3),
+            Shape::Line {
                 start: Point::from_mm(x, y),
                 end: Point::from_mm(x + 0.6, y + 0.4),
             },
-            net: None,
-            component: None,
-            id: None,
-        });
+        ));
     }
     for i in 0..400u32 {
         let (x, y) = (f64::from(i % 20) * 3.0, f64::from(i / 20) * 3.0);
@@ -526,19 +490,6 @@ fn many_clear_runs_stay_local() {
 #[test]
 fn framed_text_is_placed_inside_its_frame() {
     let framed = |rotation: f64, knockout: bool| BoardText {
-        layer: Layer::Silkscreen(Side::Top),
-        text: Text {
-            text: "AB".into(),
-            position: Point::from_mm(10.0, 10.0),
-            rotation,
-            style: TextStyle {
-                height: mm(2.0),
-                ..TextStyle::default()
-            },
-            visible: true,
-        },
-        role: TextRole::Plain,
-        component: None,
         knockout,
         frame: Some(TextFrame {
             size: Size::new(mm(20.0), mm(10.0)),
@@ -546,7 +497,19 @@ fn framed_text_is_placed_inside_its_frame() {
             horizontal: HAlign::Right,
             vertical: VAlign::Top,
         }),
-        id: None,
+        ..BoardText::new(
+            Layer::Silkscreen(Side::Top),
+            Text {
+                text: "AB".into(),
+                position: Point::from_mm(10.0, 10.0),
+                rotation,
+                style: TextStyle {
+                    height: mm(2.0),
+                    ..TextStyle::default()
+                },
+                visible: true,
+            },
+        )
     };
     let close = |a: Pt, b: Pt| (a[0] - b[0]).abs() < 1e-4 && (a[1] - b[1]).abs() < 1e-4;
     for (rotation, at) in [(0.0, [29.0, 19.0]), (90.0, [1.0, 29.0])] {
