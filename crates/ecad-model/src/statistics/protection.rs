@@ -8,7 +8,7 @@ use super::boxes::Boxes;
 use super::holes::{Bore, LocalPeaks, known_sum, row_of, weakest};
 use super::measure::{self, Land, SIDES};
 use super::pads::LandUse;
-use super::rings::LandIndex;
+use super::rings::{LandIndex, SAME_PLACE, is_same_land};
 use super::{DetailOptions, LocalPeak, Measurements, Provenance, Share};
 use crate::board::HoleFill;
 use crate::fabrication::LandFunction;
@@ -239,9 +239,6 @@ pub(super) enum Cover {
 /// What is open or bare by less than this share of its area is a matter of rounding.
 const ROUNDING: f64 = 1e-3;
 
-/// Centres no further apart than this are one place, nanometres.
-const SAME_PLACE: f64 = 2_000.0;
-
 /// Most edges of a tile in [`Openings`].
 const TILE: usize = 128;
 
@@ -324,13 +321,7 @@ impl<'a> Lands<'a> {
         let own = own.and_then(|i| self.all.get(i));
         let own = own.filter(|l| matches!(l.function, None | Some(LandFunction::Via)));
         // A file can flash one land twice.
-        let is_own = |land: &Land| {
-            own.is_some_and(|own| {
-                let sizes = [own, land].map(|l| l.region.area());
-                own.position.distance(land.position) <= SAME_PLACE
-                    && (sizes[0] - sizes[1]).abs() <= sizes[0] * 0.01
-            })
-        };
+        let is_own = |land: &Land| own.is_some_and(|own| is_same_land(own, land));
         let found = self.filed.near(hole.bounds(), 0.0).filter_map(|i| {
             let land = self.all.get(i)?;
             let is_drawn = land.function.is_none() && matches!(land.owner, Owner::Graphic(_));

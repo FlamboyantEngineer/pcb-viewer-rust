@@ -35,8 +35,14 @@ impl Windows {
         let Some(board) = &measured.board else {
             return Vec::new();
         };
+        let given = options.windows_mm.iter();
+        let odd = given.fold(0, |odd, w| odd + u32::from(!is_size(*w)));
+        if odd > 0 {
+            let message = "A window without a size is left out.";
+            notes.push(note("window-size", message).times(odd));
+        }
         let mut windows = Vec::new();
-        for side in sizes(options, notes) {
+        for side in sizes(options) {
             let found = Self::new(board, side, options.window_board_percent);
             if found.grid.cell > side * 1.5 {
                 notes.push(note(
@@ -74,20 +80,17 @@ impl Windows {
     }
 }
 
+fn is_size(side: f64) -> bool {
+    side.is_finite() && side > 0.0
+}
+
 /// The sizes of the windows that are usable, each once.
-fn sizes(options: &DetailOptions, notes: &mut Vec<Diagnostic>) -> Vec<f64> {
+pub(super) fn sizes(options: &DetailOptions) -> Vec<f64> {
     let mut sizes: Vec<f64> = Vec::new();
-    let mut odd = 0;
-    for &side in &options.windows_mm {
-        if !side.is_finite() || side <= 0.0 {
-            odd += 1;
-        } else if !sizes.contains(&side) {
+    for &side in options.windows_mm.iter().filter(|w| is_size(**w)) {
+        if !sizes.contains(&side) {
             sizes.push(side);
         }
-    }
-    if odd > 0 {
-        let message = "A window without a size is left out.";
-        notes.push(note("window-size", message).times(odd));
     }
     sizes
 }

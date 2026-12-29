@@ -9,7 +9,7 @@ use super::coincident::{HoleConflicts, basis_of};
 use super::edges::{Edges, Grid};
 use super::figures::LocalPeak;
 use super::solids::missing_dielectrics;
-use super::windows::has_enough_board;
+use super::windows::{has_enough_board, sizes};
 use super::{DetailOptions, DrillCount, HolesToPlug, Measurements, PlugHole, Provenance};
 use crate::Owner;
 use crate::board::{Board, Drill, NetId, StackRegion, ViaProtection};
@@ -720,8 +720,7 @@ impl Measurements<'_> {
         if places.is_empty() {
             return out;
         }
-        let sizes = options.windows_mm.iter();
-        for &window in sizes.filter(|w| w.is_finite() && **w > 0.0) {
+        for window in sizes(options) {
             let grid = Grid::over(bounds, window / 2.0, MAX_CELLS);
             let mut sums = vec![0.0; grid.columns * grid.rows];
             for (at, weight) in places {

@@ -375,7 +375,7 @@ New: `step::worker` reads STEP in a process that a stop or a deadline ends; `Rea
 `render_bodies`, and a clear background; `Scene3dData::to_glb` and `Scene3dData::picture`; `serde` and `name` for what `edit`
 and `step::source` give; `Feature` from text. All `DATA` sections of a STEP file are read.
 `loaders::missing_models` lists what a board lacks before anything is loaded, `loaders::MemoryModels` loads from bytes, and
-`kicad::read_models` reads the files that a board names. `gzip::unpacked` gives a file without its compression.
+`kicad::read_models` reads the files that a board names.
 
 `pcb_scene3d::refine` says which colours and which writing a STEP or VRML model has, with a recommendation for each,
 and writes the model with the finishes and without the marks that were chosen ([REFINE.md](specs/REFINE.md)).

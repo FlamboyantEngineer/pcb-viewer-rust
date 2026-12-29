@@ -190,6 +190,32 @@ fn a_land_is_a_pad_in_every_group_or_in_none() {
     assert_eq!(pads(&b), ([1; 4], 0));
 }
 
+/// PV-STAT-23.3: a file can draw the land of a hole twice. Neither is then without a hole.
+#[test]
+fn a_land_that_is_drawn_twice_has_the_hole_twice() {
+    let mut b = board(2);
+    let land = dot(TOP, 5.0, 5.0, 2.0);
+    let on_net = |g: &Graphic| Graphic {
+        net: Some(0),
+        ..g.clone()
+    };
+    b.graphics = vec![on_net(&land), on_net(&land)];
+    b.graphics.push(dot(MASK, 5.0, 5.0, 2.2));
+    b.graphics.push(dot(PASTE, 5.0, 5.0, 1.8));
+    b.fabrication.lands = vec![
+        LandRecord::new(Owner::Graphic(0)),
+        LandRecord::new(Owner::Graphic(1)),
+    ];
+    b.holes = vec![round_hole(5.0, 5.0, 0.3, true)];
+    b.fabrication.holes = vec![HoleRecord {
+        function: Some(HoleFunction::Via),
+        plating: Evidence::Stated,
+        span: Evidence::Stated,
+        ..HoleRecord::new(Owner::Hole(0))
+    }];
+    assert_eq!(pads(&b), ([0; 4], 0));
+}
+
 /// PV-STAT-16.5, 23.3: a via in a land that can be a pad or that of a via is not known to be in a pad.
 #[test]
 fn a_via_in_an_unidentified_land_is_undetermined() {

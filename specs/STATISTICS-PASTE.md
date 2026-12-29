@@ -18,8 +18,7 @@ Sources: `crates/ecad-model/src/statistics/paste.rs`, `artwork.rs` and `measure.
   graphics of the last kind below. The surface pads among them are those that paste can be missing on:
   - lands that the source calls surface mounted, ball grid or thermal (`LandRecord::function`)
   - without a function, a pad of the kind `Smd` without a hole
-  - without a function, a graphic without a hole that passes its layer. The hole of a land is one that its centre lies in,
-    or one with its own centre in the land, as for the nets (PV-STAT-22.4)
+  - without a function, a graphic that is no land of a hole through its layer (PV-STAT-15.2, 23.3)
   - without a function, a graphic with the centres of several holes in it: a pad for heat with vias under it
 
   Leads in holes, contacts, test points, fiducials, half holes and mechanical lands are not. `pads.pads` lists every surface pad,

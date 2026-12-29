@@ -32,7 +32,7 @@ pub fn is_gzip(bytes: &[u8]) -> bool {
 /// # Errors
 ///
 /// As [`gunzip`] with [`MAX_INFLATED`], and [`ModelError::Unsupported`] for a gzip file inside a gzip file.
-pub fn unpacked(bytes: &[u8]) -> Result<Cow<'_, [u8]>, ModelError> {
+pub(crate) fn unpacked(bytes: &[u8]) -> Result<Cow<'_, [u8]>, ModelError> {
     if !is_gzip(bytes) {
         return Ok(Cow::Borrowed(bytes));
     }

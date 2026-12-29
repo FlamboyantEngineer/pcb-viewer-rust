@@ -57,9 +57,9 @@ records are those of `Board::fabrication` (`HoleRecord`).
   as in the drill list.
 - **13.10** `density_per_cm2` is the number of holes over the area of the board (PV-STAT-1.1). `local_density` is the
   largest number of hole centres in a square window over the area of the board in that window, for each side in
-  `DetailOptions::windows_mm`. The windows start at the lower left corner of the board and move by half their side. A window
-  counts when the board fills at least `DetailOptions::window_board_percent` of it, as in PV-STAT-12. A size without
-  such a window has no peak. Only holes with their centre on the board, or within 2 µm of its edge, count in both;
+  `DetailOptions::windows_mm`, each once. The windows start at the lower left corner of the board and move by half their
+  side. A window counts when the board fills at least `DetailOptions::window_board_percent` of it, as in PV-STAT-12. A
+  size without such a window has no peak. Only holes with their centre on the board, or within 2 µm of its edge, count in both;
   `off_board` counts the others. Without an outline every hole counts, over the area of the whole window.
 - **13.11** `unknown_finished`, `unknown_depth`, `unknown_plating`, `unknown_function` and `reach.unknown` count holes, not
   rows. The notes repeat them:

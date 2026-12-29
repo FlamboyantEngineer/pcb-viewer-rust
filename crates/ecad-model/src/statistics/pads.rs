@@ -206,12 +206,14 @@ pub(super) fn land_uses(measured: &Measurements<'_>, layer: Layer) -> Vec<LandUs
     if lands.iter().any(|l| told(l).is_none()) {
         let index = LandIndex::of(measured, layer);
         for bore in measured.bores.iter().filter(|b| measured.passes(b, layer)) {
-            let place = index.of_hole(bore).and_then(|i| holes.get_mut(i));
-            // A plated hole tells more than an unplated one beside it.
-            if let Some(place) = place
-                && !place.is_some_and(|b: &Bore| b.drill.plated)
-            {
-                *place = Some(bore);
+            let own = index.of_hole(bore).into_iter();
+            for i in own.flat_map(|i| index.drawn_again(i)) {
+                // A plated hole tells more than an unplated one beside it.
+                if let Some(place) = holes.get_mut(i)
+                    && !place.is_some_and(|b: &Bore| b.drill.plated)
+                {
+                    *place = Some(bore);
+                }
             }
         }
     }

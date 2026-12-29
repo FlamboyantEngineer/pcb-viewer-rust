@@ -28,9 +28,9 @@ Sources: `crates/ecad-model/src/statistics/protection.rs` and `inside.rs`. Tests
 - **16.5** A via is in a pad when more than 0.1 % of its hole lies in a land of an outer layer that it reaches. Lands of
   vias (23.3) and its own do not count, nor does a pad that only the land of the via meets. A land that is artwork
   without a stated use may be its own: the via is then `undetermined`, unless it meets a pad too. When the via has
-  another land of its own (PV-STAT-15.2), such a land is a pad, or that of another via. The lands of a side are unknown
-  when it has copper artwork and no land at all on a board without pads, vias, tracks and zones; `count`, `both` and
-  `exposed` need both sides. `exposed` are those that the artwork opens in full or in part on the side of a pad.
+  another land of its own (PV-STAT-15.2), such a land is a pad, or that of another via; where 23.3 cannot tell which, the
+  via is `undetermined`. The lands of a side are unknown when it has copper artwork and no land at all on a board without
+  pads, vias, tracks and zones; `count`, `both` and `exposed` need both sides. `exposed` are those that the artwork opens in full or in part on the side of a pad.
 - **16.6** The fill of a via is its finished area times its depth (PV-STAT-13.5, 13.6) less the thickness of its caps, by
   `Plating::fill` and span. A plug has no stated depth and no volume.
 - **16.7** The cap is the copper that closes the finished opening at both ends, without the copper beside it: its area

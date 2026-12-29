@@ -941,6 +941,11 @@ fn density_has_a_mean_and_a_peak() {
     assert_eq!((small.from, small.to), (at(10.0, 0.0), at(15.0, 5.0)));
     // The window is larger than the board.
     close(large.peak_per_cm2, 2.5);
+    // A size that is asked for twice is there once.
+    let mut options = DetailOptions::default();
+    options.windows_mm = vec![5.0, 5.0];
+    let twice = Measurements::new(&b, &StatisticsOptions::default()).drilling(&options);
+    assert_eq!(twice.local_density.len(), 1);
 }
 
 /// PV-STAT-13.10: holes beside the board are in no density, and one at its edge is.

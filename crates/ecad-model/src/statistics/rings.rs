@@ -283,6 +283,15 @@ pub(super) fn lands_of<'a>(measured: &'a Measurements<'_>, layer: Layer) -> &'a 
     }
 }
 
+/// Centres no further apart than this are one place, nanometres.
+pub(super) const SAME_PLACE: f64 = 2_000.0;
+
+/// Whether two lands of a layer are one land that a file draws twice.
+pub(super) fn is_same_land(a: &Land, b: &Land) -> bool {
+    let [size, other] = [a, b].map(|l| l.region.area());
+    a.position.distance(b.position) <= SAME_PLACE && (size - other).abs() <= size * 0.01
+}
+
 impl<'a> LandIndex<'a> {
     pub fn of(measured: &'a Measurements<'a>, layer: Layer) -> Self {
         let lands = lands_of(measured, layer);
@@ -307,6 +316,17 @@ impl<'a> LandIndex<'a> {
             order.then_with(|| place(a).cmp(&place(b)))
         });
         own.copied().or_else(|| self.around(bore))
+    }
+
+    /// A land of [`of_hole`](Self::of_hole) and what else draws the same land.
+    pub fn drawn_again(&self, land: usize) -> impl Iterator<Item = usize> {
+        let drawn = self.lands.get(land).zip(self.centers.get(land));
+        let others = drawn.map(|(land, at)| {
+            let near = self.edges.containing(*at).into_iter();
+            near.filter(|i| self.lands.get(*i).is_some_and(|l| is_same_land(land, l)))
+        });
+        let others = others.into_iter().flatten();
+        std::iter::once(land).chain(others.filter(move |i| *i != land))
     }
 
     /// The land that the centre of a hole is in. Of several it is the one with the function that suits the hole, then the
