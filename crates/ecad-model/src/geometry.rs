@@ -93,8 +93,23 @@ impl Point {
     /// finite counts as 0.
     #[must_use]
     pub fn rotated(self, center: Point, degrees: f64) -> Point {
-        if degrees == 0.0 || !degrees.is_finite() {
+        if degrees == 0.0 || !degrees.is_finite() || self == center {
             return self;
+        }
+        // A quarter turn needs no rounding. Keep the translation wide until the final point
+        // because even two representable points can be more than Coord::MAX apart.
+        let turn = degrees % 360.0;
+        if turn % 90.0 == 0.0 {
+            let (x, y) = (i128::from(center.x), i128::from(center.y));
+            let (dx, dy) = (i128::from(self.x) - x, i128::from(self.y) - y);
+            let (rx, ry) = match turn {
+                90.0 | -270.0 => (-dy, dx),
+                180.0 | -180.0 => (-dx, -dy),
+                270.0 | -90.0 => (dy, -dx),
+                _ => return self,
+            };
+            let coord = |v: i128| v.clamp(i128::from(Coord::MIN), i128::from(Coord::MAX)) as Coord;
+            return Point::new(coord(x + rx), coord(y + ry));
         }
         let (sin, cos) = degrees.to_radians().sin_cos();
         let dx = span(center.x, self.x);
@@ -116,10 +131,14 @@ impl Point {
     /// The point at `t` of the way from here to `to`: 0 is this point, 1 is `to`.
     #[must_use]
     pub fn lerp(self, to: Point, t: f64) -> Point {
-        Point::from_f64(
-            self.x as f64 + span(self.x, to.x) * t,
-            self.y as f64 + span(self.y, to.y) * t,
-        )
+        match t {
+            0.0 => self,
+            1.0 => to,
+            _ => Point::from_f64(
+                self.x as f64 + span(self.x, to.x) * t,
+                self.y as f64 + span(self.y, to.y) * t,
+            ),
+        }
     }
 }
 
@@ -346,10 +365,8 @@ impl BBox {
 
     /// Whether the boxes overlap or touch.
     pub fn meets(&self, other: &BBox) -> bool {
-        self.min.x <= other.max.x
-            && other.min.x <= self.max.x
-            && self.min.y <= other.max.y
-            && other.min.y <= self.max.y
+        self.min.x.max(other.min.x) <= self.max.x.min(other.max.x)
+            && self.min.y.max(other.min.y) <= self.max.y.min(other.max.y)
     }
 
     /// Width of the box, zero when empty.
@@ -2062,6 +2079,12 @@ mod tests {
         assert!(b.meets(&boxed(10, 20)) && boxed(-5, 0).meets(&b));
         assert!(!b.meets(&boxed(11, 20)) && !b.meets(&BBox::EMPTY));
         assert!(!BBox::EMPTY.contains(Point::ZERO));
+        assert!(!boxed(Coord::MIN, Coord::MAX).meets(&BBox::EMPTY));
+        let inverted = BBox {
+            min: Point::new(6, 1),
+            max: Point::new(4, 8),
+        };
+        assert!(!inverted.meets(&b) && !b.meets(&inverted));
     }
 
     #[test]
@@ -2293,6 +2316,26 @@ mod tests {
     fn rotation_quarter_turn() {
         let p = Point::new(10, 0).rotated(Point::ZERO, 90.0);
         assert_eq!(p, Point::new(0, 10));
+    }
+
+    #[test]
+    fn turns_and_endpoints_keep_nanometres_beyond_float_precision() {
+        // PV-CONV-1.1: both ends of a segment can be outside the exact range of f64.
+        let center = Point::new(Coord::MAX - 20, Coord::MIN + 20);
+        let from = center + Point::new(1, 2);
+        let to = center + Point::new(-2, 1);
+        assert_eq!(from.lerp(to, 0.0), from);
+        assert_eq!(from.lerp(to, 1.0), to);
+        assert_eq!(from.rotated(center, 450.0), to);
+        assert_eq!(to.rotated(center, -90.0), from);
+        assert_eq!(from.rotated(center, -180.0), center - Point::new(1, 2));
+        assert_eq!(from.rotated(center, 360.0), from);
+
+        let corner = Point::new(Coord::MIN, Coord::MAX);
+        assert_eq!(
+            corner.rotated(center, -90.0),
+            Point::new(Coord::MAX, Coord::MAX)
+        );
     }
 
     #[test]

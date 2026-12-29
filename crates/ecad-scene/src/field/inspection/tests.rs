@@ -142,6 +142,37 @@ fn common_section_follows_the_lowest_visible_id_and_keeps_unassigned_materials_d
 }
 
 #[test]
+fn a_translated_foil_keeps_its_exterior_and_both_section_probes() {
+    // PV-FIELD-50.4, PV-FIELD-1.12. At this height the f32 spacing exceeds the foil thickness.
+    let scene = Scene3dData::default();
+    let z = 32_768.001_5;
+    let mut foil = box_at([0., 0., z]);
+    foil.size_mm[2] = 0.001;
+    let mesh = CellMesh::new(scene.revision(), vec![foil]).unwrap();
+    let plane = Plane::across(foil.center_mm, [0., 0., 1.]).unwrap();
+    let options = Options {
+        plane: Some(plane),
+        ..Options::default()
+    };
+    let shown = Inspection::new(&scene, &mesh, &[TAG], &options).unwrap();
+    let eye = [0.1, 0., z + 1.];
+    let top = probe(&scene, &pick::bind(&scene, &shown.layers), eye).unwrap();
+    assert_eq!(shown.hit(&top).unwrap().side, Some(5));
+    assert!((top.world[2] - z - 0.0005).abs() < 1e-8);
+    let field = mesh
+        .field(scene.revision(), shown.info.clone(), shown.samples.clone())
+        .unwrap();
+    let plain = FieldPlane::cells(&scene, &field, shown.scale.clone(), &plane)
+        .unwrap()
+        .unwrap();
+    for cut in [Arc::clone(&shown.planes[0]), Arc::new(plain)] {
+        let hit = probe(&scene, &pick::bind_planes(&scene, &[cut]), eye).unwrap();
+        assert_eq!(hit.sample, Some(SampleId::Cell(0)));
+        assert!((hit.world[2] - z).abs() < 1e-8);
+    }
+}
+
+#[test]
 fn mismatched_revisions_and_bad_side_ids_are_rejected_before_indexing() {
     let scene = Scene3dData::default();
     let mesh = CellMesh::new(scene.revision(), vec![box_at([0.; 3])]).unwrap();

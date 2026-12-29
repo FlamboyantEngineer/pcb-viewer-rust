@@ -6,12 +6,15 @@ use std::sync::{
     atomic::{AtomicU32, Ordering},
 };
 
+use ecad_field::geometry::{around, sub};
 use ecad_field::{
     CellMesh, ColorScale, Cuboid, FieldError, FieldInfo, Mapping, Palette, Plane, Reading, Samples,
     Stats, Transform, V3, Validity,
 };
 
-use super::{FieldLayer, FieldPlane, Probe, ResultSurface, SampleId, SurfaceSamples};
+use super::{
+    FieldLayer, FieldPlane, Probe, ResultSurface, SampleId, SurfaceSamples, cells::cell_frame,
+};
 use crate::Scene3dData;
 
 #[cfg(test)]
@@ -106,6 +109,7 @@ pub struct Inspection {
     /// Visible exterior sides before sampling.
     pub total_sides: usize,
     mesh: CellMesh,
+    frame: Transform,
     tags: Vec<CellTag>,
     options: Options,
     info: FieldInfo,
@@ -205,6 +209,7 @@ impl Mode {
 
 #[derive(Default)]
 struct Polygons {
+    frame: Transform,
     vertices: Vec<[f32; 3]>,
     triangles: Vec<u32>,
     cells: Vec<u32>,
@@ -214,8 +219,9 @@ struct Polygons {
 impl Polygons {
     fn add(&mut self, cell: usize, polygon: &[V3], outline: bool, selected: bool) {
         let base = self.vertices.len() as u32;
+        let origin = self.frame.point([0.; 3]);
         self.vertices
-            .extend(polygon.iter().map(|p| p.map(|v| v as f32)));
+            .extend(polygon.iter().map(|&p| sub(p, origin).map(|v| v as f32)));
         for k in 1..polygon.len() - 1 {
             self.triangles
                 .extend([base, base + k as u32, base + k as u32 + 1]);
@@ -237,7 +243,7 @@ impl Polygons {
             name: "Numerical mesh",
             positions: &self.vertices,
             indices: &self.triangles,
-            transform: Transform::IDENTITY,
+            transform: self.frame,
             on: None,
         }
     }
@@ -314,6 +320,7 @@ impl Inspection {
                 .map(|t| t.sides.count_ones() as usize)
                 .sum(),
             mesh: mesh.clone(),
+            frame: cell_frame(around(mesh.cells().iter().map(|cell| cell.center_mm)))?,
             tags: tags.to_vec(),
             options: *options,
             info,
@@ -332,7 +339,10 @@ impl Inspection {
     }
 
     fn exterior(&mut self, scene: &Scene3dData) -> Result<(), FieldError> {
-        let mut faces = Polygons::default();
+        let mut faces = Polygons {
+            frame: self.frame,
+            ..Polygons::default()
+        };
         let mut offset = 0;
         for (i, tag) in self.tags.iter().enumerate().filter(|(_, t)| t.visible) {
             for side in 0..6 {
@@ -381,7 +391,10 @@ impl Inspection {
         let Some(plane) = plane else {
             return Ok(());
         };
-        let mut polygons = Polygons::default();
+        let mut polygons = Polygons {
+            frame: self.frame,
+            ..Polygons::default()
+        };
         self.mesh.sections(
             &plane,
             |i| self.tags[i].visible,

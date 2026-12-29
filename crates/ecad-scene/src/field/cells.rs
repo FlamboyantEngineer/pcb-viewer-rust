@@ -3,31 +3,45 @@
 use std::sync::Arc;
 
 use ecad_field::cells::{CellTriangle, MAX_TRIANGLES};
+use ecad_field::geometry::sub;
 use ecad_field::{
-    CellField, CellMesh, ColorScale, FieldError, Plane, Transform, Volume, plane_box,
+    CellField, CellMesh, ColorScale, FieldError, Plane, Transform, V3, Volume, plane_box,
 };
 
 use super::{FieldLayer, FieldPlane, ResultSurface, SurfaceMesh, SurfaceSamples};
 use crate::scene3d::{MeshId, Scene3dData};
 
+// The renderer stores both the translation and the vertices as f32. Choose an exactly
+// representable translation before rounding offsets, so thin cells survive far from zero.
+pub(super) fn cell_frame([low, high]: [V3; 2]) -> Result<Transform, FieldError> {
+    let origin = std::array::from_fn(|i| {
+        let nearest = 0.0_f64.clamp(low[i], high[i]);
+        f64::from(nearest.trunc() as f32)
+    });
+    Transform::of_axes(Transform::IDENTITY.axes(), origin)
+}
+
 struct Triangles {
     corners: Vec<[f32; 3]>,
     indices: Vec<u32>,
     cells: Vec<u32>,
+    transform: Transform,
 }
 
 impl Triangles {
-    fn new(pieces: &[CellTriangle]) -> Self {
+    fn new(pieces: &[CellTriangle], transform: Transform) -> Self {
+        let origin = transform.point([0.; 3]);
         let mut out = Self {
             corners: Vec::with_capacity(pieces.len() * 3),
             indices: Vec::with_capacity(pieces.len() * 3),
             cells: Vec::with_capacity(pieces.len()),
+            transform,
         };
         for piece in pieces {
             out.cells.push(piece.cell as u32);
             for p in piece.corners {
                 out.indices.push(out.corners.len() as u32);
-                out.corners.push(p.map(|x| x as f32));
+                out.corners.push(sub(p, origin).map(|x| x as f32));
             }
         }
         out
@@ -38,7 +52,7 @@ impl Triangles {
             name,
             positions: &self.corners,
             indices: &self.indices,
-            transform: Transform::IDENTITY,
+            transform: self.transform,
             on,
         }
     }
@@ -115,7 +129,7 @@ impl CellSurface {
             remaining = remaining
                 .checked_sub(pieces.len())
                 .ok_or(FieldError::Size)?;
-            let drawn = Triangles::new(&pieces);
+            let drawn = Triangles::new(&pieces, Transform::IDENTITY);
             let surface = SurfaceMesh::new(scene, &drawn.surface(&mesh.name, Some(id)))?;
             parts.push((surface, drawn.cells.into()));
         }
@@ -178,7 +192,7 @@ impl FieldPlane {
         if pieces.is_empty() {
             return Ok(None);
         }
-        let mut drawn = Triangles::new(&pieces);
+        let mut drawn = Triangles::new(&pieces, cell_frame(field.bounds())?);
         let samples = SurfaceSamples::Cells {
             values: field.samples().clone(),
             of_triangle: std::mem::take(&mut drawn.cells).into(),

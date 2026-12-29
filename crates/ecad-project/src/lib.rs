@@ -564,35 +564,36 @@ impl Project {
     /// Each call builds the list again. [`DesignIndex::net_rows`] keeps it.
     ///
     /// A schematic net with a generated name (`Net-(R1-Pad2)`) that maps to exactly one board
-    /// net, which in turn carries no other schematic net, is shown under the board's name: the
-    /// tools generate those names differently and the board's is the one users search for. Pins
-    /// that only the board has on that net (a pad with no symbol pin) join the same row.
+    /// net, which in turn carries no other schematic net, is shown under the board's name unless
+    /// it would hide a different schematic net of that name. Pins that only the board has on
+    /// that net (a pad with no symbol pin) join the same row.
     pub fn net_rows(&self) -> Vec<NetRow> {
         struct Acc<'a> {
             row: NetRow,
             boards: BTreeSet<&'a str>,
             designators: BTreeSet<&'a str>,
         }
-        let generated: BTreeSet<&str> = self
+        let named: HashMap<_, _> = self
             .nets
             .iter()
-            .filter(|n| !n.named)
-            .map(|n| n.name.as_str())
+            .map(|n| (n.name.as_str(), n.named))
             .collect();
         let (sch_to_board, board_to_sch) = self.net_maps();
         let board_alias = |sch: &str| {
-            if !generated.contains(sch) {
+            if *named.get(sch)? {
                 return None;
             }
             let [board] = sch_to_board.get(sch)?.as_slice() else {
                 return None;
             };
+            if named.contains_key(board) {
+                return None;
+            }
             board_to_sch
                 .get(board)
                 .is_some_and(|s| s.len() == 1)
                 .then_some(*board)
         };
-        let mut rows: BTreeMap<&str, Acc<'_>> = BTreeMap::new();
         let new_row = |key: &str, schematic_name: Option<&str>| Acc {
             row: NetRow {
                 name: schematic_name
@@ -607,15 +608,20 @@ impl Project {
             boards: BTreeSet::new(),
             designators: BTreeSet::new(),
         };
+        // A board-only pad can sort before every symbol pin on the net.
+        let mut rows: BTreeMap<_, _> = self
+            .nets
+            .iter()
+            .map(|n| (n.name.as_str(), new_row(&n.name, Some(&n.name))))
+            .collect();
         // A pin only on the board joins the schematic net shown under its board net's name, so
         // that one name is one row. When another schematic net has the name of this board net, the
         // pin joins the one that the board net belongs to.
-        let on_schematic: HashSet<&str> = self.nets.iter().map(|n| n.name.as_str()).collect();
         let shown_as_board = |board: &str| {
             let nets = board_to_sch.get(board)?;
             let first = *nets.first()?;
             let own = nets.len() == 1 && board_alias(first).unwrap_or(first) == board;
-            let taken = on_schematic.contains(board) && !nets.contains(&board);
+            let taken = named.contains_key(board) && !nets.contains(&board);
             (own || taken).then_some(first)
         };
         let mut listed = HashSet::new();
@@ -651,10 +657,6 @@ impl Project {
                 continue;
             }
             acc.row.pins.push((p.designator.clone(), p.number.clone()));
-        }
-        for n in &self.nets {
-            rows.entry(&n.name)
-                .or_insert_with(|| new_row(&n.name, Some(&n.name)));
         }
         let mut out: Vec<NetRow> = rows.into_values().map(|a| a.row).collect();
         let mut bare = self

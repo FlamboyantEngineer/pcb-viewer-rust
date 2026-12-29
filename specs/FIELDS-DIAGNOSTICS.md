@@ -102,6 +102,7 @@ Places are in the scene, in millimetres with Z up.
 - **50.4** A probe of the current layer gives the original body and cell, the local side on
   exterior hits and the point in mm. A different field, stale cut or occluder gives no
   inspection hit. Where a side has several contacts, the host identifies the patch.
+  A local frame preserves thin cells on both exterior and section probes far from scene zero.
 - **50.5** The default shows neutral lines. Material and region colours come from the host's
   palette. The material view exposes matching slots through `material_slots` and
   `region_colors`. An unassigned material has the masked pattern. The size legend shows longest edge
