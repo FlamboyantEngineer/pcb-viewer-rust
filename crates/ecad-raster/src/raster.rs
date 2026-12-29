@@ -141,16 +141,6 @@ impl Mask {
         self.zip(other, |a, b| a || b)
     }
 
-    /// Pixels set here and not in `other`.
-    ///
-    /// # Panics
-    ///
-    /// Panics when the masks have different sizes.
-    #[must_use]
-    pub fn and_not(&self, other: &Mask) -> Mask {
-        self.zip(other, |a, b| a && !b)
-    }
-
     fn zip(&self, other: &Mask, f: impl Fn(bool, bool) -> bool) -> Mask {
         assert_eq!(
             (self.width, self.height),

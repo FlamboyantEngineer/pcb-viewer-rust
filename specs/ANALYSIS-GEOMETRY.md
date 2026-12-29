@@ -30,6 +30,8 @@ shows and prints them. What readers have to give: [plating-readers.md](../docs/p
 - **2.3** `Solid::mesh` is closed, its normals point outwards, and it encloses `Solid::volume()`.
 - **2.4** `Solid::area` is the area of the cross-section in mm², and `Solid::area_in` the part of it within a box, such as
   the copper of one foil under a part.
+- **2.5** Whether a point is in an outline follows the even-odd rule of `plane2d::ring_contains`. A point exactly on an edge
+  is on one side of it by rounding, on the same one as in the calculations of 2D outlines.
 
 ## PV-SOLID-3 Constructions
 

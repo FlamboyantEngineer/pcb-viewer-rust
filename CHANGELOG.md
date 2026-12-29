@@ -44,6 +44,27 @@ All parts of the statistics take a hole for a via by the same facts, and `mass` 
 with areas that lack the outer copper, caps close the copper that is there, the border of such an area is no edge of the board for
 mask and silkscreen, and the windows of the mask are those of the density. STATISTICS.md has how the parts agree.
 
+Every group of the statistics asks one function for each question, so these results are new:
+
+- A hole without a stated use that ends inside the board is a via in all groups, unless it is known to be unplated. It was
+  one in `networks` and `mass` alone, and an unidentified hole in the others.
+- `mask`, `paste`, `networks` and `protection` take a land for a pad or a via by the rule of `pads`: by its function, else by its
+  hole, else as a pad. The land of a via in artwork is in no count of pads any more.
+- `net_clearance` leaves out copper that plated holes or plated edges join to the copper that is measured, also where the two
+  have different nets.
+- The conductors of a net are those of `copper`, so strokes that paint an area add nothing to its length, width and
+  cross-section, and closed shapes drawn with a pen do count.
+- `WindowCoverage` has values for the windows that `window_board_percent` lets count, as `WindowMap` has. `percent` is `None`
+  for the others. A size that is asked for twice is there once.
+- A plated edge without a place on the board, or whose end the contour passes twice, joins nothing, and `networks` and
+  `copper` report it with `model.statistics.plated-edge`.
+- Vias beside each other are a chain when both walls touch one piece of copper, on any side of the hole.
+- Slots whose lengths differ by rounding have the middle length in `HoleRow` too.
+- Widths and distances in micrometres are rounded to 0.1 µm everywhere.
+- `PadSide::exposed_mm2` is a part of the exposed copper of `mask`. It moves in the 7th digit or later.
+
+`ecad_model::plane2d::ring_part` gives the part of a closed ring between two points on it, or a `PartError`.
+
 The usual 1.6 mm in `Board::thickness` counts as declared beside a complete stack-up only when they agree within 10 %. Usual
 thicknesses of the solder masks leave a stack-up complete. `depth_provenance` says how depths, fill and heights of stacks are
 known.
@@ -163,6 +184,14 @@ New:
   its source.
 - `rules::{NetRule, Rules}`, which were in `ecad-edit`; the old path stays.
 
+Removed: `schematic::DEFAULT_WIRE_WIDTH`, which nothing used. A program that needs it writes 152 400 nm.
+
+- The ratsnest takes an ellipse at most 1 µm from its curve, as it is drawn. Before, its chords were up to 9.5 µm off at a radius
+  of 10 mm, and a track that ends on such an edge counted as open.
+- The outline of a chamfered pad and of a scaled tiny ellipse has no segment without length any more. Area and corners are the same.
+- `FlatRegion::contains_point` and `Sheet::masked` test points like `outline::point_in_polygon`. Only a point on an edge can
+  change sides.
+
 A design in JSON can leave out empty lists and most settings.
 
 ### Stack-up
@@ -198,7 +227,18 @@ fill `Board::lengths`: `Board::update_lengths` does it when somebody needs them.
 `Project::not_fitted` gives the parts that a variant leaves out. `Named` with `DesignIndex::describe_board` and `describe_sheet` says
 what an object is called, and `compare_footprints` compares a part with its library.
 
+`compare_footprints` no longer overflows when coordinates are as far apart as their type allows, and no longer rounds the nearest
+place of a line to 1 nm.
+
+Removed: `DesignIndex::component_of_placement` and `DesignIndex::pads_of_net`, whose maps were filled at every opening. The
+part of a placement is the one in `Project::components` whose `board` is its index, and the pads of a net are those in
+`Board::pads` whose `net` it is.
+
 ### Bulk edits
+
+Curves of drawings are checked as they are drawn (`Shape::lines`), so a gap beside an ellipse or a Bézier curve can differ by less
+than 0.5 µm. An ellipse whose angle is not finite is no longer overlooked. Distances of other copper differ by less than 1 nm,
+and along parallel edges `Violation::at` can be another of the places that are equally near.
 
 | Before | Now |
 | --- | --- |
@@ -247,12 +287,20 @@ gives its ring. `Prim::text` is a text with neutral values for what it does not 
 default colours, `FieldError::check_length` and `FieldError::check_above_zero`. `Level` is the plane of `cut_lines` in the
 frame of a mesh, with its tolerance `cut::ON_PLANE`. `Validity` is ordered by which reason is given first.
 
+`ecad_field::phasor::sin_cos` gives the sine and the cosine of an angle in degrees, exact at quarter turns.
+
+Along parallel edges many places are equally near. `Drawing::gap` can now name another of them than before, so that the line of
+the ruler is at the other end. The distance is the same.
+
+Removed: `sheet::kicad_label` and `sheet::kicad_global_label`. `sheet_drawing` draws the labels.
+
 ### The 2D view
 
 | Before | Now |
 | --- | --- |
 | `Binding::gesture: String` | A `Gesture { modifiers, input }`; `to_string()` has the same text |
 | `DrawingView::set_gpu(bool)` and `use_gpu(ctx, bool)` | They take `GpuLayers` too. `true` is `GpuLayers::On`, as before; `GpuLayers::Auto` leaves a board with six or more copper layers to the CPU |
+| A layer list with `LegendOptions::stack` sorts its rows anew in each frame | `DrawingView` keeps the order until `set_drawing` or `set_side`. After a change of `Board::stackup` or `Board::layers` give the view a new drawing |
 
 New: `DrawingView::{fit_area, fit_to, keep_fit, gestures, look, prepare}`, `ViewEvents::box_area`, `SelectionLook::Outline`,
 `legend::drawing_controls`, `legend::NavigationLegend`, and `layer_legend_with_overlays`, which lists the markers of the host
@@ -282,6 +330,8 @@ Layers that have no one colour have no square in the list: the markers of the ho
 
 The return path check no longer takes a signal such as `GND_SENSE` for a ground, and takes `EARTH` for one.
 
+Removed: `Mask::and_not`, which nothing used. `Mask::bits` are there for what `and` and `or` do not do.
+
 `checks::Request::from_json` and `CaptureRequest::from_json` read nets, layers and parts by name.
 `render_drawing_on` draws any display list on a `Frame`. `CheckColors` are the colours of the check pictures.
 Without default features `ecad-raster` has no bundled fonts.
@@ -310,6 +360,15 @@ Without default features `ecad-raster` has no bundled fonts.
 | `StepPart::write_all`, `read_all` | `write_answer`, `read_answer`, which also carry a refusal |
 | Models and STEP parts that were packed before | They have a new version. The older form is refused, so decode the file again |
 | The material of STEP surfaces without a colour is named `step` with a number | It is `uncolored` (`loaders::UNCOLORED`) |
+| `step::source::Surface::{Plane(frame), Other(name)}`, `Curve::Other(name)` | `Plane { frame }`, `Other { name }`. Saved files stay the same |
+| `refine` with finishes by colour alone refuses a STEP file without triangles | It parses the result only, which is faster. Such a file is refused when it is shown |
+| `edit::Fetched`, `Source` and the findings have a STEP face whose outline is damaged, such as an edge without its direction | The face is `Unresolved`, as it was never drawn |
+| `refine` and `survey` call a gzip file inside a gzip file damaged | `ModelError::Unsupported`, as the other readers say |
+| `Geometry::step` has to be plain text | It can be a compressed file too |
+| `step::parts`, `refine::pieces` and `Inventory` of a few files differ from run to run | They are the same each time, also in the last digit of an angle |
+| Letters outside ASCII in the names of written STEP files are `\X4\` directives | `\X2\`, which is shorter and which more programs read |
+| `write_glb` writes equal materials once for each model | Once for the file |
+| `picture` uses a gamma of 2.2 | The sRGB curve: dark colours are up to 6 of 255 steps darker |
 
 New: `step::worker` reads STEP in a process that a stop or a deadline ends; `ReadOptions` for units and tolerance;
 `sniff_format`; `FileLoader::confined` for boards of others; `glb::write_model` and `GlbWriter`; `picture::render_model` and
@@ -339,6 +398,7 @@ Models show metallic materials as metal.
 | `ecad_egui::contact::class_name(class)` | `class.to_string()`; `Class::name` is the name for files |
 | `ContactFilter::list` gives indices into the pairs of a report | It gives the pairs |
 | `pairs` of a report sorted by the host | `Report::worst_first` |
+| A point exactly on an edge of a solid or of an area of copper is on one side by rounding | It can be on the other one: the side that `ecad_model::plane2d::ring_contains` gives |
 | A literal of `mesh::Mesh` | It has `pin`, the pin of the part that the mesh belongs to, with `layer` and `requires` |
 
 New:
@@ -360,6 +420,9 @@ New:
 | `SceneState` without looks of instances | It has `instances`, and `Scene3dView::restore` puts them back |
 | `GpuMemory::scene` counts a mesh that two views share once | Each view counts it. `Uploads::geometry` counts it for the view that uploaded it |
 | A literal of `CpuMesh` | It has `pin`, as `mesh::Mesh` has |
+| `Scene3dData::component_batches` with `ComponentBatches`, and `Scene3dData::load_components` | `ModelStream`: with 0 threads each `poll()` loads the models of at most one component, in the thread of the host |
+| A mesh without points makes the box of its component, the scene or a grid of a `Sampler` endless | It is left out of them |
+| The fields of a 2D or a section view upload the copper that a 3D view has on the GPU | They share it, so `Uploads::geometry` of a 3D view leaves out what such a view had uploaded before |
 | `ModelStream::update(&mut view)` | `view.load_from(&mut stream)`. `ModelStream` is in `ecad-scene`; without a view, `poll()` gives the scene with what was loaded |
 | The decoder of `Scene3dData::load_components_parallel` returns `Option<LoadedModel>` | `Result<M, ModelError>` with a `LoadedModel` or a `PreparedModel`: `.ok_or(ModelError::Unsupported)` for a decoder that knows no reason. `Scene3dData::missing_models` has the reason |
 | `Scene3dData::append` and `assembled` give a `FieldError` | They give an `AssemblyError`: `Range`, or `InstanceTaken` for a number that is 0 or has an instance already |
@@ -406,6 +469,15 @@ fn clicked(events: &Scene3dEvents) -> Option<(u32, Option<usize>, [f64; 3])> {
     Some((hit.mesh.instance, hit.component, hit.world))
 }
 ```
+
+### What the views draw
+
+- An edge of the box around the selected instance, and a side of the frame of a plane, that go past the eye are drawn as far
+  as they are in front. The whole edge was missing before.
+- The label of a `SetupMarker` has the see-through ground of all other labels.
+- `TraceWork` asks for a frame when its job fails, so that `poll` ends it. `is_running` could stay true before.
+- `figure_list` writes `0` for a number below zero that rounds to nothing, in place of `-0`.
+- An antipad of a negative plane is cleared by the rule of fills in captures and masks too, as in the views.
 
 ### Sections and the handles of a plane
 
@@ -537,6 +609,8 @@ New: `assembly::{AlignSession, AlignStage}` are the steps of the tool without a 
 `assembly::expression` reads typed lengths and angles. `Shape::{name, middle, axis, normal, radius}`. `MeshId` and `FeatureId` are written
 as text and read back, and `FeatureId::rebound` finds the same in a scene that was built again, as long as `Features::VERSION` is the
 same. `serde` covers `Shape`, `Feature`, `SuppliedFeature`, `AssemblyError`, and the settings, states and events of assembly editing.
+
+The matrix of a `Pose` can differ from before in the 16th digit where an angle is no quarter turn. Saved poses are angles and stay.
 
 ### Measuring
 

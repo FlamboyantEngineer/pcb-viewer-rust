@@ -48,6 +48,7 @@ use std::fmt;
 use ecad_model::board::{Board, HoleFill, NetId, ValueSource};
 use ecad_model::geometry::Point;
 use ecad_model::layer::{Layer, Side};
+use ecad_model::plane2d::ring_contains;
 
 pub use finding::{EdgeProblem, Finding, Severity, Thickness};
 pub use snapshot::AnalysisSnapshot;
@@ -56,7 +57,7 @@ pub use view::AnalysisView;
 use crate::feature::Revision;
 pub use crate::jobs::Progress;
 use crate::jobs::Watch;
-use crate::mesh::{Mesh, Xy, contains, ring_area};
+use crate::mesh::{Mesh, Xy, ring_area};
 use crate::surface::Region;
 use crate::{edges, levels};
 
@@ -368,7 +369,7 @@ fn rings_area<'a>(rings: impl Iterator<Item = &'a Vec<Xy>>) -> f64 {
 
 /// Whether a point is in the area between an outline and its holes.
 fn holds<'a>(rings: impl Iterator<Item = &'a Vec<Xy>>, p: Xy) -> bool {
-    rings.filter(|ring| contains(ring, p)).count() % 2 == 1
+    rings.filter(|ring| ring_contains(ring, p)).count() % 2 == 1
 }
 
 /// One closed body of the board: a prism with vertical walls.
@@ -541,4 +542,20 @@ pub(crate) fn solids_with(
 ) -> Vec<Solid> {
     let watch = Watch::new(&|_| true, 0, 0);
     solids::bodies(board, options, Some(drilled), &watch).map_or_else(Vec::new, |b| b.solids)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// PV-SOLID-2.5
+    #[test]
+    fn a_point_on_an_edge_has_the_side_that_it_has_in_two_dimensions() {
+        let ring = vec![[0.0, 0.0], [7.0, 3.0], [0.0, 3.0]];
+        // The slanted edge at two heights, where rounding decides.
+        for (p, is_inside) in [([1.4, 0.6], true), ([2.8, 1.2], true), ([5.6, 2.4], true)] {
+            assert_eq!(holds([&ring].into_iter(), p), is_inside);
+        }
+        assert!(holds([&ring].into_iter(), [1.0, 2.0]));
+    }
 }

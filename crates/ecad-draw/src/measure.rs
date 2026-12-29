@@ -17,7 +17,7 @@
 
 use std::borrow::Cow;
 
-use ecad_model::plane2d::{Xy as P, along, cross, distance, dot, less, nearest_on};
+use ecad_model::plane2d::{self, Xy as P, along, cross, distance, dot, less, nearest_on};
 use i_overlay::core::{fill_rule::FillRule, overlay_rule::OverlayRule};
 use i_overlay::float::single::SingleFloatOverlay;
 
@@ -552,7 +552,7 @@ fn apart(a: &Run, b: &Run) -> f64 {
 }
 
 fn between(a: &Edge, b: &Edge) -> Gap {
-    let (from, to) = nearest_pair(a.ends, b.ends);
+    let [from, to] = plane2d::between(a.ends, b.ends);
     let far = distance(from, to);
     let ink = a.half + b.half;
     if far <= ink {
@@ -566,33 +566,6 @@ fn between(a: &Edge, b: &Edge) -> Gap {
         distance: far - ink,
         tolerance: f64::from(chords) * TOLERANCE / 1e6,
     }
-}
-
-fn nearest_pair(a: [P; 2], b: [P; 2]) -> (P, P) {
-    let (u, v) = (less(a[1], a[0]), less(b[1], b[0]));
-    let (turn, w) = (cross(u, v), less(b[0], a[0]));
-    if turn != 0.0 {
-        let (s, t) = (cross(w, v) / turn, cross(w, u) / turn);
-        if (0.0..=1.0).contains(&s) && (0.0..=1.0).contains(&t) {
-            let at = along(a[0], u, s);
-            return (at, at);
-        }
-    }
-    let ends = [
-        (a[0], nearest_on(b, a[0])),
-        (a[1], nearest_on(b, a[1])),
-        (nearest_on(a, b[0]), b[0]),
-        (nearest_on(a, b[1]), b[1]),
-    ];
-    let shorter = |x: (P, P), y: (P, P)| {
-        if distance(y.0, y.1) < distance(x.0, x.1) {
-            y
-        } else {
-            x
-        }
-    };
-    let [first, rest @ ..] = ends;
-    rest.into_iter().fold(first, shorter)
 }
 
 impl Gap {

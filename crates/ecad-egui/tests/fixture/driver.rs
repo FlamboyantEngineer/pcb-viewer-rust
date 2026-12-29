@@ -13,6 +13,11 @@ use egui_glow::glow;
 thread_local! {
     pub static CALLS: Cell<usize> = const { Cell::new(0) };
     pub static DRAWS: Cell<usize> = const { Cell::new(0) };
+    /// Bytes given to buffers, and the buffers that were made and not deleted.
+    #[allow(dead_code, reason = "only the tests of uploads read it")]
+    pub static BYTES: Cell<isize> = const { Cell::new(0) };
+    #[allow(dead_code, reason = "as above")]
+    pub static BUFFERS: Cell<i32> = const { Cell::new(0) };
     static NAMES: Cell<u32> = const { Cell::new(1) };
 }
 
@@ -44,6 +49,21 @@ extern "C" fn generate(count: i32, out: *mut u32) {
         // SAFETY: the caller gives room for `count` names, as OpenGL asks for.
         unsafe { *out.add(i) = next_name() };
     }
+}
+
+extern "C" fn generate_buffers(count: i32, out: *mut u32) {
+    BUFFERS.set(BUFFERS.get() + count);
+    generate(count, out);
+}
+
+extern "C" fn delete_buffers(count: i32, _: *const u32) {
+    any();
+    BUFFERS.set(BUFFERS.get() - count);
+}
+
+extern "C" fn fill_buffer(_: u32, size: isize, _: *const c_void, _: u32) {
+    any();
+    BYTES.set(BYTES.get() + size);
 }
 
 extern "C" fn text(name: u32) -> *const c_char {
@@ -78,6 +98,9 @@ pub fn driver() -> Arc<glow::Context> {
             "glGetIntegerv" => integer as *const c_void,
             "glGetShaderiv" | "glGetProgramiv" => status as *const c_void,
             "glCreateShader" | "glCreateProgram" => create as *const c_void,
+            "glGenBuffers" => generate_buffers as *const c_void,
+            "glDeleteBuffers" => delete_buffers as *const c_void,
+            "glBufferData" => fill_buffer as *const c_void,
             "glGetError" => no_error as *const c_void,
             _ if name.starts_with("glGen") && !name.contains("Mipmap") => generate as *const c_void,
             _ if name.starts_with("glDraw") && !name.starts_with("glDrawBuffer") => {

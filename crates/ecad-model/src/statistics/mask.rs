@@ -7,17 +7,19 @@ use serde::{Deserialize, Serialize};
 
 use super::area::{Region, Xy, millimetres, point};
 use super::artwork::{
-    Pieces, WidthSpread, WindowCoverage, Windows, distance, located, micrometres, of_sides,
-    overlap_pieces, place_in,
+    Pieces, WidthSpread, WindowCoverage, distance, located, of_sides, overlap_pieces, place_in,
 };
 use super::edges::{Edges, Gap, Width, Widths, has_space};
+use super::figures::micrometres;
 use super::measure::{Land, counted, note};
+use super::pads::LandUse;
+use super::windows::Windows;
 use super::{DetailOptions, Distribution, Located, Measurements, MinimumState};
+use crate::Diagnostic;
 use crate::board::NetId;
-use crate::fabrication::{LandDefinition, LandFunction};
+use crate::fabrication::LandDefinition;
 use crate::geometry::Contour;
 use crate::layer::{Layer, Side};
-use crate::{Diagnostic, Owner};
 
 /// Openings and webs of the solder mask.
 #[derive(Debug, Clone, PartialEq, Default)]
@@ -117,9 +119,14 @@ pub struct MaskExpansion {
 impl MaskStatistics {
     pub(super) fn of(measured: &Measurements<'_>, options: &DetailOptions) -> Self {
         let without_outline = "Without an outline the areas of mask and laminate, distances to the profile and shares are unknown.";
-        let (sides, notes) = of_sides(measured, without_outline, |side, notes| {
-            of_side(measured, side, options, notes)
+        let mut of_windows = Vec::new();
+        let windows = Windows::over(measured, options, &mut of_windows);
+        let (sides, mut notes) = of_sides(measured, without_outline, |side, notes| {
+            of_side(measured, side, (options, &windows), notes)
         });
+        if sides.iter().any(Option::is_some) {
+            notes.extend(of_windows);
+        }
         Self { sides, notes }
     }
 }
@@ -127,7 +134,7 @@ impl MaskStatistics {
 fn of_side(
     measured: &Measurements<'_>,
     side: Side,
-    options: &DetailOptions,
+    (options, windows): (&DetailOptions, &[Windows]),
     notes: &mut Vec<Diagnostic>,
 ) -> Option<MaskSide> {
     let (layer, copper) = (Layer::SolderMask(side), Layer::outer_copper(side));
@@ -189,20 +196,29 @@ fn of_side(
         out.min_mask_to_profile_um = nearest.map(|(_, g)| distance(&g, layer));
     }
     areas(measured, side, &mut out);
-    if let Some((whole, board)) = measured.board.as_ref().zip(board.as_ref()) {
-        for windows in Windows::over(whole, board, options) {
-            out.opening_windows.push(windows.coverage(&openings, layer));
-            let shown = measured.exposed(side);
-            if let Some(shown) = shown.filter(|_| out.exposed_copper_mm2.is_some()) {
-                out.exposed_copper_windows
-                    .push(windows.coverage(shown, copper));
-            }
+    for windows in windows {
+        // Rounding leaves a hair in windows without board.
+        let hair = windows.grid.cell * windows.grid.cell * 1e-6;
+        let board = board.as_ref().map(|b| windows.grid.areas(b));
+        let board = board.into_iter().flatten();
+        let board: Vec<f64> = board.map(|a| if a > hair { a } else { 0.0 }).collect();
+        let coverage = |region, layer| WindowCoverage::of(windows, &board, region, layer);
+        out.opening_windows.push(coverage(&openings, layer));
+        let shown = measured.exposed(side);
+        if let Some(shown) = shown.filter(|_| out.exposed_copper_mm2.is_some()) {
+            out.exposed_copper_windows.push(coverage(shown, copper));
         }
     }
-    let lands = measured.lands(copper);
-    let shown = shown_lands(measured, lands, &pieces, None);
+    let (lands, uses) = (measured.lands(copper), measured.land_uses(copper));
+    let shown = shown_lands(measured, (lands, uses), &pieces, None);
     if measured.knows_lands(side) {
-        let whole = whole_lands(measured, layer, drawn, board.as_ref(), (lands, &shown));
+        let whole = whole_lands(
+            measured,
+            layer,
+            drawn,
+            board.as_ref(),
+            (lands, uses, &shown),
+        );
         let (openings, shown_whole) = match &whole {
             Some((openings, shown)) => (openings, shown),
             None => (&pieces, &shown),
@@ -298,6 +314,8 @@ struct Shown {
     openings: Vec<usize>,
     /// `None` when no opening shows the land.
     defined: Option<Defined>,
+    /// Whether the land is a pad.
+    is_pad: bool,
 }
 
 /// The lands and the openings as drawn, where the profile cuts either: an opening that goes around a land beyond the edge
@@ -310,7 +328,7 @@ fn whole_lands(
     layer: Layer,
     drawn: &Region,
     board: Option<&Region>,
-    (lands, on_board): (&[Land], &[Shown]),
+    (lands, uses, on_board): (&[Land], &[LandUse], &[Shown]),
 ) -> Option<(Pieces, Vec<Shown>)> {
     let board = board?;
     let is_turned = measured.options.inverted.contains(&layer);
@@ -319,7 +337,7 @@ fn whole_lands(
     }
     let openings = Pieces::of(drawn);
     let clip = is_turned.then_some(board);
-    let mut shown = shown_lands(measured, lands, &openings, clip);
+    let mut shown = shown_lands(measured, (lands, uses), &openings, clip);
     for (whole, on_board) in shown.iter_mut().zip(on_board) {
         if on_board.defined.is_none() {
             whole.defined = None;
@@ -330,13 +348,13 @@ fn whole_lands(
 
 fn shown_lands(
     measured: &Measurements<'_>,
-    lands: &[Land],
+    (lands, uses): (&[Land], &[LandUse]),
     pieces: &Pieces,
     clip: Option<&Region>,
 ) -> Vec<Shown> {
     // Edges that lie on each other can differ by the tolerance of a curve, so such a strip counts for nothing.
     let strip = measured.options.tolerance.max(1.0) / 1e6;
-    let show = |land: &Land| {
+    let show = |(land, land_use): (&Land, &LandUse)| {
         let region = match clip {
             Some(board) => land.region.within(board),
             None => land.region.clone(),
@@ -363,18 +381,15 @@ fn shown_lands(
             region,
             openings,
             defined,
+            is_pad: land_use.is_pad(),
         }
     };
-    lands.iter().map(show).collect()
-}
-
-fn is_pad(land: &Land) -> bool {
-    !matches!(land.owner, Owner::Via(_)) && land.function != Some(LandFunction::Via)
+    lands.iter().zip(uses).map(show).collect()
 }
 
 fn count_pads(lands: &[Land], shown: &[Shown]) -> MaskPads {
     let mut pads = MaskPads::default();
-    for (land, shown) in lands.iter().zip(shown).filter(|(land, _)| is_pad(land)) {
+    for (land, shown) in lands.iter().zip(shown).filter(|(_, s)| s.is_pad) {
         let opposite = match shown.defined {
             Some(Defined::Mask) => {
                 pads.mask_defined += 1;
@@ -445,7 +460,7 @@ fn expansion(
     let mut medians = Vec::new();
     let mut ends: Option<[Located; 2]> = None;
     let pads = lands.iter().zip(shown).enumerate();
-    for (number, (land, shown)) in pads.filter(|(_, (land, _))| is_pad(land)) {
+    for (number, (land, shown)) in pads.filter(|(_, (_, s))| s.is_pad) {
         let Some(defined) = shown.defined else {
             continue;
         };

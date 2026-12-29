@@ -11,10 +11,10 @@ use std::cmp::Ordering;
 use std::collections::{BTreeSet, BinaryHeap};
 use std::ops::ControlFlow;
 
-use ecad_model::plane2d::distance;
+use ecad_model::plane2d::{distance, ring_contains};
 
 use crate::math::IDENTITY;
-use crate::mesh::{Xy, contains, ring_area};
+use crate::mesh::{Xy, ring_area};
 use crate::nearest::{Soup, V3, on_triangle, walk};
 use crate::surface::{Region, bounds, overlaps};
 use crate::sweep::Flat;
@@ -126,7 +126,7 @@ impl Wall {
     pub fn holds(&self, p: Xy) -> bool {
         let near = [p[0], p[1], p[0], p[1]];
         overlaps(&self.around, &near)
-            && (contains(&self.ring, p) || self.edges.is_within(flat(p), ON_LINE))
+            && (ring_contains(&self.ring, p) || self.edges.is_within(flat(p), ON_LINE))
     }
 
     /// Whether the straight way from `a` to `b`, both on the right side, goes through the wall.
@@ -176,7 +176,7 @@ impl Wall {
                 let q = on_triangle(flat(p), edge);
                 distance(p, [q[0], q[1]]) <= 2.0 * ON_LINE
             };
-            !met.iter().any(is_on) && contains(&self.ring, p) != self.is_around
+            !met.iter().any(is_on) && ring_contains(&self.ring, p) != self.is_around
         })
     }
 }

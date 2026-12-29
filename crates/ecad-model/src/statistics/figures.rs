@@ -343,6 +343,13 @@ pub struct LocalPeak {
     pub to: Point,
 }
 
+/// A length of millimetres in micrometres, to 0.1 µm: about as near as chords lie to their curves. A width of exactly
+/// 150 µm must not end up in the interval below it, because the corners of areas are rounded too.
+pub(super) fn micrometres(length_mm: f64) -> f64 {
+    // The sum turns -0 into 0.
+    (length_mm * 1e4).round() / 10.0 + 0.0
+}
+
 /// The one of `found` with the smallest value. The first one wins a tie.
 pub(super) fn least(found: impl IntoIterator<Item = Located>) -> Option<Located> {
     found

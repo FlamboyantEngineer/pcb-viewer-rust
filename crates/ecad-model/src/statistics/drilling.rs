@@ -10,8 +10,9 @@ use super::back_drills::BackDrillStatistics;
 use super::boxes::bounds_of;
 pub use super::coincident::HoleConflicts;
 use super::edges::Edges;
+use super::figures::{least, micrometres};
 use super::holes::{
-    Bore, LocalPeaks, Opening, SLOT_ROUNDING, known_sum, ordered, row_of, told_sum, weakest,
+    Bore, LocalPeaks, Opening, known_sum, ordered, row_of, rows_by, told_sum, weakest,
 };
 use super::measure;
 use super::{DetailOptions, Distribution, LocalPeak, Located, Measurements, Provenance};
@@ -401,34 +402,26 @@ fn reach(holes: impl IntoIterator<Item = (Option<LayerSpan>, bool)>) -> ReachCou
 }
 
 fn rows(holes: &[Known]) -> (Vec<HoleClass>, Vec<HoleRow>) {
-    let mut sorted: Vec<&Known> = holes.iter().collect();
-    sorted.sort_by_cached_key(|h| (h.order(), h.bore.drill.slot_length));
-    let is_one_row = |a: &&Known, b: &&Known| {
-        let lengths = a.bore.drill.slot_length.zip(b.bore.drill.slot_length);
-        a.order() == b.order() && lengths.is_none_or(|(a, b)| a.abs_diff(b) <= SLOT_ROUNDING)
+    let row = |(hole, holes): (&Known, Vec<&Known>)| HoleRow {
+        plated: hole.plated,
+        span: hole.span,
+        function: hole.function,
+        diameter: hole.bore.drill.diameter,
+        slot_length: hole.bore.drill.slot_length,
+        count: holes.len(),
+        finished_diameter_mm: hole.finished.map(|f| f.width),
+        finished_slot_length_mm: hole.finished.and_then(|f| f.length),
+        drilled_diameter_mm: hole.drilled.map(|d| d.width),
+        depth_mm: hole.depth,
+        depth_provenance: weakest(holes.iter().map(|h| h.depth_provenance)),
+        depth_to_finished_diameter: hole.ratio(),
+        depth_to_nominal_diameter: hole.nominal_ratio(),
+        opening_mm2: holes.iter().map(|h| h.opening()).sum(),
+        void_mm3: holes.iter().map(|h| h.void()).sum(),
+        wall_mm2: holes.iter().map(|h| h.wall()).sum(),
     };
-    let row = |holes: &[&Known]| {
-        let first = holes.first()?;
-        Some(HoleRow {
-            plated: first.plated,
-            span: first.span,
-            function: first.function,
-            diameter: first.bore.drill.diameter,
-            slot_length: first.bore.drill.slot_length,
-            count: holes.len(),
-            finished_diameter_mm: first.finished.map(|f| f.width),
-            finished_slot_length_mm: first.finished.and_then(|f| f.length),
-            drilled_diameter_mm: first.drilled.map(|d| d.width),
-            depth_mm: first.depth,
-            depth_provenance: weakest(holes.iter().map(|h| h.depth_provenance)),
-            depth_to_finished_diameter: first.ratio(),
-            depth_to_nominal_diameter: first.nominal_ratio(),
-            opening_mm2: holes.iter().map(|h| h.opening()).sum(),
-            void_mm3: holes.iter().map(|h| h.void()).sum(),
-            wall_mm2: holes.iter().map(|h| h.wall()).sum(),
-        })
-    };
-    let rows: Vec<HoleRow> = sorted.chunk_by(is_one_row).filter_map(row).collect();
+    let rows = rows_by(holes, |h| h.bore, Known::order);
+    let rows: Vec<HoleRow> = rows.into_iter().map(row).collect();
     let mut classes: Vec<HoleClass> = Vec::new();
     for row in &rows {
         let is_it =
@@ -558,14 +551,14 @@ fn spacing(holes: &[Sized]) -> Spacing {
             if gap < wall {
                 wall = gap;
                 let ends = [along(from, to, one.radius), along(to, from, other.radius)];
-                let found = Located::new(gap * 1e3, None, ends.map(point), owners.clone());
+                let found = Located::new(micrometres(gap), None, ends.map(point), owners.clone());
                 out.walls = Some(found);
             }
             let distance = (b.center[0] - a.center[0]).hypot(b.center[1] - a.center[1]);
             if distance < center {
                 center = distance;
                 let ends = [one.bore.center, other.bore.center];
-                out.centers = Some(Located::new(distance * 1e3, None, ends, owners));
+                out.centers = Some(Located::new(micrometres(distance), None, ends, owners));
             }
         }
     }
@@ -593,7 +586,12 @@ fn to_edges(
         } else if gap < least && measured.board.as_ref().is_some_and(is_on_board) {
             least = gap;
             let ends = [along(found.from, found.to, radius), found.to].map(point);
-            best = Some(Located::new(gap * 1e3, None, ends, vec![hole.bore.owner]));
+            best = Some(Located::new(
+                micrometres(gap),
+                None,
+                ends,
+                vec![hole.bore.owner],
+            ));
         }
     }
     (touching, best)
@@ -731,8 +729,8 @@ impl DrillingStatistics {
         self.depth_to_finished_diameter = Distribution::of(holes.iter().filter_map(Known::ratio));
         self.depth_to_nominal_diameter =
             Distribution::of(holes.iter().filter_map(Known::nominal_ratio));
-        self.smallest_hole_mm = super::figures::least(round().map(|h| h.located(h.nominal())));
-        self.narrowest_slot_mm = super::figures::least(slots().map(|h| h.located(h.nominal())));
+        self.smallest_hole_mm = least(round().map(|h| h.located(h.nominal())));
+        self.narrowest_slot_mm = least(slots().map(|h| h.located(h.nominal())));
         self.deepest_ratio = holes
             .iter()
             .filter_map(|h| h.nominal_ratio().map(|r| h.located(r)))

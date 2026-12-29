@@ -5,10 +5,11 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use super::span::Place;
 use crate::Owner;
 use crate::board::{Board, Graphic, NetId, Pad, Via, Zone};
-use crate::geometry::{BBox, Contour, Point, Polygon, Shape, bezier_point, flatten_arc_into};
+use crate::geometry::{Point, Polygon, Shape, flatten_arc_into};
 use crate::layer::Layer;
 use crate::length::{endpoints, half};
-use crate::plane2d::bounds;
+use crate::outline::flatten_bezier;
+use crate::plane2d::{Xy, between, bounds, length, less};
 use crate::sets::Sets;
 
 /// Copper no further apart than this touches: coordinates are rounded in the source.
@@ -128,7 +129,8 @@ impl Objects {
     }
 
     fn polygon(&mut self, object: usize, layer: Layer, polygon: &Polygon) {
-        let area = Area::new(&polygon_rings(polygon));
+        let rings: Vec<_> = polygon.rings().map(|r| r.flatten(TOLERANCE)).collect();
+        let area = Area::new(&rings);
         self.add(object, layer, 0.0, Form::Area(area));
     }
 
@@ -225,51 +227,23 @@ impl Objects {
     }
 }
 
-/// A shape as chords, the outline first, and whether it is closed.
+/// A shape as chords, the outline first, and whether it is closed. A closed one does not repeat its first point.
 fn rings(shape: &Shape) -> (Vec<Vec<Point>>, bool) {
-    let polyline = match shape {
-        Shape::Polyline { points } => points.clone(),
-        Shape::Line { .. } | Shape::Arc { .. } => track_points(shape),
-        Shape::Bezier { points } => (0..=32)
-            .map(|i| bezier_point(points, f64::from(i) / 32.0))
-            .collect(),
-        Shape::Circle { center, radius } => {
-            return (
-                vec![Contour::circle(*center, *radius).flatten(TOLERANCE)],
-                true,
-            );
+    let closed = match shape {
+        Shape::Line { .. } | Shape::Arc { .. } => return (vec![track_points(shape)], false),
+        Shape::Bezier { points } => return (vec![flatten_bezier(points, 32)], false),
+        Shape::Polyline { .. } => false,
+        Shape::Circle { .. } | Shape::Ellipse { .. } | Shape::Rect { .. } | Shape::Polygon(_) => {
+            true
         }
-        Shape::Ellipse {
-            center,
-            radius_x,
-            radius_y,
-            rotation,
-        } => {
-            let ring = (0..72_u8).map(|i| {
-                let (s, c) = (f64::from(i) * 5.0).to_radians().sin_cos();
-                let (x, y) = (*radius_x as f64 * c, *radius_y as f64 * s);
-                let place = Point::from_f64(center.x as f64 + x, center.y as f64 + y);
-                place.rotated(*center, *rotation)
-            });
-            return (vec![ring.collect()], true);
-        }
-        Shape::Rect {
-            min,
-            max,
-            corner_radius,
-        } => {
-            let bounds = BBox::from_iter([*min, *max]);
-            let contour = Contour::rounded_rect(bounds.min, bounds.max, *corner_radius);
-            return (vec![contour.flatten(TOLERANCE)], true);
-        }
-        Shape::Polygon(p) => return (polygon_rings(p), true),
     };
-    (vec![polyline], false)
-}
-
-fn polygon_rings(polygon: &Polygon) -> Vec<Vec<Point>> {
-    let rings = polygon.rings();
-    rings.map(|ring| ring.flatten(TOLERANCE)).collect()
+    let mut rings = shape.lines(TOLERANCE);
+    if closed {
+        for ring in &mut rings {
+            ring.pop();
+        }
+    }
+    (rings, closed)
 }
 
 /// The centre line of a track or an arc.
@@ -493,26 +467,7 @@ impl Area {
 }
 
 /// The distance between two straight lines.
-fn apart([a, b]: [[f64; 2]; 2], [c, d]: [[f64; 2]; 2]) -> f64 {
-    let side = |p: [f64; 2], q: [f64; 2], r: [f64; 2]| {
-        (q[0] - p[0]) * (r[1] - p[1]) - (q[1] - p[1]) * (r[0] - p[0])
-    };
-    let cross = |x: f64, y: f64| (x > 0.0 && y < 0.0) || (x < 0.0 && y > 0.0);
-    if cross(side(a, b, c), side(a, b, d)) && cross(side(c, d, a), side(c, d, b)) {
-        return 0.0;
-    }
-    let to = |p: [f64; 2], [q, r]: [[f64; 2]; 2]| {
-        let (dx, dy) = (r[0] - q[0], r[1] - q[1]);
-        let long = dx * dx + dy * dy;
-        let t = if long > 0.0 {
-            (((p[0] - q[0]) * dx + (p[1] - q[1]) * dy) / long).clamp(0.0, 1.0)
-        } else {
-            0.0
-        };
-        (p[0] - q[0] - t * dx).hypot(p[1] - q[1] - t * dy)
-    };
-    to(a, [c, d])
-        .min(to(b, [c, d]))
-        .min(to(c, [a, b]))
-        .min(to(d, [a, b]))
+fn apart(a: [Xy; 2], b: [Xy; 2]) -> f64 {
+    let [from, to] = between(a, b);
+    length(less(to, from))
 }

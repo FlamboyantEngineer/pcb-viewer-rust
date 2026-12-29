@@ -12,6 +12,7 @@ use ecad_egui::{
     ViewWord, drawing_controls, navigation_legend, scene_controls, scene_legend_with_overlays,
     translate,
 };
+use ecad_model::Board;
 use ecad_model::layer::{Layer, Side};
 use egui::accesskit::Role;
 use egui::{Key, Modifiers, PointerButton};
@@ -203,6 +204,52 @@ fn the_physical_order_does_not_turn_with_the_board() {
             .collect();
         assert!(heights.is_sorted(), "{side:?}: {heights:?}");
     }
+}
+
+/// PV-V2D-4.4: the order is worked out once for a drawing, and anew for another one.
+#[test]
+fn the_physical_order_stays_until_the_drawing_changes() {
+    let mut b = board(4, 3);
+    let faces = |layers: [Layer; 2]| {
+        layers.map(|layer| ecad_model::layer::StackEntry {
+            layer: Some(layer),
+            ..Default::default()
+        })
+    };
+    b.stackup = faces([Layer::TOP_COPPER, Layer::BOTTOM_COPPER]).into();
+    let drawing = |b: &Board, side| {
+        let options = BoardOptions {
+            side,
+            ..BoardOptions::default()
+        };
+        arc(board_drawing(b, &options))
+    };
+    let mut v = DrawingView::new(drawing(&b, Side::Top));
+    let mut host = Host::new();
+    let mut top_is_first = |v: &mut DrawingView, b: &Board| {
+        let legend = LegendOptions {
+            stack: Some(b),
+            ..LegendOptions::default()
+        };
+        settle(&mut host, v, legend);
+        let [top, bottom] = [Layer::TOP_COPPER, Layer::BOTTOM_COPPER].map(|l| {
+            let name = &v.drawing().layer(&l.key()).expect("a layer").name;
+            host.centre(Role::Button, name).y
+        });
+        top < bottom
+    };
+    assert!(top_is_first(&mut v, &b));
+    b.stackup = faces([Layer::BOTTOM_COPPER, Layer::TOP_COPPER]).into();
+    assert!(top_is_first(&mut v, &b), "the drawing is the same");
+    v.set_drawing(drawing(&b, Side::Top));
+    assert!(!top_is_first(&mut v, &b));
+    b.stackup = faces([Layer::TOP_COPPER, Layer::BOTTOM_COPPER]).into();
+    let options = BoardOptions {
+        side: Side::Bottom,
+        ..BoardOptions::default()
+    };
+    v.set_side(&b, &options);
+    assert!(top_is_first(&mut v, &b), "turned over is another drawing");
 }
 
 /// Presses a control of a list that starts with the host's rows, and says which of these are shown.

@@ -57,6 +57,7 @@ pub mod rings;
 mod solids;
 pub mod spans;
 mod strokes;
+mod windows;
 
 pub use artwork::{WidthSpread, WindowCoverage};
 pub use details::{DetailOptions, DetailedStatistics};

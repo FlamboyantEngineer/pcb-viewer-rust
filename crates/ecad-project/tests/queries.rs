@@ -243,7 +243,12 @@ fn a_pin_row_leads_to_its_part_pins_and_pads() {
     assert_eq!(project.pin(r1, "9"), None);
 
     // The second `R1` of the board is a part of its own.
-    let second = index.component_of_placement(3).unwrap();
+    let of_placement = |place| {
+        let mut parts = project.components.iter();
+        parts.position(|c| c.board == Some(place))
+    };
+    let second = of_placement(3).unwrap();
+    assert_eq!(of_placement(4), None, "artwork is no part");
     assert_ne!(second, r1);
     let pins = project.pins_of(second);
     assert_eq!(pins.len(), 1);
@@ -433,13 +438,11 @@ fn the_index_links_what_is_drawn_to_parts_and_nets() {
     }
     assert_eq!(index.board_nets("SHIELD"), [3]);
     assert_eq!(index.schematic_net("SHIELD"), None);
-    assert_eq!(index.pads_of_net(0), [1, 2]);
     assert_eq!(index.net_rows().to_vec(), project.net_rows());
 
     // All places of a designator are found, artwork too; a supply symbol is no part.
     assert_eq!(index.placements("R1"), [0, 3]);
     assert_eq!(index.placements("LOGO"), [4]);
-    assert_eq!(index.component_of_placement(4), None);
     assert_eq!(index.component_of_symbol(0, 1), index.component("R1"));
     assert_eq!(index.component_of_symbol(0, 0), None);
     assert_eq!(index.sheets_of(&project, "R2"), [0, 1]);

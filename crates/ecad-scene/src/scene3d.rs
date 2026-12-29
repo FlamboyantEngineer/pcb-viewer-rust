@@ -29,7 +29,6 @@ pub use layers::{InstanceLook, LayerVisibility, SceneState};
 pub use net::{NetHighlighter, NetOverlay};
 pub use pcb_scene3d::SceneLayer;
 pub use pcb_scene3d::loaders::MemoryModels;
-pub use progressive::ComponentBatches;
 pub use raycast::{Hit, Raycaster};
 pub use snapshot::SceneSnapshot;
 pub use stream::ModelStream;

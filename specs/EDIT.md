@@ -82,6 +82,8 @@ New copper and moved parts are checked against the board as it is now.
   each other are `HoleToHole`, and a hole too close to copper is `HoleToCopper`.
 - **4.9** The two nets of a pair in `Board::diff_pairs` may come as near to each other as the gap of their rule
   (`NetRule::pair`), where that is less than their clearance, as in KiCad.
+- **4.10** Curves of drawings are checked as they are drawn: as the lines of `Shape::lines`, at most 0.5 µm from the curve. An
+  angle that is not finite counts as 0.
 
 ## PV-EDIT-5 Rounds
 

@@ -180,8 +180,8 @@ fn dashed(shapes: &mut Vec<Shape>, points: &[Pos2], width: f32, clip: Rect) {
 }
 
 /// The part of segment `a`–`b` inside `clip`, as parameters from `a` (0) to `b` (1)
-/// (Liang–Barsky).
-fn clip_segment(a: Pos2, b: Pos2, clip: Rect) -> Option<(f64, f64)> {
+/// (Liang–Barsky). Both are the same where it only touches the edge.
+pub(super) fn clip_segment(a: Pos2, b: Pos2, clip: Rect) -> Option<(f64, f64)> {
     let d = b - a;
     let (mut t0, mut t1) = (0.0_f64, 1.0_f64);
     for (p, q) in [
@@ -204,7 +204,7 @@ fn clip_segment(a: Pos2, b: Pos2, clip: Rect) -> Option<(f64, f64)> {
             }
         }
     }
-    (t0 < t1).then_some((t0, t1))
+    (t0 <= t1).then_some((t0, t1))
 }
 
 fn grip(shapes: &mut Vec<Shape>, at: Pos2, fill: Color32) {

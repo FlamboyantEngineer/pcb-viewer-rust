@@ -16,6 +16,7 @@ use crate::geometry::{
     Size, Stroke, Text, VAlign, finite_angle, inset_points, normalize_degrees, signed_area, span,
 };
 use crate::layer::{Layer, LayerInfo, LayerSpan, Side, StackEntry};
+use crate::outline::point_in_polygon;
 
 /// Index into [`Board::nets`].
 pub type NetId = usize;
@@ -90,20 +91,11 @@ impl FlatRegion {
             .map(|(ring, _)| ring.as_slice())
     }
 
-    /// Whether a board point lies inside the outline and outside every hole.
+    /// Whether a board point lies inside the outline and outside every hole, by
+    /// [`point_in_polygon`]. A point on an edge may count either way.
     pub fn contains_point(&self, point: Point) -> bool {
         let inside = |(points, bounds): &(Vec<Point>, BBox)| {
-            if !bounds.contains(point) {
-                return false;
-            }
-            points
-                .iter()
-                .zip(points.iter().cycle().skip(1))
-                .fold(false, |hit, (a, b)| {
-                    hit ^ ((a.y > point.y) != (b.y > point.y)
-                        && span(a.x, point.x)
-                            < span(a.y, point.y) * span(a.x, b.x) / span(a.y, b.y))
-                })
+            bounds.contains(point) && point_in_polygon(point, points)
         };
         inside(&self.outline) && !self.holes.iter().any(inside)
     }
@@ -1353,7 +1345,7 @@ fn ring_inside(inner: &[Point], outer: &[Point]) -> bool {
     bounds(outer).contains_box(&bounds(inner))
         && inner.iter().all(|p| {
             // A vertex on the edge of `outer` does not decide.
-            crate::outline::point_in_polygon(*p, outer)
+            point_in_polygon(*p, outer)
                 || outer.iter().enumerate().any(|(k, a)| {
                     let b = outer[(k + 1) % outer.len()];
                     let along = a.distance(*p) + p.distance(b) - a.distance(b);
@@ -1433,17 +1425,20 @@ impl PadCopper {
                 chamfer,
                 corners,
                 corner_radius,
-            } if *corner_radius > 0 => {
+            } => {
                 // KiCad's TransformRoundChamferedRectToPolygon: the radius grows (or shrinks)
                 // with the margin like a round rectangle's, each 45-degree cut moves by the
                 // same normal distance as the sides.
                 let side = w.min(h) / 2;
-                let r = corner_radius.saturating_add(margin).clamp(0, side);
+                let r = match *corner_radius {
+                    ..=0 => 0,
+                    radius => radius.saturating_add(margin).clamp(0, side),
+                };
                 let cut = *chamfer as f64 + margin as f64 * (2.0 - std::f64::consts::SQRT_2);
                 let k = cut.round() as Coord;
-                if margin_x == margin_y && margin < 0 && k > side {
-                    // The cuts meet and take the sides between them away: offset the drawn
-                    // outline, as below for a pad without a radius.
+                if margin_x == margin_y && margin < 0 && (*corner_radius <= 0 || k > side) {
+                    // An exact inward offset of the drawn outline, since cuts that meet take the
+                    // sides between them away. A round corner has to stay one while they do not.
                     let (w0, h0) = (self.size.width, self.size.height);
                     let side0 = w0.min(h0) / 2;
                     let (min, max) = box_around(o, w0, h0);
@@ -1460,62 +1455,6 @@ impl PadCopper {
                         .unwrap_or_default();
                 }
                 round_chamfered_rect(min, max, r, k.clamp(0, side), *corners)
-            }
-            PadShape::Chamfered {
-                chamfer, corners, ..
-            } => {
-                let [tl, tr, bl, br] = *corners;
-                let outline = |min: Point, max: Point, k: Coord| {
-                    let mut pts = Vec::new();
-                    let mut corner = |p: Point, cut: bool, a: Point, b: Point| {
-                        if cut {
-                            pts.push(a);
-                            pts.push(b);
-                        } else {
-                            pts.push(p);
-                        }
-                    };
-                    corner(
-                        min,
-                        bl,
-                        Point::new(min.x, min.y + k),
-                        Point::new(min.x + k, min.y),
-                    );
-                    corner(
-                        Point::new(max.x, min.y),
-                        br,
-                        Point::new(max.x - k, min.y),
-                        Point::new(max.x, min.y + k),
-                    );
-                    corner(
-                        max,
-                        tr,
-                        Point::new(max.x, max.y - k),
-                        Point::new(max.x - k, max.y),
-                    );
-                    corner(
-                        Point::new(min.x, max.y),
-                        tl,
-                        Point::new(min.x + k, max.y),
-                        Point::new(min.x, max.y - k),
-                    );
-                    pts
-                };
-                if margin_x == margin_y && margin < 0 {
-                    // An exact inward offset of the drawn outline: once the cuts meet, the
-                    // sides between them are gone and the cuts alone bound the aperture.
-                    let (w0, h0) = (self.size.width, self.size.height);
-                    let k0 = (*chamfer).clamp(0, w0.min(h0) / 2);
-                    let (min, max) = box_around(o, w0, h0);
-                    return inset_points(&outline(min, max, k0), margin.saturating_neg())
-                        .map(|p| vec![Polygon::simple(Contour::from_points(&p))])
-                        .unwrap_or_default();
-                }
-                // Like the octagon: each 45-degree cut moves out by the same normal distance
-                // as the sides, and never past half the shorter side.
-                let cut = *chamfer as f64 + margin as f64 * (2.0 - std::f64::consts::SQRT_2);
-                let k = (cut.round() as Coord).clamp(0, w.min(h) / 2);
-                Contour::from_points(&outline(min, max, k))
             }
             PadShape::Octagon => {
                 // Offset each 45-degree edge by the same normal distance as the sides.
@@ -1597,10 +1536,7 @@ fn offset_custom(poly: &Polygon, margin: Coord, tolerance: f64) -> Vec<Polygon> 
             let gone = margin < 0
                 && holes.iter().any(|h| {
                     let hole = h.flatten(tolerance);
-                    ring_inside(&ring, &hole)
-                        && !hole
-                            .iter()
-                            .any(|p| crate::outline::point_in_polygon(*p, &ring))
+                    ring_inside(&ring, &hole) && !hole.iter().any(|p| point_in_polygon(*p, &ring))
                 });
             (!gone).then_some(Polygon { outline, holes })
         })
@@ -3624,6 +3560,37 @@ mod model_tests {
         let a = area(&small.placed_polygons(&c, -mm(0.1)));
         let leg = 0.2 - 0.1 * (2.0 - std::f64::consts::SQRT_2);
         assert!((a - (0.64 - leg * leg / 2.0) * mm2).abs() < 1e7, "{a}");
+    }
+
+    /// PV-BOARD-5.3: a cut without length, and two cuts that meet, leave no side without length.
+    #[test]
+    fn chamfered_pads_have_no_side_without_length() {
+        let sides = |chamfer, margin| {
+            let pad = Pad {
+                shape: PadShape::Chamfered {
+                    chamfer,
+                    corners: [true; 4],
+                    corner_radius: 0,
+                },
+                size: Size::new(mm(1.0), mm(1.0)),
+                ..Pad::default()
+            };
+            let polygons = pad.placed_polygons(&pad.surface_geometry(Side::Top), margin);
+            let outline = &polygons[0].outline;
+            let mut from = outline.start;
+            for segment in &outline.segments {
+                assert_ne!(segment.end(), from, "{outline:?}");
+                from = segment.end();
+            }
+            assert_eq!(from, outline.start);
+            outline.segments.len()
+        };
+        for margin in [-mm(0.1), 0, mm(0.1)] {
+            assert_eq!(sides(0, margin.min(0)), 4, "a rectangle");
+            assert_eq!(sides(mm(0.2), margin), 8);
+        }
+        assert_eq!(sides(mm(0.5), 0), 4, "a diamond");
+        assert_eq!(sides(mm(0.5), -mm(0.1)), 4);
     }
 
     /// D5-6 / K5-8: the corners of a chamfered pad that are not cut keep their radius, and a

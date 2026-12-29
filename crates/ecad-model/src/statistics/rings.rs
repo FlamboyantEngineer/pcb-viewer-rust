@@ -9,7 +9,7 @@ use serde::{Deserialize, Serialize};
 use super::area::{Region, Xy, millimetres, point};
 use super::drilling::BasisCounts;
 use super::edges::{Edges, Gap};
-use super::figures::least;
+use super::figures::{least, micrometres};
 use super::holes::Bore;
 use super::measure::{Land, notes};
 use super::{
@@ -274,20 +274,32 @@ pub(super) struct LandIndex<'a> {
     places: BTreeMap<Owner, usize>,
 }
 
+/// The lands of a layer. A negative plane has none: what is drawn on it is taken away.
+pub(super) fn lands_of<'a>(measured: &'a Measurements<'_>, layer: Layer) -> &'a [Land] {
+    if is_negative_plane(measured.source, layer) {
+        &[]
+    } else {
+        measured.lands(layer)
+    }
+}
+
+/// Centres no further apart than this are one place, nanometres.
+pub(super) const SAME_PLACE: f64 = 2_000.0;
+
+/// Whether two lands of a layer are one land that a file draws twice.
+pub(super) fn is_same_land(a: &Land, b: &Land) -> bool {
+    let [size, other] = [a, b].map(|l| l.region.area());
+    a.position.distance(b.position) <= SAME_PLACE && (size - other).abs() <= size * 0.01
+}
+
 impl<'a> LandIndex<'a> {
-    /// The lands of a layer. A negative plane has none: what is drawn on it is taken away.
     pub fn of(measured: &'a Measurements<'a>, layer: Layer) -> Self {
-        let lands = if is_negative_plane(measured.source, layer) {
-            &[]
-        } else {
-            measured.lands(layer)
-        };
-        let center = |l: &Land| l.region.centroid().unwrap_or(millimetres(l.position));
+        let lands = lands_of(measured, layer);
         Self {
             measured,
             lands,
             edges: Edges::new(lands.iter().map(|l| &l.region).enumerate()),
-            centers: lands.iter().map(center).collect(),
+            centers: lands.iter().map(Land::center).collect(),
             places: lands.iter().map(|l| l.owner).zip(0..).collect(),
         }
     }
@@ -304,6 +316,17 @@ impl<'a> LandIndex<'a> {
             order.then_with(|| place(a).cmp(&place(b)))
         });
         own.copied().or_else(|| self.around(bore))
+    }
+
+    /// A land of [`of_hole`](Self::of_hole) and what else draws the same land.
+    pub fn drawn_again(&self, land: usize) -> impl Iterator<Item = usize> {
+        let drawn = self.lands.get(land).zip(self.centers.get(land));
+        let others = drawn.map(|(land, at)| {
+            let near = self.edges.containing(*at).into_iter();
+            near.filter(|i| self.lands.get(*i).is_some_and(|l| is_same_land(land, l)))
+        });
+        let others = others.into_iter().flatten();
+        std::iter::once(land).chain(others.filter(move |i| *i != land))
     }
 
     /// The land that the centre of a hole is in. Of several it is the one with the function that suits the hole, then the
@@ -448,11 +471,6 @@ fn is_removed(board: &Board, bore: &Bore, layer: Layer) -> bool {
     !bore.drill.plated || pads.any(|p| p.layer_overrides.iter().any(has_own))
 }
 
-/// Micrometres to one decimal place, as fine as lands are measured.
-fn micrometres(millimetres: f64) -> f64 {
-    (millimetres * 1e4).round() / 10.0
-}
-
 /// One layer while its holes are measured.
 struct Survey<'a> {
     source: &'a Board,
@@ -502,11 +520,11 @@ impl Survey<'_> {
             && !(ring.is_drilled_away && is_removed(self.source, bore, self.layer))
         {
             let to = self.lands.centers.get(tag).copied().unwrap_or(center);
-            let offset = [0, 1].map(|k| micrometres(to[k] - center[k]));
+            let [x, y] = [0, 1].map(|k| to[k] - center[k]);
             row.state = HoleLand::Identified;
             row.land = Some(land.owner);
-            row.offset_um = Some(offset);
-            row.radial_offset_um = Some(offset[0].hypot(offset[1]));
+            row.offset_um = Some([x, y].map(micrometres));
+            row.radial_offset_um = Some(micrometres(x.hypot(y)));
             row.breakout = match ring.widest {
                 None => Some(Breakout::Complete),
                 Some(_) => ring.is_broken.then_some(Breakout::Partial),

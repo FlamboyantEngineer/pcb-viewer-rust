@@ -22,7 +22,8 @@ use crate::glsl::{
     ContextId, Once, Program, Uniforms, adopt, filled, paint_with, texel_texture, uniforms,
 };
 use crate::scene3d::{
-    BufferKey, Clip, CpuMesh, Orphan, Scene3dData, Uploads, abandon, out_of_view,
+    BufferKey, Clip, CpuMesh, Orphan, Resident, Scene3dData, Uploads, abandon, bytes_of,
+    free_orphans, out_of_view,
 };
 
 /// One surface to draw.
@@ -149,8 +150,9 @@ pub(crate) struct FieldGpu {
     /// Grids larger than a texture may be on this machine, or that the driver refused.
     pub refused: usize,
     pub uploaded: Uploads,
-    /// Meshes as they are, for a view that has not uploaded them itself.
-    shared: HashMap<BufferKey, Surface>,
+    /// Meshes as they are, for a view that has not uploaded them itself. All views of the context share
+    /// them.
+    shared: HashMap<BufferKey, Arc<Resident>>,
     /// Meshes with three vertices of their own for each triangle.
     apart: HashMap<BufferKey, Surface>,
     values: Kept<ValueKey, glow::Buffer, Numbers>,
@@ -168,7 +170,8 @@ impl Drop for FieldGpu {
         let Some(context) = self.context.take() else {
             return;
         };
-        let surfaces = self.shared.drain().chain(self.apart.drain());
+        // The shared ones hand themselves over with their last view.
+        let surfaces = self.apart.drain();
         let mut left: Vec<Orphan> = surfaces.flat_map(|(_, s)| s.orphans()).collect();
         left.extend(self.values.drain().map(Orphan::Buffer));
         left.extend(self.grids.drain().flatten().map(Orphan::Texture));
@@ -426,8 +429,8 @@ impl Source for Numbers {
 impl FieldGpu {
     /// Bytes of its own vertices, values and textures.
     pub fn size(&self) -> usize {
-        let surfaces = self.shared.values().chain(self.apart.values());
-        surfaces.map(|s| s.size).sum::<usize>()
+        self.shared.values().map(|s| s.size()).sum::<usize>()
+            + self.apart.values().map(|s| s.size).sum::<usize>()
             + self.values.size()
             + self.grids.size()
             + self.palettes.size()
@@ -440,13 +443,13 @@ impl FieldGpu {
     }
 
     /// Frees the meshes that this frame does not draw, and values that are not kept.
-    fn sweep(&mut self, gl: &glow::Context, draws: &[FieldDraw<'_>]) {
+    fn sweep(&mut self, gl: &Arc<glow::Context>, draws: &[FieldDraw<'_>]) {
         let meshes: std::collections::HashSet<_> =
             draws.iter().map(|d| BufferKey::of(d.mesh)).collect();
-        for store in [&mut self.shared, &mut self.apart] {
-            for (_, surface) in store.extract_if(|key, _| !meshes.contains(key)) {
-                surface.free(gl);
-            }
+        self.shared.retain(|key, _| meshes.contains(key));
+        free_orphans(gl);
+        for (_, surface) in self.apart.extract_if(|key, _| !meshes.contains(key)) {
+            surface.free(gl);
         }
         self.edges.sweep(gl, draws);
         let values: std::collections::HashSet<_> = draws.iter().map(ValueKey::of).collect();
@@ -516,31 +519,34 @@ impl FieldGpu {
         apart: bool,
     ) -> Option<(glow::VertexArray, i32)> {
         let key = BufferKey::of(mesh);
-        let store = if apart {
-            &mut self.apart
-        } else {
-            &mut self.shared
-        };
-        if let Some(s) = store.get(&key) {
+        if !apart {
+            if let Some(shared) = self.shared.get(&key) {
+                return Some((shared.surface.vao, shared.surface.count));
+            }
+            let context = self.context.as_ref()?;
+            let shared = if let Some(shared) = Resident::find(context, key) {
+                shared
+            } else {
+                self.uploaded.geometry += bytes_of(mesh) as u64;
+                Resident::new(gl, context, mesh)?
+            };
+            let found = (shared.surface.vao, shared.surface.count);
+            self.shared.insert(key, shared);
+            return Some(found);
+        }
+        if let Some(s) = self.apart.get(&key) {
             return Some((s.vao, s.count));
         }
-        let count = mesh.indices.len();
-        let made = if apart {
-            let vertices = mesh.vertices.as_chunks::<6>().0;
-            let corner = |i: &u32| {
-                let v = vertices.get(*i as usize).copied().unwrap_or_default();
-                [v[0], v[1], v[2]]
-            };
-            let corners: Vec<f32> = mesh.indices.iter().flat_map(corner).collect();
-            self.uploaded.geometry += size_of_val(corners.as_slice()) as u64;
-            Surface::new(gl, mesh, &corners, 12, None, count)?
-        } else {
-            let bytes = size_of_val(&*mesh.vertices) + size_of_val(&*mesh.indices);
-            self.uploaded.geometry += bytes as u64;
-            Surface::new(gl, mesh, &mesh.vertices, 24, Some(&mesh.indices), count)?
+        let vertices = mesh.vertices.as_chunks::<6>().0;
+        let corner = |i: &u32| {
+            let v = vertices.get(*i as usize).copied().unwrap_or_default();
+            [v[0], v[1], v[2]]
         };
+        let corners: Vec<f32> = mesh.indices.iter().flat_map(corner).collect();
+        self.uploaded.geometry += size_of_val(corners.as_slice()) as u64;
+        let made = Surface::new(gl, mesh, &corners, 12, None, mesh.indices.len())?;
         let found = (made.vao, made.count);
-        store.insert(key, made);
+        self.apart.insert(key, made);
         Some(found)
     }
 
@@ -783,11 +789,11 @@ fn in_view<'a, 'b>(
 #[cfg(all(test, not(target_arch = "wasm32")))]
 impl FieldGpu {
     /// How many [`Self::pretend`] makes.
-    pub const PRETENDED: usize = 8;
+    pub const PRETENDED: usize = 6;
 
-    /// One object of each kind, under the same number.
+    /// One object of each kind of its own, under the same number.
     pub fn pretend(context: &ContextId, id: std::num::NonZeroU32) -> Self {
-        let surface = || Surface {
+        let surface = Surface {
             _vertices: Weak::<[f32; 0]>::new(),
             _indices: Weak::<[u32; 0]>::new(),
             vao: glow::NativeVertexArray(id),
@@ -808,8 +814,7 @@ impl FieldGpu {
             handle: glow::NativeProgram(id),
             at: Coloured::of(&|_| None),
         });
-        made.shared.insert(key, surface());
-        made.apart.insert(key, surface());
+        made.apart.insert(key, surface);
         let numbers = || Numbers {
             stored: Weak::new(),
             map: None,

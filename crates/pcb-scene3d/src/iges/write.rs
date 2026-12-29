@@ -11,7 +11,7 @@ use super::spline::{Knots, Weighted, is_same, plain};
 use super::surface::Surface;
 use crate::math::{cross, length, normalize};
 use crate::step::source::Frame;
-use crate::step::text::exact;
+use crate::step::text::{exact, string};
 
 /// Items on a line, which a STEP file keeps short.
 const ROW: usize = 12;
@@ -117,21 +117,10 @@ pub(crate) fn refs(ids: &[u64]) -> String {
     joined(ids.iter().map(|id| format!("#{id}")))
 }
 
-/// Text between quotes. A character outside of ASCII is written by its number.
+/// Text between quotes, without control characters.
 pub(crate) fn quoted(text: &str) -> String {
-    let mut out = String::from("'");
-    for c in text.chars().filter(|c| !c.is_control()) {
-        match c {
-            '\'' => out.push_str("''"),
-            '\\' => out.push_str("\\\\"),
-            ' '..='~' => out.push(c),
-            _ => {
-                let _ = write!(out, "\\X4\\{:08X}\\X0\\", u32::from(c));
-            }
-        }
-    }
-    out.push('\'');
-    out
+    let text: String = text.chars().filter(|c| !c.is_control()).collect();
+    format!("'{}'", string(&text))
 }
 
 fn flag(v: bool) -> &'static str {

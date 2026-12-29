@@ -13,6 +13,7 @@ use truck_topology::compress::{
 use super::convert::{edge_curve, flag, list, surface, vertex};
 use super::exchange::Parameter;
 use super::geometry::{Curve, StepSurface};
+use super::source::{Coedge, Loop};
 use super::{Index, args, as_ref};
 
 /// A shell whose faces are all complete, and the `ADVANCED_FACE` of each.
@@ -88,61 +89,29 @@ struct Shell<'a> {
 
 impl Shell<'_> {
     fn face(&mut self, id: u64) -> Option<(u64, CompressedFace<StepSurface>)> {
-        let (id, orientation) = self.oriented(id, "ORIENTED_FACE", 2)?;
+        let (id, orientation) = self.index.oriented(id, "ORIENTED_FACE", 2)?;
         let face = self.index.face(id)?;
         let a = args(face);
         let mut surface = guarded(|| surface(self.index, a.get(2).and_then(as_ref)?))?;
         if !flag(a.get(3))? {
             surface.invert();
         }
-        let boundaries = self.boundaries(list(a.get(1))?)?;
+        let mut boundaries = Vec::new();
+        for outline in self.index.loops(id)? {
+            let wire = outline.edges.iter().map(|coedge| {
+                Some(CompressedEdgeIndex {
+                    index: self.edge(coedge.edge)?,
+                    orientation: coedge.forward,
+                })
+            });
+            boundaries.push(wire.collect::<Option<_>>()?);
+        }
         let face = CompressedFace {
             boundaries,
             orientation,
             surface,
         };
         Some((id, face))
-    }
-
-    /// The entity that `id` stands for and whether it keeps its direction, where `id` is of the
-    /// oriented `kind` that names the entity at `place`; otherwise `id` itself.
-    fn oriented(&self, id: u64, kind: &str, place: usize) -> Option<(u64, bool)> {
-        match self.index.record(id, kind).map(args) {
-            Some(a) => Some((a.get(place).and_then(as_ref)?, flag(a.get(place + 1))?)),
-            None => Some((id, true)),
-        }
-    }
-
-    fn boundaries(&mut self, bounds: &[Parameter]) -> Option<Vec<Vec<CompressedEdgeIndex>>> {
-        let index = self.index;
-        let mut out = Vec::new();
-        for bound in bounds {
-            let id = as_ref(bound)?;
-            let bound = index
-                .record(id, "FACE_OUTER_BOUND")
-                .or_else(|| index.record(id, "FACE_BOUND"))
-                .map(args)?;
-            let (id, along) = (bound.get(1).and_then(as_ref)?, flag(bound.get(2))?);
-            let Some(edges) = index.record(id, "EDGE_LOOP") else {
-                // A loop of another kind, such as the vertex at the tip of a cone, trims
-                // nothing. One that is missing does not count as that.
-                index.records.get(&id)?;
-                continue;
-            };
-            let mut wire = Vec::new();
-            for edge in list(args(edges).get(1))? {
-                let (id, forward) = self.oriented(as_ref(edge)?, "ORIENTED_EDGE", 3)?;
-                wire.push(CompressedEdgeIndex {
-                    index: self.edge(id)?,
-                    orientation: forward == along,
-                });
-            }
-            if !along {
-                wire.reverse();
-            }
-            out.push(wire);
-        }
-        Some(out)
     }
 
     fn edge(&mut self, id: u64) -> Option<usize> {
@@ -209,4 +178,49 @@ fn between(mut curve: Curve, [from, to]: [Point3; 2]) -> Option<Curve> {
     } else {
         curve
     })
+}
+
+impl Index<'_> {
+    /// The entity that `id` stands for and whether it keeps its direction, where `id` is of the
+    /// oriented `kind` that names the entity at `place`; otherwise `id` itself.
+    fn oriented(&self, id: u64, kind: &str, place: usize) -> Option<(u64, bool)> {
+        match self.record(id, kind).map(args) {
+            Some(a) => Some((a.get(place).and_then(as_ref)?, flag(a.get(place + 1))?)),
+            None => Some((id, true)),
+        }
+    }
+
+    /// The outlines of a face with their edges as they run around it. `None` where one of them does not say
+    /// all of it.
+    pub(super) fn loops(&self, face: u64) -> Option<Vec<Loop>> {
+        let mut out = Vec::new();
+        for bound in list(args(self.face(face)?).get(1))? {
+            let bound = as_ref(bound)?;
+            let outer = self.record(bound, "FACE_OUTER_BOUND");
+            let a = args(outer.or_else(|| self.record(bound, "FACE_BOUND"))?);
+            let (id, along) = (a.get(1).and_then(as_ref)?, flag(a.get(2))?);
+            let Some(listed) = self.record(id, "EDGE_LOOP") else {
+                // A loop of another kind, such as the vertex at the tip of a cone, trims
+                // nothing. One that is missing does not count as that.
+                self.records.get(&id)?;
+                continue;
+            };
+            let edges = list(args(listed).get(1))?.iter().map(|edge| {
+                let (edge, forward) = self.oriented(as_ref(edge)?, "ORIENTED_EDGE", 3)?;
+                Some(Coedge {
+                    edge,
+                    forward: forward == along,
+                })
+            });
+            let mut edges = edges.collect::<Option<Vec<_>>>()?;
+            if !along {
+                edges.reverse();
+            }
+            out.push(Loop {
+                is_outer: outer.is_some(),
+                edges,
+            });
+        }
+        Some(out)
+    }
 }

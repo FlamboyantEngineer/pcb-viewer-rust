@@ -173,6 +173,7 @@ points to.
   view by it.
 - **26.11** Several rows of `section_controls` in one panel have lists of their own. They write the words of the host (`SectionWord`,
   PV-V3D-4.17).
+- **26.12** A side of the frame that goes past the eye is drawn as far as it is in front.
 
 ## PV-FIELD-27 The section view
 

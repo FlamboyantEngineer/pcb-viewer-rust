@@ -88,10 +88,9 @@ pub use view::{GpuMemory, Scene3dEvents, Scene3dView, Uploads};
 
 pub use crate::section::PlaneEvent;
 pub use ecad_scene::{
-    Clip, ComponentBatches, CpuMesh, CubeArrow, CubePlace, Hit, InstanceLook, LayerVisibility,
-    MemoryModels, MeshId, ModelCache, ModelStream, NetHighlighter, NetOverlay, OrbitCamera,
-    PreparedModel, Projection, Scene3dData, SceneLayer, SceneState, Surface, ViewPreset,
-    triangles_text,
+    Clip, CpuMesh, CubeArrow, CubePlace, Hit, InstanceLook, LayerVisibility, MemoryModels, MeshId,
+    ModelCache, ModelStream, NetHighlighter, NetOverlay, OrbitCamera, PreparedModel, Projection,
+    Scene3dData, SceneLayer, SceneState, Surface, ViewPreset, triangles_text,
 };
 
 pub use crate::assembly::{
@@ -107,7 +106,7 @@ pub(crate) use draw::out_of_view;
 use ecad_scene::internal::m32;
 use ecad_scene::internal::normal_matrix;
 pub(crate) use ecad_scene::internal::{BufferKey, EMPTY_BOX, Looks, extent, grow};
-pub(crate) use store::{Orphan, abandon, free_orphans};
+pub(crate) use store::{Orphan, Resident, abandon, bytes_of, free_orphans};
 pub(crate) use view::Remembered;
 
 use ecad_scene::internal::{Filter, Shown};

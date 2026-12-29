@@ -8,7 +8,8 @@ use ecad_model::Board;
 use ecad_model::board::NetId;
 use pcb_scene3d::{NetFilter, SceneOptions, build_net_overlay};
 
-use super::{Scene3dData, grow, next_generation};
+use super::instance::join;
+use super::{Scene3dData, next_generation};
 
 /// Nets whose copper stays built after they stop being highlighted.
 const CACHED: usize = 8;
@@ -171,10 +172,7 @@ fn append(data: &mut Scene3dData, part: Scene3dData) {
         data.thickness = part.thickness;
         data.bounds = super::EMPTY_BOX;
     }
-    if !part.meshes.is_empty() {
-        grow(&mut data.bounds, part.bounds.0);
-        grow(&mut data.bounds, part.bounds.1);
-    }
+    join(&mut data.bounds, &part.bounds);
     // Each part counts its meshes from 0, and is all copper of the board. Here each needs a name of
     // its own.
     let start = data.meshes.len() as u32;

@@ -12,6 +12,7 @@ use egui::{
 };
 
 use super::DrawingView;
+use super::selection::clip_segment;
 use crate::assembly::LengthUnit;
 use crate::navigation;
 use crate::plate::Plate;
@@ -581,20 +582,28 @@ fn turned(from: Pt, to: Pt) -> Pt {
 
 /// The part of a line that is in `rect`.
 fn within(rect: Rect, [a, b]: [Pos2; 2]) -> Option<[Pos2; 2]> {
-    let (d, mut from, mut to) = (b - a, 0.0_f32, 1.0_f32);
-    for (at, by, low, high) in [
-        (a.x, d.x, rect.left(), rect.right()),
-        (a.y, d.y, rect.top(), rect.bottom()),
-    ] {
-        if by == 0.0 {
-            if at < low || at > high {
-                return None;
-            }
-            continue;
-        }
-        let (s, t) = ((low - at) / by, (high - at) / by);
-        from = from.max(s.min(t));
-        to = to.min(s.max(t));
+    let (from, to) = clip_segment(a, b, rect)?;
+    Some([from, to].map(|t| a + (b - a) * t as f32))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use egui::pos2;
+
+    #[test]
+    fn a_line_is_cut_where_it_leaves_the_picture() {
+        let rect = Rect::from_min_max(pos2(10.0, 20.0), pos2(110.0, 70.0));
+        let cut = |a, b| within(rect, [a, b]);
+        let inside = [pos2(20.0, 30.0), pos2(90.0, 60.0)];
+        assert_eq!(cut(inside[0], inside[1]), Some(inside));
+        let through = cut(pos2(-90.0, 45.0), pos2(210.0, 45.0));
+        assert_eq!(through, Some([pos2(10.0, 45.0), pos2(110.0, 45.0)]));
+        assert_eq!(cut(pos2(0.0, 0.0), pos2(200.0, 10.0)), None);
+        // What only touches the border is there, as is a line without a length.
+        let corner = pos2(10.0, 20.0);
+        assert_eq!(cut(pos2(0.0, 30.0), pos2(20.0, 10.0)), Some([corner; 2]));
+        assert_eq!(cut(inside[0], inside[0]), Some([inside[0]; 2]));
+        assert_eq!(cut(pos2(0.0, 0.0), pos2(0.0, 0.0)), None);
     }
-    (from <= to).then(|| [a + d * from, a + d * to])
 }

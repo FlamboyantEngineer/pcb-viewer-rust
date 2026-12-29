@@ -17,51 +17,8 @@ pub type Snapshot = (Arc<Scene3dData>, usize, usize);
 /// A model's meshes, or why there are none.
 type Decoded = Result<PreparedModel, ModelError>;
 
-/// Reads the models through a loader.
-fn from_loader(loader: &mut dyn ModelLoader) -> impl FnMut(&Model3d) -> Decoded {
-    |model| loader.try_load(model).map(PreparedModel::from)
-}
-
-/// Where one step of the conversion ends. It also ends before a model that has to be decoded, unless
-/// that is its first.
-#[derive(Debug, Clone, Copy)]
-pub enum Limit {
-    /// After this many placements, at least one.
-    Placements(usize),
-    /// After placements that cost as much as this many vertices do. This is the same on every machine,
-    /// and needs no clock, which the web does not give a library.
-    Work(usize),
-}
-
 /// What a placement costs beside its vertices, counted in vertices.
 const PLACEMENT: usize = 200;
-
-/// A resumable scene conversion for hosts that load models between frames.
-/// The scene and board must describe the same document. No worker or GL
-/// context is needed. A single model can still take one long step to decode.
-pub struct ComponentBatches {
-    scene: Arc<Scene>,
-    board: Arc<Board>,
-    progress: Progress,
-}
-
-impl ComponentBatches {
-    /// Advance by at most the requested number of placements, returning a
-    /// cumulative snapshot, completed count and total. A zero limit means one.
-    /// The next call after the final snapshot returns None.
-    pub fn next_batch(
-        &mut self,
-        loader: &mut dyn ModelLoader,
-        batch_size: usize,
-    ) -> Option<(Arc<Scene3dData>, usize, usize)> {
-        self.progress.advance(
-            &self.scene,
-            &self.board,
-            &mut from_loader(loader),
-            Limit::Placements(batch_size),
-        )
-    }
-}
 
 #[doc(hidden)]
 pub struct Progress {
@@ -100,12 +57,15 @@ impl Progress {
         }
     }
 
+    /// Adds components that cost as much as `limit` vertices do. That is the same on every machine, and needs no
+    /// clock, which the web does not give a library. The step also ends before a model that has to be
+    /// decoded, unless that is its first.
     pub fn advance(
         &mut self,
         scene: &Scene,
         board: &Board,
         decode: &mut dyn FnMut(&Model3d) -> Decoded,
-        limit: Limit,
+        limit: usize,
     ) -> Option<Snapshot> {
         let start = self.next?;
         let mut done = start;
@@ -113,14 +73,7 @@ impl Progress {
         let data = Arc::make_mut(&mut self.data);
         let before = data.meshes.len();
         let mut work = 0;
-        while done < total {
-            let is_full = match limit {
-                Limit::Placements(most) => done - start >= most.max(1),
-                Limit::Work(most) => work >= most.max(1),
-            };
-            if is_full {
-                break;
-            }
+        while done < total && work < limit {
             let slots = &self.slots[done];
             if done > start && slots.iter().flatten().any(|&i| self.cache[i].is_none()) {
                 break;
@@ -149,7 +102,7 @@ impl Progress {
 impl Scene3dData {
     /// Convert only the nonempty board meshes, retaining scene order. This
     /// performs no file resolution or model loading. A view can display this
-    /// snapshot immediately while a worker calls [`Self::load_components`].
+    /// snapshot immediately while a [`ModelStream`](super::ModelStream) loads the models.
     pub fn board_only(scene: &Scene) -> Self {
         let mut data = Self {
             origin: [
@@ -202,57 +155,9 @@ impl Scene3dData {
     /// Converts a built scene and loads each distinct model once.
     pub fn from_scene(scene: &Scene, board: &Board, loader: &mut dyn ModelLoader) -> Self {
         let mut progress = Progress::new(Arc::new(Self::board_only(scene)), scene, board);
-        let decode = &mut from_loader(loader);
-        while progress
-            .advance(scene, board, decode, Limit::Placements(usize::MAX))
-            .is_some()
-        {}
+        let decode = &mut |model: &Model3d| loader.try_load(model).map(PreparedModel::from);
+        while progress.advance(scene, board, decode, usize::MAX).is_some() {}
         Arc::unwrap_or_clone(progress.data)
-    }
-
-    /// Create a resumable loader from the unfiltered [`Self::board_only`] snapshot.
-    /// The loader owns its state so the caller can return to the UI between steps.
-    pub fn component_batches(
-        self: Arc<Self>,
-        scene: Arc<Scene>,
-        board: Arc<Board>,
-    ) -> ComponentBatches {
-        let progress = Progress::new(self, &scene, &board);
-        ComponentBatches {
-            scene,
-            board,
-            progress,
-        }
-    }
-
-    /// Load models onto an unfiltered [`Self::board_only`] snapshot of the same
-    /// scene. This runs on the calling thread and does not require a GPU.
-    ///
-    /// The callback receives a cumulative snapshot, completed component count
-    /// and total scene component count. Returning false cancels further work.
-    /// Batches end at the requested count (at least one) or before the next
-    /// uncached model, so slow tessellation never blocks an earlier batch.
-    /// The final callback has equal counts, including for an empty scene.
-    ///
-    /// Component IDs are board indices, even when the scene omits some parts.
-    /// Give each snapshot to `Scene3dView::set_data` as it is: the view
-    /// keeps the layers it shows.
-    pub fn load_components(
-        self: Arc<Self>,
-        scene: &Scene,
-        board: &Board,
-        loader: &mut dyn ModelLoader,
-        batch_size: usize,
-        mut publish: impl FnMut(Arc<Self>, usize, usize) -> bool,
-    ) {
-        let mut progress = Progress::new(self, scene, board);
-        let decode = &mut from_loader(loader);
-        let limit = Limit::Placements(batch_size);
-        while let Some((data, done, total)) = progress.advance(scene, board, decode, limit) {
-            if !publish(data, done, total) {
-                break;
-            }
-        }
     }
 
     /// Decode distinct models on a bounded pool. A component is published once

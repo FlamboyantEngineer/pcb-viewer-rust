@@ -918,7 +918,7 @@ impl B<'_> {
             return;
         }
         if l.text.style.metrics == TextMetrics::KiCad
-            && let Some((shape, text)) = kicad_label_with(l, self.label_offset_ratio, th.line)
+            && let Some((shape, text)) = kicad_label(l, self.label_offset_ratio, th.line)
         {
             if shape.len() > 1 {
                 self.push(
@@ -1110,16 +1110,12 @@ impl LabelAxis {
 /// above its wire; a hierarchical label or sheet pin has a small flag one text height long at
 /// the anchor and its text after it. Sheet pins use the opposite flag to the label (an input
 /// pin points out of the sheet). A global label is a flag around its measured text
-/// ([`kicad_global_label`]). `None` for the other kinds, which keep [`label_outline`].
-pub fn kicad_label(l: &NetLabel, offset_ratio: f64) -> Option<(Vec<Point>, Text)> {
-    kicad_label_with(l, offset_ratio, KICAD_PEN_MM as f32)
-}
-
-/// [`kicad_label`] on a sheet whose default line is `line` millimetres wide.
-fn kicad_label_with(l: &NetLabel, offset_ratio: f64, line: f32) -> Option<(Vec<Point>, Text)> {
+/// ([`kicad_global_label`]). `None` for the other kinds, which keep [`label_outline`]. `line` is
+/// the width of the default line of the sheet in millimetres.
+fn kicad_label(l: &NetLabel, offset_ratio: f64, line: f32) -> Option<(Vec<Point>, Text)> {
     let hier = matches!(l.kind, LabelKind::Hierarchical | LabelKind::SheetPin);
     if l.kind == LabelKind::Global {
-        return Some(kicad_global_label_with(l, line));
+        return Some(kicad_global_label(l, line));
     }
     if l.kind != LabelKind::Local && !hier {
         return None;
@@ -1169,12 +1165,7 @@ const KICAD_LABEL_DROP: f64 = 0.0715;
 /// around the text, with a nose at the end where the signal enters (input), leaves (output) or
 /// both (bidirectional, tri-state). It starts at the anchor and runs the way the label's angle
 /// says. PV-DRAW-3.9 gives the measures.
-pub fn kicad_global_label(l: &NetLabel) -> (Vec<Point>, Text) {
-    kicad_global_label_with(l, KICAD_PEN_MM as f32)
-}
-
-/// [`kicad_global_label`] on a sheet whose default line is `line` millimetres wide.
-fn kicad_global_label_with(l: &NetLabel, line: f32) -> (Vec<Point>, Text) {
+fn kicad_global_label(l: &NetLabel, line: f32) -> (Vec<Point>, Text) {
     let h = l.text.style.height as f64;
     let margin = KICAD_LABEL_MARGIN * h;
     let nose = h / 2.0 + margin;

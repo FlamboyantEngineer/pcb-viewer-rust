@@ -15,10 +15,11 @@ Sources: `crates/ecad-model/src/statistics/pads.rs`. Tests: `crates/ecad-model/t
   hole is `ThroughHole`, a surface mounted or BGA land `SurfaceMount`, an edge contact `Connector`. A thermal land, a test
   point, a fiducial and a mechanical land are `ThroughHole` or `NonPlated` with a hole of their own, and `SurfaceMount`
   without one.
-- **23.3** A recorded land without a function takes its type from its hole. The hole of a via makes it a via, and that of a
-  component a `ThroughHole` pad. A hole known to be unplated makes it `NonPlated`. With any other hole it can be a pad or a
-  via: it counts in `unidentified_lands` and nowhere else. Without a hole it is a pad of `Unknown` type. A hole belongs to
-  the land of PV-STAT-15.2.
+- **23.3** A recorded land without a function takes its type from its hole. The hole of a via makes it a via, and that
+  of a component a `ThroughHole` pad. A hole known to be unplated makes it `NonPlated`. With any other hole it can be a
+  pad or a via: it counts in `unidentified_lands` and nowhere else. Without a hole it is a pad of `Unknown` type. A hole
+  belongs to the land of PV-STAT-15.2, and 16.1 says whether it is that of a via. Whether a hole is known to be unplated
+  is that of 13.2. All statistics take a land for a pad, for that of a via or for neither by this rule.
 - **23.4** `sizes` counts the pads by type, shape and the two sides before the pad was turned, the shorter one first, to 1 µm.
   Shapes that are drawn alike have one name: an oval with equal sides is `Round`, and a rounded rectangle is `Rectangle`
   without a radius and `Oval` when its corners meet. A `Custom` pad has the size of its box in its own frame, and so has a

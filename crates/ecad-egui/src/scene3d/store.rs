@@ -68,7 +68,7 @@ pub(crate) fn free_orphans(gl: &Arc<glow::Context>) {
 
 /// The vertices and triangles of a mesh on the GPU. The last view that lets go of them leaves them to
 /// the next paint on their context.
-pub(super) struct Resident {
+pub(crate) struct Resident {
     context: ContextId,
     pub surface: GpuSurface,
     /// The index buffer of the triangles' edges and its length, made when first drawn. `None` when the
@@ -86,7 +86,7 @@ impl Drop for Resident {
 }
 
 /// Bytes of the vertices and triangles of a mesh.
-pub(super) fn bytes_of(mesh: &CpuMesh) -> usize {
+pub(crate) fn bytes_of(mesh: &CpuMesh) -> usize {
     size_of_val(&*mesh.vertices) + size_of_val(&*mesh.indices)
 }
 

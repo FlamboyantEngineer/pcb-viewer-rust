@@ -493,8 +493,9 @@ fn no_near_pair_is_missed() {
     }
     let s = drilling(&b);
     assert_eq!((s.meeting_pairs, s.slots), (meeting, 18));
-    close(s.wall_clearance_um.unwrap().value, walls * 1e3);
-    close(s.center_spacing_um.unwrap().value, centers * 1e3);
+    // Distances are given to 0.1 µm.
+    near(s.wall_clearance_um.unwrap().value, walls * 1e3, 0.051);
+    near(s.center_spacing_um.unwrap().value, centers * 1e3, 0.051);
 }
 
 /// PV-STAT-13.8: distances to the outer edge and to cut-outs, with curves, and holes on or beyond the edge.
@@ -940,6 +941,11 @@ fn density_has_a_mean_and_a_peak() {
     assert_eq!((small.from, small.to), (at(10.0, 0.0), at(15.0, 5.0)));
     // The window is larger than the board.
     close(large.peak_per_cm2, 2.5);
+    // A size that is asked for twice is there once.
+    let mut options = DetailOptions::default();
+    options.windows_mm = vec![5.0, 5.0];
+    let twice = Measurements::new(&b, &StatisticsOptions::default()).drilling(&options);
+    assert_eq!(twice.local_density.len(), 1);
 }
 
 /// PV-STAT-13.10: holes beside the board are in no density, and one at its edge is.

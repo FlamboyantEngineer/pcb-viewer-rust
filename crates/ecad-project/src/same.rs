@@ -82,19 +82,9 @@ fn lies_on(lines: &[Vec<Point>], on: &[Vec<Point>], tolerance: f64) -> bool {
     lines.iter().flatten().all(|&p| {
         on.iter().any(|line| match line[..] {
             [only] => p.distance(only) <= tolerance,
-            _ => (line.windows(2)).any(|ends| distance(p, ends[0], ends[1]) <= tolerance),
+            _ => (line.windows(2)).any(|ends| p.distance_to_segment(ends[0], ends[1]) <= tolerance),
         })
     })
-}
-
-fn distance(p: Point, a: Point, b: Point) -> f64 {
-    let length = a.distance(b);
-    if length == 0.0 {
-        return p.distance(a);
-    }
-    let along = |v: Coord, w: Coord| (v - w) as f64;
-    let dot = along(p.x, a.x) * along(b.x, a.x) + along(p.y, a.y) * along(b.y, a.y);
-    p.distance(a.lerp(b, (dot / length / length).clamp(0.0, 1.0)))
 }
 
 fn ring(contour: &Contour) -> Vec<Point> {

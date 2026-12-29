@@ -61,7 +61,8 @@ computes a field quantity.
   (`line_seeds`, `plane_seeds`, `grid_seeds`). How close lines lie follows from the seeds only.
 - **32.6** `TraceJob` traces one line for each step. Done in steps it gives the lines of `trace`.
 - **32.7** `TraceWork` runs a job on a thread, or in slices between frames where there are no threads.
-  A new job ends the one before, whose lines are dropped however late they come.
+  A new job ends the one before, whose lines are dropped however late they come. A job that fails, as by a panic of the
+  field, ends without lines, and a frame is asked for in which `poll` finds that out.
 - **32.8** `StreamLines::supplied` takes paths of the host. They are never named field lines.
 
 ## PV-FIELD-33 Snapshots

@@ -19,7 +19,8 @@ window, and `edit.rs`, `align.rs`, `hover.rs` and `gizmo.rs` in `crates/ecad-egu
   three angles in degrees. The frame is that of the added scene: for a board the middle of the board at half
   its thickness, X to the right, Y up and Z out of the top (PV-SCN-1). All frames are right-handed. The
   angles turn counter-clockwise seen from the tip of the axis, about the fixed axes, X first, then Y,
-  then Z. The matrix is `T(position) · Rz · Ry · Rx`, for column vectors and stored by columns.
+  then Z. The matrix is `T(position) · Rz · Ry · Rx`, for column vectors and stored by columns. Its sines and cosines are
+  exact at quarter turns, and those of opposite angles have the same digits.
 - **1.3** `Pose::from_transform` gives the angles of a matrix within half a turn of 0, and
   `from_transform_near` those nearest to others, also beyond half a turn: a turn by 5 degrees takes a typed
   270 to 275. With Ry at a quarter turn Rz stays as it was.
@@ -100,6 +101,7 @@ window, and `edit.rs`, `align.rs`, `hover.rs` and `gizmo.rs` in `crates/ecad-egu
   `AssemblyEvent::SelectionGone` tells. `Selected(None)` comes only from a click.
 - **3.10** With editing off, which is the default, the view takes no input and draws nothing for it.
   While it is on, components are still hovered and clicked as before, except in align mode.
+- **3.11** A box is drawn around the selected instance. An edge of it that goes past the eye is drawn as far as it is in front.
 
 ## PV-ASM-4 Faces and edges found in triangles
 

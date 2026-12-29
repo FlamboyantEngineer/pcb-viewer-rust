@@ -301,7 +301,7 @@ impl Scene3dView {
                     Plate::new(
                         &painter,
                         (marker.label.clone(), self.look.text_size),
-                        [self.look.ink, self.look.ground],
+                        self.look.plate(),
                         Align2::LEFT_CENTER,
                         center + vec2(13.0, 0.0),
                     )
@@ -330,7 +330,7 @@ mod tests {
     use crate::assembly::Pose;
     use crate::canvas::fixture::Harness;
     use crate::scene3d::fixture::frame;
-    use crate::scene3d::{Clip, Scene3dData, ViewPreset};
+    use crate::scene3d::{Clip, Scene3dData, Scene3dLook, ViewPreset};
 
     fn block(revision: u64) -> Arc<Scene3dData> {
         let body = Mesh::block("case", [-3.0; 3], [3.0; 3]);
@@ -422,6 +422,32 @@ mod tests {
         assert_eq!(view.camera, previous);
         view.set_data(Arc::default());
         assert_eq!(frame(&mut h, &mut view).unresolved.len(), 3);
+    }
+
+    /// PV-V3D-10.2
+    #[test]
+    fn the_ground_of_a_label_is_as_see_through_as_that_of_others() {
+        for look in [Scene3dLook::default(), Scene3dLook::light()] {
+            let mut h = Harness::new();
+            let (mut view, _) = top(&mut h);
+            view.look = look;
+            view.setup.push(SetupMarker {
+                selected: true,
+                ..marker("a", SetupAnchor::World([0.5, 1.0, 3.0]))
+            });
+            let grounds = |shapes: Vec<egui::epaint::ClippedShape>| -> Vec<Color32> {
+                let rects = shapes.iter().filter_map(|s| match &s.shape {
+                    egui::Shape::Rect(r) if r.stroke.color == Color32::RED => Some(r.fill),
+                    _ => None,
+                });
+                rects.collect()
+            };
+            let shapes = h.shapes(|ui| {
+                view.show(ui, &std::collections::BTreeSet::new());
+            });
+            assert_eq!(grounds(shapes), [view.look.plate()[1]]);
+            assert!(!view.look.plate()[1].is_opaque());
+        }
     }
 
     /// PV-V3D-10.2

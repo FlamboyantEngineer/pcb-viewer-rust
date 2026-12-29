@@ -115,17 +115,21 @@ pub fn phase_degrees(phasors: &Samples<Phasor>, which: Component) -> Option<Samp
     }))
 }
 
-/// Sine and cosine, exact at quarter turns, so a component that is 0 there comes out as 0.
-pub(crate) fn sin_cos(degrees: f64) -> (f64, f64) {
+/// Sine and cosine of an angle in degrees, exact at the quarter turns, so that what is 0 there comes out as 0. Opposite
+/// angles have the same digits.
+#[must_use]
+pub fn sin_cos(degrees: f64) -> (f64, f64) {
     let turn = degrees.rem_euclid(360.0);
     let quarter = (turn / 90.0).floor();
     let (s, c) = (turn - quarter * 90.0).to_radians().sin_cos();
-    match quarter as i32 {
+    let (s, c) = match quarter as i32 {
         1 => (c, -s),
         2 => (-s, -c),
         3 => (-c, s),
         _ => (s, c),
-    }
+    };
+    // Without the sign that a 0 can have by now.
+    (s + 0.0, c + 0.0)
 }
 
 /// The real vectors at the angle `ωt` of the cycle, in degrees. These have a direction to
@@ -199,6 +203,21 @@ mod tests {
             let mirrored = [want[0], -want[1], 0.0];
             assert_eq!(got(TimeSign::Minus, at), Reading::Value(mirrored), "{at}");
         }
+    }
+
+    #[test]
+    fn opposite_angles_have_the_same_digits_and_zero_has_no_sign() {
+        for turn in -400..400 {
+            let degrees = f64::from(turn);
+            let ((s, c), (t, d)) = (sin_cos(degrees), sin_cos(degrees + 180.0));
+            assert_eq!((s, c), (-t, -d), "{turn}");
+            assert!((s - degrees.to_radians().sin()).abs() < 1e-14, "{turn}");
+            assert!([s, c].iter().all(|v| *v != 0.0 || v.is_sign_positive()));
+        }
+        assert_eq!(
+            [0.0, 90.0, 180.0, 270.0].map(|d| sin_cos(d).0),
+            [0.0, 1.0, 0.0, -1.0]
+        );
     }
 
     #[test]

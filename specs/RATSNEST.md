@@ -19,7 +19,8 @@ Sources: `crates/ecad-model/src/ratsnest/`, `crates/ecad-draw/src/board/ratsnest
   pad without a plated hole are pieces of their own.
 - **1.4** Each island of a pour is a piece. A piece made of nothing but pours misses no connection. On a negative plane a zone
   without a fill is copper as far as its outline, and other objects there, which are gaps in the copper, join nothing.
-- **1.5** Graphics on copper with a net are copper: their line, and the area inside when filled.
+- **1.5** Graphics on copper with a net are copper: their line, and the area inside when filled. The edge of a
+  circle or an ellipse is where `Shape::lines` has it, at most 1 µm from the curve.
 - **1.6** Pads of one `Jumper` on one net hang together. `Ratsnest::jumpers` holds a line from each of them to the next when
   the jumper is `drawn`.
 - **1.7** A net without copper has no line, and copper without a net is left out. Copper on two layers that ends at one place

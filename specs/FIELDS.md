@@ -105,7 +105,7 @@ modules in those files, and `field-viewer --verify` for the pixels.
   scale. Samples that are not of a cycle and a frame without a phase are refused.
 - **3.8** `Sampler` takes a function to any meshes: a grid for what lies flat in the board, shared by all
   layers at one height, a divided surface for other large triangles, and else the vertices. It keeps the
-  divided surfaces while the scene has the same revision.
+  divided surfaces while the scene has the same revision. A mesh without points does not count for the size of a grid.
 - **3.9** `FieldLayer::stats` reads the samples at the first call only. Clones and the same layer in other
   colours share the counts, and samples that are added are counted at the next call.
 - **3.10** Layers, planes and `Difference` are in `ecad-scene`, which needs no user interface: a program

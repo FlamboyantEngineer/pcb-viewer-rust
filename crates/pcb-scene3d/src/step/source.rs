@@ -40,55 +40,6 @@ pub struct Frame {
     pub reference: Vec3,
 }
 
-/// Saves the values that have no name of their own beside the ones that have.
-#[cfg(feature = "serde")]
-mod saved {
-    pub(super) mod frame {
-        use super::super::Frame;
-
-        #[derive(serde::Serialize, serde::Deserialize)]
-        struct Named {
-            frame: Frame,
-        }
-
-        pub(crate) fn serialize<S: serde::Serializer>(
-            frame: &Frame,
-            to: S,
-        ) -> Result<S::Ok, S::Error> {
-            serde::Serialize::serialize(&Named { frame: *frame }, to)
-        }
-
-        pub(crate) fn deserialize<'de, D: serde::Deserializer<'de>>(
-            from: D,
-        ) -> Result<Frame, D::Error> {
-            <Named as serde::Deserialize>::deserialize(from).map(|named| named.frame)
-        }
-    }
-
-    pub(super) mod name {
-        use std::borrow::Cow;
-
-        #[derive(serde::Serialize, serde::Deserialize)]
-        struct Named<'a> {
-            name: Cow<'a, str>,
-        }
-
-        pub(crate) fn serialize<S: serde::Serializer>(
-            name: &str,
-            to: S,
-        ) -> Result<S::Ok, S::Error> {
-            serde::Serialize::serialize(&Named { name: name.into() }, to)
-        }
-
-        pub(crate) fn deserialize<'de, D: serde::Deserializer<'de>>(
-            from: D,
-        ) -> Result<String, D::Error> {
-            <Named<'_> as serde::Deserialize>::deserialize(from)
-                .map(|named| named.name.into_owned())
-        }
-    }
-}
-
 /// The surface a face lies on.
 #[derive(Debug, Clone, PartialEq)]
 #[cfg_attr(
@@ -99,7 +50,10 @@ mod saved {
 #[non_exhaustive]
 pub enum Surface {
     /// A plane; the axis is its normal.
-    Plane(#[cfg_attr(feature = "serde", serde(with = "saved::frame"))] Frame),
+    Plane {
+        /// Its origin and normal.
+        frame: Frame,
+    },
     /// A cylinder about the axis.
     Cylinder {
         /// Its axis.
@@ -133,7 +87,10 @@ pub enum Surface {
         minor: f64,
     },
     /// Any other surface, by its name in the file.
-    Other(#[cfg_attr(feature = "serde", serde(with = "saved::name"))] String),
+    Other {
+        /// Such as `B_SPLINE_SURFACE_WITH_KNOTS`.
+        name: String,
+    },
 }
 
 /// The curve an edge runs along.
@@ -157,7 +114,10 @@ pub enum Curve {
         reversed: bool,
     },
     /// Any other curve, by its name in the file.
-    Other(#[cfg_attr(feature = "serde", serde(with = "saved::name"))] String),
+    Other {
+        /// Such as `B_SPLINE_CURVE_WITH_KNOTS`.
+        name: String,
+    },
 }
 
 /// An edge.
@@ -554,42 +514,17 @@ impl Source {
         };
         let a = args(index.face(id)?);
         let turned = turned != index.turned_shells.contains(&shell);
-        let mut bounds = Vec::new();
-        refs(a.get(1)?, &mut bounds);
-        let mut loops = Vec::new();
-        for bound in bounds {
-            let outer = index.record(bound, "FACE_OUTER_BOUND");
-            let b = args(outer.or_else(|| index.record(bound, "FACE_BOUND"))?);
-            let of = as_ref(b.get(1)?)?;
-            let Some(listed) = index.record(of, "EDGE_LOOP") else {
-                // The vertex at the tip of a cone trims nothing.
-                index.records.get(&of)?;
-                continue;
-            };
-            let along = repair::is_false(b.get(2)) == turned;
-            let mut oriented = Vec::new();
-            refs(args(listed).get(1)?, &mut oriented);
-            let mut edges = Vec::new();
-            for o in oriented {
-                let (edge, forward) = match index.record(o, "ORIENTED_EDGE").map(args) {
-                    Some(a) => (as_ref(a.get(3)?)?, !repair::is_false(a.get(4))),
-                    None => (o, true),
-                };
-                if let Entry::Vacant(place) = self.edges.entry(edge) {
-                    place.insert(read_edge(index, edge, scale)?);
+        let mut loops = index.loops(id)?;
+        for Loop { edges, .. } in &mut loops {
+            for coedge in &mut *edges {
+                if let Entry::Vacant(place) = self.edges.entry(coedge.edge) {
+                    place.insert(read_edge(index, coedge.edge, scale)?);
                 }
-                edges.push(Coedge {
-                    edge,
-                    forward: forward == along,
-                });
+                coedge.forward ^= turned;
             }
-            if !along {
+            if turned {
                 edges.reverse();
             }
-            loops.push(Loop {
-                is_outer: outer.is_some(),
-                edges,
-            });
         }
         let face = Face {
             shell,
@@ -1119,14 +1054,14 @@ impl Edge {
                 };
                 (0..=steps).map(point).collect()
             }
-            Curve::Line | Curve::Other(_) => self.ends.to_vec(),
+            Curve::Line | Curve::Other { .. } => self.ends.to_vec(),
         }
     }
 
     /// The point halfway, where the curve is one that this module knows.
     fn middle(&self) -> Option<Vec3> {
         match self.curve {
-            Curve::Other(_) => None,
+            Curve::Other { .. } => None,
             Curve::Line => Some(half(self.ends[0], self.ends[1])),
             Curve::Circle { .. } => self.points().get(32).copied(),
         }
@@ -1190,7 +1125,7 @@ fn read_surface(index: &Index, id: u64, scale: f64) -> Option<Surface> {
     let length = |i: usize| a.get(i).and_then(as_f64).map(|v| v * scale);
     let frame = || Some(index.frame(a.get(1).and_then(as_ref)?, scale));
     Some(match kind.as_str() {
-        "PLANE" => Surface::Plane(frame()?),
+        "PLANE" => Surface::Plane { frame: frame()? },
         "CYLINDRICAL_SURFACE" => Surface::Cylinder {
             frame: frame()?,
             radius: length(2)?,
@@ -1209,7 +1144,7 @@ fn read_surface(index: &Index, id: u64, scale: f64) -> Option<Surface> {
             major: length(2)?,
             minor: length(3)?,
         },
-        _ => Surface::Other(kind),
+        _ => Surface::Other { name: kind },
     })
 }
 
@@ -1230,7 +1165,7 @@ fn read_edge(index: &Index, id: u64, scale: f64) -> Option<Edge> {
             radius: c.get(2).and_then(as_f64)? * scale,
             reversed: repair::is_false(a.get(4)),
         },
-        _ => Curve::Other(kind),
+        _ => Curve::Other { name: kind },
     };
     Some(Edge {
         ends,

@@ -15,10 +15,10 @@ use serde::{Deserialize, Serialize};
 use super::Measurements;
 use super::area::{Region, Xy, millimetres};
 use super::holes::Bore;
-use super::pieces::Split;
+use super::pieces::{LayerPieces, Split};
 use crate::board::NetId;
 use crate::geometry::Point;
-use crate::layer::{Layer, LayerSpan};
+use crate::layer::Layer;
 use crate::sets::Sets;
 use crate::{Owner, statistics::solids};
 
@@ -142,9 +142,11 @@ pub(super) struct Fabric {
     /// The barrels that are uncertain joins, by number, with the pieces that they may join.
     doubtful: Vec<(usize, Vec<usize>)>,
     reach: Vec<Reach>,
+    /// Plated edges that join nothing here, because their place on the board is not to be found.
+    unplaced_edges: usize,
 }
 
-/// The known nets of each piece of a [`Fabric`]. Only the networks ask for them, and the copper of each net takes long.
+/// The known nets of each piece of a [`Fabric`]. The copper of each net takes long, and not every part asks for them.
 pub(super) struct PieceNets(Vec<BTreeSet<NetId>>);
 
 /// The unplated holes at each centre where one is wider than a plated one, the widest first.
@@ -158,16 +160,6 @@ fn wider_drills<'a>(measured: &'a Measurements<'_>) -> HashMap<Point, Vec<&'a Bo
         drills.sort_by_key(|b| std::cmp::Reverse(b.drill.diameter));
     }
     out
-}
-
-/// Whether a plated hole is a via, as in the other groups. A hole that ends inside the board is one too.
-fn is_via(measured: &Measurements<'_>, bore: &Bore) -> Option<bool> {
-    match measured.hole_function(bore) {
-        _ if matches!(bore.owner, Owner::Pad(_)) => Some(false),
-        _ if measured.is_via(bore) => Some(true),
-        Some(_) => Some(false),
-        None => (bore.span != LayerSpan::THROUGH).then_some(true),
-    }
 }
 
 fn join(sets: &mut Sets, pieces: &[usize]) {
@@ -198,6 +190,7 @@ impl Fabric {
             possible: Union(Vec::new()),
             doubtful: Vec::new(),
             reach: vec![Reach::No; count],
+            unplaced_edges: 0,
         };
         out.add_barrels(measured, &mut sets);
         out.join_edges(measured, &mut sets);
@@ -306,7 +299,11 @@ impl Fabric {
                 bore: index,
                 center: bore.center,
                 layers,
-                is_via: is_via(measured, bore),
+                // A pad has the hole that it shares with a via.
+                is_via: match bore.owner {
+                    Owner::Pad(_) => Some(false),
+                    _ => measured.is_known_via(bore),
+                },
                 is_known: is_plated,
                 is_span_known: is_span_known && !is_doubtful,
                 joined: joined.into_iter().flat_map(|(_, own)| own).collect(),
@@ -322,6 +319,7 @@ impl Fabric {
     fn join_edges(&mut self, measured: &Measurements<'_>, sets: &mut Sets) {
         for edge in &measured.source.plated_edges {
             let Some(path) = solids::edge_path(measured, edge) else {
+                self.unplaced_edges += 1;
                 continue;
             };
             // A pen of 2 µm on the edge reaches copper that ends there.
@@ -334,6 +332,16 @@ impl Fabric {
             }
             join(sets, &pieces);
         }
+    }
+
+    /// The note on the plated edges without a place, for [`notes`](super::measure::notes).
+    pub fn edge_note(&self) -> (usize, &'static str, &'static str) {
+        (
+            self.unplaced_edges,
+            "plated-edge",
+            "An end of a plated edge is not on its contour, the contour passes it twice, or there is no such contour. What \
+             the edge joins is unknown.",
+        )
     }
 
     fn set_reach(&mut self, pieces: &[usize], is_confirmed: bool) {
@@ -432,9 +440,15 @@ impl Fabric {
 }
 
 impl PieceNets {
-    /// The known nets of a piece.
+    /// The known nets of a piece: several where a net tie or a short joins them.
     pub fn of(&self, piece: usize) -> Option<&BTreeSet<NetId>> {
         self.0.get(piece)
+    }
+
+    /// Those of the pieces of one layer, in their order.
+    pub fn on(&self, pieces: &LayerPieces) -> &[BTreeSet<NetId>] {
+        let end = pieces.first + pieces.copper.regions.len();
+        self.0.get(pieces.first..end).unwrap_or_default()
     }
 
     /// A piece of each of `count` nets whose copper is all in one network of confirmed joins.

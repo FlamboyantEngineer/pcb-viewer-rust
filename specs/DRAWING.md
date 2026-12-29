@@ -59,8 +59,8 @@ Sources: `crates/ecad-draw/src/`. Tests: `crates/ecad-draw/tests/`, mainly `draw
 - **2.7** The colour of a layer is the one in `BoardColors::layers`, or else that of the source unless
   `source_layers` is off, or else that of the built-in palette.
 - **2.8** A zone without copper and a keep-out are drawn as dashed hairline outlines.
-- **2.9** On a negative plane the antipad reaches `Board::plane_clearance` beyond the hole, or 0.508 mm (20 mil)
-  where the source sets none. It is one value for the board: rules for single nets or holes are not in the model. Where two plane areas overlap, the higher priority wins, then the area inside the other, then
+- **2.9** An antipad is cleared by the rule of fills (1.9). On a negative plane it reaches `Board::plane_clearance` beyond
+  the hole, or 0.508 mm (20 mil) where the source sets none. It is one value for the board: rules for single nets or holes are not in the model. Where two plane areas overlap, the higher priority wins, then the area inside the other, then
   the later one.
 - **2.10** Items are clipped to the stack regions that contain their layer. Via lands, texts and
   dots (strokes without length) are kept or left out whole, by their centre. Flexible regions have
@@ -254,7 +254,8 @@ Sources: `crates/ecad-draw/src/`. Tests: `crates/ecad-draw/tests/`, mainly `draw
   component is taken item by item.
 - **10.3** `Drawing::gap` is the least distance between two objects from edge to edge, with the nearest points and a
   tolerance: 5 µm for each of the two that is a curve drawn as chords (1.5), and none for straight edges, round pads, vias and
-  the ends of tracks. It is 0 when they touch or when one lies within the other.
+  the ends of tracks. It is 0 when they touch or when one lies within the other. Of places that are equally near, as along
+  parallel edges, it is one.
 - **10.4** The distance is seen from above, so objects on different layers can be compared. An object that is on the
   layer of the other one too, such as a via, is measured there. A hole is not the copper around it. The board ends at its edge or at
   the middle of its outline. What clear items take away is no part of an object.

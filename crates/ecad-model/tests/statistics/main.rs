@@ -18,5 +18,6 @@ mod paste;
 mod profile;
 mod protection;
 mod rings;
+mod rules;
 mod spans;
 mod summary;

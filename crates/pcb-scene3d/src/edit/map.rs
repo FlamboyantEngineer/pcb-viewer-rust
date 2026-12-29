@@ -153,12 +153,12 @@ fn looks(source: &Source, bodies: &BTreeSet<u64>) -> Result<Vec<Look>, ModelErro
             };
             whole.extend([around.0, around.1]);
             let form = match &read.surface {
-                Surface::Plane(_) => "plane",
+                Surface::Plane { .. } => "plane",
                 Surface::Cylinder { .. } => "cylinder",
                 Surface::Cone { .. } => "cone",
                 Surface::Sphere { .. } => "sphere",
                 Surface::Torus { .. } => "torus",
-                Surface::Other(name) => name,
+                Surface::Other { name } => name,
             };
             out.push(Look {
                 feature: Feature::Face(face),

@@ -47,7 +47,7 @@ use ecad_model::Board;
 use ecad_model::board::NetId;
 use ecad_model::layer::{Layer, Side};
 use ecad_model::plane::lacks_fill;
-use ecad_model::plane2d::distance;
+use ecad_model::plane2d::{distance, ring_contains};
 
 use crate::analysis::solids::{
     Rings, Slab, area_of, builder, by_net, is_closed, is_erased, metal, positive, ring_region,
@@ -57,7 +57,7 @@ use crate::analysis::{AnalysisOptions, Origin};
 use crate::drills::{Bore, is_through};
 use crate::edges::{Band, SAME_LINE};
 use crate::levels::Levels;
-use crate::mesh::{Xy, contains, ring_area};
+use crate::mesh::{Xy, ring_area};
 use crate::nearest::{Soup, V3};
 use crate::regions::{Section, is_built};
 use crate::surface::{Region, around, bounds, clipped, overlaps};
@@ -880,7 +880,7 @@ fn voids(area: &Region) -> Vec<Void> {
     let make = |hole: Option<(usize, &Vec<Xy>)>| {
         let inside = outlines.iter().filter(|(_, outline)| {
             let corner = outline.first();
-            hole.is_none_or(|(_, hole)| corner.is_some_and(|&p| contains(hole, p)))
+            hole.is_none_or(|(_, hole)| corner.is_some_and(|&p| ring_contains(hole, p)))
         });
         let mut walls: Vec<Wall> = hole
             .and_then(|(_, ring)| Wall::new(ring.clone(), true))

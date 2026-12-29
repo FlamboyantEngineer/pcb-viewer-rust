@@ -19,7 +19,7 @@ use crate::mesh::Mesh;
 use crate::step::source::{
     Body, BodyKind, Bounds, Edge, Face, Finding, Group, OpenLoop, Product, Source, Vec3, bounds,
 };
-use crate::step::{TOLERANCE_MM, decode, encode, surgery};
+use crate::step::{TOLERANCE_MM, encode, surgery, text_of};
 
 /// Sizes of a model or a body.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -173,8 +173,8 @@ impl Model {
         }
         let revision = Revision::of(&bytes);
         let contents = if format == ModelFormat::Step {
-            let text = decode(&plain);
-            is_latin = matches!(text, Cow::Owned(_));
+            let text;
+            (text, is_latin) = text_of(&plain);
             Contents::Exact(Box::new(Source::read(&text)?))
         } else {
             Contents::Triangles(read_bytes_with(&plain, format, &options)?)

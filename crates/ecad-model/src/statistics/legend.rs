@@ -6,6 +6,7 @@ use serde::{Deserialize, Serialize};
 use super::area::{Region, Xy, millimetres, point};
 use super::artwork::{Pieces, WidthSpread, distance, located, of_sides, overlap_pieces, place_in};
 use super::edges::Edges;
+use super::figures::micrometres;
 use super::measure::note;
 use super::{DetailOptions, Located, Measurements, percent};
 use crate::board::Graphic;
@@ -241,7 +242,12 @@ fn thinnest_pen(measured: &Measurements<'_>, layer: Layer, ink: &Pieces) -> Opti
         let place = shows(graphic)?;
         Some(Located {
             owners: vec![Owner::Graphic(i)],
-            ..located(graphic.stroke.width as f64 / 1e3, layer, place, place)
+            ..located(
+                micrometres(graphic.stroke.width as f64 / 1e6),
+                layer,
+                place,
+                place,
+            )
         })
     })
 }
