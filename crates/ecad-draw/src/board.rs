@@ -192,16 +192,23 @@ pub fn board_drawing(board: &Board, options: &BoardOptions) -> Drawing {
 /// The layers `board` can show, back to front as seen from `front`.
 fn stack_order(board: &Board, front: Side) -> Vec<Layer> {
     let back = front.flipped();
+    // The layers with artwork, each once.
+    let mut used: Vec<Layer> = Vec::new();
+    let artwork = (board.zones.iter().map(|z| z.layer))
+        .chain(board.tracks.iter().map(|t| t.layer))
+        .chain(board.graphics.iter().map(|g| g.layer))
+        .chain(board.texts.iter().map(|t| t.layer));
+    for layer in artwork {
+        if !used.contains(&layer) {
+            used.push(layer);
+        }
+    }
     let mut copper = board.copper_layers();
     // D4-5: copper that objects or plane settings name but the layer count leaves out (a
     // wrong count, a stray layer) is drawn too, in stack order.
-    let named = board
-        .zones
+    let named = used
         .iter()
-        .map(|z| z.layer)
-        .chain(board.tracks.iter().map(|t| t.layer))
-        .chain(board.graphics.iter().map(|g| g.layer))
-        .chain(board.texts.iter().map(|t| t.layer))
+        .copied()
         .chain(
             board
                 .pads
@@ -259,27 +266,18 @@ fn stack_order(board: &Board, front: Side) -> Vec<Layer> {
     ]);
     regions::order(board, front, &mut order);
     // Any other layer the board uses.
-    let mut extra: Vec<Layer> = board
-        .graphics
-        .iter()
-        .map(|g| g.layer)
-        .chain(board.texts.iter().map(|t| t.layer))
-        .chain(board.zones.iter().map(|z| z.layer))
-        .chain(board.tracks.iter().map(|t| t.layer))
-        .filter(|l| {
-            matches!(
-                l,
-                Layer::Mechanical(_)
-                    | Layer::User(_)
-                    | Layer::KeepOut
-                    | Layer::Drill
-                    | Layer::Adhesive(_)
-            )
-        })
-        .collect();
-    extra.sort_by_key(|l| l.key());
-    extra.dedup();
-    order.extend(extra);
+    used.retain(|l| {
+        matches!(
+            l,
+            Layer::Mechanical(_)
+                | Layer::User(_)
+                | Layer::KeepOut
+                | Layer::Drill
+                | Layer::Adhesive(_)
+        )
+    });
+    used.sort_by_cached_key(|l| l.key());
+    order.extend(used);
     order.push(Layer::BoardOutline);
     order
 }
