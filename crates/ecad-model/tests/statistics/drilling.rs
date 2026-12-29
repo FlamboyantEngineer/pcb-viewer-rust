@@ -1,6 +1,4 @@
 //! Holes, slots and vias of boards small enough to work out by hand (`specs/STATISTICS-DRILLING.md`).
-#![cfg(feature = "statistics")]
-
 use std::f64::consts::PI;
 
 use ecad_model::board::{Drill, Hole, Pad, PadKind, StackRegion, Via, ViaProtection};
@@ -14,12 +12,7 @@ use ecad_model::statistics::{
 };
 use ecad_model::{Board, Owner};
 
-const TOP: Layer = Layer::TOP_COPPER;
-const BOTTOM: Layer = Layer::BOTTOM_COPPER;
-
-fn at(x: f64, y: f64) -> Point {
-    Point::from_mm(x, y)
-}
+use crate::common::{BOTTOM, TOP, at, near, round_hole as hole, span};
 
 fn board(copper: u8) -> Board {
     Board {
@@ -31,22 +24,6 @@ fn board(copper: u8) -> Board {
 fn drilling(board: &Board) -> DrillingStatistics {
     let measured = Measurements::new(board, &StatisticsOptions::default());
     measured.drilling(&DetailOptions::default())
-}
-
-fn span(from: Layer, to: Layer) -> LayerSpan {
-    LayerSpan { from, to }
-}
-
-fn hole(x: f64, y: f64, diameter: f64, plated: bool) -> Hole {
-    Hole {
-        position: at(x, y),
-        drill: Drill {
-            diameter: mm(diameter),
-            plated,
-            ..Drill::default()
-        },
-        ..Hole::default()
-    }
 }
 
 /// An unplated slot, turned by `rotation` degrees.
@@ -77,7 +54,7 @@ fn stack() -> Vec<StackEntry> {
 
 #[track_caller]
 fn close(value: f64, expected: f64) {
-    assert!((value - expected).abs() < 1e-3, "{value} is not {expected}");
+    near(value, expected, 1e-3);
 }
 
 fn has_note(s: &DrillingStatistics, code: &str, times: u32) -> bool {

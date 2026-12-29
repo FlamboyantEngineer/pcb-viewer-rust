@@ -1,6 +1,4 @@
 //! Stack-ups with known sums (`specs/STATISTICS-CONSTRUCTION.md`).
-#![cfg(feature = "statistics")]
-
 use ecad_model::Board;
 use ecad_model::board::StackRegion;
 use ecad_model::geometry::{Contour, Point, Polygon, mm};
@@ -8,6 +6,8 @@ use ecad_model::layer::{Layer, Side, StackEntry, StackMaterial};
 use ecad_model::stackup::{DielectricKind, MaterialProperties};
 use ecad_model::statistics::construction::{ConstructionStatistics, DataCount};
 use ecad_model::statistics::{DetailOptions, Measurements, Provenance, StatisticsOptions};
+
+use crate::common::near;
 
 const CORE: Option<DielectricKind> = Some(DielectricKind::Core);
 const PREPREG: Option<DielectricKind> = Some(DielectricKind::Prepreg);
@@ -52,8 +52,7 @@ fn codes(found: &ConstructionStatistics) -> Vec<&str> {
 
 #[track_caller]
 fn close(value: impl Into<Option<f64>>, expected: f64) {
-    let value = value.into().expect("a value");
-    assert!((value - expected).abs() < 1e-6, "{value} is not {expected}");
+    near(value, expected, 1e-6);
 }
 
 /// Four layers: prepregs of two sheets on top and one at the bottom around a core.

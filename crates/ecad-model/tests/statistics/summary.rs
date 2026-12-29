@@ -1,13 +1,10 @@
 //! Areas, holes and layers of boards small enough to work out by hand (`specs/STATISTICS.md`).
-#![cfg(feature = "statistics")]
-
-use std::f64::consts::PI;
 
 use ecad_model::board::{
     Drill, Graphic, Hole, Pad, PadKind, PadShape, StackRegion, Track, Via, ViaMask, ViaProtection,
     Zone,
 };
-use ecad_model::geometry::{Contour, Dash, Point, Polygon, Shape, Size, Stroke, Text, mm};
+use ecad_model::geometry::{Dash, Polygon, Shape, Size, Stroke, Text, mm};
 use ecad_model::layer::{Layer, LayerInfo, LayerSpan, Side, StackEntry, StackMaterial};
 use ecad_model::stackup::{DielectricKind, Stackup};
 use ecad_model::statistics::{
@@ -16,18 +13,7 @@ use ecad_model::statistics::{
 };
 use ecad_model::{Board, Owner};
 
-const TOP: Layer = Layer::TOP_COPPER;
-const BOTTOM: Layer = Layer::BOTTOM_COPPER;
-const MASK: Layer = Layer::SolderMask(Side::Top);
-const SILK: Layer = Layer::Silkscreen(Side::Top);
-
-fn at(x: f64, y: f64) -> Point {
-    Point::from_mm(x, y)
-}
-
-fn rect(x: f64, y: f64, w: f64, h: f64) -> Contour {
-    Contour::rect(at(x, y), at(x + w, y + h))
-}
+use crate::common::{BOTTOM, MASK, SILK, TOP, area, at, disc, near, rect};
 
 /// A board of 20 mm by 10 mm with mask and silkscreen layers.
 fn board(copper: u8) -> Board {
@@ -40,27 +26,9 @@ fn board(copper: u8) -> Board {
     }
 }
 
-fn area(layer: Layer, contour: Contour) -> Graphic {
-    Graphic {
-        filled: true,
-        ..Graphic::new(
-            layer,
-            Shape::Polygon(Polygon::simple(contour)),
-            Stroke {
-                width: -1,
-                ..Stroke::default()
-            },
-        )
-    }
-}
-
-fn disc(diameter: f64) -> f64 {
-    PI * diameter * diameter / 4.0
-}
-
 #[track_caller]
 fn close(value: f64, expected: f64) {
-    assert!((value - expected).abs() < 1e-3, "{value} is not {expected}");
+    near(value, expected, 1e-3);
 }
 
 #[track_caller]

@@ -1,25 +1,14 @@
 //! Local copper of boards small enough to work out by hand (`specs/STATISTICS-DENSITY.md`).
-#![cfg(feature = "statistics")]
-
 use std::f64::consts::PI;
 
 use ecad_model::Board;
 use ecad_model::board::{Graphic, StackRegion, Via};
 use ecad_model::geometry::{Contour, Point, Polygon, Shape, Stroke, mm};
-use ecad_model::layer::{Layer, StackEntry, StackMaterial};
+use ecad_model::layer::{Layer, StackMaterial};
 use ecad_model::statistics::density::DensityStatistics;
 use ecad_model::statistics::{DetailOptions, Located, Measurements, StatisticsOptions};
 
-const TOP: Layer = Layer::TOP_COPPER;
-const BOTTOM: Layer = Layer::BOTTOM_COPPER;
-
-fn at(x: f64, y: f64) -> Point {
-    Point::from_mm(x, y)
-}
-
-fn rect(x: f64, y: f64, w: f64, h: f64) -> Contour {
-    Contour::rect(at(x, y), at(x + w, y + h))
-}
+use crate::common::{BOTTOM, TOP, at, entry, near, rect};
 
 /// Copper as a Gerber file draws it: an area without a net.
 fn copper(layer: Layer, contour: Contour) -> Graphic {
@@ -50,8 +39,7 @@ fn codes(found: &DensityStatistics) -> Vec<&str> {
 
 #[track_caller]
 fn close(value: impl Into<Option<f64>>, expected: f64) {
-    let value = value.into().expect("a value");
-    assert!((value - expected).abs() < 2e-3, "{value} is not {expected}");
+    near(value, expected, 2e-3);
 }
 
 #[track_caller]
@@ -191,15 +179,6 @@ fn opposing_layers_are_compared() {
     let first = at(102.5, 52.5);
     place(local.peak_points.as_ref(), 100.0, first, first);
     close(local.rms_points, 7500.0_f64.sqrt());
-}
-
-fn entry(material: StackMaterial, layer: Option<Layer>, thickness: f64) -> StackEntry {
-    StackEntry {
-        material,
-        layer,
-        thickness: mm(thickness),
-        ..StackEntry::default()
-    }
 }
 
 /// PV-STAT-12.9: the moment weighs copper by its thickness and its height above the middle of the stack-up.

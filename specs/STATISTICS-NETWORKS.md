@@ -4,7 +4,7 @@
 lengths, clearances and test access of each net. The areas are those of [STATISTICS.md](STATISTICS.md).
 
 Sources: `crates/ecad-model/src/statistics/networks.rs`, `fabric.rs` and `plating.rs`. Tests:
-`crates/ecad-model/tests/statistics_networks.rs`.
+`crates/ecad-model/tests/statistics/networks.rs`.
 
 ## PV-STAT-22 Networks and nets
 

@@ -1,6 +1,4 @@
 //! Pads by kind, shape and size, and their pitch (`specs/STATISTICS-PADS.md`).
-#![cfg(feature = "statistics")]
-
 use std::f64::consts::PI;
 
 use ecad_model::board::{
@@ -9,21 +7,13 @@ use ecad_model::board::{
 use ecad_model::fabrication::{
     Evidence, Flash, HoleFunction, HoleRecord, LandFunction, LandRecord,
 };
-use ecad_model::geometry::{Contour, Coord, Point, Polygon, Shape, Size, Stroke, mm};
+use ecad_model::geometry::{Contour, Coord, Polygon, Shape, Size, Stroke, mm};
 use ecad_model::layer::{Layer, LayerInfo, LayerSpan, Side};
 use ecad_model::statistics::pads::{PadMounting, PadOutline, PadSide, PadStatistics};
 use ecad_model::statistics::{DetailOptions, Interval, Measurements, StatisticsOptions};
 use ecad_model::{Board, Owner};
 
-const TOP: Layer = Layer::TOP_COPPER;
-
-fn at(x: f64, y: f64) -> Point {
-    Point::from_mm(x, y)
-}
-
-fn rect(x: f64, y: f64, w: f64, h: f64) -> Contour {
-    Contour::rect(at(x, y), at(x + w, y + h))
-}
+use crate::common::{TOP, at, near, rect};
 
 fn board() -> Board {
     Board {
@@ -73,7 +63,7 @@ fn top(board: &Board) -> PadSide {
 
 #[track_caller]
 fn close(value: f64, expected: f64) {
-    assert!((value - expected).abs() < 2e-3, "{value} is not {expected}");
+    near(value, expected, 2e-3);
 }
 
 fn code_count(statistics: &PadStatistics, code: &str) -> Option<u32> {

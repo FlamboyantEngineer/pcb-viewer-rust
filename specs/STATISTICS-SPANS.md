@@ -2,7 +2,7 @@
 
 `DetailedStatistics::spans`, or `Measurements::spans`, gives the layers that vias join and how vias follow each other.
 
-Sources: `crates/ecad-model/src/statistics/spans.rs`. Tests: `crates/ecad-model/tests/statistics_spans.rs`.
+Sources: `crates/ecad-model/src/statistics/spans.rs`. Tests: `crates/ecad-model/tests/statistics/spans.rs`.
 
 ## PV-STAT-20 Via spans, stacks and chains
 

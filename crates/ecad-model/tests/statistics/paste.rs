@@ -1,75 +1,19 @@
 //! Apertures of the paste stencil and what they cover, by hand (`specs/STATISTICS-PASTE.md`).
-#![cfg(feature = "statistics")]
-
 use std::f64::consts::PI;
 
-use ecad_model::board::{Drill, Graphic, Hole, Pad, PadKind, PadShape, Via};
+use ecad_model::board::{Drill, Graphic, Pad, PadKind, PadShape, Via};
 use ecad_model::fabrication::{LandFunction, LandRecord};
-use ecad_model::geometry::{Contour, Point, Polygon, Shape, Size, Stroke, mm};
+use ecad_model::geometry::{Size, Stroke, mm};
 use ecad_model::layer::{Layer, LayerInfo, LayerSpan, Side};
 use ecad_model::statistics::paste::{PasteSide, PasteStatistics};
-use ecad_model::statistics::{
-    DetailOptions, Located, Measurements, MinimumState, StatisticsOptions,
-};
-use ecad_model::{Board, Diagnostic, Owner};
+use ecad_model::statistics::{DetailOptions, Measurements, MinimumState, StatisticsOptions};
+use ecad_model::{Board, Owner};
 
-const TOP: Layer = Layer::TOP_COPPER;
-
-fn at(x: f64, y: f64) -> Point {
-    Point::from_mm(x, y)
-}
-
-fn rect(x: f64, y: f64, w: f64, h: f64) -> Contour {
-    Contour::rect(at(x, y), at(x + w, y + h))
-}
-
-fn area(layer: Layer, contour: Contour) -> Graphic {
-    Graphic {
-        filled: true,
-        ..Graphic::new(
-            layer,
-            Shape::Polygon(Polygon::simple(contour)),
-            Stroke {
-                width: -1,
-                ..Stroke::default()
-            },
-        )
-    }
-}
-
-fn dot(layer: Layer, x: f64, y: f64, diameter: f64) -> Graphic {
-    let ring = Shape::Circle {
-        center: at(x, y),
-        radius: mm(diameter / 2.0),
-    };
-    Graphic {
-        filled: true,
-        ..Graphic::new(layer, ring, Stroke::default())
-    }
-}
-
-fn hole(position: Point, drill: Drill) -> Hole {
-    Hole {
-        position,
-        drill,
-        ..Hole::default()
-    }
-}
+use crate::common::{TOP, area, at, codes, dot, hole, measured, near, rect};
 
 #[track_caller]
 fn close(value: f64, expected: f64) {
-    assert!((value - expected).abs() < 1e-2, "{value} is not {expected}");
-}
-
-#[track_caller]
-fn measured(value: Option<&Located>, expected: f64) -> [Point; 2] {
-    let found = value.expect("a place");
-    close(found.value, expected);
-    [found.from, found.to]
-}
-
-fn codes(notes: &[Diagnostic]) -> Vec<(&str, Option<u32>)> {
-    notes.iter().map(|n| (n.code.as_str(), n.count)).collect()
+    near(value, expected, 1e-2);
 }
 
 const PASTE: Layer = Layer::SolderPaste(Side::Top);

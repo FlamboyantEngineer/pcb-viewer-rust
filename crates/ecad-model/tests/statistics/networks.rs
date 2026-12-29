@@ -1,7 +1,4 @@
 //! Networks, nets and test access of boards small enough to work out by hand (`specs/STATISTICS-NETWORKS.md`).
-#![cfg(feature = "statistics")]
-
-use std::f64::consts::PI;
 
 use ecad_model::board::{
     Component, Drill, EdgeContour, Graphic, Hole, Net, Pad, PadKind, PadShape, PinRef, PlatedEdge,
@@ -10,29 +7,13 @@ use ecad_model::board::{
 use ecad_model::fabrication::{
     Evidence, Flash, HoleFunction, HoleRecord, LandFunction, LandRecord,
 };
-use ecad_model::geometry::{Contour, Point, Polygon, Shape, Size, Stroke, mm};
+use ecad_model::geometry::{Point, Polygon, Shape, Size, Stroke, mm};
 use ecad_model::layer::{Layer, LayerSpan, Side, StackEntry, StackMaterial};
 use ecad_model::statistics::networks::{NetStatistics, NetworkStatistics, TestAccess};
 use ecad_model::statistics::{DetailOptions, Measurements, MinimumState, StatisticsOptions};
 use ecad_model::{Board, Owner};
 
-const TOP: Layer = Layer::TOP_COPPER;
-const BOTTOM: Layer = Layer::BOTTOM_COPPER;
-
-fn at(x: f64, y: f64) -> Point {
-    Point::from_mm(x, y)
-}
-
-fn rect(x: f64, y: f64, w: f64, h: f64) -> Contour {
-    Contour::rect(at(x, y), at(x + w, y + h))
-}
-
-fn only(layer: Layer) -> LayerSpan {
-    LayerSpan {
-        from: layer,
-        to: layer,
-    }
-}
+use crate::common::{BOTTOM, TOP, at, disc, only, rect};
 
 /// A board of 40 mm by 20 mm with the nets A, B and C: 1 mm of laminate between foils of 0.1 mm.
 fn board() -> Board {
@@ -113,10 +94,6 @@ fn close(value: impl Into<Option<f64>>, expected: f64) {
     let value = value.into().expect("a value");
     let is_near = (value - expected).abs() <= 1e-3 * expected.abs().max(0.1);
     assert!(is_near, "{value} is not {expected}");
-}
-
-fn disc(diameter: f64) -> f64 {
-    PI * diameter * diameter / 4.0
 }
 
 /// Net A runs from U1 on top through a via to U2 at the bottom. B has one pin. C has two that nothing joins.

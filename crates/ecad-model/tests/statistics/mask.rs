@@ -1,78 +1,20 @@
 //! Openings, webs and coverage of the solder mask, by hand (`specs/STATISTICS-MASK.md`).
-#![cfg(feature = "statistics")]
-
 use std::f64::consts::PI;
 
-use ecad_model::board::{Drill, Graphic, Hole, Pad, PadShape, StackRegion, Track, Via, ViaMask};
+use ecad_model::board::{Drill, Graphic, Pad, PadShape, StackRegion, Track, Via, ViaMask};
 use ecad_model::fabrication::{LandDefinition, LandRecord};
 use ecad_model::geometry::{Contour, Point, Polygon, Shape, Size, Stroke, mm};
-use ecad_model::layer::{Layer, LayerInfo, LayerSpan, Side, StackEntry, StackMaterial};
+use ecad_model::layer::{Layer, LayerInfo, LayerSpan, StackEntry, StackMaterial};
 use ecad_model::statistics::mask::{MaskSide, MaskStatistics};
-use ecad_model::statistics::{
-    DetailOptions, Located, Measurements, MinimumState, StatisticsOptions,
-};
-use ecad_model::{Board, Diagnostic, Owner};
+use ecad_model::statistics::{DetailOptions, Measurements, MinimumState, StatisticsOptions};
+use ecad_model::{Board, Owner};
 
-const TOP: Layer = Layer::TOP_COPPER;
-
-fn at(x: f64, y: f64) -> Point {
-    Point::from_mm(x, y)
-}
-
-fn rect(x: f64, y: f64, w: f64, h: f64) -> Contour {
-    Contour::rect(at(x, y), at(x + w, y + h))
-}
-
-fn area(layer: Layer, contour: Contour) -> Graphic {
-    Graphic {
-        filled: true,
-        ..Graphic::new(
-            layer,
-            Shape::Polygon(Polygon::simple(contour)),
-            Stroke {
-                width: -1,
-                ..Stroke::default()
-            },
-        )
-    }
-}
-
-fn dot(layer: Layer, x: f64, y: f64, diameter: f64) -> Graphic {
-    let ring = Shape::Circle {
-        center: at(x, y),
-        radius: mm(diameter / 2.0),
-    };
-    Graphic {
-        filled: true,
-        ..Graphic::new(layer, ring, Stroke::default())
-    }
-}
-
-fn hole(position: Point, drill: Drill) -> Hole {
-    Hole {
-        position,
-        drill,
-        ..Hole::default()
-    }
-}
+use crate::common::{MASK, TOP, area, at, codes, dot, hole, measured, near, rect};
 
 #[track_caller]
 fn close(value: f64, expected: f64) {
-    assert!((value - expected).abs() < 1e-2, "{value} is not {expected}");
+    near(value, expected, 1e-2);
 }
-
-#[track_caller]
-fn measured(value: Option<&Located>, expected: f64) -> [Point; 2] {
-    let found = value.expect("a place");
-    close(found.value, expected);
-    [found.from, found.to]
-}
-
-fn codes(notes: &[Diagnostic]) -> Vec<(&str, Option<u32>)> {
-    notes.iter().map(|n| (n.code.as_str(), n.count)).collect()
-}
-
-const MASK: Layer = Layer::SolderMask(Side::Top);
 
 /// A board of 20 mm by 10 mm with a solder mask on top.
 fn board() -> Board {

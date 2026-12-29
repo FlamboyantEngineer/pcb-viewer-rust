@@ -1,28 +1,18 @@
 //! Copper coverage, boundaries, pieces and conductors of boards small enough to work out by hand
 //! (`specs/STATISTICS-COPPER.md`).
-#![cfg(feature = "statistics")]
-
 use std::f64::consts::PI;
 
 use ecad_model::board::{
     Drill, EdgeContour, Graphic, Hole, NetId, Pad, PadShape, PlatedEdge, Track, Via,
 };
 use ecad_model::fabrication::{Evidence, HoleRecord, LandRecord};
-use ecad_model::geometry::{Contour, Point, Polygon, Shape, Size, Stroke, mm};
+use ecad_model::geometry::{Point, Polygon, Shape, Size, Stroke, mm};
 use ecad_model::layer::{Layer, LayerSpan};
 use ecad_model::statistics::copper::{CopperIslands, CopperLayer, CopperStatistics};
 use ecad_model::statistics::{DetailOptions, Measurements, StatisticsOptions};
 use ecad_model::{Board, Owner};
 
-const TOP: Layer = Layer::TOP_COPPER;
-
-fn at(x: f64, y: f64) -> Point {
-    Point::from_mm(x, y)
-}
-
-fn rect(x: f64, y: f64, w: f64, h: f64) -> Contour {
-    Contour::rect(at(x, y), at(x + w, y + h))
-}
+use crate::common::{TOP, at, near, rect};
 
 /// A board of 20 mm by 10 mm with two copper layers.
 fn board() -> Board {
@@ -93,8 +83,7 @@ fn codes(statistics: &CopperStatistics) -> Vec<(&str, Option<u32>)> {
 
 #[track_caller]
 fn close(value: impl Into<Option<f64>>, expected: f64) {
-    let value = value.into().expect("a value");
-    assert!((value - expected).abs() < 2e-3, "{value} is not {expected}");
+    near(value, expected, 2e-3);
 }
 
 /// PV-STAT-11.1, 11.2: shares of the drilled board, and the boundary with the walls of holes.

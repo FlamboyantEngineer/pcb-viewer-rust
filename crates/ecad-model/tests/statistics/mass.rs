@@ -1,16 +1,13 @@
 //! Material quantities, mass and inertia of boards small enough to work out by hand (`specs/STATISTICS-MASS.md`).
-#![cfg(feature = "statistics")]
-
-use std::f64::consts::PI;
 
 use ecad_model::Board;
 use ecad_model::Owner;
 use ecad_model::board::{
-    BoardText, Drill, EdgeContour, Hole, HoleFill, Pad, PadKind, PadShape, PlatedEdge, StackRegion,
-    Track, Via, ViaMask, ViaProtection, Zone,
+    BoardText, Drill, EdgeContour, Hole, HoleFill, Pad, PadKind, PlatedEdge, StackRegion, Track,
+    Via, ViaMask, ViaProtection, Zone,
 };
 use ecad_model::fabrication::{DiameterBasis, Evidence, HoleFunction, HoleRecord};
-use ecad_model::geometry::{Contour, Point, Polygon, Shape, Size, Text, mm};
+use ecad_model::geometry::{Polygon, Shape, Text, mm};
 use ecad_model::layer::{Layer, LayerInfo, LayerSpan, Side, StackEntry, StackMaterial};
 use ecad_model::stackup::{MaterialProperties, SurfaceFinish};
 use ecad_model::statistics::mass::{
@@ -19,25 +16,7 @@ use ecad_model::statistics::mass::{
 };
 use ecad_model::statistics::{DetailOptions, Measurements, Provenance, StatisticsOptions};
 
-const TOP: Layer = Layer::TOP_COPPER;
-const BOTTOM: Layer = Layer::BOTTOM_COPPER;
-
-fn at(x: f64, y: f64) -> Point {
-    Point::from_mm(x, y)
-}
-
-fn rect(x: f64, y: f64, w: f64, h: f64) -> Contour {
-    Contour::rect(at(x, y), at(x + w, y + h))
-}
-
-fn entry(material: StackMaterial, layer: Option<Layer>, thickness: f64) -> StackEntry {
-    StackEntry {
-        layer,
-        material,
-        thickness: mm(thickness),
-        ..StackEntry::default()
-    }
-}
+use crate::common::{BOTTOM, MASK, TOP, at, disc, entry, land, only, rect};
 
 /// A dielectric of 2 g/cm³ and 1 J/(g·K).
 fn laminate(thickness: f64) -> StackEntry {
@@ -62,19 +41,6 @@ fn board() -> Board {
     }
 }
 
-fn land(x: f64, y: f64, w: f64, h: f64, layer: Layer) -> Pad {
-    Pad {
-        position: at(x, y),
-        shape: PadShape::Rect,
-        size: Size::new(mm(w), mm(h)),
-        copper: Some(LayerSpan {
-            from: layer,
-            to: layer,
-        }),
-        ..Pad::default()
-    }
-}
-
 fn mass(board: &Board) -> MassStatistics {
     with(board, &DetailOptions::default())
 }
@@ -87,10 +53,6 @@ fn typical() -> DetailOptions {
     let mut options = DetailOptions::default();
     options.typical_materials = true;
     options
-}
-
-fn disc(diameter: f64) -> f64 {
-    PI * diameter * diameter / 4.0
 }
 
 #[track_caller]
@@ -467,7 +429,6 @@ fn thin_films_are_not_in_the_structural_subtotal() {
     assert!(has(&m, "thin-films"));
 }
 
-const MASK: Layer = Layer::SolderMask(Side::Top);
 const INK: Layer = Layer::Silkscreen(Side::Top);
 
 fn material(density: f64, heat: &str) -> MaterialProperties {
@@ -938,13 +899,6 @@ fn a_back_drill_takes_the_wall_away() {
         ..Hole::default()
     });
     assert!((volume(&b) - ring * 0.6).abs() < 1e-5);
-}
-
-fn only(layer: Layer) -> LayerSpan {
-    LayerSpan {
-        from: layer,
-        to: layer,
-    }
 }
 
 /// PV-STAT-21.1, 21.9: a thickness that the reader filled in gives no volume, mass or height.

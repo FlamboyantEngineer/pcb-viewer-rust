@@ -1,6 +1,4 @@
 //! Closed vias and vias in pads of boards small enough to work out by hand (`specs/STATISTICS-PROTECTION.md`).
-#![cfg(feature = "statistics")]
-
 use std::f64::consts::PI;
 
 use ecad_model::board::{
@@ -9,20 +7,14 @@ use ecad_model::board::{
 use ecad_model::fabrication::{
     DiameterBasis, Evidence, Flash, HoleFunction, HoleRecord, LandFunction, LandRecord,
 };
-use ecad_model::geometry::{Contour, Point, Shape, Size, Stroke, mm};
+use ecad_model::geometry::{Contour, Shape, Size, Stroke, mm};
 use ecad_model::layer::{Layer, LayerInfo, LayerSpan, Side, StackEntry, StackMaterial};
 use ecad_model::statistics::mass::MassPart;
 use ecad_model::statistics::protection::{ArtworkCounts, ProtectionStatistics, SideCount};
 use ecad_model::statistics::{DetailOptions, Measurements, Provenance, StatisticsOptions};
 use ecad_model::{Board, Owner};
 
-const TOP: Layer = Layer::TOP_COPPER;
-const BOTTOM: Layer = Layer::BOTTOM_COPPER;
-const MASK: Layer = Layer::SolderMask(Side::Top);
-
-fn at(x: f64, y: f64) -> Point {
-    Point::from_mm(x, y)
-}
+use crate::common::{BOTTOM, MASK, TOP, at, near};
 
 /// A board of 20 mm by 10 mm with two mask layers.
 fn board(copper: u8) -> Board {
@@ -88,7 +80,7 @@ fn artwork(counts: Option<ArtworkCounts>) -> [usize; 3] {
 
 #[track_caller]
 fn close(value: f64, expected: f64) {
-    assert!((value - expected).abs() < 1e-4, "{value} is not {expected}");
+    near(value, expected, 1e-4);
 }
 
 fn has_note(s: &ProtectionStatistics, code: &str) -> bool {

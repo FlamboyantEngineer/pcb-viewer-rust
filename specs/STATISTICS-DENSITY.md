@@ -2,7 +2,7 @@
 
 `Measurements::density` gives the local coverage of each copper layer and compares opposing layers.
 
-Sources: `crates/ecad-model/src/statistics/density.rs`. Tests: `crates/ecad-model/tests/statistics_density.rs`.
+Sources: `crates/ecad-model/src/statistics/density.rs`. Tests: `crates/ecad-model/tests/statistics/density.rs`.
 
 ## PV-STAT-12 Local copper density and layer balance
 

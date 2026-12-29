@@ -4,7 +4,7 @@
 pads. The shared measures are in [STATISTICS.md](STATISTICS.md), PV-STAT-7.
 
 Sources: `crates/ecad-model/src/statistics/paste.rs`, `artwork.rs` and `measure.rs`. Tests:
-`crates/ecad-model/tests/statistics_paste.rs`.
+`crates/ecad-model/tests/statistics/paste.rs`.
 
 ## PV-STAT-24 Paste artwork and pad coverage
 

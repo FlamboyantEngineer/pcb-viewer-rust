@@ -1,7 +1,5 @@
 //! Widths and clearances of copper on boards small enough to work out by hand (`specs/STATISTICS-CONDUCTORS.md`).
-#![cfg(feature = "statistics")]
-
-use ecad_model::board::{Drill, Graphic, Hole, NetId, Pad, PadShape, Track, Via, Zone};
+use ecad_model::board::{Graphic, Hole, NetId, Pad, PadShape, Track, Via, Zone};
 use ecad_model::fabrication::{Evidence, HoleFunction, HoleRecord};
 use ecad_model::geometry::{Contour, Point, Polygon, Shape, Size, Stroke, mm};
 use ecad_model::layer::{Layer, LayerSpan};
@@ -13,16 +11,7 @@ use ecad_model::statistics::{
 };
 use ecad_model::{Board, Owner};
 
-const TOP: Layer = Layer::TOP_COPPER;
-const BOTTOM: Layer = Layer::BOTTOM_COPPER;
-
-fn at(x: f64, y: f64) -> Point {
-    Point::from_mm(x, y)
-}
-
-fn rect(x: f64, y: f64, w: f64, h: f64) -> Contour {
-    Contour::rect(at(x, y), at(x + w, y + h))
-}
+use crate::common::{BOTTOM, TOP, at, near, rect, round_hole as hole};
 
 /// A board of 30 mm by 20 mm with two copper layers.
 fn board() -> Board {
@@ -52,18 +41,6 @@ fn track(from: Point, to: Point, width: f64, net: Option<NetId>) -> Track {
     }
 }
 
-fn hole(x: f64, y: f64, diameter: f64, plated: bool) -> Hole {
-    Hole {
-        position: at(x, y),
-        drill: Drill {
-            diameter: mm(diameter),
-            plated,
-            ..Drill::default()
-        },
-        ..Hole::default()
-    }
-}
-
 fn statistics(board: &Board) -> ConductorStatistics {
     Measurements::new(board, &StatisticsOptions::default()).conductors(&DetailOptions::default())
 }
@@ -85,7 +62,7 @@ fn codes(statistics: &ConductorStatistics) -> Vec<(&str, Option<u32>)> {
 /// Within 2 µm, which is what the chords of round ends leave.
 #[track_caller]
 fn close(value: f64, expected: f64) {
-    assert!((value - expected).abs() < 2.0, "{value} is not {expected}");
+    near(value, expected, 2.0);
 }
 
 #[track_caller]

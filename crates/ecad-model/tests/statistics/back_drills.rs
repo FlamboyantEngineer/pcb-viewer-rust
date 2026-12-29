@@ -1,11 +1,9 @@
 //! Back drilled holes of boards small enough to work out by hand (`specs/STATISTICS-DRILLING.md`).
-#![cfg(feature = "statistics")]
-
 use std::f64::consts::PI;
 
-use ecad_model::board::{Drill, Hole, Pad, PadShape, StackRegion, Via, ViaProtection};
+use ecad_model::board::{Drill, Hole, StackRegion, Via, ViaProtection};
 use ecad_model::fabrication::{DiameterBasis, Evidence, HoleFunction, HoleRecord};
-use ecad_model::geometry::{Contour, Point, Polygon, Size, mm};
+use ecad_model::geometry::{Contour, Polygon, mm};
 use ecad_model::layer::{Layer, LayerSpan, StackEntry, StackMaterial};
 use ecad_model::statistics::drilling::DrillingStatistics;
 use ecad_model::statistics::mass::{InterconnectKind, MassStatistics};
@@ -14,19 +12,10 @@ use ecad_model::statistics::{
 };
 use ecad_model::{Board, Owner};
 
-const TOP: Layer = Layer::TOP_COPPER;
-const BOTTOM: Layer = Layer::BOTTOM_COPPER;
+use crate::common::{BOTTOM, TOP, at, land, near, span};
 
 /// The area of a circle for each square millimetre of its diameter.
 const DISC: f64 = PI / 4.0;
-
-fn at(x: f64, y: f64) -> Point {
-    Point::from_mm(x, y)
-}
-
-fn span(from: Layer, to: Layer) -> LayerSpan {
-    LayerSpan { from, to }
-}
 
 /// Foils of 0.05 mm with these dielectrics between them, on a board of 20 mm by 10 mm that copper covers on every layer.
 fn board(between: &[f64]) -> Board {
@@ -52,16 +41,6 @@ fn board(between: &[f64]) -> Board {
     }
     b.plating.hole_wall = Some(mm(0.025));
     b
-}
-
-fn land(x: f64, y: f64, w: f64, h: f64, layer: Layer) -> Pad {
-    Pad {
-        position: at(x, y),
-        shape: PadShape::Rect,
-        size: Size::new(mm(w), mm(h)),
-        copper: Some(span(layer, layer)),
-        ..Pad::default()
-    }
 }
 
 fn via(x: f64) -> Via {
@@ -111,8 +90,7 @@ fn mass(b: &Board) -> MassStatistics {
 
 #[track_caller]
 fn close(value: impl Into<Option<f64>>, expected: f64) {
-    let value = value.into().expect("a value");
-    assert!((value - expected).abs() < 1e-6, "{value} is not {expected}");
+    near(value, expected, 1e-6);
 }
 
 fn has_note(s: &DrillingStatistics, code: &str) -> bool {
