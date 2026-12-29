@@ -15,7 +15,7 @@ use super::lesson::{
 };
 use super::magnetic::{Bar, MU_0, of_strip, of_wire};
 use super::solids::{ball, bar, ring, sphere, tube};
-use crate::fields::FRAMES;
+use crate::fields::{FRAMES, frame};
 
 const COPPER: [f32; 4] = [0.82, 0.5, 0.25, 1.0];
 const LAMINATE: [f32; 4] = [0.2, 0.46, 0.3, 1.0];
@@ -49,10 +49,8 @@ fn strength(scale: Result<ColorScale, FieldError>, unit: &str) -> Result<ColorSc
 fn turn(hertz: f64) -> Vec<FrameId> {
     (0..FRAMES)
         .map(|index| FrameId {
-            index,
-            time: None,
             frequency: Some(hertz),
-            phase: Some(index as f64 * 360.0 / FRAMES as f64),
+            ..frame(index)
         })
         .collect()
 }

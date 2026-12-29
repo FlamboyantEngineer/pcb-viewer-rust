@@ -52,6 +52,23 @@ pub fn unit(a: V3) -> Option<V3> {
     (n.is_finite() && n > 1e-300).then(|| scaled(a, 1.0 / n))
 }
 
+/// The lowest and the highest corner of the box around points, coordinate by coordinate. What is
+/// not a number is passed over. Without points it is the wrong way round, from infinity to minus infinity.
+pub fn around<const N: usize>(points: impl IntoIterator<Item = [f64; N]>) -> [[f64; N]; 2] {
+    let none = [[f64::INFINITY; N], [f64::NEG_INFINITY; N]];
+    points.into_iter().fold(none, |[low, high], p| {
+        [
+            std::array::from_fn(|k| low[k].min(p[k])),
+            std::array::from_fn(|k| high[k].max(p[k])),
+        ]
+    })
+}
+
+/// The eight corners of a box. The bits of the place of a corner tell the axes on which it is high.
+pub fn corners<T: Copy>(low: [T; 3], high: [T; 3]) -> [[T; 3]; 8] {
+    std::array::from_fn(|i| std::array::from_fn(|k| if i >> k & 1 == 0 { low[k] } else { high[k] }))
+}
+
 /// An affine transform, column-major as OpenGL and `pcb_scene3d::math` have it.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Transform([f64; 16]);
@@ -84,6 +101,21 @@ impl Transform {
         }
     }
 
+    /// The transform that puts X, Y and Z along `axes`, as long as they are, and 0 at `origin`.
+    ///
+    /// # Errors
+    /// As [`Self::new`].
+    pub fn of_axes(axes: [V3; 3], origin: V3) -> Result<Self, FieldError> {
+        Self::new(*Self::columns(axes, origin).matrix())
+    }
+
+    fn columns([a, b, c]: [V3; 3], t: V3) -> Self {
+        Self([
+            a[0], a[1], a[2], 0.0, b[0], b[1], b[2], 0.0, c[0], c[1], c[2], 0.0, t[0], t[1], t[2],
+            1.0,
+        ])
+    }
+
     fn column(&self, i: usize) -> V3 {
         [self.0[4 * i], self.0[4 * i + 1], self.0[4 * i + 2]]
     }
@@ -105,6 +137,12 @@ impl Transform {
             add(scaled(self.column(0), v[0]), scaled(self.column(1), v[1])),
             scaled(self.column(2), v[2]),
         )
+    }
+
+    /// Where the directions X, Y and Z go.
+    #[must_use]
+    pub fn axes(&self) -> [V3; 3] {
+        [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]].map(|e| self.direction(e))
     }
 
     /// Where a point goes.
@@ -129,12 +167,8 @@ impl Transform {
     /// This transform after `first`.
     #[must_use]
     pub fn after(&self, first: &Self) -> Self {
-        let [a, b, c] = [0, 1, 2].map(|i| self.direction(first.column(i)));
-        let t = self.point(first.column(3));
-        Self([
-            a[0], a[1], a[2], 0.0, b[0], b[1], b[2], 0.0, c[0], c[1], c[2], 0.0, t[0], t[1], t[2],
-            1.0,
-        ])
+        let axes = [0, 1, 2].map(|i| self.direction(first.column(i)));
+        Self::columns(axes, self.point(first.column(3)))
     }
 }
 
@@ -298,6 +332,29 @@ mod tests {
         for m in [flat, broken, projective] {
             assert_eq!(Transform::new(m), Err(FieldError::Transform));
         }
+    }
+
+    #[test]
+    fn a_transform_goes_by_its_axes_and_its_origin() {
+        let axes = [[0.0, 2.0, 0.0], [-1.0, 0.0, 0.0], [0.0, 0.0, 1.0]];
+        let t = Transform::of_axes(axes, [5.0, -3.0, 1.0]).unwrap();
+        assert_eq!(t.axes(), axes);
+        assert_eq!(t.point([1.0, 1.0, 1.0]), [4.0, -1.0, 2.0]);
+        let flat = [axes[0], axes[1], axes[0]];
+        let refused = Transform::of_axes(flat, [0.0; 3]);
+        assert_eq!(refused, Err(FieldError::Transform));
+    }
+
+    #[test]
+    fn a_box_holds_its_points_and_has_eight_corners() {
+        let [low, high] = around([[1.0, f64::NAN, 3.0], [-1.0, 5.0, 4.0]]);
+        assert_eq!((low, high), ([-1.0, 5.0, 3.0], [1.0, 5.0, 4.0]));
+        let none = [[f64::INFINITY; 2], [f64::NEG_INFINITY; 2]];
+        assert_eq!(around::<2>([]), none);
+        let corners = corners(low, high);
+        assert_eq!((corners[0], corners[7]), (low, high));
+        assert_eq!(corners[1], [1.0, 5.0, 3.0]);
+        assert_eq!(around(corners), [low, high]);
     }
 
     #[test]

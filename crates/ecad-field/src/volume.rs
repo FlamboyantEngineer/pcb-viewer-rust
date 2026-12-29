@@ -2,8 +2,8 @@
 
 use std::sync::Arc;
 
-use crate::geometry::{V3, add, cross, dot, length, scaled, sub};
-use crate::grid::{Cell, Stretch, frame, stretch};
+use crate::geometry::{V3, add, around, corners, cross, dot, length, scaled, sub};
+use crate::grid::{Cell, Stretch, count, frame, stretch};
 use crate::{
     FieldError, Grid2, Interpolation, Plane, Reading, Samples, Transform, Validity, Value, blend,
 };
@@ -122,27 +122,8 @@ macro_rules! forward {
 
 forward!(&V, Box<V>, Arc<V>);
 
-/// The box around points.
-pub(crate) fn hull(points: impl IntoIterator<Item = V3>) -> [V3; 2] {
-    let none = [[f64::INFINITY; 3], [f64::NEG_INFINITY; 3]];
-    points.into_iter().fold(none, |[low, high], p| {
-        [
-            std::array::from_fn(|k| low[k].min(p[k])),
-            std::array::from_fn(|k| high[k].max(p[k])),
-        ]
-    })
-}
-
 /// Up to this part of the gap between two planes from one of them, a point lies on that plane.
 const ON_PLANE: f64 = 1e-6;
-
-/// How far the outermost cells reach past their samples, in steps.
-fn margin(interpolation: Interpolation) -> f64 {
-    match interpolation {
-        Interpolation::Nearest => 0.5,
-        Interpolation::Linear => 0.0,
-    }
-}
 
 /// Samples at `origin + i * step[0] + j * step[1] + k * step[2]`, `i` running first and `k`
 /// last. The steps need not be perpendicular or equal.
@@ -151,7 +132,7 @@ fn margin(interpolation: Interpolation) -> f64 {
 #[cfg_attr(
     feature = "serde",
     serde(
-        try_from = "crate::json::RawGrid<T, 3>",
+        try_from = "crate::json::RawGrid<Samples<T>, 3>",
         bound(deserialize = "T: Value + serde::Deserialize<'de>")
     )
 )]
@@ -180,22 +161,10 @@ impl<T: Value> Grid3<T> {
         step: [V3; 3],
         samples: Samples<T>,
     ) -> Result<Self, FieldError> {
-        let expected = size
-            .iter()
-            .try_fold(1_usize, |n, side| n.checked_mul(*side))
-            .filter(|n| (1..=MAX_SAMPLES).contains(n))
-            .ok_or(FieldError::Size)?;
-        if samples.len() != expected {
-            return Err(FieldError::Length {
-                expected,
-                got: samples.len(),
-            });
-        }
+        let expected = count(size).ok_or(FieldError::Size)?;
+        FieldError::check_length(expected, samples.len())?;
+        let place = Transform::of_axes(step, origin)?;
         let [a, b, c] = step;
-        let place = Transform::new([
-            a[0], a[1], a[2], 0.0, b[0], b[1], b[2], 0.0, c[0], c[1], c[2], 0.0, origin[0],
-            origin[1], origin[2], 1.0,
-        ])?;
         let volume = dot(a, cross(b, c)).abs();
         let spans = volume > length(a) * length(b) * length(c) * 1e-9;
         // From one plane of samples to the next, which in a slanted grid is less than a step.
@@ -263,7 +232,7 @@ impl<T: Value> Grid3<T> {
     /// From one sample to the next along each side.
     #[must_use]
     pub fn step(&self) -> [V3; 3] {
-        [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]].map(|e| self.place.direction(e))
+        self.place.axes()
     }
 
     /// The values.
@@ -285,16 +254,9 @@ impl<T: Value> Grid3<T> {
 
 impl<T: Value> Volume<T> for Grid3<T> {
     fn bounds(&self) -> [V3; 2] {
-        let m = margin(self.interpolation);
-        hull((0..8_u8).map(|corner| {
-            self.place.point(std::array::from_fn(|k| {
-                if corner >> k & 1 == 0 {
-                    -m
-                } else {
-                    (self.size[k] - 1) as f64 + m
-                }
-            }))
-        }))
+        let more = self.interpolation.margin();
+        let last = self.size.map(|n| (n - 1) as f64 + more);
+        around(corners([-more; 3], last).map(|c| self.place.point(c)))
     }
 
     fn sample(&self, p: V3) -> VolumeHit<T> {
@@ -351,9 +313,7 @@ impl<T: Value> PlaneStack<T> {
     pub fn new(planes: Vec<Grid2<T>>, tolerance: f64) -> Result<Self, FieldError> {
         let first = planes.first().ok_or(FieldError::Size)?;
         let (origin, normal) = (first.origin(), first.normal());
-        if !(tolerance.is_finite() && tolerance > 0.0) {
-            return Err(FieldError::Range);
-        }
+        FieldError::check_above_zero(tolerance)?;
         let mut offsets: Vec<f64> = Vec::with_capacity(planes.len());
         let mut starts = Vec::with_capacity(planes.len());
         let mut count = 0_usize;
@@ -389,9 +349,7 @@ impl<T: Value> PlaneStack<T> {
     /// # Errors
     /// [`FieldError::Range`] when `gap` is not above 0.
     pub fn with_max_gap(mut self, gap: f64) -> Result<Self, FieldError> {
-        if !(gap.is_finite() && gap > 0.0) {
-            return Err(FieldError::Range);
-        }
+        FieldError::check_above_zero(gap)?;
         self.max_gap = Some(gap);
         Ok(self)
     }
@@ -509,12 +467,7 @@ impl<T: Value> PlaneStack<T> {
 
 impl<T: Value> Volume<T> for PlaneStack<T> {
     fn bounds(&self) -> [V3; 2] {
-        let corners = self.planes.iter().flat_map(|g| {
-            let m = margin(g.interpolation);
-            let [w, h] = g.size().map(|n| (n - 1) as f64 + m);
-            [[-m, -m], [w, -m], [w, h], [-m, h]].map(|c| g.at(c))
-        });
-        let [low, high] = hull(corners);
+        let [low, high] = around(self.planes.iter().flat_map(Grid2::outline));
         // Only along the normal does a plane say something beside itself.
         let room = self.normal.map(|n| self.tolerance * n.abs());
         [sub(low, room), add(high, room)]
@@ -679,33 +632,26 @@ pub fn slice<T: Value, S: Volume<T> + ?Sized>(
 /// [`slice()`] takes them. `None` when the plane misses the box or only touches it.
 #[must_use]
 pub fn plane_box([low, high]: [V3; 2], plane: &Plane) -> Option<([f64; 2], [f64; 2])> {
-    let corner = |i: usize| -> V3 {
-        std::array::from_fn(|k| if i >> k & 1 == 0 { low[k] } else { high[k] })
-    };
+    let corners = corners(low, high);
     // A plane on a face of the box is not to miss it by rounding.
     let distance = |p: V3| {
         Some(plane.distance(p))
             .filter(|d| d.abs() > 1e-9)
             .unwrap_or(0.0)
     };
-    let mut from = [f64::INFINITY; 2];
-    let mut to = [f64::NEG_INFINITY; 2];
     let edges = (0..8).flat_map(|i| (0..3).map(move |k| (i, i | 1 << k)));
-    for (a, b) in edges.filter(|(i, j)| i != j) {
-        let (p, q) = (corner(a), corner(b));
+    let ends = edges.filter(|(i, j)| i != j).filter_map(|(a, b)| {
+        let (p, q) = (corners[a], corners[b]);
         let (dp, dq) = (distance(p), distance(q));
-        let ends = if dp == 0.0 && dq == 0.0 {
-            [p, q]
+        if dp == 0.0 && dq == 0.0 {
+            Some([p, q])
         } else if (dp <= 0.0) != (dq <= 0.0) || dp == 0.0 || dq == 0.0 {
-            [add(p, scaled(sub(q, p), dp / (dp - dq))); 2]
+            Some([add(p, scaled(sub(q, p), dp / (dp - dq))); 2])
         } else {
-            continue;
-        };
-        for at in ends.map(|e| plane.project(e)) {
-            from = [from[0].min(at[0]), from[1].min(at[1])];
-            to = [to[0].max(at[0]), to[1].max(at[1])];
+            None
         }
-    }
+    });
+    let [from, to] = around(ends.flatten().map(|end| plane.project(end)));
     let real = from.iter().chain(&to).all(|v| v.is_finite());
     (real && to[0] - from[0] > 1e-9 && to[1] - from[1] > 1e-9).then_some((from, to))
 }

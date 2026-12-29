@@ -55,8 +55,9 @@ where
     }
 }
 
-/// Why a sample has no value to show, or that it has one.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+/// Why a sample has no value to show, or that it has one. Of several reasons the lowest is given, so
+/// the order of the variants counts.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Default)]
 #[repr(u8)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[cfg_attr(feature = "serde", serde(rename_all = "snake_case"))]
@@ -72,6 +73,13 @@ pub enum Validity {
     NotFinite = 3,
 }
 
+impl Validity {
+    /// Why what depends on all of these has no value. `None` when each is valid.
+    pub(crate) fn reason(all: impl IntoIterator<Item = Self>) -> Option<Self> {
+        all.into_iter().filter(|v| *v != Self::Valid).min()
+    }
+}
+
 /// What a field holds at a place.
 #[derive(Debug, Clone, Copy, PartialEq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
@@ -84,6 +92,15 @@ pub enum Reading<T = f32> {
 }
 
 impl<T: Copy> Reading<T> {
+    /// What `f` makes of the value. Without one the reason stays.
+    #[must_use]
+    pub fn and_then<U>(self, f: impl FnOnce(T) -> Reading<U>) -> Reading<U> {
+        match self {
+            Self::Value(v) => f(v),
+            Self::None(why) => Reading::None(why),
+        }
+    }
+
     /// The value, when there is one.
     pub fn value(self) -> Option<T> {
         match self {
@@ -116,7 +133,7 @@ pub fn blend<T: Value>(corners: &[(Reading<T>, f32)]) -> Reading<T> {
                 n += 1;
             }
             Reading::None(why) => {
-                worst = Some(worst.map_or(why, |w| if (why as u8) < w as u8 { why } else { w }));
+                worst = Some(worst.map_or(why, |w| w.min(why)));
             }
         }
     }
@@ -125,6 +142,18 @@ pub fn blend<T: Value>(corners: &[(Reading<T>, f32)]) -> Reading<T> {
         None if n == 0 => Reading::None(Validity::Missing),
         None => Reading::Value(T::weighted(&parts[..n])),
     }
+}
+
+/// The values of readings, the default where there is none, and the validities when one has a reason.
+pub(crate) fn parted<T: Copy + Default>(
+    readings: impl IntoIterator<Item = Reading<T>>,
+) -> (Vec<T>, Option<Vec<Validity>>) {
+    let (values, validity): (Vec<T>, Vec<Validity>) = readings
+        .into_iter()
+        .map(|r| (r.value().unwrap_or_default(), r.validity()))
+        .unzip();
+    let gaps = validity.iter().any(|v| *v != Validity::Valid);
+    (values, gaps.then_some(validity))
 }
 
 /// Names numbers that are stored once, for as long as something still has them. A renderer that keeps
@@ -239,23 +268,14 @@ impl<T: Value> Samples<T> {
         validity: impl Into<Arc<[Validity]>>,
     ) -> Result<Self, FieldError> {
         let (values, validity) = (values.into(), validity.into());
-        if values.len() != validity.len() {
-            return Err(FieldError::Length {
-                expected: values.len(),
-                got: validity.len(),
-            });
-        }
+        FieldError::check_length(values.len(), validity.len())?;
         Ok(Self::given(values, Some(validity)))
     }
 
     /// Values from readings.
     pub fn from_readings(readings: impl IntoIterator<Item = Reading<T>>) -> Self {
-        let (values, validity): (Vec<T>, Vec<Validity>) = readings
-            .into_iter()
-            .map(|r| (r.value().unwrap_or_default(), r.validity()))
-            .unzip();
-        let gaps = validity.iter().any(|v| *v != Validity::Valid);
-        Self::given(values.into(), gaps.then(|| validity.into()))
+        let (values, validity) = parted(readings);
+        Self::given(values.into(), validity.map(Into::into))
     }
 
     /// Number of samples.

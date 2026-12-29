@@ -72,10 +72,7 @@ fn root(square: f64) -> f32 {
 }
 
 fn each<T: Value, U: Value>(samples: &Samples<T>, f: impl Fn(T) -> Reading<U>) -> Samples<U> {
-    Samples::from_readings(samples.iter().map(|r| match r {
-        Reading::Value(v) => f(v),
-        Reading::None(why) => Reading::None(why),
-    }))
+    Samples::from_readings(samples.iter().map(|r| r.and_then(&f)))
 }
 
 /// One component of real vectors, as [`Component::of`] gives it.

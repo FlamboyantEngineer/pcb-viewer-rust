@@ -45,11 +45,7 @@ impl SurfaceSamples {
     }
 
     pub(super) fn check(&self, mesh: &CpuMesh) -> Result<(), FieldError> {
-        let length = |expected: usize, got: usize| {
-            (expected == got)
-                .then_some(())
-                .ok_or(FieldError::Length { expected, got })
-        };
+        let length = FieldError::check_length;
         let triangles = mesh.indices.len() / 3;
         match self {
             Self::Vertices(s) => length(mesh.positions().len(), s.len()),
@@ -308,10 +304,8 @@ impl FieldLayer {
     ) -> Result<Self, FieldError> {
         let change = |old: &Samples| {
             let new = change(old)?;
-            let (expected, got) = (old.len(), new.len());
-            (expected == got)
-                .then_some(new)
-                .ok_or(FieldError::Length { expected, got })
+            FieldError::check_length(old.len(), new.len())?;
+            Ok(new)
         };
         // One grid lies on many meshes, and stays one.
         let mut grids: HashMap<*const Grid2, Arc<Grid2>> = HashMap::new();

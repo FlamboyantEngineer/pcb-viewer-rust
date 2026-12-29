@@ -97,6 +97,20 @@ impl Bound {
         cut.then_some(clip)
     }
 
+    /// It alone as a surface that a ray may meet. `None` when the scene has not got its mesh.
+    pub fn candidate<'a>(
+        &'a self,
+        scene: &'a Scene3dData,
+        clip: Option<&'a Clip>,
+    ) -> Option<Candidate<'a>> {
+        Some(Candidate {
+            mesh: self.surface(scene)?,
+            clip: self.clip(scene, clip),
+            cut_face: false,
+            parts: vec![self],
+        })
+    }
+
     /// Whether the layer brought the surface.
     pub fn is_own(&self) -> bool {
         matches!(self.part().place, Place::Own { .. })
@@ -203,8 +217,7 @@ pub fn locate(mesh: &CpuMesh, at: V3, known: (u32, [f64; 3])) -> Option<(u32, [f
     }
     let back = place.inverse();
     let own = back.point(at);
-    let axes = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
-    let reach = (axes.iter()).fold(0.0, |sum, e| sum + SAME * length(back.direction(*e)));
+    let reach = (back.axes().iter()).fold(0.0, |sum, axis| sum + SAME * length(*axis));
     let mut best: Option<(f64, usize, [f64; 3])> = None;
     for i in 0..mesh.indices.len() / 3 {
         let Some(corners) = mesh.triangle(i) else {

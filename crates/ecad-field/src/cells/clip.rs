@@ -1,8 +1,7 @@
 //! Clip surface triangles to occupied boxes. Carry the original cell ID into every fragment.
 
 use super::{CellMesh, Cuboid};
-use crate::geometry::{add, cross, dot, length, scaled, sub};
-use crate::volume::hull;
+use crate::geometry::{add, around, cross, dot, length, scaled, sub};
 use crate::{FieldError, V3};
 
 /// Most triangles of a clipped surface.
@@ -108,14 +107,14 @@ impl CellMesh {
             if !triangle.as_flattened().iter().all(|f| f.is_finite()) {
                 return Err(FieldError::Transform);
             }
-            for i in self.0.candidates(hull(triangle)) {
+            for i in self.0.candidates(around(triangle)) {
                 budget.take()?;
                 let cell = &self.cells()[i];
                 let polygon = cell.clip(triangle.to_vec(), None);
                 if polygon.is_empty() {
                     continue;
                 }
-                let bounds = hull(polygon.iter().copied());
+                let bounds = around(polygon.iter().copied());
                 let on_face = cell.on_face(&polygon);
                 let mut parts = vec![polygon];
                 // A contact may cover only part of a face. Remove earlier cells from this

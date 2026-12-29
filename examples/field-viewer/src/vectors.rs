@@ -317,9 +317,12 @@ pub fn job(copper: &Footprint, state: &State) -> Result<Option<TraceJob<Source>>
     };
     let phase = f64::from(state.phase);
     let on_copper = field == VectorField::Current;
-    let sheet = copper.sheet(0.1, move |p| field.at(p, phase))?;
+    // The field at each place of the copper takes long, and most lines need none of it.
+    let sample = || copper.sheet(0.1, move |p| field.at(p, phase));
+    let mut sheet = None;
     let source: Source = if on_copper {
         // Lines of a surface current stay in the copper, and end where it does.
+        let sheet = sheet.insert(sample()?);
         Box::new(PlaneStack::new(vec![sheet.clone()], 1e-3)?)
     } else {
         let bounds = ([-16.0, -11.0, -6.0], [16.0, 11.0, 8.0]);
@@ -345,7 +348,13 @@ pub fn job(copper: &Footprint, state: &State) -> Result<Option<TraceJob<Source>>
             let plane = Plane::across([0.0, 0.0, 2.0], [0.0, 0.0, 1.0])?;
             plane_seeds(&plane, PLANE.0, PLANE.1, PLANE.2)?
         }
-        Seeds::Copper => grid_seeds(&sheet, EVERY)?,
+        Seeds::Copper => {
+            let sheet = match sheet {
+                Some(sheet) => sheet,
+                None => sample()?,
+            };
+            grid_seeds(&sheet, EVERY)?
+        }
     };
     let seeds = seeds.into_iter().map(above).collect();
     let how = Tracing {

@@ -33,8 +33,6 @@ fn dielectric(kind: DielectricKind, thickness: f64, substance: &str, glass: &str
 fn via(from: Layer, to: Layer, drill: f64, pad: f64, tented: bool, closed: [bool; 3]) -> Via {
     let [filled, capped, plugged] = closed;
     Via {
-        drill: mm(drill),
-        diameter: mm(pad),
         span: LayerSpan { from, to },
         mask: [if tented {
             ViaMask::Covered
@@ -47,11 +45,7 @@ fn via(from: Layer, to: Layer, drill: f64, pad: f64, tented: bool, closed: [bool
             plugged: [plugged, false],
             ..ViaProtection::default()
         },
-        position: Point::ZERO,
-        net: None,
-        layer_diameters: Vec::new(),
-        component: None,
-        id: None,
+        ..Via::new(Point::ZERO, mm(pad), mm(drill))
     }
 }
 

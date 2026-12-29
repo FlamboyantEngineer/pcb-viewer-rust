@@ -466,7 +466,7 @@ fn extremes(
             _ => None,
         };
         for (i, reading) in samples.iter().enumerate() {
-            if reading.value().is_none() || places.on_surface(i).is_none() {
+            if reading.value().is_none() || !places.is_on(i) {
                 continue;
             }
             let before = seen.as_mut().and_then(|s| s.get_mut(i));

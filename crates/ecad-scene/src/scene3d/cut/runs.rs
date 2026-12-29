@@ -1,10 +1,10 @@
 //! The triangles of a mesh in short runs with a box around each, so that a cut reads only those that
 //! its plane can cross.
 
+use ecad_field::Level;
+
 use crate::scene3d::picking::face;
 use crate::scene3d::{CpuMesh, EMPTY_BOX, grow};
-
-use super::fill::Level;
 
 /// It depends on the buffers of the mesh alone, so all its placements share it. Making it reads each
 /// triangle once, in as many steps as the time between frames needs.

@@ -90,9 +90,7 @@ impl Playback {
     /// # Errors
     /// [`FieldError::Range`] for a rate that is not a number above 0.
     pub fn set_rate(&mut self, rate: f64) -> Result<(), FieldError> {
-        if !(rate.is_finite() && rate > 0.0) {
-            return Err(FieldError::Range);
-        }
+        FieldError::check_above_zero(rate)?;
         self.rate = rate;
         Ok(())
     }
@@ -108,9 +106,7 @@ impl Playback {
     /// # Errors
     /// [`FieldError::Range`] for a speed that is not a number above 0.
     pub fn set_speed(&mut self, speed: f64) -> Result<(), FieldError> {
-        if !(speed.is_finite() && speed > 0.0) {
-            return Err(FieldError::Range);
-        }
+        FieldError::check_above_zero(speed)?;
         self.speed = speed;
         Ok(())
     }

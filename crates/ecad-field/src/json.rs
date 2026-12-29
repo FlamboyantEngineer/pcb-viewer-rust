@@ -5,8 +5,9 @@ use serde::de::IgnoredAny;
 use serde::{Deserialize, Serialize, Serializer};
 
 use crate::geometry::V3;
+use crate::sample::parted;
 use crate::{
-    ColorScale, FieldError, Grid2, Grid3, Interpolation, Mapping, Palette, Plane, Reading, Samples,
+    ColorScale, FieldError, Grid2, Grid3, Interpolation, Mapping, Palette, Plane, Samples,
     Validity, Value,
 };
 
@@ -124,15 +125,8 @@ pub(crate) struct RawSamples<T> {
 
 impl<T: Value + Serialize> Serialize for Samples<T> {
     fn serialize<S: Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
-        let validity: Vec<_> = self.iter().map(Reading::validity).collect();
-        RawSamples {
-            values: self.iter().map(|r| r.value().unwrap_or_default()).collect(),
-            validity: validity
-                .iter()
-                .any(|v| *v != Validity::Valid)
-                .then_some(validity),
-        }
-        .serialize(s)
+        let (values, validity) = parted(self.iter());
+        RawSamples { values, validity }.serialize(s)
     }
 }
 
@@ -147,34 +141,24 @@ impl<T: Value> TryFrom<RawSamples<T>> for Samples<T> {
     }
 }
 
-/// A flat grid or one in space.
-#[derive(Deserialize)]
+/// A flat grid or one in space, with [`Samples`] or, to write it without a copy, a reference to them.
+#[derive(Serialize, Deserialize)]
 #[serde(bound(
-    deserialize = "T: Value + Deserialize<'de>, [usize; N]: Deserialize<'de>, [V3; N]: Deserialize<'de>"
+    serialize = "S: Serialize, [usize; N]: Serialize, [V3; N]: Serialize",
+    deserialize = "S: Deserialize<'de>, [usize; N]: Deserialize<'de>, [V3; N]: Deserialize<'de>"
 ))]
-pub(crate) struct RawGrid<T, const N: usize> {
+pub(crate) struct RawGrid<S, const N: usize> {
     size: [usize; N],
     origin: V3,
     step: [V3; N],
-    samples: Samples<T>,
+    samples: S,
     #[serde(default)]
-    interpolation: Interpolation,
-}
-
-/// [`RawGrid`] as it is written, without a copy of the samples.
-#[derive(Serialize)]
-#[serde(bound(serialize = "T: Value + Serialize, [usize; N]: Serialize, [V3; N]: Serialize"))]
-struct GridForm<'a, T, const N: usize> {
-    size: [usize; N],
-    origin: V3,
-    step: [V3; N],
-    samples: &'a Samples<T>,
     interpolation: Interpolation,
 }
 
 impl<T: Value + Serialize> Serialize for Grid2<T> {
     fn serialize<S: Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
-        GridForm {
+        RawGrid {
             size: self.size(),
             origin: self.origin(),
             step: self.step(),
@@ -187,7 +171,7 @@ impl<T: Value + Serialize> Serialize for Grid2<T> {
 
 impl<T: Value + Serialize> Serialize for Grid3<T> {
     fn serialize<S: Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
-        GridForm {
+        RawGrid {
             size: self.size(),
             origin: self.origin(),
             step: self.step(),
@@ -198,19 +182,19 @@ impl<T: Value + Serialize> Serialize for Grid3<T> {
     }
 }
 
-impl<T: Value> TryFrom<RawGrid<T, 2>> for Grid2<T> {
+impl<T: Value> TryFrom<RawGrid<Samples<T>, 2>> for Grid2<T> {
     type Error = FieldError;
 
-    fn try_from(r: RawGrid<T, 2>) -> Result<Self, FieldError> {
+    fn try_from(r: RawGrid<Samples<T>, 2>) -> Result<Self, FieldError> {
         let grid = Self::new(r.size, r.origin, r.step, r.samples)?;
         Ok(grid.with_interpolation(r.interpolation))
     }
 }
 
-impl<T: Value> TryFrom<RawGrid<T, 3>> for Grid3<T> {
+impl<T: Value> TryFrom<RawGrid<Samples<T>, 3>> for Grid3<T> {
     type Error = FieldError;
 
-    fn try_from(r: RawGrid<T, 3>) -> Result<Self, FieldError> {
+    fn try_from(r: RawGrid<Samples<T>, 3>) -> Result<Self, FieldError> {
         let grid = Self::new(r.size, r.origin, r.step, r.samples)?;
         Ok(grid.with_interpolation(r.interpolation))
     }
@@ -222,7 +206,7 @@ mod tests {
     use serde_json::{Value as Json, from_value, json, to_value};
 
     use super::*;
-    use crate::{Extreme, Hotspot, ProfilePoint, Spacing, Stats, hotspots, profile};
+    use crate::{Extreme, Hotspot, ProfilePoint, Reading, Spacing, Stats, hotspots, profile};
 
     /// The same value after a trip through text.
     fn again<V: Serialize + DeserializeOwned>(v: &V) -> V {

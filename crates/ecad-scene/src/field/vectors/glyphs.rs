@@ -4,7 +4,7 @@ use std::ops::Range;
 use std::sync::OnceLock;
 
 use ecad_field::arrows::Arrow;
-use ecad_field::geometry::{add, length, scaled, sub, unit};
+use ecad_field::geometry::{add, around, length, scaled, sub, unit};
 use ecad_field::trace::FieldLine;
 use ecad_field::{Arrows, Reading, Stats, StreamLines, V3, Validity, blend};
 
@@ -157,13 +157,7 @@ impl Run {
         places: impl Iterator<Item = V3>,
         size: f64,
     ) -> Option<Self> {
-        let none = ([f64::INFINITY; 3], [f64::NEG_INFINITY; 3]);
-        let (low, high) = places.fold(none, |(low, high), p| {
-            (
-                std::array::from_fn(|k| low[k].min(p[k])),
-                std::array::from_fn(|k| high[k].max(p[k])),
-            )
-        });
+        let [low, high] = around(places);
         (low[0] <= high[0]).then(|| Self {
             part,
             line,

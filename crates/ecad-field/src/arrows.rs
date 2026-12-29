@@ -23,11 +23,7 @@ impl Basis {
     /// # Errors
     /// [`FieldError::Transform`] when the plane's axes are not usable.
     pub fn of_plane(plane: &Plane) -> Result<Self, FieldError> {
-        let [u, v, n] = [plane.u(), plane.v(), plane.normal()];
-        Transform::new([
-            u[0], u[1], u[2], 0.0, v[0], v[1], v[2], 0.0, n[0], n[1], n[2], 0.0, 0.0, 0.0, 0.0, 1.0,
-        ])
-        .map(Self::Local)
+        Transform::of_axes([plane.u(), plane.v(), plane.normal()], [0.0; 3]).map(Self::Local)
     }
 
     /// The vector along the axes of the scene.
@@ -188,17 +184,17 @@ impl Arrows {
         self.zero.retain(|s| inside(s.at));
         let mut kept = Vec::with_capacity(self.items.len());
         for arrow in self.items {
+            if !inside(arrow.at) {
+                self.skipped += 1;
+                continue;
+            }
             let step = scaled(arrow.vector, 1.0 / f64::from(PARTS));
             let run = |sign: f64, most: u32| {
                 let free = |n: &u32| inside(add(arrow.at, scaled(step, sign * f64::from(*n))));
                 (1..=most).take_while(free).count() as u32
             };
-            let ahead = if inside(arrow.at) { run(1.0, PARTS) } else { 0 };
-            let back = if inside(arrow.at) {
-                run(-1.0, PARTS - ahead)
-            } else {
-                0
-            };
+            let ahead = run(1.0, PARTS);
+            let back = run(-1.0, PARTS - ahead);
             let parts = ahead + back;
             if parts == 0 {
                 self.skipped += 1;
@@ -317,13 +313,9 @@ pub fn at_points(
 ) -> Result<Arrows, FieldError> {
     let mut maker = Maker::new(basis, style, surface.map(|s| s.allowed))?;
     let normals = surface.map(|s| s.normals);
-    for got in [Some(vectors.len()), normals.map(<[V3]>::len)] {
-        if let Some(got) = got.filter(|n| *n != points.len()) {
-            return Err(FieldError::Length {
-                expected: points.len(),
-                got,
-            });
-        }
+    FieldError::check_length(points.len(), vectors.len())?;
+    if let Some(normals) = normals {
+        FieldError::check_length(points.len(), normals.len())?;
     }
     // The chosen points by the cube they lie in, which is as wide as the spacing.
     let mut cubes: HashMap<[i64; 3], Vec<V3>> = HashMap::new();

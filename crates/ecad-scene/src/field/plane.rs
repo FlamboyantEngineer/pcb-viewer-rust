@@ -2,7 +2,7 @@
 
 use std::sync::{Arc, OnceLock};
 
-use ecad_field::geometry::{add, scaled, sub};
+use ecad_field::geometry::{add, around, scaled, sub};
 use ecad_field::{
     ColorScale, Contours, FieldError, FieldInfo, FrameId, Grid2, Interpolation, Plane, Reading,
     Samples, Stats, Transform, V3, Validity, Volume, contours, plane_box, slice,
@@ -45,16 +45,6 @@ impl std::fmt::Debug for FieldPlane {
             .field("plane", &self.plane)
             .finish_non_exhaustive()
     }
-}
-
-/// The corners of what a grid covers, in turning order, moved into `plane`.
-fn outline(grid: &Grid2, plane: &Plane) -> [V3; 4] {
-    let more = match grid.interpolation {
-        Interpolation::Nearest => 0.5,
-        Interpolation::Linear => 0.0,
-    };
-    let [w, h] = grid.size().map(|n| (n - 1) as f64 + more);
-    [[-more, -more], [w, -more], [w, h], [-more, h]].map(|c| plane.point(plane.project(grid.at(c))))
 }
 
 impl FieldPlane {
@@ -120,9 +110,9 @@ impl FieldPlane {
         if grid.interpolation == Interpolation::Linear && grid.size().contains(&1) {
             return Err(FieldError::Size);
         }
-        let corners = outline(grid, plane);
+        let corners = (grid.outline()).map(|c| plane.point(plane.project(c)));
         // Around a point of its own, so that it is as precise far from the origin.
-        let place = shift(corners[0])?;
+        let place = Transform::of_axes(Transform::IDENTITY.axes(), corners[0])?;
         let positions = corners.map(|c| sub(c, corners[0]).map(|v| v as f32));
         let away = grid.corners().map(|c| plane.distance(c).abs());
         let reach = away.into_iter().fold(0.0, f64::max) + FLAT;
@@ -328,19 +318,13 @@ impl FieldPlane {
     /// The part that has something to say, in coordinates of `plane`.
     #[doc(hidden)]
     pub fn extent(&self, plane: &Plane) -> ([f64; 2], [f64; 2]) {
-        let none = ([f64::INFINITY; 2], [f64::NEG_INFINITY; 2]);
         let meshes = self.layer.own_surfaces();
         let points = meshes.flat_map(|m| {
             let place = Transform::new(m.transform.map(f64::from)).unwrap_or_default();
             m.positions().map(move |p| place.point(p.map(f64::from)))
         });
-        points.fold(none, |(low, high), p| {
-            let at = plane.project(p);
-            (
-                [0, 1].map(|k| f64::min(low[k], at[k])),
-                [0, 1].map(|k| f64::max(high[k], at[k])),
-            )
-        })
+        let [low, high] = around(points.map(|p| plane.project(p)));
+        (low, high)
     }
 }
 
@@ -371,12 +355,6 @@ fn sample(
     };
     let count = places.map(|n| (n as usize).clamp(2, side));
     slice(volume, plane, from, to, count, keep_going)
-}
-
-fn shift(to: V3) -> Result<Transform, FieldError> {
-    let mut m = *Transform::IDENTITY.matrix();
-    m[12..15].copy_from_slice(&to);
-    Transform::new(m)
 }
 
 /// What a probe of a plane without a surface under it gives.

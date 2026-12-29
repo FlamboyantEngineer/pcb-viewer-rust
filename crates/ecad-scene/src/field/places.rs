@@ -1,5 +1,8 @@
 //! Where on a surface each sample lies.
 
+use std::sync::OnceLock;
+
+use ecad_field::gaps::grid_links;
 use ecad_field::geometry::{add, cross, dot, length, scaled, sub, unit};
 use ecad_field::{Grid2, Interpolation, Transform, V3};
 
@@ -25,6 +28,8 @@ pub(crate) struct Places {
     used: Vec<bool>,
     /// The place of each cell in its triangle.
     cells: Vec<[f64; 3]>,
+    /// See [`Self::links`]. Found when they are first asked for, and not for a grid.
+    pairs: OnceLock<Vec<[usize; 2]>>,
 }
 
 pub(super) fn mixed(corners: [V3; 3], weights: [f64; 3]) -> V3 {
@@ -92,6 +97,7 @@ impl Places {
             on: vec![NONE; count],
             used: Vec::new(),
             cells: Vec::new(),
+            pairs: OnceLock::new(),
         };
         let triangles = mesh.indices.as_chunks::<3>().0;
         match samples {
@@ -233,6 +239,11 @@ impl Places {
         }
     }
 
+    /// Whether a sample lies on the surface: whether [`Self::on_surface`] has an answer.
+    pub fn is_on(&self, sample: usize) -> bool {
+        self.on.get(sample).is_some_and(|t| *t != NONE)
+    }
+
     /// The triangle a sample lies on, and how much each of its corners counts there. `None` for one
     /// that lies beside the surface.
     pub fn on_surface(&self, sample: usize) -> Option<(u32, [f64; 3])> {
@@ -289,36 +300,37 @@ impl Places {
 
     /// The pairs of samples that lie side by side, also when the triangles there do not share their
     /// vertices.
-    pub fn links(&self) -> Vec<[usize; 2]> {
+    pub fn links(&self) -> Box<dyn Iterator<Item = [usize; 2]> + '_> {
+        if let SurfaceSamples::Grid { grid, .. } = &self.samples {
+            return Box::new(grid_links(grid.size()));
+        }
+        let pairs = self.pairs.get_or_init(|| self.pairs_of_mesh());
+        Box::new(pairs.iter().copied())
+    }
+
+    fn pairs_of_mesh(&self) -> Vec<[usize; 2]> {
+        let first = self.mesh.first_at_place();
+        if let SurfaceSamples::Vertices(_) = &self.samples {
+            let triangles = self.mesh.indices.as_chunks::<3>().0.iter();
+            let sides = triangles.flat_map(|[a, b, c]| [[a, b], [b, c], [c, a]]);
+            let sides = sides.map(|side| side.map(|i| *i as usize));
+            let twins = first.into_iter().enumerate();
+            let twins = twins.map(|(i, first)| [i, first as usize]);
+            return sides.chain(twins.filter(|[i, first]| i != first)).collect();
+        }
         let sample_of = |t: u32| match &self.samples {
             SurfaceSamples::Cells { of_triangle, .. } => of_triangle
                 .get(t as usize)
                 .map_or(usize::MAX, |c| *c as usize),
             _ => t as usize,
         };
-        match &self.samples {
-            SurfaceSamples::Grid { grid, .. } => {
-                ecad_field::gaps::grid_links(grid.size()).collect()
-            }
-            SurfaceSamples::Vertices(_) => {
-                let triangles = self.mesh.indices.as_chunks::<3>().0.iter();
-                let sides = triangles.flat_map(|[a, b, c]| [[a, b], [b, c], [c, a]]);
-                let sides = sides.map(|side| side.map(|i| *i as usize));
-                let first = self.mesh.first_at_place().into_iter().enumerate();
-                let twins = first.map(|(i, first)| [i, first as usize]);
-                sides.chain(twins.filter(|[i, first]| i != first)).collect()
-            }
-            SurfaceSamples::Triangles(_) | SurfaceSamples::Cells { .. } => {
-                let first = self.mesh.first_at_place();
-                let at = |i: &u32| first.get(*i as usize).copied().unwrap_or(*i);
-                let indices: Vec<u32> = self.mesh.indices.iter().map(at).collect();
-                let edges = crate::scene3d::wire::shared_edges(&indices);
-                let pairs = edges.windows(2).filter(|w| w[0].0 == w[1].0);
-                pairs
-                    .map(|w| [sample_of(w[0].1), sample_of(w[1].1)])
-                    .collect()
-            }
-        }
+        let at = |i: &u32| first.get(*i as usize).copied().unwrap_or(*i);
+        let indices: Vec<u32> = self.mesh.indices.iter().map(at).collect();
+        let edges = crate::scene3d::wire::shared_edges(&indices);
+        let pairs = edges.windows(2).filter(|w| w[0].0 == w[1].0);
+        pairs
+            .map(|w| [sample_of(w[0].1), sample_of(w[1].1)])
+            .collect()
     }
 }
 
@@ -360,6 +372,7 @@ mod tests {
     fn picture(samples: &SurfaceSamples) -> Vec<String> {
         let mesh = mesh();
         let places = Places::of(&mesh, samples).unwrap();
+        assert!((0..48).all(|i| places.is_on(i) == places.on_surface(i).is_some()));
         let sign = |i: usize| match (places.on_surface(i), places.place(i)) {
             (Some(_), Some(_)) => '#',
             (None, Some(_)) => 'o',
@@ -424,7 +437,7 @@ mod tests {
         let places = Places::of(&mesh, &square).unwrap();
         let middle = places.place(0).unwrap();
         assert!(length(sub(middle, [0.5, 0.5, 0.0])) < 1e-9);
-        assert_eq!(places.links(), [[0, 0]]);
+        assert_eq!(places.links().collect::<Vec<_>>(), [[0, 0]]);
         let apart = cells([0, 1, 0]);
         let places = Places::of(&mesh, &apart).unwrap();
         let (t, w) = places.on_surface(0).unwrap();
