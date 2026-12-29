@@ -562,29 +562,12 @@ mod tests {
     use super::*;
     use crate::{Anchor, Bounds, text_prim};
     use ecad_model::{
-        board::{TextFrame, TextRole},
+        board::TextFrame,
         geometry::{Point, Size, Text, TextStyle, mm},
         layer::{Layer, Side},
     };
     fn label() -> BoardText {
         BoardText {
-            layer: Layer::Silkscreen(Side::Bottom),
-            text: Text {
-                text: "O".into(),
-                position: Point::from_mm(20., 5.),
-                rotation: 360.,
-                visible: true,
-                style: TextStyle {
-                    height: mm(1.),
-                    metrics: TextMetrics::Altium,
-                    font: Some("Arial".into()),
-                    mirrored: true,
-                    bold: true,
-                    ..TextStyle::default()
-                },
-            },
-            role: TextRole::Plain,
-            component: None,
             knockout: true,
             frame: Some(TextFrame {
                 size: Size::new(mm(6.), mm(2.)),
@@ -592,7 +575,23 @@ mod tests {
                 horizontal: HAlign::Center,
                 vertical: VAlign::Middle,
             }),
-            id: None,
+            ..BoardText::new(
+                Layer::Silkscreen(Side::Bottom),
+                Text {
+                    text: "O".into(),
+                    position: Point::from_mm(20., 5.),
+                    rotation: 360.,
+                    visible: true,
+                    style: TextStyle {
+                        height: mm(1.),
+                        metrics: TextMetrics::Altium,
+                        font: Some("Arial".into()),
+                        mirrored: true,
+                        bold: true,
+                        ..TextStyle::default()
+                    },
+                },
+            )
         }
     }
     #[test]
@@ -630,10 +629,6 @@ mod tests {
     /// Outline text at (10, 20): 2 mm, KiCad metrics.
     fn prim(text: &str, edit: impl FnOnce(&mut TextStyle), rotation: f32) -> Prim {
         let mut t = Text {
-            text: text.into(),
-            position: Point::from_mm(10., 20.),
-            rotation: 0.,
-            visible: true,
             style: TextStyle {
                 height: mm(2.),
                 font: Some("Arial".into()),
@@ -641,6 +636,7 @@ mod tests {
                 v_align: VAlign::Middle,
                 ..TextStyle::default()
             },
+            ..Text::new(text, Point::from_mm(10., 20.))
         };
         edit(&mut t.style);
         let anchor = Anchor {

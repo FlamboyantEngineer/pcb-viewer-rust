@@ -24,17 +24,14 @@ fn pad(x: f64, shape: PadShape, size: [f64; 2], net: Option<usize>) -> Pad {
 }
 
 fn track(from: Point, to: Point, layer: Layer) -> Track {
-    Track {
+    Track::new(
         layer,
-        width: mm(0.2),
-        shape: Shape::Line {
+        mm(0.2),
+        Shape::Line {
             start: from,
             end: to,
         },
-        net: None,
-        component: None,
-        id: None,
-    }
+    )
 }
 
 /// A board of 30 x 20 mm: two square pads and a round one at y = 5, a via, tracks on both sides and a zone

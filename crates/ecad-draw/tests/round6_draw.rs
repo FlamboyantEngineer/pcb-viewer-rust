@@ -183,15 +183,12 @@ fn kicad_outline_text_puts_its_first_baseline_where_kicad_does() {
     for lines in ["A", "A\nB"] {
         for v in [VAlign::Top, VAlign::Middle, VAlign::Bottom] {
             let t = Text {
-                text: lines.into(),
-                position: Point::ZERO,
-                rotation: 0.0,
                 style: TextStyle {
                     font: Some("Arial".into()),
                     height: mm(f64::from(size)),
                     ..TextStyle::default()
                 },
-                visible: true,
+                ..Text::new(lines, Point::ZERO)
             };
             let anchor = Anchor { h: HAlign::Left, v };
             let prim = text_prim(&t, 0.0, anchor, false);
@@ -219,15 +216,12 @@ fn kicad_outline_text_puts_its_first_baseline_where_kicad_does() {
     }
     // Altium text keeps its own rule.
     let t = Text {
-        text: "A".into(),
-        position: Point::ZERO,
-        rotation: 0.0,
         style: TextStyle {
             font: Some("Arial".into()),
             metrics: ecad_model::geometry::TextMetrics::Altium,
             ..TextStyle::default()
         },
-        visible: true,
+        ..Text::new("A", Point::ZERO)
     };
     let anchor = Anchor {
         h: HAlign::Left,

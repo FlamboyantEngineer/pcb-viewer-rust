@@ -11,15 +11,12 @@ use ecad_model::schematic::{
 
 fn text(value: &str, x: f64, y: f64) -> Text {
     Text {
-        text: value.to_owned(),
-        position: Point::new(mm(x), mm(y)),
-        rotation: 0.0,
         style: TextStyle {
             metrics: TextMetrics::Altium,
             font: Some("Times New Roman".into()),
             ..TextStyle::default()
         },
-        visible: true,
+        ..Text::new(value.to_owned(), Point::new(mm(x), mm(y)))
     }
 }
 
@@ -711,17 +708,14 @@ fn hyperlinks_are_underlined_and_directive_parameters_listed() {
             url: "https://example.com/ds.pdf".into(),
         }],
         labels: vec![NetLabel {
-            kind: LabelKind::Directive,
-            text: label,
             shape: LabelShape::default(),
-            graphics: Vec::new(),
-            length: None,
             parameters: [
                 ("Net Class".to_owned(), "Power".to_owned()),
                 ("NoErc".to_owned(), "Unconnected".to_owned()),
             ]
             .into_iter()
             .collect(),
+            ..NetLabel::new(LabelKind::Directive, label)
         }],
         ..Sheet::default()
     };

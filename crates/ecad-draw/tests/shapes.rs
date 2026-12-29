@@ -36,22 +36,19 @@ fn board_graphics_with_no_stroke_draw_only_their_fill() {
     let mut board = ecad_model::Board::default();
     for filled in [true, false] {
         board.graphics.push(Graphic {
-            layer: Layer::Silkscreen(Side::Top),
-            shape: Shape::Rect {
-                min: Point::new(0, 0),
-                max: Point::new(mm(1.0), mm(1.0)),
-                corner_radius: 0,
-            },
-            stroke: Stroke {
-                width: -1,
-                ..Stroke::default()
-            },
             filled,
-            component: None,
-            net: None,
-            clear: false,
-            keepout: None,
-            id: None,
+            ..Graphic::new(
+                Layer::Silkscreen(Side::Top),
+                Shape::Rect {
+                    min: Point::new(0, 0),
+                    max: Point::new(mm(1.0), mm(1.0)),
+                    corner_radius: 0,
+                },
+                Stroke {
+                    width: -1,
+                    ..Stroke::default()
+                },
+            )
         });
     }
     let d = board_drawing(&board, &BoardOptions::default());
@@ -129,28 +126,20 @@ fn zero_width_strokes_are_hairlines() {
         copper_layer_count: 2,
         ..ecad_model::Board::default()
     };
-    board.tracks.push(Track {
-        layer: Layer::TOP_COPPER,
-        width: 0,
-        net: None,
-        component: None,
-        shape: line.clone(),
-        id: None,
-    });
+    board
+        .tracks
+        .push(Track::new(Layer::TOP_COPPER, 0, line.clone()));
     for (shape, filled) in [(line.clone(), true), (circle.clone(), false)] {
         board.graphics.push(Graphic {
-            layer: Layer::TOP_COPPER,
-            shape,
-            stroke: Stroke {
-                width: 0,
-                ..Stroke::default()
-            },
             filled,
-            component: None,
-            net: None,
-            clear: false,
-            keepout: None,
-            id: None,
+            ..Graphic::new(
+                Layer::TOP_COPPER,
+                shape,
+                Stroke {
+                    width: 0,
+                    ..Stroke::default()
+                },
+            )
         });
     }
     let d = board_drawing(&board, &BoardOptions::default());

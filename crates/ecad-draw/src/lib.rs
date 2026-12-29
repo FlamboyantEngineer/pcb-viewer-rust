@@ -354,15 +354,12 @@ mod font_tests {
     fn line_spacing_scales_the_outline_pitch() {
         use ecad_model::geometry::{Point, Text, TextStyle};
         let text = |line_spacing: f64| Text {
-            text: "A\nB".into(),
-            position: Point::ZERO,
-            rotation: 0.0,
             style: TextStyle {
                 font: Some("Arial".into()),
                 line_spacing,
                 ..TextStyle::default()
             },
-            visible: true,
+            ..Text::new("A\nB", Point::ZERO)
         };
         let pitch = |s: f64| {
             let anchor = super::Anchor {
@@ -388,16 +385,13 @@ mod font_tests {
         for face in ["Arial", "Times New Roman", "Courier New"] {
             for metrics in [TextMetrics::KiCad, TextMetrics::Altium] {
                 let t = Text {
-                    text: "A".into(),
-                    position: Point::ZERO,
-                    rotation: 0.0,
                     style: TextStyle {
                         font: Some(face.into()),
                         height: mm(2.0),
                         metrics,
                         ..TextStyle::default()
                     },
-                    visible: true,
+                    ..Text::new("A", Point::ZERO)
                 };
                 let anchor = super::Anchor {
                     h: ecad_model::geometry::HAlign::Left,

@@ -197,16 +197,13 @@ fn only_the_viewed_placement_is_pickable_even_for_through_pads() {
 
 #[test]
 fn repeated_field_values_retain_their_own_index_and_bounds() {
-    use ecad_model::geometry::{Text, TextStyle};
+    use ecad_model::geometry::Text;
     use ecad_model::schematic::Field;
     let field = |x, visible| Field {
         name: "Value".into(),
         text: Text {
-            text: "GND".into(),
-            position: Point::new(mm(x), mm(2.0)),
-            rotation: 0.0,
-            style: TextStyle::default(),
             visible,
+            ..Text::new("GND", Point::new(mm(x), mm(2.0)))
         },
         role: ecad_model::schematic::FieldRole::Value,
         show_name: false,

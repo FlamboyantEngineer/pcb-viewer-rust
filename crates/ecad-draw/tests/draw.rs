@@ -4,7 +4,7 @@ use ecad_draw::board::{BoardOptions, board_drawing};
 use ecad_draw::sheet::{SheetTheme, sheet_drawing};
 use ecad_draw::{Owner, Prim};
 use ecad_model::Board;
-use ecad_model::board::{Component, Pad, PadShape, Track, Via, ViaProtection};
+use ecad_model::board::{Component, Pad, PadShape, Track, Via};
 use ecad_model::geometry::{Contour, Point, Shape, Size, mm};
 use ecad_model::layer::{Layer, LayerSpan, Side};
 use ecad_model::schematic::{Pin, SchSymbol, Sheet, Wire};
@@ -36,27 +36,19 @@ fn board() -> Board {
         ..Pad::default()
     });
     b.tracks.push(Track {
-        layer: Layer::TOP_COPPER,
-        width: mm(0.25),
-        shape: Shape::Line {
-            start: p(5.0, 5.0),
-            end: p(15.0, 5.0),
-        },
         net: Some(gnd),
-        component: None,
-        id: None,
+        ..Track::new(
+            Layer::TOP_COPPER,
+            mm(0.25),
+            Shape::Line {
+                start: p(5.0, 5.0),
+                end: p(15.0, 5.0),
+            },
+        )
     });
     b.vias.push(Via {
-        position: p(15.0, 5.0),
-        diameter: mm(0.6),
-        drill: mm(0.3),
-        span: LayerSpan::THROUGH,
         net: Some(gnd),
-        mask: [ecad_model::board::ViaMask::Covered; 2],
-        layer_diameters: Vec::new(),
-        protection: ViaProtection::default(),
-        component: None,
-        id: None,
+        ..Via::new(p(15.0, 5.0), mm(0.6), mm(0.3))
     });
     b
 }
@@ -243,21 +235,20 @@ fn kicad_sheet_pins_and_hierarchical_labels_are_a_small_flag_and_plain_text() {
     use ecad_model::geometry::{HAlign, Text, TextStyle, VAlign};
     use ecad_model::schematic::{LabelKind, LabelShape, NetLabel};
     let label = |kind, shape, rotation| NetLabel {
-        kind,
         shape,
-        text: Text {
-            text: "SIG".into(),
-            position: p(10.0, 10.0),
-            rotation,
-            style: TextStyle {
-                height: mm(1.0),
-                ..TextStyle::default()
+        ..NetLabel::new(
+            kind,
+            Text {
+                text: "SIG".into(),
+                position: p(10.0, 10.0),
+                rotation,
+                style: TextStyle {
+                    height: mm(1.0),
+                    ..TextStyle::default()
+                },
+                visible: true,
             },
-            visible: true,
-        },
-        graphics: Vec::new(),
-        length: None,
-        parameters: std::collections::BTreeMap::new(),
+        )
     };
     // An input hierarchical label reading left: a flag one text height long, text after it.
     let (flag, text) = kicad_label(
@@ -335,11 +326,8 @@ fn symbol_fields_are_picked_by_role_and_hidden_ones_are_skipped() {
     let field = |name: &str, value: &str, role, visible| Field {
         name: name.into(),
         text: Text {
-            text: value.into(),
-            position: p(10.0, 10.0),
-            rotation: 0.0,
-            style: ecad_model::geometry::TextStyle::default(),
             visible,
+            ..Text::new(value, p(10.0, 10.0))
         },
         role,
         show_name: false,
@@ -383,13 +371,7 @@ fn sheet_instances_draw_their_own_unit_and_fields_show_their_names() {
     use ecad_model::schematic::{Field, FieldRole, SchGraphic, UnitBody};
     let field = |name: &str, value: &str, role, show_name| Field {
         name: name.into(),
-        text: Text {
-            text: value.into(),
-            position: p(10.0, 10.0),
-            rotation: 0.0,
-            style: ecad_model::geometry::TextStyle::default(),
-            visible: true,
-        },
+        text: Text::new(value, p(10.0, 10.0)),
         role,
         show_name,
     };
@@ -543,21 +525,20 @@ fn label_layout_follows_the_data_not_the_theme() {
     use ecad_model::schematic::{LabelKind, LabelShape, NetLabel};
     let mut s = Sheet::default();
     s.labels.push(NetLabel {
-        kind: LabelKind::Hierarchical,
         shape: LabelShape::Input,
-        text: Text {
-            text: "CLK".into(),
-            position: p(10.0, 10.0),
-            rotation: 180.0,
-            style: TextStyle {
-                height: mm(1.27),
-                ..TextStyle::default()
+        ..NetLabel::new(
+            LabelKind::Hierarchical,
+            Text {
+                text: "CLK".into(),
+                position: p(10.0, 10.0),
+                rotation: 180.0,
+                style: TextStyle {
+                    height: mm(1.27),
+                    ..TextStyle::default()
+                },
+                visible: true,
             },
-            visible: true,
-        },
-        graphics: Vec::new(),
-        length: None,
-        parameters: std::collections::BTreeMap::new(),
+        )
     });
     let placed = |theme: &SheetTheme| -> Vec<Prim> {
         sheet_drawing(&s, theme).layers[0]
@@ -719,16 +700,16 @@ fn altium_borderless_notes_keep_near_fit_lines_together() {
             max: Point::new(mil(width), mil(300.0)),
             margins: BoxMargins::uniform(mil(margin)),
             text: Text {
-                position: Point::new(mil(margin), mil(280.0)),
-                text: "Decoupling capacitors for VDD1, VDD2 and VDD3.".into(),
-                rotation: 0.0,
-                visible: true,
                 style: TextStyle {
                     metrics: TextMetrics::Altium,
                     font: Some("Times New Roman".into()),
                     height: mil(90.0 * 0.662),
                     ..Default::default()
                 },
+                ..Text::new(
+                    "Decoupling capacitors for VDD1, VDD2 and VDD3.",
+                    Point::new(mil(margin), mil(280.0)),
+                )
             },
             stroke: Stroke {
                 width: if border { mil(2.0) } else { -1 },

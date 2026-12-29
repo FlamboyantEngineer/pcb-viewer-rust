@@ -8,7 +8,7 @@ use ecad_draw::sheet::{SheetTheme, sheet_drawing};
 use ecad_draw::tess::Mesh2;
 use ecad_draw::{Anchor, DrawLayer, Item, LayerKind, Prim, Rgba, TextFont};
 use ecad_model::Board;
-use ecad_model::board::{BoardText, Graphic, Pad, PadShape, TextRole};
+use ecad_model::board::{BoardText, Graphic, Pad, PadShape};
 use ecad_model::geometry::{
     HAlign, Point, Shape, Size, Stroke, Text, TextMetrics, TextStyle, VAlign, mm,
 };
@@ -40,18 +40,13 @@ fn non_finite_angles_in_a_board_do_not_panic() {
     {
         for layer in [Layer::TOP_COPPER, Layer::Silkscreen(Side::Top)] {
             board.texts.push(BoardText {
-                layer,
-                text: text(r),
-                role: TextRole::Plain,
-                component: None,
                 knockout: i == 1,
-                frame: None,
-                id: None,
+                ..BoardText::new(layer, text(r))
             });
         }
-        board.graphics.push(Graphic {
-            layer: Layer::TOP_COPPER,
-            shape: Shape::Arc {
+        board.graphics.push(Graphic::new(
+            Layer::TOP_COPPER,
+            Shape::Arc {
                 center: Point::new(0, 0),
                 radius: mm(1.0),
                 start_angle: r,
@@ -59,32 +54,24 @@ fn non_finite_angles_in_a_board_do_not_panic() {
                 // `Board::bbox` and `Sheet::page_bbox`) loops on it; reported to the model.
                 sweep: f64::NAN,
             },
-            stroke: Stroke {
+            Stroke {
                 width: mm(0.1),
                 ..Stroke::default()
             },
-            filled: false,
-            component: None,
-            net: None,
-            clear: false,
-            keepout: None,
-            id: None,
-        });
+        ));
         board.graphics.push(Graphic {
-            layer: Layer::TOP_COPPER,
-            shape: Shape::Ellipse {
-                center: Point::new(0, 0),
-                radius_x: mm(1.0),
-                radius_y: mm(2.0),
-                rotation: r,
-            },
-            stroke: Stroke::default(),
             filled: true,
-            component: None,
-            net: None,
             clear: i == 2,
-            keepout: None,
-            id: None,
+            ..Graphic::new(
+                Layer::TOP_COPPER,
+                Shape::Ellipse {
+                    center: Point::new(0, 0),
+                    radius_x: mm(1.0),
+                    radius_y: mm(2.0),
+                    rotation: r,
+                },
+                Stroke::default(),
+            )
         });
         board.pads.push(Pad {
             shape: PadShape::RoundRect {
