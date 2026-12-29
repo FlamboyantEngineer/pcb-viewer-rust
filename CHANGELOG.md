@@ -123,6 +123,12 @@ New:
 - `Board::footprint_of` takes a part off a board as a footprint, `Board::place_footprint` puts one on, and `Board::flipped_layer`
   with `Board::layer_pairs` gives the other side of a layer. `Board::plane_clearance` sizes the antipads of negative planes.
 - `SchSymbol::local_to_sheet` and its inverse, `SchSymbol::stack_of` and `Schematic::instance_titles`.
+- `jobs` shares work between threads; `pcb_scene3d::jobs` has the same functions. `sets::Sets` groups what is joined two by two,
+  `plane2d` has distances, nearest points, areas and point tests for `[f64; 2]`, `base64` and `crc::crc32` are for files.
+- `Point::distance_to_segment`, `BBox::contains`, `contains_box` and `meets`, `Polygon::rings`, `rings_mut` and `mapped`,
+  `geometry::finite_angle` and `degrees_apart`, `HAlign::flipped` and `VAlign::flipped`.
+- `Layer::outer_copper`, `LayerSpan::on`, `Pad::own_copper`, `copper_bbox` and `mask_polygons`, `Model3d::embedded`,
+  `Board::thickness_or_default`, `nets::is_unconnected` and `schematic::UniqueNames`.
 - `Shape::lines`, `Color` from text and `hex_alpha`, `fields::find`, `nets::is_ground`, `files::Folder`, and a `Tracked` that borrows
   its source.
 - `rules::{NetRule, Rules}`, which were in `ecad-edit`; the old path stays.
