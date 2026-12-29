@@ -77,6 +77,7 @@ pub const FINISHES: &[Finish] = &[
     metal("copper", "Copper", [0xc5, 0x76, 0x40], 0.32),
     metal("brass", "Brass", [0xcf, 0xb5, 0x5a], 0.30),
     metal("dark-metal", "Dark metal", [0x6b, 0x6e, 0x73], 0.34),
+    metal("matte-tin", "Matte tin", [0xc6, 0xc5, 0xc0], 0.62),
     plastic("plastic-natural", "Natural nylon", 0, [0xec, 0xe6, 0xd2]),
     plastic("plastic-beige", "Beige", 1001, [0xd0, 0xb0, 0x84]),
     plastic(
@@ -469,6 +470,17 @@ mod tests {
             .map(|f| [f.color.r, f.color.g, f.color.b])
             .collect();
         assert_eq!(colors.len(), FINISHES.len());
+    }
+
+    /// PV-REFINE-1.6
+    #[test]
+    fn matte_tin_is_the_least_shiny_metal() {
+        let tin = finish("matte-tin").expect("in the library");
+        assert_eq!((tin.name, tin.kind), ("Matte tin", FinishKind::Metal));
+        for f in FINISHES.iter().filter(|f| f.kind == FinishKind::Metal) {
+            assert!(f.id == tin.id || f.roughness < tin.roughness, "{}", f.id);
+        }
+        assert_eq!(of([tin.color.r, tin.color.g, tin.color.b]), "metal");
     }
 
     /// PV-REFINE-1.2: grays from CAD programs, KiCad's pins, and light ones that lean to blue.
