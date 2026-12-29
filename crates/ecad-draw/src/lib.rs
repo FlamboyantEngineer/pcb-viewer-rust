@@ -1806,3 +1806,33 @@ pub fn shape_prims(s: &Shape, width: f32, filled: bool) -> Vec<Prim> {
     }
     out
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_box_is_made_from_points_boxes_and_the_box_of_the_model() {
+        let a = Bounds::of([[3.0, 1.0], [-1.0, 2.0]]);
+        assert_eq!((a.min, a.max), ([-1.0, 1.0], [3.0, 2.0]));
+        assert_eq!(
+            a.corners(),
+            [[-1.0, 1.0], [3.0, 1.0], [3.0, 2.0], [-1.0, 2.0]]
+        );
+        assert_eq!(Bounds::of([]), Bounds::EMPTY);
+        let b = Bounds::of([[5.0, 5.0]]);
+        let both = Bounds::around_all([a, Bounds::EMPTY, b]);
+        assert_eq!((both.min, both.max), ([-1.0, 1.0], [5.0, 5.0]));
+        let model = BBox::from_iter([Point::from_mm(1.0, 2.0), Point::from_mm(3.0, 4.0)]);
+        let model = Bounds::from(model);
+        assert_eq!((model.min, model.max), ([1.0, 2.0], [3.0, 4.0]));
+        assert_eq!(Bounds::from(BBox::EMPTY), Bounds::EMPTY);
+    }
+
+    #[test]
+    fn a_colour_moves_towards_another_and_keeps_its_opacity() {
+        let (c, to) = (Rgba([0, 100, 255, 40]), Rgba([200, 100, 0, 255]));
+        assert_eq!(c.toward(to, 0.25), Rgba([50, 100, 191, 40]));
+        assert_eq!(c.toward(to, 1.0), to.with_alpha(40));
+    }
+}
