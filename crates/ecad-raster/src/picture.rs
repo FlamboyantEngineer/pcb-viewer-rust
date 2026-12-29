@@ -221,15 +221,12 @@ mod tests {
     fn outline_text(font: &str, text: &str) -> ecad_model::geometry::Text {
         use ecad_model::geometry::{Text, TextStyle};
         Text {
-            text: text.into(),
-            position: Point::from_mm(20.0, 30.0),
-            rotation: 0.0,
-            visible: true,
             style: TextStyle {
                 height: mm(5.0),
                 font: Some(font.into()),
                 ..TextStyle::default()
             },
+            ..Text::new(text, Point::from_mm(20.0, 30.0))
         }
     }
 
@@ -356,10 +353,7 @@ mod tests {
             shape: PadShape::Rect,
             size: Size::new(mm(4.0), mm(4.0)),
             position: Point::from_mm(10.0, 10.0),
-            copper: Some(LayerSpan {
-                from: Layer::TOP_COPPER,
-                to: Layer::TOP_COPPER,
-            }),
+            copper: Some(LayerSpan::on(Layer::TOP_COPPER)),
             ..Pad::default()
         });
         let spec = PictureSpec::default();

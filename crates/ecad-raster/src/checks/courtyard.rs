@@ -703,21 +703,18 @@ mod tests {
         for k in 0..4 {
             let (a, c) = (corners[k], corners[(k + 1) % 4]);
             b.graphics.push(Graphic {
-                layer: Layer::Courtyard(Side::Top),
-                shape: Shape::Line {
-                    start: Point::from_mm(a.0, a.1),
-                    end: Point::from_mm(c.0, c.1),
-                },
-                stroke: Stroke {
-                    width: mm(0.05),
-                    ..Stroke::default()
-                },
-                filled: false,
                 component: Some(0),
-                net: None,
-                clear: false,
-                keepout: None,
-                id: None,
+                ..Graphic::new(
+                    Layer::Courtyard(Side::Top),
+                    Shape::Line {
+                        start: Point::from_mm(a.0, a.1),
+                        end: Point::from_mm(c.0, c.1),
+                    },
+                    Stroke {
+                        width: mm(0.05),
+                        ..Stroke::default()
+                    },
+                )
             });
         }
         let mut request = CourtyardRequest {
@@ -743,20 +740,11 @@ mod tests {
         let mut b = slot_board();
         let c = Contour::rect(Point::from_mm(30.0, 9.0), Point::from_mm(32.0, 11.0));
         b.zones.push(Zone {
-            layer: Layer::TOP_COPPER,
-            net: None,
-            outline: c,
-            holes: Vec::new(),
-            fill: Vec::new(),
-            priority: 0,
             keepout: Some(KeepOut {
                 tracks: true,
                 ..KeepOut::NONE
             }),
-            component: None,
-            name: None,
-            id: None,
-            settings: None,
+            ..Zone::new(Layer::TOP_COPPER, c)
         });
         let mut request = KeepoutRequest {
             frame: frame(),
@@ -788,19 +776,16 @@ mod tests {
                 ..Component::default()
             });
             b.graphics.push(Graphic {
-                layer: Layer::Courtyard(Side::Top),
-                shape: Shape::Rect {
-                    min: Point::from_mm(x, 9.0),
-                    max: Point::from_mm(x + 1.0, 11.0),
-                    corner_radius: 0,
-                },
-                stroke: Stroke::default(),
-                filled: false,
                 component: Some(i as usize),
-                net: None,
-                clear: false,
-                keepout: None,
-                id: None,
+                ..Graphic::new(
+                    Layer::Courtyard(Side::Top),
+                    Shape::Rect {
+                        min: Point::from_mm(x, 9.0),
+                        max: Point::from_mm(x + 1.0, 11.0),
+                        corner_radius: 0,
+                    },
+                    Stroke::default(),
+                )
             });
         }
         let request = CourtyardRequest {
@@ -831,21 +816,18 @@ mod tests {
                 let x = 2.0 + (k % 40) as f64 * 0.9;
                 let y = 2.0 + (k / 40) as f64 * 1.6;
                 b.graphics.push(Graphic {
-                    layer: Layer::KeepOut,
-                    shape: Shape::Line {
-                        start: Point::from_mm(x, y),
-                        end: Point::from_mm(x + 0.5, y),
-                    },
-                    stroke: Stroke {
-                        width: mm(0.2),
-                        ..Stroke::default()
-                    },
-                    filled: false,
-                    component: None,
-                    net: None,
-                    clear: false,
                     keepout: Some(KeepOut::ALL),
-                    id: None,
+                    ..Graphic::new(
+                        Layer::KeepOut,
+                        Shape::Line {
+                            start: Point::from_mm(x, y),
+                            end: Point::from_mm(x + 0.5, y),
+                        },
+                        Stroke {
+                            width: mm(0.2),
+                            ..Stroke::default()
+                        },
+                    )
                 });
             }
         };

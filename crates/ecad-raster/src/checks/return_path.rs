@@ -1445,7 +1445,7 @@ fn stitches(
 mod tests {
     use super::*;
     use crate::raster::tests::slot_board;
-    use ecad_model::board::{Via, ViaProtection};
+    use ecad_model::board::Via;
     use ecad_model::geometry::{Point, mm};
     use ecad_model::layer::LayerSpan;
 
@@ -1558,29 +1558,21 @@ mod tests {
         let mut b = slot_board();
         b.copper_layer_count = 2;
         let via = |x: f64, net| Via {
-            position: Point::from_mm(x, 10.0),
-            diameter: mm(0.6),
-            drill: mm(0.3),
-            span: LayerSpan::THROUGH,
             net: Some(net),
-            mask: Default::default(),
-            layer_diameters: Vec::new(),
-            protection: ViaProtection::default(),
-            component: None,
-            id: None,
+            ..Via::new(Point::from_mm(x, 10.0), mm(0.6), mm(0.3))
         };
         b.vias.push(via(35.0, 1));
         b.vias.push(via(37.5, 0));
         b.tracks.push(ecad_model::board::Track {
-            layer: Layer::BOTTOM_COPPER,
-            width: mm(0.2),
-            shape: ecad_model::geometry::Shape::Line {
-                start: Point::from_mm(35.0, 10.0),
-                end: Point::from_mm(38.0, 15.0),
-            },
             net: Some(1),
-            component: None,
-            id: None,
+            ..ecad_model::board::Track::new(
+                Layer::BOTTOM_COPPER,
+                mm(0.2),
+                ecad_model::geometry::Shape::Line {
+                    start: Point::from_mm(35.0, 10.0),
+                    end: Point::from_mm(38.0, 15.0),
+                },
+            )
         });
         let r = return_path(&b, &request()).unwrap();
         assert_eq!(r.vias.len(), 1);
@@ -1596,16 +1588,8 @@ mod tests {
     fn own_vias_and_the_frame_edge_are_skipped() {
         let mut b = slot_board();
         b.vias.push(Via {
-            position: Point::from_mm(5.0, 10.0),
-            diameter: mm(1.0),
-            drill: mm(0.4),
-            span: LayerSpan::THROUGH,
             net: Some(1),
-            mask: Default::default(),
-            layer_diameters: Vec::new(),
-            protection: ViaProtection::default(),
-            component: None,
-            id: None,
+            ..Via::new(Point::from_mm(5.0, 10.0), mm(1.0), mm(0.4))
         });
         let mut req = request();
         // The window ends at x = 30: the last 5 mm are outside.
@@ -1652,23 +1636,17 @@ mod tests {
 
     #[test]
     fn blind_via_contacts_and_offset_plated_returns() {
-        use ecad_model::board::{Drill, Pad, PadKind, ViaProtection};
+        use ecad_model::board::{Drill, Pad, PadKind};
         let mut b = slot_board();
         b.copper_layer_count = 4;
         b.vias.push(Via {
-            position: Point::from_mm(15.0, 10.0),
-            diameter: mm(1.4),
-            drill: mm(0.3),
             span: LayerSpan {
                 from: Layer::TOP_COPPER,
                 to: Layer::Copper(1),
             },
             net: Some(1),
-            mask: Default::default(),
             layer_diameters: vec![(Layer::Copper(1), mm(0.5))],
-            protection: ViaProtection::default(),
-            component: None,
-            id: None,
+            ..Via::new(Point::from_mm(15.0, 10.0), mm(1.4), mm(0.3))
         });
         // This trace passes below the blind via. The inner one misses its reduced land.
         let mut track = b.tracks[0].clone();
