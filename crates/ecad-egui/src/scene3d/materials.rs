@@ -791,12 +791,11 @@ fn label(
 ) {
     let (ink, text) = (look.ink, (text, look.text_size - 2.0));
     let foot = pos2(patch.middle.x, patch.top - 11.0);
-    let mut plate = Plate::new(painter, text, look.plate(), Align2::CENTER_BOTTOM, foot);
-    plate.clear_of(taken, painter.clip_rect());
+    let plate = Plate::new(painter, text, look.plate(), Align2::CENTER_BOTTOM, foot)
+        .clear_of(taken, painter.clip_rect());
     let end = plate.rect.center_bottom();
     painter.line_segment([end, patch.middle], Stroke::new(1.0, ink));
     painter.circle_filled(patch.middle, 2.5, ink);
-    taken.push(plate.rect);
     plate.paint(painter);
 }
 

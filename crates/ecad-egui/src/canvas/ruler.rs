@@ -498,9 +498,8 @@ fn write(
     edge: Option<Color32>,
     labels: &mut Vec<Rect>,
 ) {
-    let mut plate = Plate::new(painter, text, [Color32::WHITE, SHADE], anchor, at);
-    plate.clear_of(labels, painter.clip_rect());
-    labels.push(plate.rect);
+    let mut plate = Plate::new(painter, text, [Color32::WHITE, SHADE], anchor, at)
+        .clear_of(labels, painter.clip_rect());
     if let Some(edge) = edge {
         plate = plate.edged(edge);
     }

@@ -648,8 +648,8 @@ fn write(
     labels: &mut Vec<Rect>,
 ) {
     let (text, beside) = ((text, look.text_size), at + vec2(10.0, -8.0));
-    let mut plate = Plate::new(painter, text, look.plate(), Align2::LEFT_BOTTOM, beside);
-    plate.clear_of(labels, painter.clip_rect());
-    labels.push(plate.rect);
-    plate.edged(color).paint(painter);
+    Plate::new(painter, text, look.plate(), Align2::LEFT_BOTTOM, beside)
+        .clear_of(labels, painter.clip_rect())
+        .edged(color)
+        .paint(painter);
 }

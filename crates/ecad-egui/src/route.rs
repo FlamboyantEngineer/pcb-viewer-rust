@@ -124,10 +124,10 @@ impl Route {
         let middle = self.middle().and_then(at);
         if let Some((label, middle)) = self.label.clone().zip(middle) {
             let beside = middle + vec2(10.0, -8.0);
-            let mut text = Plate::new(painter, (label, TEXT), plate, Align2::LEFT_BOTTOM, beside);
-            text.clear_of(taken, painter.clip_rect());
-            taken.push(text.rect);
-            text.edged(self.color).paint(painter);
+            Plate::new(painter, (label, TEXT), plate, Align2::LEFT_BOTTOM, beside)
+                .clear_of(taken, painter.clip_rect())
+                .edged(self.color)
+                .paint(painter);
         }
     }
 }
