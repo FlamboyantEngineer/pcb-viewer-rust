@@ -11,16 +11,16 @@ use super::boxes::Boxes;
 use super::edges::{Edges, Gap};
 pub use super::fabric::UncertainJoin;
 use super::fabric::{Barrel, Fabric, PieceNets, Union};
-use super::figures::{Completeness, Located, Share, least};
+use super::figures::{Completeness, Located, Share, least, micrometres};
 use super::holes::Bore;
 use super::measure::{Land, SIDES, notes};
 use super::solids::missing_dielectrics;
 use super::{DetailOptions, Measurements};
-use crate::board::{Graphic, NetId, TestPoint, Track};
+use crate::board::{NetId, TestPoint};
 use crate::fabrication::LandFunction;
-use crate::geometry::{Point, Shape};
+use crate::geometry::Point;
 use crate::layer::{Layer, Side};
-use crate::length::{stackup_copper_heights, track_length};
+use crate::length::stackup_copper_heights;
 use crate::{Diagnostic, Owner, jobs};
 
 /// The copper of a net on one layer.
@@ -207,7 +207,7 @@ impl NetworkStatistics {
         let mut work = Work {
             measured,
             fabric,
-            piece_nets: fabric.piece_nets(measured),
+            piece_nets: measured.piece_nets(),
             nets: Vec::new(),
             pins: Pins::default(),
             under: Vec::new(),
@@ -312,10 +312,10 @@ fn pieces_of_hole(barrel: &Barrel, layers: &[Layer]) -> Vec<usize> {
 struct Work<'a, 'b> {
     measured: &'b Measurements<'a>,
     fabric: &'b Fabric,
-    piece_nets: PieceNets,
+    piece_nets: &'b PieceNets,
     nets: Vec<NetStatistics>,
     pins: Pins,
-    /// The pieces of copper under each land, in the order of [`Work::lands`]. Those of vias have none.
+    /// The pieces of copper under each pad, in the order of [`Work::lands`]. Other lands have none.
     under: Vec<Vec<usize>>,
     /// A piece of each net whose copper is all one network.
     whole_nets: Vec<Option<usize>>,
@@ -340,23 +340,6 @@ fn is_named(net: &NetStatistics) -> bool {
 /// Keeps the smaller of two values, the first one of equal ones.
 fn keep_least(kept: &mut Option<Located>, found: Located) {
     *kept = least(kept.take().into_iter().chain([found]));
-}
-
-/// The two ends of a line and its length, millimetres.
-fn line(measured: &Measurements<'_>, layer: Layer, shape: &Shape) -> Option<(f64, [Point; 2])> {
-    let lines = shape.lines(measured.options.tolerance);
-    let points = lines.first()?;
-    let ends = [*points.first()?, *points.last()?];
-    let length = match shape {
-        Shape::Line { .. } | Shape::Arc { .. } => {
-            track_length(&Track::new(layer, 0, shape.clone()))
-        }
-        Shape::Polyline { .. } | Shape::Bezier { .. } => {
-            points.array_windows().map(|[a, b]| a.distance(*b)).sum()
-        }
-        _ => return None,
-    };
-    Some((length / 1e6, ends))
 }
 
 /// The copper of a net on one layer, and the side and the area of what the solder mask leaves open of it.
@@ -427,22 +410,14 @@ impl Work<'_, '_> {
         !board.pads.is_empty() || !board.fabrication.lands.is_empty()
     }
 
-    fn lands(&self) -> impl Iterator<Item = &Land> {
+    /// The lands of all layers, and whether each is a pad.
+    fn lands(&self) -> impl Iterator<Item = (&Land, bool)> {
         let layers = self.measured.copper_layers().into_iter();
-        layers.flat_map(|l| self.measured.lands(l))
-    }
-
-    /// Whether a land is that of a via: the source says so, or it says nothing and the land lies around one.
-    fn is_of_via(&self, land: &Land) -> bool {
-        match (land.function, land.owner) {
-            (Some(function), _) => function == LandFunction::Via,
-            (None, Owner::Pad(_)) => false,
-            (None, _) => {
-                let barrel = self.barrel_of(land);
-                let barrel = barrel.and_then(|b| self.fabric.barrels.get(b));
-                barrel.is_some_and(|b| b.is_via == Some(true))
-            }
-        }
+        layers.flat_map(|l| {
+            let uses = self.measured.land_uses(l).iter();
+            let lands = self.measured.lands(l).iter();
+            lands.zip(uses.map(|u| u.is_pad()))
+        })
     }
 
     /// The barrel whose hole a place lies in.
@@ -497,15 +472,16 @@ impl Work<'_, '_> {
         let mut by_pad: HashMap<usize, Vec<usize>> = HashMap::new();
         let under: Vec<Vec<usize>> = self
             .lands()
-            .map(|land| {
-                // Nothing asks for the copper under the land of a via, unless it is a pad.
-                if self.is_of_via(land) && !matches!(land.owner, Owner::Pad(_)) {
-                    return Vec::new();
+            .map(|(land, is_pad)| {
+                // Nothing asks for the copper under other lands.
+                if is_pad {
+                    self.fabric.under(land.layer, &land.region)
+                } else {
+                    Vec::new()
                 }
-                self.fabric.under(land.layer, &land.region)
             })
             .collect();
-        for (land, pieces) in self.lands().zip(&under) {
+        for ((land, _), pieces) in self.lands().zip(&under) {
             if let Owner::Pad(i) = land.owner {
                 by_pad.entry(i).or_default().extend(pieces);
             }
@@ -620,7 +596,7 @@ impl Work<'_, '_> {
         self.out.anonymous = confirmed.anonymous;
         self.out.possible_named = possible.named;
         self.out.possible_anonymous = possible.anonymous;
-        self.out.uncertain_joins = self.fabric.uncertain_joins(self.measured, &self.piece_nets);
+        self.out.uncertain_joins = self.fabric.uncertain_joins(self.measured, self.piece_nets);
         if self.pins.found.is_empty() {
             return;
         }
@@ -680,8 +656,8 @@ impl Work<'_, '_> {
     fn pads(&mut self) {
         let has_lands = self.has_lands();
         let mut pads: BTreeMap<NetId, BTreeSet<Place>> = BTreeMap::new();
-        for land in self.lands() {
-            let Some(net) = land.net.filter(|_| !self.is_of_via(land)) else {
+        for (land, is_pad) in self.lands() {
+            let Some(net) = land.net.filter(|_| is_pad) else {
                 continue;
             };
             let place = match (land.owner, self.barrel_of(land)) {
@@ -715,10 +691,8 @@ impl Work<'_, '_> {
         }
         // Copper that a component uses is not only the land of a via.
         let mut used: BTreeSet<usize> = BTreeSet::new();
-        for (land, pieces) in self.lands().zip(&self.under) {
-            if !self.is_of_via(land) {
-                used.extend(pieces);
-            }
+        for pieces in &self.under {
+            used.extend(pieces);
         }
         let fabric = self.fabric;
         for barrel in &fabric.barrels {
@@ -779,59 +753,27 @@ impl Work<'_, '_> {
         self.unjoined = unjoined;
     }
 
-    /// Tracks, and lines of the artwork that are no part of a land.
+    /// The length and the narrowest place of the conductors of each net.
     fn conductors(&mut self) {
         let measured = self.measured;
-        let board = measured.source;
-        let records = board.fabrication.lands.iter();
-        let of_lands: BTreeSet<usize> = records
-            .flat_map(|r| {
-                let first = match r.owner {
-                    Owner::Graphic(i) => Some(i),
-                    _ => None,
-                };
-                first.into_iter().chain(r.more.iter().copied())
-            })
+        let layers = measured.copper_layers().into_iter();
+        let thicknesses: BTreeMap<Layer, Option<f64>> = layers
+            .map(|layer| (layer, measured.copper_thickness(layer)))
             .collect();
-        let tracks = board.tracks.iter().enumerate().map(|(i, t)| {
-            let owner = Owner::Track(i);
-            (owner, t.layer, t.width, &t.shape, t.net)
-        });
-        let is_line = |g: &Graphic| !g.filled && !g.clear && g.keepout.is_none();
-        let graphics = board.graphics.iter().enumerate();
-        let graphics = graphics
-            .filter(|(i, g)| is_line(g) && !of_lands.contains(i))
-            .map(|(i, g)| (Owner::Graphic(i), g.layer, g.stroke.width, &g.shape, g.net));
-        let mut thicknesses: BTreeMap<Layer, Option<f64>> = BTreeMap::new();
-        for layer in measured.copper_layers() {
-            let is_positive = !crate::plane::is_negative_plane(board, layer);
-            if is_positive {
-                thicknesses.insert(layer, measured.copper_thickness(layer));
-            }
-        }
         let mut open: BTreeSet<NetId> = BTreeSet::new();
-        for (owner, layer, width, shape, net) in tracks.chain(graphics) {
-            let Some(thickness) = thicknesses.get(&layer).filter(|_| width > 0) else {
-                continue;
-            };
+        for line in &measured.drawn_conductors().found {
+            let net = line.owner.net(measured.source);
             let Some((net, row)) = net.and_then(|n| Some((n, self.nets.get_mut(n)?))) else {
                 continue;
             };
-            let Some((length, ends)) = line(measured, layer, shape) else {
-                continue;
-            };
-            // A dot of the pen is no conductor.
-            if length <= 0.0 {
-                continue;
-            }
-            row.routed_length_mm += length;
-            let width = width as f64;
-            let narrow = Located::new(width / 1e3, Some(layer), ends, vec![owner]);
-            keep_least(&mut row.min_conductor_width_um, narrow);
-            match thickness {
+            row.routed_length_mm += line.length_mm;
+            let width = line.width as f64 / 1e6;
+            let located =
+                |value| Located::new(value, Some(line.layer), line.ends, vec![line.owner]);
+            keep_least(&mut row.min_conductor_width_um, located(micrometres(width)));
+            match thicknesses.get(&line.layer).copied().flatten() {
                 Some(t) => {
-                    let section = Located::new(width / 1e6 * t, Some(layer), ends, vec![owner]);
-                    keep_least(&mut row.min_cross_section_mm2, section);
+                    keep_least(&mut row.min_cross_section_mm2, located(width * t));
                 }
                 None => {
                     open.insert(net);
@@ -853,6 +795,8 @@ impl Work<'_, '_> {
         for row in &mut self.nets {
             row.clearance_completeness = none;
         }
+        // The least clearance of each net on the layers above bounds the search on the next.
+        let mut least: Vec<Option<f64>> = vec![None; self.nets.len()];
         for layer in self.measured.copper_layers() {
             let nets = self.measured.net_copper(layer);
             let known = || {
@@ -863,21 +807,18 @@ impl Work<'_, '_> {
             let has_other = known().nth(1).is_some();
             let shared = self.piece_nets.shared_nets(self.fabric, layer);
             let inside = overlaps(known().filter(|(net, _)| shared.contains(net)), &edges);
-            // The least clearance of each net on the layers above bounds the search on this one.
-            let of_net = |net: NetId| self.nets.get(net)?.min_clearance_um.as_ref();
             let rows: Vec<(NetId, &Region)> = known().collect();
             let gaps = jobs::run(rows.len(), |i| {
                 let (net, copper) = rows[i];
-                let old = of_net(net).map(|l| l.value / 1e3);
+                let old = least.get(net).copied().flatten();
                 let reach = old.unwrap_or(options.reach()).min(options.reach());
                 let inside = inside.get(&net).copied();
                 inside.or_else(|| edges.from_area(copper, reach, |tag| tag != net))
             });
             for ((net, _), gap) in rows.into_iter().zip(gaps) {
-                let Some(row) = self.nets.get_mut(net) else {
+                let Some((row, old)) = self.nets.get_mut(net).zip(least.get_mut(net)) else {
                     continue;
                 };
-                let old = row.min_clearance_um.as_ref().map(|l| l.value / 1e3);
                 if has_other {
                     // Beyond a value that was found already nothing is looked for.
                     let is_measured = gap.is_some() || old.is_some();
@@ -889,8 +830,9 @@ impl Work<'_, '_> {
                     continue;
                 };
                 if old.is_none_or(|old| gap.width < old) {
+                    *old = Some(gap.width);
                     row.min_clearance_um = Some(Located::new(
-                        gap.width * 1e3,
+                        micrometres(gap.width),
                         Some(layer),
                         [gap.from, gap.to].map(point),
                         Vec::new(),
@@ -1025,8 +967,9 @@ impl Work<'_, '_> {
             |which: &dyn Fn(&NetStatistics) -> bool| self.nets.iter().filter(|n| which(n)).count();
         let has_stack = copper_heights(self.measured).is_some();
         let unknown = self.fabric.barrels.iter().filter(|b| !b.is_known);
-        let is_drawn =
-            |g: &Graphic| g.layer.is_copper() && g.net.is_some() && !g.filled && !g.clear;
+        let conductors = self.measured.drawn_conductors().found.iter();
+        let drawn = conductors
+            .filter(|c| matches!(c.owner, Owner::Graphic(_)) && c.owner.net(board).is_some());
         let has_nets = !self.nets.is_empty();
         let copper = has_nets || self.out.anonymous.networks > 0;
         let once = usize::from;
@@ -1107,10 +1050,11 @@ impl Work<'_, '_> {
                 "The copper in the holes of a net is unknown.",
             ),
             (
-                board.graphics.iter().filter(|g| is_drawn(g)).count(),
+                drawn.count(),
                 "drawn-lines",
                 "Lines of the artwork count as conductors, whatever they were drawn for.",
             ),
+            self.fabric.edge_note(),
             (
                 once(has_nets && self.out.test_points.is_none()),
                 "test-access",

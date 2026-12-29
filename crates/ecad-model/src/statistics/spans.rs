@@ -5,9 +5,9 @@ use std::collections::{BTreeMap, BTreeSet};
 #[cfg(feature = "serde")]
 use serde::{Deserialize, Serialize};
 
-use super::area::{Region, Xy, millimetres};
+use super::area::{Xy, millimetres};
 use super::boxes::Boxes;
-use super::figures::least;
+use super::figures::{least, micrometres};
 use super::holes::{Bore, weakest};
 use super::measure;
 use super::{DetailOptions, Distribution, Located, Measurements, Provenance};
@@ -115,6 +115,8 @@ pub struct ViaSpanStatistics {
 #[derive(Clone, Copy)]
 struct Via<'a> {
     bore: &'a Bore,
+    /// The number of its hole.
+    number: usize,
     /// The layers that its wall joins, after back drilling.
     span: LayerSpan,
     center: Xy,
@@ -142,71 +144,28 @@ enum Joined {
     Unknown,
 }
 
-/// Which connected piece of the copper of a layer the vias that end there are in.
-struct Pieces {
-    /// The piece of each via, by its number in the list of vias.
-    of: BTreeMap<usize, usize>,
-    /// Whether some copper of the layer has no known shape.
-    is_incomplete: bool,
-}
-
-impl Pieces {
-    fn new(measured: &Measurements<'_>, layer: Layer, vias: &[Via]) -> Option<Self> {
-        let copper = measured.split(layer)?;
-        let mut of = BTreeMap::new();
-        // Vias whose hole leaves no edge near them, by height: a cap, or an option, leaves the copper whole.
-        let mut whole: Vec<(Xy, usize)> = Vec::new();
-        for (i, via) in vias.iter().enumerate() {
-            if via.span.from != layer && via.span.to != layer {
-                continue;
-            }
-            let limit = via.bore.radius() + COAXIAL;
-            if let Some(own) = copper.edges.from_place(via.center, limit, |_| true) {
-                of.insert(i, own.tag);
-            } else {
-                whole.push((via.center, i));
-            }
-        }
-        whole.sort_by(|(a, _), (b, _)| a[1].total_cmp(&b[1]));
-        for (piece, region) in copper
-            .regions
-            .iter()
-            .enumerate()
-            .filter(|_| !whole.is_empty())
-        {
-            of.extend(inside(region, &whole).map(|via| (via, piece)));
-        }
-        Some(Self {
-            of,
-            is_incomplete: measured.unfilled_zones(layer) > 0,
-        })
+/// Whether copper of a layer joins two vias that end there: both walls touch one piece of it.
+fn join_on(measured: &Measurements<'_>, layer: Layer, vias: [&Via; 2]) -> Joined {
+    if measured.split(layer).is_none() {
+        return Joined::Unknown;
     }
-
-    fn join(&self, a: usize, b: usize) -> Joined {
-        match (self.of.get(&a), self.of.get(&b)) {
-            (Some(a), Some(b)) if a == b => Joined::Yes,
-            _ if self.is_incomplete => Joined::Unknown,
-            _ => Joined::No,
-        }
+    let fabric = measured.fabric();
+    let [a, b] = vias.map(|via| {
+        let barrel = fabric.barrel(via.number);
+        let barrel = barrel.and_then(|b| fabric.barrels.get(b));
+        let layers = barrel.into_iter().flat_map(|b| &b.layers);
+        layers
+            .filter(|(l, _)| *l == layer)
+            .flat_map(|(_, pieces)| pieces)
+    });
+    let b: BTreeSet<&usize> = b.collect();
+    if a.into_iter().any(|piece| b.contains(piece)) {
+        Joined::Yes
+    } else if measured.unfilled_zones(layer) > 0 {
+        Joined::Unknown
+    } else {
+        Joined::No
     }
-}
-
-/// The numbers of the places inside a region. The places rise in height, so that each edge looks only at those beside it.
-fn inside(region: &Region, places: &[(Xy, usize)]) -> impl Iterator<Item = usize> {
-    let mut found: BTreeSet<usize> = BTreeSet::new();
-    for [a, b] in region.edges() {
-        let (low, high) = (a[1].min(b[1]), a[1].max(b[1]));
-        let first = places.partition_point(|(p, _)| p[1] < low);
-        let beside = places.iter().skip(first).take_while(|(p, _)| p[1] < high);
-        for &([x, y], place) in beside {
-            // An odd number of edges on its right means inside.
-            let crossing = a[0] + (y - a[1]) * (b[0] - a[0]) / (b[1] - a[1]);
-            if x < crossing && !found.remove(&place) {
-                found.insert(place);
-            }
-        }
-    }
-    found.into_iter()
 }
 
 /// What was found between vias.
@@ -227,7 +186,6 @@ fn links(measured: &Measurements<'_>, vias: &[Via], reach: f64) -> Links {
     for (i, via) in vias.iter().enumerate() {
         starts.entry(via.span.from).or_default().push(i);
     }
-    let mut copper: BTreeMap<Layer, Option<Pieces>> = BTreeMap::new();
     let mut found: Vec<Link> = Vec::new();
     let mut is_unclear = vec![false; vias.len()];
     for (&layer, below) in &starts {
@@ -248,17 +206,12 @@ fn links(measured: &Measurements<'_>, vias: &[Via], reach: f64) -> Links {
                 if next.span.to == layer || offset > reach || is_other_net {
                     continue;
                 }
-                let joined = if offset <= COAXIAL {
+                let is_joined = if offset <= COAXIAL {
                     Joined::Yes
                 } else {
-                    let pieces = copper
-                        .entry(layer)
-                        .or_insert_with(|| Pieces::new(measured, layer, vias));
-                    pieces
-                        .as_ref()
-                        .map_or(Joined::Unknown, |p| p.join(upper, lower))
+                    join_on(measured, layer, [via, next])
                 };
-                match joined {
+                match is_joined {
                     Joined::Yes => found.push(Link {
                         upper,
                         lower,
@@ -368,7 +321,8 @@ impl ViaSpanStatistics {
         };
         let mut vias = Vec::new();
         let mut spans: BTreeMap<[Layer; 2], [usize; 2]> = BTreeMap::new();
-        for bore in measured.bores.iter().filter(|b| measured.is_via(b)) {
+        let bores = measured.bores.iter().enumerate();
+        for (number, bore) in bores.filter(|(_, b)| measured.is_via(b)) {
             out.vias += 1;
             let Some(span) = measured.hole_span(bore) else {
                 out.indeterminate_span += 1;
@@ -390,6 +344,7 @@ impl ViaSpanStatistics {
             };
             vias.push(Via {
                 bore,
+                number,
                 span,
                 center: millimetres(bore.center),
                 net: measured.hole_net(bore),
@@ -524,12 +479,12 @@ impl ViaSpanStatistics {
         }
         let beside: Vec<&Link> = links.iter().filter(|l| l.offset > COAXIAL).collect();
         self.chains = counts(vias, &chains(vias.len(), &links));
-        self.offset_um = Distribution::of(beside.iter().map(|l| l.offset * 1e3));
+        self.offset_um = Distribution::of(beside.iter().map(|l| micrometres(l.offset)));
         let offset = |link: &&Link| {
             let [a, b] = [link.upper, link.lower].map(|i| &vias[i]);
             let owners = vec![a.bore.via(), b.bore.via()];
             let ends = [a.bore.center, b.bore.center];
-            Located::new(link.offset * 1e3, Some(a.span.to), ends, owners)
+            Located::new(micrometres(link.offset), Some(a.span.to), ends, owners)
         };
         self.least_offset_um = least(beside.iter().map(offset));
         // The links are sorted by offset.

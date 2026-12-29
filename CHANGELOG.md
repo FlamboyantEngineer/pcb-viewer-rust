@@ -42,6 +42,27 @@ All parts of the statistics take a hole for a via by the same facts, and `mass` 
 with areas that lack the outer copper, caps close the copper that is there, the border of such an area is no edge of the board for
 mask and silkscreen, and the windows of the mask are those of the density. STATISTICS.md has how the parts agree.
 
+Every group of the statistics asks one function for each question, so these results are new:
+
+- A hole without a stated use that ends inside the board is a via in all groups, unless it is known to be unplated. It was
+  one in `networks` and `mass` alone, and an unidentified hole in the others.
+- `mask`, `paste`, `networks` and `protection` take a land for a pad or a via by the rule of `pads`: by its function, else by its
+  hole, else as a pad. The land of a via in artwork is in no count of pads any more.
+- `net_clearance` leaves out copper that plated holes or plated edges join to the copper that is measured, also where the two
+  have different nets.
+- The conductors of a net are those of `copper`, so strokes that paint an area add nothing to its length, width and
+  cross-section.
+- `WindowCoverage` has values for the windows that `window_board_percent` lets count, as `WindowMap` has. `percent` is `None`
+  for the others. A size that is asked for twice is there once.
+- A plated edge without a place on the board, or whose end the contour passes twice, joins nothing, and `networks` and
+  `copper` report it with `model.statistics.plated-edge`.
+- Vias beside each other are a chain when both walls touch one piece of copper, on any side of the hole.
+- Slots whose lengths differ by rounding have the middle length in `HoleRow` too.
+- Widths and distances in micrometres are rounded to 0.1 µm everywhere.
+- `PadSide::exposed_mm2` is a part of the exposed copper of `mask`. It moves in the 7th digit or later.
+
+`ecad_model::plane2d::ring_part` gives the part of a closed ring between two points on it, or a `PartError`.
+
 The usual 1.6 mm in `Board::thickness` counts as declared beside a complete stack-up only when they agree within 10 %. Usual
 thicknesses of the solder masks leave a stack-up complete. `depth_provenance` says how depths, fill and heights of stacks are
 known.

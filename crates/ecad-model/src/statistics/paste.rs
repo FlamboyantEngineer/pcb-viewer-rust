@@ -6,6 +6,7 @@ use serde::{Deserialize, Serialize};
 use super::area::Region;
 use super::artwork::{Pieces, WidthSpread, of_sides, overlap_pieces};
 use super::measure::{Land, SIDES, note};
+use super::pads::{LandUse, PadMounting};
 use super::{DetailOptions, Distribution, Located, Measurements, Surface, percent};
 use crate::board::PadKind;
 use crate::fabrication::LandFunction;
@@ -215,7 +216,7 @@ fn on_board(drawn: &Region, board: Option<&Region>) -> Vec<Region> {
 
 /// Whether a land is one that paste is meant for: on the surface, and neither a via nor a mark, a test point or a
 /// contact.
-fn takes_paste(measured: &Measurements<'_>, land: &Land) -> bool {
+fn takes_paste(measured: &Measurements<'_>, land: &Land, land_use: LandUse) -> bool {
     match land.function {
         Some(LandFunction::SurfaceMount | LandFunction::Bga | LandFunction::Thermal) => true,
         Some(
@@ -232,22 +233,27 @@ fn takes_paste(measured: &Measurements<'_>, land: &Land) -> bool {
                 let pad = measured.source.pads.get(i);
                 return pad.is_some_and(|p| p.kind == PadKind::Smd && p.drill.is_none());
             }
-            // A land around a hole is that of a lead or a via. Several in one land are vias under a pad.
-            measured.hole_of(land, |_| true).is_none() || measured.has_several_holes(land)
+            land_use == LandUse::Pad(PadMounting::Unknown) || is_over_vias(measured, land)
         }
     }
 }
 
+/// Whether nothing says what a land is for, and it has several holes in it: those are vias under a pad.
+fn is_over_vias(measured: &Measurements<'_>, land: &Land) -> bool {
+    let is_drawn = land.function.is_none() && matches!(land.owner, Owner::Graphic(_));
+    is_drawn && measured.has_several_holes(land)
+}
+
 fn pads(measured: &Measurements<'_>, side: Side, apertures: &Pieces) -> PastePads {
-    let lands = measured.lands(Layer::outer_copper(side)).iter();
-    let is_via =
-        |l: &&Land| matches!(l.owner, Owner::Via(_)) || l.function == Some(LandFunction::Via);
-    let lands: Vec<&Land> = lands.filter(|l| !is_via(l)).collect();
+    let layer = Layer::outer_copper(side);
+    let lands = measured.lands(layer).iter().zip(measured.land_uses(layer));
+    let lands = lands.filter(|(l, land_use)| land_use.is_pad() || is_over_vias(measured, l));
+    let lands: Vec<(&Land, &LandUse)> = lands.collect();
     // The paste of each aperture on each land, and on all lands that it touches.
     let mut on_all = vec![0.0; apertures.all.len()];
     let mut on_each: Vec<Vec<(usize, f64)>> = Vec::with_capacity(lands.len());
     let mut metal = Region::default();
-    for land in &lands {
+    for (land, _) in &lands {
         let near = apertures.near(land.region.bounds());
         let shared = near.map(|(i, a)| (i, a.within(&land.region).area()));
         // Less is where two edges lie on each other.
@@ -266,8 +272,8 @@ fn pads(measured: &Measurements<'_>, side: Side, apertures: &Pieces) -> PastePad
     apertures.all.iter().for_each(|a| paste.add(a.clone()));
     out.outside_pads_mm2 =
         overlap_pieces(&paste.less(&metal).merged()).fold(0.0, |sum, (_, area)| sum + area);
-    for (land, shared) in lands.iter().zip(&on_each) {
-        let is_surface = takes_paste(measured, land);
+    for ((land, land_use), shared) in lands.iter().zip(&on_each) {
+        let is_surface = takes_paste(measured, land, **land_use);
         out.surface_pads += usize::from(is_surface);
         out.without_paste += usize::from(is_surface && shared.is_empty());
         let copper = land.region.area();

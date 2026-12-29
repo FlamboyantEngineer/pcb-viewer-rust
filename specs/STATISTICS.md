@@ -187,6 +187,9 @@ The detailed statistics use these. Their lengths are in millimetres or micrometr
 
 - **7.13** Copper layers and the two sides are measured on up to 8 threads, no more than `jobs::with_limit` allows around the
   call, and on one in a browser. The figures, places and notes are the same for any number of threads.
+- **7.14** Every width and distance in micrometres is rounded to 0.1 µm, about as near as chords lie to their curves, so
+  it is the same in every part and a width of 150 µm is in the interval that starts there. Whether two things touch, and
+  what is within the reach, is decided before that. Thicknesses are as the source gives them.
 
 ## Detailed statistics
 
@@ -220,23 +223,25 @@ Altium one were also compared with a count of pixels, which agreed within 0.5 %.
 ## PV-STAT-8 How the groups agree
 
 The groups describe one board, so these hold on every board, up to rounding. `statistics_consistency.rs` tests them on a
-rigid board, a rigid-flex one, one with unknown holes and thicknesses, and one without outline and stack-up.
+rigid board, a rigid-flex one, one with unknown holes and thicknesses, and one without outline and stack-up, and
+`statistics/rules.rs` tests the shared rules of 8.10.
 
 - **8.1** The copper of a layer is the same in the summary, `copper`, `density` and `mass`. In `mass` the row of a layer
   lacks what lies in capped holes at the size of the source: the cap, and any wall there, is in `interconnects`. The copper
   of all nets and `anonymous_copper_mm2` are the copper of all layers. Copper that lies on two nets counts for both.
 - **8.2** The values of the windows of one size, each times the drilled board in its window (12.1), add up to the copper
   of the layer and to its boundary. This needs `window_board_percent` at 0, because else some windows have no value. The
-  windows of the mask count by the board before drilling (17.10). A mean without weights differs from the whole.
+  windows of the mask are the same ones (17.10). A mean without weights differs from the whole.
 - **8.3** Exposed copper is the same in the summary, `mask`, the nets with copper of no net, and the row of the surface
   finish. With `subtract_holes` off that row alone lacks the open holes (21.10). It is a part of the outer copper, and the
   copper under the mask is the rest. The face of a side is the same for
   mask, exposed copper, ink and paste. Ink as drawn is on the face, on open holes, over cut-outs, beyond the board, or on
   an area that lacks the outer copper layer.
-- **8.4** A hole counts once in the drill list, `drilling`, `spans`, `protection`, `rings`, `networks` and `mass`. The drill
-  list and `rows` have the back drills too, `round` and `slots` do not. `via_reach`, `spans` and `protection` have the same
-  vias in the same spans. A hole that a pad and a via share is among them, and in `mass` and `networks` it is that of the
-  pad. A hole without a stated use that ends inside the board is `unidentified` in the former and a via in the latter two.
+- **8.4** A hole counts once in the drill list, `drilling`, `spans`, `protection`, `rings`, `networks` and `mass`. The
+  drill list and `rows` have the back drills too, `round` and `slots` do not. `via_reach`, `spans` and `protection` have
+  the same vias in the same spans. A hole that a pad and a via share is among them, and in `mass` and `networks` it is
+  that of the pad. A hole without a stated use that ends inside the board is a via in all of them (16.1), unless it is
+  known to be unplated.
 - **8.5** Depths, sizes and ratios of `rows`, each as often as the row has holes, make the distributions. They are those
   before back drilling. The sums of room and walls have the back drilled holes after it: they are the rows of the other
   holes with the totals of `back_drilled`.
@@ -253,3 +258,6 @@ rigid board, a rigid-flex one, one with unknown holes and thicknesses, and one w
   the number of objects.
 - **8.9** The order of the objects changes only indices, lists in the order of the board, and which of equal places is
   named. JSON keeps every value, unknown and note.
+- **8.10** One rule answers a question for all groups: whether a hole is plated (13.2), whether it is a via (16.1),
+  whether a land is a pad (23.3), which copper is one conductor (22.1), which lines are conductors (11.6 to 11.8), which
+  windows count (12.1), which holes are one row (3.3), and where a plated edge is (21.3).

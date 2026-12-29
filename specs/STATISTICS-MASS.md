@@ -34,11 +34,13 @@ Tests: `crates/ecad-model/tests/statistics/mass.rs` and those in `solids.rs`.
     `Plating::cap`. That copper is then not in the layer. Its volume is unknown when the hole is not deep enough for it
     (16.7).
   - A filled hole is filled between its caps, or from face to face. A plug has no known depth, and so no known volume.
-  - Copper on a plated edge lies inside the outline as a band of its thickness. Over a part of a contour the band has round
-    ends. The two ends of that part have to lie within 10 µm of the contour.
-  - Vias are through, blind, buried or micro as `Board::via_kind` has it. The holes of pads are component holes. A hole of
-    artwork is what its record says, a via when its tenting or protection is stated (13.1) or when it ends inside the board,
-    and else `other_hole`. A hole that a pad and a via share is a component hole. Microvias are those of 13.3.
+  - Copper on a plated edge lies inside the outline as a band of its thickness. Over a part of a contour the band has
+    round ends. The two ends of that part have to lie within 10 µm of the contour, and the tolerance of the areas for
+    its chords. The edge has no place where an end lies further away, where the contour passes an end twice, and where
+    the part has no length.
+  - Vias are through, blind, buried or micro as `Board::via_kind` has it. The holes of pads are component holes. A hole
+    of artwork is what its record says, a via by PV-STAT-16.1, and else `other_hole`. A hole that a pad and a via share
+    is a component hole. Microvias are those of 13.3.
 - **21.4** The space beside the copper of a layer that has a dielectric, film or stiffener on both faces is not empty: what
   is pressed onto it flows in. Its volume is the drilled board less the copper, times the thickness of the copper. The
   thicknesses of a stack-up are those of the finished layers, so this volume comes on top of the dielectrics. It has a row

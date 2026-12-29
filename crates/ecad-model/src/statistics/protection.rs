@@ -1,7 +1,5 @@
 //! How vias are closed, and vias in pads.
 
-use std::collections::BTreeSet;
-
 #[cfg(feature = "serde")]
 use serde::{Deserialize, Serialize};
 
@@ -9,6 +7,7 @@ use super::area::{Region, millimetres};
 use super::boxes::Boxes;
 use super::holes::{Bore, LocalPeaks, known_sum, row_of, weakest};
 use super::measure::{self, Land, SIDES};
+use super::pads::LandUse;
 use super::rings::LandIndex;
 use super::{DetailOptions, LocalPeak, Measurements, Provenance, Share};
 use crate::board::HoleFill;
@@ -292,8 +291,7 @@ struct Lands<'a> {
     filed: Boxes,
     /// To find the land of a hole. `None` where every land has a use, which tells as much.
     index: Option<LandIndex<'a>>,
-    /// The lands that belong to the hole of a via.
-    of_vias: BTreeSet<usize>,
+    uses: &'a [LandUse],
 }
 
 /// What a hole lies in.
@@ -312,13 +310,11 @@ impl<'a> Lands<'a> {
         let is_unclear = |l: &Land| l.function.is_none() && matches!(l.owner, Owner::Graphic(_));
         let index = lands.iter().any(is_unclear);
         let index = index.then(|| LandIndex::of(measured, layer));
-        let vias = measured.bores.iter();
-        let vias = vias.filter(|b| measured.is_via(b) && measured.passes(b, layer));
         Self {
             all: lands,
             filed: Boxes::new(lands.iter().map(|l| l.region.bounds()).enumerate()),
-            of_vias: vias.filter_map(|b| index.as_ref()?.of_hole(b)).collect(),
             index,
+            uses: measured.land_uses(layer),
         }
     }
 
@@ -337,12 +333,13 @@ impl<'a> Lands<'a> {
         };
         let found = self.filed.near(hole.bounds(), 0.0).filter_map(|i| {
             let land = self.all.get(i)?;
-            let what = match (land.function, land.owner) {
-                (Some(LandFunction::Via), _) => return None,
+            let is_drawn = land.function.is_none() && matches!(land.owner, Owner::Graphic(_));
+            let what = match self.uses.get(i)? {
                 _ if bore.owners.contains(&land.owner) => return None,
-                (None, Owner::Graphic(_)) if own.is_none() || is_own(land) => Meets::Unknown,
-                (None, Owner::Graphic(_)) if self.of_vias.contains(&i) => return None,
-                _ => Meets::Pad,
+                _ if is_drawn && (own.is_none() || is_own(land)) => Meets::Unknown,
+                LandUse::Via => return None,
+                LandUse::Unclear => Meets::Unknown,
+                LandUse::Pad(_) => Meets::Pad,
             };
             let shared = hole.within(&land.region).area();
             (shared > whole * ROUNDING).then_some(what)

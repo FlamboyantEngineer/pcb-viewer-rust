@@ -1,4 +1,4 @@
-//! The connected pieces of copper on each layer, and which lands and nets each has.
+//! The connected pieces of copper on each layer, and which of them have lands.
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -7,7 +7,6 @@ use super::area::{Region, Xy, millimetres};
 use super::boxes::bounds_of;
 use super::edges::Edges;
 use super::measure::{Measurements, SIDES};
-use crate::board::NetId;
 use crate::jobs;
 use crate::layer::{Layer, Side};
 
@@ -34,8 +33,6 @@ impl Split {
 /// What is known of the pieces of one layer. Lists of pieces are in the order of those of `copper`.
 pub(super) struct LayerPieces {
     pub copper: Arc<Split>,
-    /// The known nets of the copper in each piece: several where a net tie or a short joins them.
-    pub nets: Vec<Vec<NetId>>,
     /// Whether a piece has a land in it.
     pub has_land: Vec<bool>,
     /// The number of the first piece in [`Fabric`](super::fabric::Fabric), which has them in the same order.
@@ -53,16 +50,6 @@ impl LayerPieces {
         let copper = Arc::clone(measured.split(layer)?);
         let first = measured.fabric().first(layer)?;
         let edges = &copper.edges;
-        let mut nets = vec![Vec::new(); copper.regions.len()];
-        for feature in measured.features(layer) {
-            let Some(net) = feature.net else { continue };
-            for piece in on_pieces(edges, &feature.region) {
-                let nets: &mut Vec<NetId> = &mut nets[piece];
-                if let Err(place) = nets.binary_search(&net) {
-                    nets.insert(place, net);
-                }
-            }
-        }
         let mut has_land = vec![false; copper.regions.len()];
         for land in measured.lands(layer) {
             for piece in on_pieces(edges, &land.region) {
@@ -81,15 +68,9 @@ impl LayerPieces {
         }
         Some(Self {
             copper,
-            nets,
             has_land,
             first,
         })
-    }
-
-    /// Whether two pieces are known to belong to different nets.
-    pub fn differ(&self, a: usize, b: usize) -> bool {
-        are_apart(&self.nets[a], &self.nets[b]) == Some(true)
     }
 }
 
@@ -112,12 +93,6 @@ pub(super) fn filled<'a>(
             .any(|b| b.iter().zip(sides).all(|(a, b)| (a - b).abs() <= TOUCH))
     };
     regions.iter().map(|r| r.filled(is_drilled)).collect()
-}
-
-/// Whether two lists of nets have none in common. `None` where one of them is not known.
-pub(super) fn are_apart(a: &[NetId], b: &[NetId]) -> Option<bool> {
-    let is_known = !a.is_empty() && !b.is_empty();
-    is_known.then(|| !a.iter().any(|net| b.contains(net)))
 }
 
 /// The pieces that some shapes are part of.

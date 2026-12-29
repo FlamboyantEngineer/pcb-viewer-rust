@@ -7,9 +7,10 @@ Sources: `crates/ecad-model/src/statistics/protection.rs` and `inside.rs`. Tests
 
 ## PV-STAT-16 Via protection and vias in pads
 
-- **16.1** Vias are the `Via` objects, the holes that their record calls a via or a microvia, and the holes without a
-  stated use whose protection or tenting is stated. A `Via` at the place of an equal hole of a pad is one via. Plated
-  holes of `Board::holes` without any of it are `unidentified_holes` and in no other count.
+- **16.1** Vias are the `Via` objects, the holes that their record calls a via or a microvia, and of the holes without a
+  stated use those whose protection or tenting is stated, and those that end inside the board. Such a blind or buried
+  hole has a known span, is not known to be unplated and is no back drill. A `Via` at the place of an equal hole of a
+  pad is one via. Plated holes of `Board::holes` without any of it are `unidentified_holes` and in no other count.
 - **16.2** What closes a via is `ViaProtection`, with the sides or ends that it has. Filled and capped vias are so on both
   sides. The mask over a via is stated by `Via::mask` where the via reaches the side and the board has a solder mask
   there, and by `HoleRecord::tented` for a hole. A via is `open` on a side where the mask is stated to be open and nothing
@@ -25,11 +26,11 @@ Sources: `crates/ecad-model/src/statistics/protection.rs` and `inside.rs`. Tests
   capped and neither filled nor plugged. A tented via under the opening of a pad is one of them: the tent will not be
   made.
 - **16.5** A via is in a pad when more than 0.1 % of its hole lies in a land of an outer layer that it reaches. Lands of
-  vias and its own do not count, nor does a pad that only the land of the via meets. A land that is artwork without a
-  stated use may be its own: the via is then `undetermined`, unless it meets a pad too. When the via has another land of
-  its own (PV-STAT-15.2), such a land is a pad, or that of another via. The lands of a side are unknown when it has copper
-  artwork and no land at all on a board without pads, vias, tracks and zones; `count`, `both` and `exposed` need both
-  sides. `exposed` are those that the artwork opens in full or in part on the side of a pad.
+  vias (23.3) and its own do not count, nor does a pad that only the land of the via meets. A land that is artwork
+  without a stated use may be its own: the via is then `undetermined`, unless it meets a pad too. When the via has
+  another land of its own (PV-STAT-15.2), such a land is a pad, or that of another via. The lands of a side are unknown
+  when it has copper artwork and no land at all on a board without pads, vias, tracks and zones; `count`, `both` and
+  `exposed` need both sides. `exposed` are those that the artwork opens in full or in part on the side of a pad.
 - **16.6** The fill of a via is its finished area times its depth (PV-STAT-13.5, 13.6) less the thickness of its caps, by
   `Plating::fill` and span. A plug has no stated depth and no volume.
 - **16.7** The cap is the copper that closes the finished opening at both ends, without the copper beside it: its area

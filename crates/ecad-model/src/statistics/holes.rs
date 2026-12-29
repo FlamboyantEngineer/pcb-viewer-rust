@@ -6,10 +6,10 @@ use std::sync::OnceLock;
 use super::area::{Region, Xy, millimetres, point};
 use super::boxes::bounds_of;
 use super::coincident::{HoleConflicts, basis_of};
-use super::density::has_enough_board;
 use super::edges::{Edges, Grid};
 use super::figures::LocalPeak;
 use super::solids::missing_dielectrics;
+use super::windows::has_enough_board;
 use super::{DetailOptions, DrillCount, HolesToPlug, Measurements, PlugHole, Provenance};
 use crate::Owner;
 use crate::board::{Board, Drill, NetId, StackRegion, ViaProtection};
@@ -257,7 +257,7 @@ fn meet(a: LayerSpan, b: LayerSpan) -> bool {
 }
 
 /// Slots of one tool whose lengths differ by no more are the same: drill files round the two ends of a turned slot.
-pub(super) const SLOT_ROUNDING: u64 = 2_000;
+const SLOT_ROUNDING: u64 = 2_000;
 
 /// The holes by plating, layers and size: plated ones first, through holes before others, then by size.
 pub(super) fn drill_list(bores: &[Bore]) -> Vec<DrillCount> {
@@ -267,26 +267,41 @@ pub(super) fn drill_list(bores: &[Bore]) -> Vec<DrillCount> {
         let is_slot = b.drill.slot_length.is_some();
         (!b.drill.plated, !through, ends, b.drill.diameter, is_slot)
     };
-    let mut sorted: Vec<&Bore> = bores.iter().collect();
-    sorted.sort_by_key(|b| (order(b), b.drill.slot_length));
-    let is_one_row = |a: &&Bore, b: &&Bore| {
-        let lengths = a.drill.slot_length.zip(b.drill.slot_length);
-        order(a) == order(b) && lengths.is_none_or(|(a, b)| a.abs_diff(b) <= SLOT_ROUNDING)
+    let row = |(bore, bores): (&Bore, Vec<&Bore>)| DrillCount {
+        diameter: bore.drill.diameter,
+        slot_length: bore.drill.slot_length,
+        plated: bore.drill.plated,
+        span: bore.span,
+        count: bores.len(),
+        holes: bores.iter().map(|b| b.owner).collect(),
+        others: bores.iter().flat_map(|b| b.others()).copied().collect(),
     };
-    let row = |bores: &[&Bore]| {
-        let first = bores.first()?;
-        Some(DrillCount {
-            diameter: first.drill.diameter,
-            // The middle one, whatever the order of the board.
-            slot_length: bores.get(bores.len() / 2).and_then(|b| b.drill.slot_length),
-            plated: first.drill.plated,
-            span: first.span,
-            count: bores.len(),
-            holes: bores.iter().map(|b| b.owner).collect(),
-            others: bores.iter().flat_map(|b| b.others()).copied().collect(),
-        })
-    };
-    sorted.chunk_by(is_one_row).filter_map(row).collect()
+    let rows = rows_by(bores, |b| b, order);
+    rows.into_iter().map(row).collect()
+}
+
+/// Some holes in rows with one key each, in the order of the keys and then of the length of a slot. Slots whose lengths
+/// differ by rounding are in one row. Each row has its middle hole before it, which stands for all of them whatever the
+/// order of the board.
+pub(super) fn rows_by<T, K: Ord>(
+    holes: &[T],
+    bore: impl Fn(&T) -> &Bore,
+    key: impl Fn(&T) -> K,
+) -> Vec<(&T, Vec<&T>)> {
+    let keyed = holes
+        .iter()
+        .map(|h| ((key(h), bore(h).drill.slot_length), h));
+    let mut keyed: Vec<((K, Option<Coord>), &T)> = keyed.collect();
+    keyed.sort_by(|(a, _), (b, _)| a.cmp(b));
+    let rows = keyed.chunk_by(|((a, one), _), ((b, other), _)| {
+        let lengths = one.zip(*other);
+        a == b && lengths.is_none_or(|(a, b)| a.abs_diff(b) <= SLOT_ROUNDING)
+    });
+    let rows = rows.filter_map(|row| {
+        let middle = row.get(row.len() / 2)?.1;
+        Some((middle, row.iter().map(|(_, hole)| *hole).collect()))
+    });
+    rows.collect()
 }
 
 /// The depth from the outer face of the first copper layer of a span to that of the last, over the layers of a stack.
@@ -428,26 +443,40 @@ impl Measurements<'_> {
         nets.next().filter(|_| !bore.conflicts.net)
     }
 
-    /// Whether the source identifies the hole as a via: by an object, by its function, or by saying how it is closed.
-    pub(super) fn is_via(&self, bore: &Bore) -> bool {
+    /// Whether the hole is a via: by an object, by its function, by saying how it is closed, or because it ends inside the
+    /// board. `None` when nothing tells.
+    pub(super) fn is_known_via(&self, bore: &Bore) -> Option<bool> {
         if bore.via() != bore.owner {
-            return true;
+            return Some(true);
         }
-        self.hole_function(bore).map_or_else(
-            || {
-                let tented = self.hole_record(bore.owner).and_then(|r| r.tented);
-                tented.is_some() || !bore.protection.is_none() || bore.conflicts.protection
-            },
-            |f| matches!(f, HoleFunction::Via | HoleFunction::Microvia),
-        )
+        if let Some(function) = self.hole_function(bore) {
+            return Some(matches!(
+                function,
+                HoleFunction::Via | HoleFunction::Microvia
+            ));
+        }
+        let tented = self.hole_record(bore.owner).and_then(|r| r.tented);
+        let is_closed = tented.is_some() || !bore.protection.is_none() || bore.conflicts.protection;
+        // An unplated one joins nothing, and a back drill only widens another hole.
+        let ends_inside = || {
+            self.hole_span(bore)
+                .is_some_and(|s| s != LayerSpan::THROUGH)
+                && self.hole_plating(bore) != Some(false)
+                && !self.is_back_drill(bore)
+        };
+        (is_closed || ends_inside()).then_some(true)
+    }
+
+    /// Whether the hole is known to be a via.
+    pub(super) fn is_via(&self, bore: &Bore) -> bool {
+        self.is_known_via(bore) == Some(true)
     }
 
     /// How many holes of a fabrication data set may be vias. An unplated one joins nothing and is none.
     pub(super) fn unidentified_holes(&self) -> usize {
         let holes = self.bores.iter().filter(|b| {
             matches!(b.owner, Owner::Hole(_))
-                && self.hole_function(b).is_none()
-                && !self.is_via(b)
+                && self.is_known_via(b).is_none()
                 && self.hole_plating(b) != Some(false)
         });
         holes.count()

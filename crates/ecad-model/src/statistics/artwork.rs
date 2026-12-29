@@ -8,10 +8,12 @@ use std::sync::OnceLock;
 
 use super::area::{Region, Xy, point};
 use super::boxes::Boxes;
-use super::edges::{Edges, Gap, Grid, Width, Widths};
+use super::edges::{Edges, Gap, Width, Widths};
+use super::figures::micrometres;
 use super::measure::{note, on_sides};
+use super::windows::Windows;
 use super::{
-    Completeness, DetailOptions, Distribution, Interval, Located, Measurements, figures, intervals,
+    Completeness, DetailOptions, Distribution, Interval, Located, Measurements, intervals,
 };
 use crate::Diagnostic;
 use crate::geometry::Point;
@@ -19,9 +21,6 @@ use crate::layer::{Layer, Side};
 
 /// Closer edges lie on each other: the corners of areas are rounded to about as much.
 const LEAST_WIDTH_MM: f64 = 1e-5;
-
-/// Most windows on one side of a board.
-const MAX_WINDOWS: usize = 100_000;
 
 /// How wide something is along its boundary.
 #[derive(Debug, Clone, PartialEq, Default)]
@@ -96,13 +95,6 @@ pub(super) fn of_sides<T: Send>(
 /// Where something was measured on a layer.
 pub(super) fn located(value: f64, layer: Layer, from: Xy, to: Xy) -> Located {
     Located::new(value, Some(layer), [from, to].map(point), Vec::new())
-}
-
-/// A length of millimetres in micrometres, to the nanometre: corners are rounded to a fraction of one, and a width of
-/// exactly 150 um must not end up in the interval below it.
-pub(super) fn micrometres(length_mm: f64) -> f64 {
-    // The sum turns -0 into 0.
-    (length_mm * 1e6).round() / 1e3 + 0.0
 }
 
 /// A distance in micrometres.
@@ -232,11 +224,10 @@ pub struct WindowCoverage {
     pub origin: Point,
     /// How many windows are in a row.
     pub columns: usize,
-    /// The covered share of the board in each window, percent, in rows from the bottom left. `None` where there is no
-    /// board.
+    /// The covered share of the board in each window, percent, in rows from the bottom left. `None` for a window that does
+    /// not count, because less than [`DetailOptions::window_board_percent`] of it is board.
     pub percent: Vec<Option<f64>>,
-    /// The mean of the windows that are at least half board, or of all with board where none is. The two extremes are
-    /// taken from the same windows, so that a sliver of board does not count as much as a full window.
+    /// The mean of the windows that count, each once.
     pub mean_percent: Option<f64>,
     /// The window with the least cover, percent. The places are its lower left and its upper right corner.
     pub lowest_percent: Option<Located>,
@@ -244,65 +235,33 @@ pub struct WindowCoverage {
     pub highest_percent: Option<Located>,
 }
 
-/// The board in the windows of one size.
-pub(super) struct Windows {
-    grid: Grid,
-    board: Vec<f64>,
-}
-
-impl Windows {
-    /// The windows of every size that `options` ask for, over the whole board. `board` is its part that has the layer.
-    pub fn over(whole: &Region, board: &Region, options: &DetailOptions) -> Vec<Self> {
-        let sizes = options.windows_mm.iter().copied();
-        let is_usable = |s: &f64| s.is_finite() && *s > 0.0 && !board.is_empty();
-        let grids = sizes
-            .filter(is_usable)
-            .map(|size| Grid::over(whole.bounds(), size, MAX_WINDOWS));
-        grids
-            .map(|grid| Self {
-                board: grid.areas(board),
-                grid,
-            })
-            .collect()
-    }
-
-    /// The part of the board that `region` covers in each window. It does not leave the board.
-    pub fn coverage(&self, region: &Region, layer: Layer) -> WindowCoverage {
-        let grid = self.grid;
-        let whole = grid.cell * grid.cell;
+impl WindowCoverage {
+    /// The part of the board that `region` covers in each window. It does not leave the board. `board` has the area of the
+    /// board with that layer in each.
+    pub(super) fn of(windows: &Windows, board: &[f64], region: &Region, layer: Layer) -> Self {
+        let grid = windows.grid;
         let covered = grid.areas(region);
-        // Rounding leaves a hair in windows without board.
-        let percent: Vec<Option<f64>> = covered
-            .iter()
-            .zip(&self.board)
-            .map(|(c, b)| figures::percent(*c, *b).filter(|_| *b > whole * 1e-6))
-            .map(|p| p.map(|p| p.min(100.0)))
-            .collect();
-        let with = |least: f64| {
-            let shares = percent.iter().zip(&self.board).enumerate();
-            let enough = shares.filter(move |(_, (_, b))| **b >= whole * least);
-            enough
-                .filter_map(|(i, (p, _))| Some((i, (*p)?)))
-                .collect::<Vec<_>>()
-        };
-        let mut counted = with(0.5 - 1e-9);
-        if counted.is_empty() {
-            counted = with(0.0);
-        }
-        let place = |&(i, value): &(usize, f64)| {
+        let shares = windows.shares(&covered, board);
+        let percent: Vec<Option<f64>> = shares.map(|s| s.map(|s| (s * 100.0).min(100.0))).collect();
+        let known = || percent.iter().enumerate();
+        let known = || known().filter_map(|(i, p)| Some((i, (*p)?)));
+        let place = |(i, value): (usize, f64)| {
             let [x, y] = grid.center(i);
             let half = grid.cell / 2.0;
             located(value, layer, [x - half, y - half], [x + half, y + half])
         };
-        let lowest = counted.iter().min_by(|a, b| a.1.total_cmp(&b.1));
-        let highest = counted.iter().rev().max_by(|a, b| a.1.total_cmp(&b.1));
-        WindowCoverage {
+        Self {
             window_mm: grid.cell,
             origin: point(grid.origin),
             columns: grid.columns,
-            mean_percent: Distribution::of(counted.iter().map(|c| c.1)).map(|d| d.mean),
-            lowest_percent: lowest.map(place),
-            highest_percent: highest.map(place),
+            mean_percent: Distribution::of(known().map(|w| w.1)).map(|d| d.mean),
+            // Of equal ones the first counts.
+            lowest_percent: known()
+                .reduce(|a, b| if b.1 < a.1 { b } else { a })
+                .map(place),
+            highest_percent: known()
+                .reduce(|a, b| if b.1 > a.1 { b } else { a })
+                .map(place),
             percent,
         }
     }

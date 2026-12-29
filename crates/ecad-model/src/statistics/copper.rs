@@ -5,9 +5,8 @@ use serde::{Deserialize, Serialize};
 
 use super::area::{Region, point};
 use super::fabric::Reach;
-use super::measure::{counted, note};
+use super::measure::{self, counted, note};
 use super::pieces::LayerPieces;
-use super::strokes::Conductors;
 use super::{DetailOptions, Located, Measurements, percent};
 use crate::Diagnostic;
 use crate::layer::Layer;
@@ -86,7 +85,7 @@ pub struct CopperIslands {
 
 impl CopperStatistics {
     pub(super) fn of(measured: &Measurements<'_>, _options: &DetailOptions) -> Self {
-        let conductors = Conductors::of(measured);
+        let conductors = measured.drawn_conductors();
         let are_lands_known = are_lands_known(measured);
         let layers = measured.on_layers(|layer| {
             let copper = measured.copper_area(layer);
@@ -149,6 +148,7 @@ impl CopperStatistics {
             let message = "A piece without a land has only holes of unknown plating or layers, so it may be an island.";
             notes.push(counted(count, "island-unknown", message));
         }
+        notes.extend(measure::notes([measured.fabric().edge_note()]));
         Self { layers, notes }
     }
 }

@@ -14,8 +14,8 @@ Sources: `crates/ecad-model/src/statistics/paste.rs`, `artwork.rs` and `measure.
 - **24.2** `covered_mm2` is the paste on the face of the side (1.8): the board less open holes, with the mask that spans holes.
   `uncovered_mm2` is the rest of the face. The percentages are shares of the face.
 - **24.3** `aperture_widths` has the widths of the apertures (7.5) and `min_spacing_um` the shortest way between two of them.
-- **24.4** `pads` compares the apertures with the identified lands of the outer copper that are not lands of vias. The surface
-  pads among them are those that paste can be missing on:
+- **24.4** `pads` compares the apertures with the lands of the outer copper that are pads by PV-STAT-23.3, and with the
+  graphics of the last kind below. The surface pads among them are those that paste can be missing on:
   - lands that the source calls surface mounted, ball grid or thermal (`LandRecord::function`)
   - without a function, a pad of the kind `Smd` without a hole
   - without a function, a graphic without a hole that passes its layer. The hole of a land is one that its centre lies in,

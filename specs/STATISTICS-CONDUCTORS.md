@@ -33,10 +33,11 @@ objects without a value. `limits` has the smallest of each over all layers.
   one. A drilled hole that lies wholly in copper is no gap.
 - **14.7** `piece_gap` has for each piece the shortest way to any other piece of the layer. It is exact. Its intervals are
   the number of features by spacing.
-- **14.8** `net_clearance` has for each sample along the boundary of a piece with a known net the shortest way to a piece of
-  other known nets. The smallest value is the exact shortest way between two such pieces. A piece has the nets of all
-  objects in it, and pieces that share a net have no clearance, so a net tie or a short joins its nets. Copper without a net
-  is left out and noted. `None` on a layer where no copper has a known net.
+- **14.8** `net_clearance` has for each sample along the boundary of a piece with a known net the shortest way to a
+  piece of other known nets. The smallest value is the exact shortest way between two such pieces. A piece has the nets
+  of all objects in it. Pieces that share a net, or that confirmed joins make one network (22.13), have no clearance, so
+  a net tie or a short joins its nets on every layer. Copper without a net is left out and noted. `None` on a layer
+  where no copper has a known net.
 - **14.9** `to_edge` and `to_cutout` have for each piece the shortest way to an outer outline of the board and to the
   outline of a cut-out. 0 is copper that reaches it. `None` without an outline. On a board without cut-outs every piece is
   beyond reach of one.
@@ -49,11 +50,11 @@ objects without a value. `limits` has the smallest of each over all layers.
   hole without a net that touches no copper, or whose plating or layers (14.18) the source does not tell, is in none of
   these: `undecided_holes` counts it on each layer.
 - **14.13** Nothing above `reach_mm` is measured (PV-STAT-7.11): such a piece, hole or sample of `net_clearance` is in
-  `beyond_reach`. Values are rounded to 10 nm. Cracks and slivers in one piece that are narrower than
-  `StatisticsOptions::tolerance` come from rounding and are left out. The smallest value of a distribution is that of all
-  places looked at: the samples, the middle of every edge and every corner that stands out. So a neck shorter than a step
-  is found. From a corner that turns by 30 degrees or more the smallest width is exact; between two curves it is within the
-  error of their chords.
+  `beyond_reach`. Values are rounded as in 7.14. Cracks and slivers in one piece that are narrower than
+  `StatisticsOptions::tolerance` come from rounding and are left out. The smallest value of a distribution is that of
+  all places looked at: the samples, the middle of every edge and every corner that stands out. So a neck shorter than a
+  step is found. From a corner that turns by 30 degrees or more the smallest width is exact; between two curves it is
+  within the error of their chords.
 - **14.14** With the feature `serde` the statistics are saved and read back as JSON.
 - **14.15** Each `Spread` has a `completeness` (PV-STAT-7.10), and `limit_completeness` has that of each of the `limits`:
   - `nominal`: has no reach

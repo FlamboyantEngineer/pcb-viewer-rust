@@ -327,19 +327,21 @@ fn windows_have_the_local_share_of_openings() {
     b.graphics.push(area(MASK, rect(0.0, 0.0, 5.0, 5.0)));
     b.graphics.push(area(MASK, rect(15.0, 9.0, 5.0, 1.0)));
     let mut options = DetailOptions::default();
-    options.windows_mm = vec![5.0, 0.0, f64::NAN];
+    options.windows_mm = vec![5.0, 0.0, 5.0, f64::NAN];
     let measurements = Measurements::new(&b, &StatisticsOptions::default());
-    let s = measurements.mask(&options).sides[0].clone().unwrap();
+    let s = measurements.mask(&options);
+    assert!(codes(&s.notes).contains(&("model.statistics.window-size", Some(2))));
+    let s = s.sides[0].clone().unwrap();
+    // A size that is asked for twice is one.
     let [windows] = s.opening_windows.as_slice() else {
         panic!("{:?}", s.opening_windows);
     };
     assert_eq!((windows.window_mm, windows.columns), (5.0, 4));
-    let shares: Vec<f64> = windows.percent.iter().map(|p| p.unwrap()).collect();
-    let expected = [100.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 100.0];
-    for (share, expected) in shares.iter().zip(expected) {
-        close(*share, expected);
-    }
     // The last window is only a fifth board and does not count.
+    assert_eq!(windows.percent[7], None);
+    for (i, share) in windows.percent.iter().take(7).enumerate() {
+        close(share.unwrap(), if i == 0 { 100.0 } else { 0.0 });
+    }
     close(windows.mean_percent.unwrap(), 100.0 / 7.0);
     let [low, high] = measured(windows.highest_percent.as_ref(), 100.0);
     assert_eq!((low, high), (at(0.0, 0.0), at(5.0, 5.0)));
@@ -347,6 +349,11 @@ fn windows_have_the_local_share_of_openings() {
     let copper = &s.exposed_copper_windows[0];
     close(copper.percent[0].unwrap(), 50.0);
     assert_eq!(copper.highest_percent.as_ref().unwrap().layer, Some(TOP));
+    // The same windows count as for the density: here the last one does too.
+    options.window_board_percent = 15.0;
+    let s = measurements.mask(&options).sides[0].clone().unwrap();
+    close(s.opening_windows[0].percent[7].unwrap(), 100.0);
+    close(s.opening_windows[0].mean_percent.unwrap(), 200.0 / 8.0);
 }
 
 /// PV-STAT-17.11: what the source does not have is unknown, and a mask without openings is not.
@@ -471,7 +478,7 @@ fn an_inverted_mask_shows_a_pad_over_the_edge() {
     );
 }
 
-/// PV-STAT-2.7, 17.6: an area whose own stack lacks the solder mask has none, and its copper is bare.
+/// PV-STAT-2.7, 17.6, 23.7: an area whose own stack lacks the solder mask has none, and its copper is bare.
 #[test]
 fn an_area_without_mask_in_its_stack_has_none() {
     let entry = |layer: Layer, material| StackEntry {
@@ -513,6 +520,9 @@ fn an_area_without_mask_in_its_stack_has_none() {
         )
     };
     assert_eq!(areas(&b), ([150.0, 0.0, 4.0, 46.0], Some(150.0)));
+    // The pad has no opening, so nothing of it shows in one.
+    let pads = Measurements::new(&b, &StatisticsOptions::default()).pads(&DetailOptions::default());
+    assert_eq!(pads.sides[0].as_ref().unwrap().exposed_mm2, Some(0.0));
     // A stack-up that lists no mask at all says nothing of it.
     b.stackup.remove(0);
     assert_eq!(areas(&b), ([196.0, 4.0, 0.0, 0.0], Some(200.0)));

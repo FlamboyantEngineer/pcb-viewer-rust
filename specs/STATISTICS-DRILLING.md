@@ -11,11 +11,11 @@ records are those of `Board::fabrication` (`HoleRecord`).
 ## PV-STAT-13 Holes, slots and vias
 
 - **13.1** `classes` counts round holes and slots by plating, span and use. The use is the one that the record states.
-  Without it a `Via` is a via and the plated hole of a `Pad` takes a component lead. Any other hole has no known use: its
-  size and place prove nothing, except for a back drill (13.12). The hole of a pad that a `Via` has too is one hole for a
-  lead, and it counts as a via with the protection of that object in `via_reach` and in the other statistics of vias. A
-  hole with no stated use whose protection or tenting is stated counts as a via in `via_reach` and in the other statistics
-  of vias, because only vias have these.
+  Without it a `Via` is a via and the plated hole of a `Pad` takes a component lead. Any other hole has no known use:
+  its size and place prove nothing, except for a back drill (13.12). The hole of a pad that a `Via` has too is one hole
+  for a lead, and it counts as a via with the protection of that object in `via_reach` and in the other statistics of
+  vias. A hole with no stated use counts as a via in `via_reach` and in the other statistics of vias when 16.1 says so:
+  its protection or tenting is stated, or it ends inside the board. Its use in `classes` and `rows` stays unknown.
 - **13.2** Plating and span are unknown for a hole of `Board::holes` whose record has `Evidence::Unknown` for them. Pads,
   vias and holes without a record are as the model says. On a board of two copper layers every span is known.
 - **13.3** `reach` and `via_reach` count through, blind and buried holes by the ends of the span. A span that is given
@@ -40,20 +40,21 @@ records are those of `Board::fabrication` (`HoleRecord`).
   areas that overlap and do not agree, it has none. Every other depth is unknown. The ratios divide the depth by the
   finished and by the nominal width.
 - **13.7** Distances between holes are exact at nominal size: that of the centre lines of the two holes less both radii.
-  The centre line of a slot joins the centres of its round ends. Pairs whose walls are at most 1 nm apart meet. They are in
-  `meeting_pairs` and in no distance. Holes are compared only when their spans share a dielectric, so stacked vias are not,
-  and back drills are left out. The centre of a slot is its middle.
+  The centre line of a slot joins the centres of its round ends. Pairs whose walls are at most 1 nm apart, before the
+  rounding of 7.14, meet. They are in `meeting_pairs` and in no distance. Holes are compared only when their spans share
+  a dielectric, so stacked vias are not, and back drills are left out. The centre of a slot is its middle.
 - **13.8** `profile_clearance_um` goes from the wall to the outlines, `cutout_clearance_um` to the cut-outs, for holes with
   their centre on the board, at nominal size. A hole that touches or crosses an edge is counted (`holes_on_profile`,
   `holes_on_cutouts`) and has no distance. Curves have chords at most `StatisticsOptions::tolerance` away. Without
   cut-outs, and without an outline, there is no such distance.
 - **13.9** The opening of a hole has the finished width `w` and length `l`: its area is `π w² / 4 + (l - w) w`, the room
   in it the area times the depth, and its wall `(π w + 2 (l - w))` times the depth. A fill does not count against the
-  room. The sums of room and walls have back drilled holes as they are after back drilling (13.20). A sum holds the holes
-  with known values. It is `None` when there are holes and none has one, and when it is 0 beside an unknown one, as when the
-  only known holes are drilled away. A hole of unknown plating counts as an unknown
-  one of both wall sums. The centre lines of slots are `l - w`, the same before and after plating. `rows` has the values
-  by size, plating, span, use and depth (13.14), with the slots of PV-STAT-3.3 together.
+  room. The sums of room and walls have back drilled holes as they are after back drilling (13.20). A sum holds the
+  holes with known values. It is `None` when there are holes and none has one, and when it is 0 beside an unknown one,
+  as when the only known holes are drilled away. A hole of unknown plating counts as an unknown one of both wall sums.
+  The centre lines of slots are `l - w`, the same before and after plating. `rows` has the values by size, plating,
+  span, use and depth (13.14), with the slots of PV-STAT-3.3 together. The middle one of them stands for the row, here
+  as in the drill list.
 - **13.10** `density_per_cm2` is the number of holes over the area of the board (PV-STAT-1.1). `local_density` is the
   largest number of hole centres in a square window over the area of the board in that window, for each side in
   `DetailOptions::windows_mm`. The windows start at the lower left corner of the board and move by half their side. A window

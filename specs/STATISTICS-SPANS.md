@@ -19,9 +19,9 @@ Sources: `crates/ecad-model/src/statistics/spans.rs`. Tests: `crates/ecad-model/
   and the larger height among equals. `highest_stack` has the largest known height.
 - **20.5** Two vias beside each other follow each other when copper is known to join them close by. All of this has to
   hold: one begins at the layer where the other ends; their centres are at most `DetailOptions::stagger_reach_mm` (1 mm)
-  apart; their nets (13.13) are not known to differ; and their holes are in one connected piece of the finished copper of that
-  layer, be it touching lands, a track or a pour. A via that is joined further away is routing. Nets are not needed, so
-  artwork gives the same chains.
+  apart; their nets (13.13) are not known to differ; and the walls of both touch one connected piece of the finished
+  copper of that layer (22.1), be it touching lands, a track or a pour. A via that is joined further away is routing.
+  Nets are not needed, so artwork gives the same chains.
 - **20.6** Each via has at most one before it and one after it: the pairs are taken from the nearest to the furthest. A
   chain is as many vias as follow each other, of which at least two are beside each other. Its vias on one axis are a
   stack too. `chains` counts them as 20.3 does, and `offset_um` has the distances between the centres of successive vias

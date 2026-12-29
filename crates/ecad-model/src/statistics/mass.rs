@@ -17,7 +17,7 @@ use super::{DetailOptions, Measurements, Provenance, percent};
 use crate::board::{HoleFill, PlatedEdge};
 use crate::fabrication::HoleFunction;
 use crate::geometry::{Coord, Shape};
-use crate::layer::{Layer, LayerSpan, Side, StackEntry, StackMaterial};
+use crate::layer::{Layer, Side, StackEntry, StackMaterial};
 use crate::stackup::{DielectricKind, FinishKind, MaterialProperties, SurfaceFinish, ViaKind};
 use crate::{Diagnostic, Owner};
 
@@ -1734,14 +1734,10 @@ fn filler(slabs: &[Slab<'_>], at: usize, options: &DetailOptions) -> (String, Fi
 
 /// What a plated hole is for.
 fn kind(measured: &Measurements<'_>, bore: &Bore) -> InterconnectKind {
-    let function = measured.hole_function(bore);
-    // Only a via ends inside the board.
-    let is_via =
-        || measured.is_via(bore) || (function.is_none() && bore.span != LayerSpan::THROUGH);
-    match function {
+    match measured.hole_function(bore) {
         _ if matches!(bore.owner, Owner::Pad(_)) => InterconnectKind::ComponentHole,
         _ if measured.is_microvia(bore) => InterconnectKind::Microvia,
-        _ if is_via() => match ViaKind::of_span(bore.span) {
+        _ if measured.is_via(bore) => match ViaKind::of_span(bore.span) {
             ViaKind::Through => InterconnectKind::ThroughVia,
             ViaKind::Blind => InterconnectKind::BlindVia,
             ViaKind::Buried => InterconnectKind::BuriedVia,

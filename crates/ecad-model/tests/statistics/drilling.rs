@@ -493,8 +493,9 @@ fn no_near_pair_is_missed() {
     }
     let s = drilling(&b);
     assert_eq!((s.meeting_pairs, s.slots), (meeting, 18));
-    close(s.wall_clearance_um.unwrap().value, walls * 1e3);
-    close(s.center_spacing_um.unwrap().value, centers * 1e3);
+    // Distances are given to 0.1 µm.
+    near(s.wall_clearance_um.unwrap().value, walls * 1e3, 0.051);
+    near(s.center_spacing_um.unwrap().value, centers * 1e3, 0.051);
 }
 
 /// PV-STAT-13.8: distances to the outer edge and to cut-outs, with curves, and holes on or beyond the edge.

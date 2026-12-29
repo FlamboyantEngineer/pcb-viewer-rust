@@ -55,3 +55,4 @@ The copper is the finished one of PV-STAT-1: on the board, drilled, with overlap
 | `model.statistics.conductors-guessed` | No line has a net, so all lines count |
 | `model.statistics.line-without-net` | Lines that do not count for want of a net, counted |
 | `model.statistics.painted-area` | Lines that paint an area, counted |
+| `model.statistics.plated-edge` | Plated edges without a place on the board, which join nothing (21.3), counted |
