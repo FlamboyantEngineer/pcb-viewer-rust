@@ -48,6 +48,7 @@ pub mod compare;
 pub mod contour;
 pub mod cut;
 pub mod cycle;
+pub mod elements;
 pub mod frame;
 pub mod gaps;
 pub mod geometry;

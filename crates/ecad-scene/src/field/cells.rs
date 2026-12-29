@@ -3,7 +3,7 @@
 use std::sync::Arc;
 
 use ecad_field::cells::{CellTriangle, MAX_TRIANGLES};
-use ecad_field::geometry::sub;
+use ecad_field::geometry::{around, sub};
 use ecad_field::{
     CellField, CellMesh, ColorScale, FieldError, Plane, Transform, V3, Volume, plane_box,
 };
@@ -129,7 +129,10 @@ impl CellSurface {
             remaining = remaining
                 .checked_sub(pieces.len())
                 .ok_or(FieldError::Size)?;
-            let drawn = Triangles::new(&pieces, Transform::IDENTITY);
+            // The occupied strip can be much narrower than the original surface.
+            // Base its frame on the clipped pieces, before rounding any corners.
+            let bounds = around(pieces.iter().flat_map(|piece| piece.corners));
+            let drawn = Triangles::new(&pieces, cell_frame(bounds)?);
             let surface = SurfaceMesh::new(scene, &drawn.surface(&mesh.name, Some(id)))?;
             parts.push((surface, drawn.cells.into()));
         }
@@ -275,6 +278,48 @@ mod tests {
                 .unwrap()
                 .is_none()
         );
+    }
+
+    #[test]
+    fn a_thin_strip_clipped_from_a_distant_surface_can_still_be_picked() {
+        // PV-FIELD-1.12. Both edges of the strip round to 32768 in world-space f32.
+        let mut sheet = Mesh::new("foil", 0).on(SceneLayer::TopCopper);
+        sheet.triangle([32767., -1., 0.], [32769., -1., 0.], [32768., 1., 0.]);
+        let scene = Scene3dData::board_only(&Scene {
+            meshes: vec![sheet],
+            ..Scene::default()
+        });
+        let foil = Cuboid {
+            center_mm: [32_768.001, 0., 0.],
+            axes: Transform::IDENTITY.axes(),
+            size_mm: [0.001, 1., 1.],
+        };
+        let mesh = CellMesh::new(scene.revision(), vec![foil]).unwrap();
+        let info = FieldInfo {
+            id: "t".into(),
+            name: "Temperature".into(),
+            ..FieldInfo::default()
+        };
+        let field = mesh
+            .field(scene.revision(), info, Samples::new(vec![310.]))
+            .unwrap();
+        let surface = CellSurface::new(&scene, &mesh, [scene.meshes[0].id]).unwrap();
+        let layer = surface
+            .layer(&scene, &field, ColorScale::linear(270., 360.).unwrap())
+            .unwrap();
+        let bound = pick::bind(&scene, &[Arc::new(layer)]);
+        let candidates = bound.iter().filter_map(|b| b.candidate(&scene, None));
+        let eye = [foil.center_mm[0], 0.1, 1.];
+        let (_, hit) = pick::probe(
+            &mut crate::scene3d::picking::Picker::default(),
+            candidates,
+            eye,
+            [0., 0., -1.],
+        )
+        .unwrap();
+        assert_eq!(hit.sample, Some(SampleId::Cell(0)));
+        assert_eq!(hit.reading, field.sample(hit.world).reading);
+        assert!((hit.world[0] - eye[0]).abs() < 1e-8);
     }
 
     #[test]

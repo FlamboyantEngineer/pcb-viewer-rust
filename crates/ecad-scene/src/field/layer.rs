@@ -182,6 +182,7 @@ pub struct FieldLayer {
     /// What of its data is shown beside or in place of the values.
     pub inspect: Inspect,
     pub(super) outlines: Option<super::inspection::Outlines>,
+    pub(super) elements: Option<Arc<super::inspection::ElementSource>>,
 }
 
 impl FieldLayer {
@@ -198,6 +199,7 @@ impl FieldLayer {
             visible: true,
             inspect: Inspect::default(),
             outlines: None,
+            elements: None,
         }
     }
 
@@ -260,6 +262,7 @@ impl FieldLayer {
     }
 
     pub(super) fn add(&mut self, part: Part) {
+        self.elements = None;
         self.parts.push(part);
         self.stats = Arc::default();
     }
@@ -348,6 +351,7 @@ impl FieldLayer {
             parts,
             stats: Arc::default(),
             outlines: self.outlines.clone(),
+            elements: None,
             ..*self
         })
     }

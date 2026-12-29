@@ -8,11 +8,13 @@ use ecad_model::geometry::{
 };
 use ecad_model::schematic::{
     FieldRole, LabelKind, LabelShape, NetLabel, PageFrame, Pin, PinDecoration, PinElectrical,
-    SchArea, SchAreaKind, SchGraphic, SchHyperlink, SchImage, SchSymbol, SchTextBox, Sheet,
-    SheetSymbol, Wire, unit_letters,
+    PinStack, SchArea, SchAreaKind, SchGraphic, SchHyperlink, SchImage, SchSymbol, SchTextBox,
+    Sheet, SheetSymbol, Wire, unit_letters,
 };
 
 mod pin_pads;
+
+use pin_pads::PlacedStacks;
 
 use crate::board::readable;
 use crate::font::{AUTOMATIC_THICKNESS, StrokeStyle};
@@ -617,7 +619,8 @@ impl B<'_> {
         }
     }
 
-    fn pin(&mut self, p: &Pin, owner: Owner) {
+    /// Draws a pin. `placed` are the numbers that it writes for all pins in its place.
+    fn pin(&mut self, p: &Pin, placed: Option<&PinStack>, owner: Owner) {
         if p.hidden {
             return;
         }
@@ -879,6 +882,8 @@ impl B<'_> {
             let text = mk(&p.number, pos, p.number_size, h, v);
             if altium {
                 self.altium_pin_number(p, text, owner);
+            } else if let Some(stack) = placed {
+                self.placed_numbers(p, stack, text, owner);
             } else if let Some(stack) = p.stack.as_deref().filter(|_| kicad) {
                 self.stack_number(p, stack, &text, gap, owner);
             } else {
@@ -1472,9 +1477,12 @@ pub fn sheet_drawing_in(sheet: &Sheet, path: &str, theme: &SheetTheme) -> Drawin
         if outline != body {
             targets.outlines.insert(Owner::Symbol(si), outline);
         }
+        let kicad = theme.style == SheetStyle::KiCad;
+        let stacks = PlacedStacks::of(sym, path, kicad);
         for (pi, p) in pins.iter().enumerate() {
             b.pin(
-                p,
+                &stacks.shown(pi, p),
+                stacks.written_by(pi),
                 Owner::Pin {
                     symbol: si,
                     pin: pi,

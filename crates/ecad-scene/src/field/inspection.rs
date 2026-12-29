@@ -17,6 +17,10 @@ use super::{
 };
 use crate::Scene3dData;
 
+mod elements;
+pub(super) use elements::ElementSource;
+pub use elements::{ElementHit, ElementInspection};
+
 #[cfg(test)]
 mod tests;
 
@@ -27,7 +31,9 @@ pub struct CellTag {
     pub body: usize,
     /// Host's stable material ID. A cell without one uses the masked pattern.
     pub material: Option<usize>,
-    /// Exterior sides of this region, low bit first: -X, +X, -Y, +Y, -Z, +Z in local axes.
+    /// Exterior sides of this region, low bit first. Cuboids use -X, +X,
+    /// -Y, +Y, -Z, +Z in local axes. Mixed elements index the outward rings
+    /// of [their connectivity](ecad_field::elements::Connectivity::faces).
     pub sides: u8,
     /// False for hidden cells and those outside an isolated region.
     pub visible: bool,
@@ -146,30 +152,83 @@ fn identity() -> String {
     format!("cell-inspection-{}", NEXT.fetch_add(1, Ordering::Relaxed))
 }
 
+impl Options {
+    // Keep every face for depth and hits, even when there is no stroke.
+    // Carry the remainder so the requested outline count is exact.
+    fn exterior(
+        &self,
+        tags: &[CellTag],
+        count: impl Fn(usize) -> u8,
+        mut emit: impl FnMut(usize, u8, bool, bool) -> Result<(), FieldError>,
+    ) -> Result<(usize, usize), FieldError> {
+        let total = tags
+            .iter()
+            .filter(|t| t.visible)
+            .map(|t| t.sides.count_ones() as usize)
+            .sum();
+        let (mut offset, mut shown) = (0, 0);
+        for (i, tag) in tags.iter().enumerate().filter(|(_, t)| t.visible) {
+            for side in 0..count(i) {
+                let selected = self
+                    .selected
+                    .is_some_and(|(cell, target)| cell == i && target.is_none_or(|s| s == side));
+                let exterior = tag.sides & (1 << side) != 0;
+                if !selected && !exterior {
+                    continue;
+                }
+                let mut drawn = false;
+                if exterior {
+                    offset += self.limit.min(total);
+                    if offset >= total {
+                        drawn = true;
+                        offset -= total;
+                    }
+                    shown += usize::from(drawn || selected);
+                }
+                emit(i, side, drawn, selected)?;
+            }
+        }
+        Ok((shown, total))
+    }
+}
+
 impl Mode {
-    fn samples(self, tags: &[CellTag], mesh: &CellMesh) -> Result<Samples, FieldError> {
+    fn samples(
+        self,
+        tags: &[CellTag],
+        edges: impl Fn(usize) -> Option<[f64; 2]>,
+    ) -> Result<Samples, FieldError> {
         if matches!(self, Self::Region([]) | Self::Material([])) {
             return Err(FieldError::Range);
         }
-        let cells = mesh.cells().iter().zip(tags);
-        Ok(Samples::from_readings(cells.map(|(cell, tag)| {
-            if !tag.visible {
-                return Reading::None(Validity::Missing);
-            }
-            let size = cell.size_mm.into_iter().fold(0., f64::max);
-            Reading::Value(match self {
-                Self::Wire => 0.,
-                Self::Material(colors) => match tag.material {
-                    Some(id) => (id % colors.len()) as f32,
-                    None => return Reading::None(Validity::Masked),
-                },
-                Self::Region(colors) => (tag.body % colors.len()) as f32,
-                Self::Size => size as f32,
-                Self::Aspect => {
-                    (size / cell.size_mm.into_iter().fold(f64::INFINITY, f64::min)) as f32
+        let mut samples = Vec::with_capacity(tags.len());
+        for (i, tag) in tags.iter().enumerate() {
+            samples.push(if tag.visible {
+                match self {
+                    Self::Wire => Reading::Value(0.),
+                    Self::Material(colors) => match tag.material {
+                        Some(id) => Reading::Value((id % colors.len()) as f32),
+                        None => Reading::None(Validity::Masked),
+                    },
+                    Self::Region(colors) => Reading::Value((tag.body % colors.len()) as f32),
+                    Self::Size | Self::Aspect => {
+                        let [lo, hi] = edges(i).ok_or(FieldError::Index {
+                            index: i,
+                            len: tags.len(),
+                        })?;
+                        let value = if matches!(self, Self::Size) {
+                            hi
+                        } else {
+                            hi / lo
+                        };
+                        Reading::Value(value as f32)
+                    }
                 }
-            })
-        })))
+            } else {
+                Reading::None(Validity::Missing)
+            });
+        }
+        Ok(Samples::from_readings(samples))
     }
 
     fn scale(self, stats: &Stats, opacity: f32) -> Result<(FieldInfo, ColorScale), FieldError> {
@@ -207,7 +266,6 @@ impl Mode {
     }
 }
 
-#[derive(Default)]
 struct Polygons {
     frame: Transform,
     vertices: Vec<[f32; 3]>,
@@ -217,6 +275,16 @@ struct Polygons {
 }
 
 impl Polygons {
+    fn new(frame: Transform) -> Self {
+        Self {
+            frame,
+            vertices: Vec::new(),
+            triangles: Vec::new(),
+            cells: Vec::new(),
+            mask: Vec::new(),
+        }
+    }
+
     fn add(&mut self, cell: usize, polygon: &[V3], outline: bool, selected: bool) {
         let base = self.vertices.len() as u32;
         let origin = self.frame.point([0.; 3]);
@@ -307,18 +375,20 @@ impl Inspection {
         {
             return Err(FieldError::Range);
         }
-        let samples = options.mode.samples(tags, mesh)?;
+        let samples = options.mode.samples(tags, |i| {
+            let edges = mesh.cells().get(i)?.size_mm;
+            Some([
+                edges.into_iter().fold(f64::INFINITY, f64::min),
+                edges.into_iter().fold(0., f64::max),
+            ])
+        })?;
         let stats = Stats::of(samples.iter());
         let (info, scale) = options.mode.scale(&stats, options.opacity)?;
         let mut inspection = Self {
             layers: Vec::new(),
             planes: Vec::new(),
             shown_sides: 0,
-            total_sides: tags
-                .iter()
-                .filter(|t| t.visible)
-                .map(|t| t.sides.count_ones() as usize)
-                .sum(),
+            total_sides: 0,
             mesh: mesh.clone(),
             frame: cell_frame(around(mesh.cells().iter().map(|cell| cell.center_mm)))?,
             tags: tags.to_vec(),
@@ -339,34 +409,16 @@ impl Inspection {
     }
 
     fn exterior(&mut self, scene: &Scene3dData) -> Result<(), FieldError> {
-        let mut faces = Polygons {
-            frame: self.frame,
-            ..Polygons::default()
-        };
-        let mut offset = 0;
-        for (i, tag) in self.tags.iter().enumerate().filter(|(_, t)| t.visible) {
-            for side in 0..6 {
-                let selected = self
-                    .options
-                    .selected
-                    .is_some_and(|(cell, target)| cell == i && target.is_none_or(|s| s == side));
-                let exterior = tag.sides & (1 << side) != 0;
-                if !exterior && !selected {
-                    continue;
-                }
-                let mut drawn = false;
-                if exterior {
-                    offset += self.options.limit.min(self.total_sides);
-                    if offset >= self.total_sides {
-                        drawn = true;
-                        offset -= self.total_sides;
-                    }
-                    self.shown_sides += usize::from(drawn || selected);
-                }
+        let mut faces = Polygons::new(self.frame);
+        (self.shown_sides, self.total_sides) = self.options.exterior(
+            &self.tags,
+            |_| 6,
+            |i, side, drawn, selected| {
                 faces.add(i, &corners(&self.mesh.cells()[i], side), drawn, selected);
                 self.sides.push(side);
-            }
-        }
+                Ok(())
+            },
+        )?;
         if !faces.cells.is_empty() {
             let mut layer = FieldLayer::new(scene, self.info.clone(), self.scale.clone());
             let samples = faces.samples(&self.samples);
@@ -391,10 +443,7 @@ impl Inspection {
         let Some(plane) = plane else {
             return Ok(());
         };
-        let mut polygons = Polygons {
-            frame: self.frame,
-            ..Polygons::default()
-        };
+        let mut polygons = Polygons::new(self.frame);
         self.mesh.sections(
             &plane,
             |i| self.tags[i].visible,

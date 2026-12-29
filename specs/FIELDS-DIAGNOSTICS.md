@@ -110,6 +110,21 @@ Places are in the scene, in millimetres with Z up.
 - **50.6** A contact known only by its area and centroid has a point marker with the area in
   its label. A finding with a known point can use the same setup marker path. Neither changes
   which scene parts are visible.
+- **50.7** `ElementInspection` follows 50.1-50.5 with the ordered elements of 1.13.
+  The tag body equals the region and bit positions index `Connectivity::faces`.
+  Exterior faces and cuts use the same local frame to retain thin elements far from scene zero.
+  Scalar results reuse the host colour scale and count original visible samples once.
+  Geometry colours use the same modes as cuboids, with actual element edge lengths.
+- **50.8** Render the clipped polygons by interpolating the parent values at their
+  corners over each display triangle. Preserve separate corners for separate traces.
+  A coplanar cut partitions partial contacts and suppresses only the ambiguous patches.
+  Isolating one side can expose its trace. Use `ElementInspection::hit` to read a
+  picked value. It reconstructs the point from the parent's double precision corners
+  and evaluates the element field there, even when interpolation across a rendered
+  triangle would differ. The result includes parent, region and reference coordinates.
+- **50.9** The `ecad-scene` example `mixed` checks the native and offline WebAssembly
+  paths with identical data and camera rays, including partial coincident traces, a
+  moving cut, a void, visibility and a pick with a zero outline budget.
 
 ## Known gaps
 
