@@ -53,7 +53,8 @@ Tests: `crates/ecad-model/tests/statistics/mass.rs` and those in `solids.rs`.
   stand for K. A number without a unit is not used. Copper without one has 0.385 J/(g·K). There are no published
   specific heats to fall back on.
 - **21.6** `volume_mm3` and `whole` are known only when every part of the body is: `whole` needs all volumes and
-  densities. `known_volume_mm3` and `known` always have the sum of the known parts. `without_density` and
+  densities. `known_volume_mm3` and `known` always have the sum of the known parts. `MassTotals::known_is_estimated`
+  records a typical density or nominal finish thickness used in that mass even when the total is incomplete. `without_density` and
   `without_specific_heat` have the volume of the parts that lack one, and its share of `known_volume_mm3`. A part of
   unknown volume is in neither. `MaterialMass::area_mm2` is the area of the layers of the material, and `None` when that
   of one is unknown.

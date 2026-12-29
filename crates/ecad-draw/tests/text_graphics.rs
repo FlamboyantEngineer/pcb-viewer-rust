@@ -1,6 +1,6 @@
 //! Texts as graphics, and the areas they add to the statistics of a board.
 
-use ecad_draw::lettering::{text_graphics, with_drawn_text};
+use ecad_draw::lettering::{into_drawn_text, text_graphics, with_drawn_text};
 use ecad_model::board::{Board, BoardText, TextFrame};
 use ecad_model::geometry::{
     Contour, HAlign, Point, Shape, Size, Text, TextMetrics, TextStyle, VAlign, mm,
@@ -113,7 +113,10 @@ fn drawn_text_keeps_its_number_and_height() {
     let mut hidden = text("R2");
     hidden.text.visible = false;
     hidden.text.style.height = mm(0.5);
-    let board = with_drawn_text(&board(vec![text("U1"), small, hidden, text("  ")]));
+    let source = board(vec![text("U1"), small, hidden, text("  ")]);
+    let board = with_drawn_text(&source);
+    assert_eq!(source.texts.len(), 4);
+    assert_eq!(board, into_drawn_text(source));
     let legend = DetailedStatistics::of(&board).legend;
     let side = legend.sides[0].as_ref().expect("a silkscreen");
     assert_eq!(side.text_count, Some(2));

@@ -4,7 +4,7 @@ use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 use std::io;
 
-use super::SourceFiles;
+use super::{Loaded, SourceFiles, Tracked};
 use crate::{Design, SourceFormat};
 
 /// A design among many files: what to show in a list, and what its reader opens.
@@ -30,6 +30,25 @@ impl FoundDesign {
     /// The folder that [`Self::path`] is in, without a `/` at the end. Empty for one that is in none.
     pub fn folder(&self) -> &str {
         self.path.rsplit_once('/').map_or("", |(folder, _)| folder)
+    }
+
+    /// Reads a project using the spelling of its files both for lookup and in the returned design.
+    /// Files outside the list, such as settings, are still requested and tracked as given.
+    ///
+    /// # Errors
+    /// Returns the error from the project reader.
+    pub fn load_project<E>(
+        &self,
+        source: &mut dyn SourceFiles,
+        read: impl FnOnce(&mut dyn SourceFiles) -> Result<Design, E>,
+    ) -> Result<Loaded, E> {
+        let paths = std::iter::once(&self.path).chain(&self.files);
+        let list = PathList::from_paths(paths.map(String::as_str));
+        let mut tracked = Tracked::new(source);
+        let mut files = Respelled::new(list, &mut tracked);
+        let mut design = read(&mut files)?;
+        files.list.respell(&mut design);
+        Ok(tracked.loaded(design))
     }
 }
 
@@ -67,8 +86,12 @@ pub struct PathList<'a> {
 impl<'a> PathList<'a> {
     /// The list of `paths`. Of those that differ in case only, the first one stands for the spellings that no path has.
     pub fn new<P: AsRef<str>>(paths: &'a [P]) -> Self {
+        Self::from_paths(paths.iter().map(AsRef::as_ref))
+    }
+
+    fn from_paths(paths: impl Iterator<Item = &'a str>) -> Self {
         let mut list = Self::default();
-        for path in paths.iter().map(AsRef::as_ref) {
+        for path in paths {
             list.exact.insert(path);
             let folded = plain(path).to_lowercase();
             list.folded.entry(folded).or_insert(path);
@@ -216,6 +239,41 @@ mod tests {
         let sheets = design.schematic.unwrap().sheets;
         assert_eq!(sheets, [sheet("a/x.sch", &["a/sub/Y.sch", "a/gone.sch"])]);
         assert_eq!(design.diagnostics[0].file.as_deref(), Some("a/sub/Y.sch"));
+    }
+
+    #[test]
+    fn project_paths_agree_with_the_files_read() -> io::Result<()> {
+        // PV-JSON-5.1, PV-JSON-5.4
+        let found = FoundDesign {
+            format: SourceFormat::KiCad,
+            kind: FoundKind::Project,
+            path: "Amp/Board.kicad_pro".to_owned(),
+            name: "Board".to_owned(),
+            files: vec!["Amp/Board.kicad_pcb".to_owned()],
+        };
+        let mut data = HashMap::from([
+            (found.path.clone(), b"project".to_vec()),
+            (found.files[0].clone(), b"pcb".to_vec()),
+        ]);
+        let result = found.load_project(&mut data, |files| -> io::Result<_> {
+            assert_eq!(
+                files.read("amp/board.kicad_pro")?.as_deref(),
+                Some(&b"project"[..])
+            );
+            let board = r"Amp\board.kicad_pcb";
+            assert_eq!(files.read(board)?.as_deref(), Some(&b"pcb"[..]));
+            assert!(files.read("Amp/absent.kicad_dru")?.is_none());
+            let mut design = Design::new(found.format, &found.name);
+            design.source.board_file = Some(board.to_owned());
+            Ok(design)
+        })?;
+        assert_eq!(result.read, ["Amp/Board.kicad_pcb", "Amp/Board.kicad_pro"]);
+        assert_eq!(result.missing, ["Amp/absent.kicad_dru"]);
+        assert_eq!(
+            result.design.source.board_file.as_deref(),
+            Some("Amp/Board.kicad_pcb")
+        );
+        Ok(())
     }
 
     #[test]

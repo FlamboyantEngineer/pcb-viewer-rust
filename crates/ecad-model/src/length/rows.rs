@@ -109,6 +109,16 @@ impl Row<'_> {
         }
     }
 
+    /// Whether any of [`Self::nets`] matches, without allocating a list for each path or pair.
+    pub fn any_net(self, board: &Board, is: impl Fn(NetId) -> bool) -> bool {
+        match self {
+            Self::Path(n, _) | Self::Unrouted(n, _) | Self::Skipped(n) => is(n.net),
+            Self::Pair(pair, _) => is(pair.positive) || is(pair.negative),
+            Self::Signal(..) | Self::Rule(_) => self.nets(board).into_iter().any(is),
+            Self::Layer(_) => false,
+        }
+    }
+
     /// Whether a part, by designator, is at an end of the path, on either leg of the pair or anywhere along the
     /// signal.
     pub fn references(self, is: impl Fn(&str) -> bool) -> bool {
@@ -129,8 +139,7 @@ impl Row<'_> {
     pub fn touches(self, board: &Board, is: impl Fn(&str) -> bool) -> bool {
         match self {
             Self::Skipped(_) | Self::Pair(_, None) => {
-                let nets = self.nets(board);
-                let on_nets = |p: &&Pad| p.net.is_some_and(|n| nets.contains(&n));
+                let on_nets = |p: &&Pad| p.net.is_some_and(|n| self.any_net(board, |id| id == n));
                 let mut parts = board
                     .pads
                     .iter()
@@ -163,9 +172,6 @@ impl Row<'_> {
             Self::Layer(l) => contains(&l.layer.key()),
             Self::Path(..) | Self::Unrouted(..) | Self::Skipped(_) => false,
         };
-        lower.is_empty()
-            || own
-            || self.references(contains)
-            || self.nets(board).into_iter().any(on_net)
+        lower.is_empty() || own || self.references(contains) || self.any_net(board, on_net)
     }
 }

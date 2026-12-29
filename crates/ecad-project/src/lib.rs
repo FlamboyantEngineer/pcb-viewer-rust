@@ -57,7 +57,9 @@ use ecad_model::{Design, Severity, VariantPart, fields};
 #[cfg(feature = "serde")]
 use serde::Serialize;
 
-pub use compare::{ChangedField, DesignChanges, NetChange, PartChange, compare, compare_designs};
+pub use compare::{
+    ChangedField, DesignChanges, NetChange, PartChange, compare, compare_designs, compare_matching,
+};
 pub use connectivity::{
     LabelRef, PinRef, SchNet, child_instance, label_links, natural_cmp, schematic_nets,
 };
@@ -566,10 +568,10 @@ impl Project {
     /// tools generate those names differently and the board's is the one users search for. Pins
     /// that only the board has on that net (a pad with no symbol pin) join the same row.
     pub fn net_rows(&self) -> Vec<NetRow> {
-        struct Acc {
+        struct Acc<'a> {
             row: NetRow,
-            boards: BTreeSet<String>,
-            designators: BTreeSet<String>,
+            boards: BTreeSet<&'a str>,
+            designators: BTreeSet<&'a str>,
         }
         let generated: BTreeSet<&str> = self
             .nets
@@ -578,22 +580,26 @@ impl Project {
             .map(|n| n.name.as_str())
             .collect();
         let (sch_to_board, board_to_sch) = self.net_maps();
-        let shown = |sch: &str| -> String {
-            if generated.contains(sch)
-                && let Some(boards) = sch_to_board.get(sch)
-                && boards.len() == 1
-                && let Some(b) = boards.first()
-                && board_to_sch.get(b).is_some_and(|s| s.len() == 1)
-            {
-                return (*b).to_owned();
+        let board_alias = |sch: &str| {
+            if !generated.contains(sch) {
+                return None;
             }
-            sch.to_owned()
+            let [board] = sch_to_board.get(sch)?.as_slice() else {
+                return None;
+            };
+            board_to_sch
+                .get(board)
+                .is_some_and(|s| s.len() == 1)
+                .then_some(*board)
         };
-        let mut rows: BTreeMap<String, Acc> = BTreeMap::new();
-        let new_row = |name: String, schematic_name: Option<String>| Acc {
+        let mut rows: BTreeMap<&str, Acc<'_>> = BTreeMap::new();
+        let new_row = |key: &str, schematic_name: Option<&str>| Acc {
             row: NetRow {
-                name,
-                schematic_name,
+                name: schematic_name
+                    .and_then(board_alias)
+                    .unwrap_or(key)
+                    .to_owned(),
+                schematic_name: schematic_name.map(str::to_owned),
                 board_names: Vec::new(),
                 designators: Vec::new(),
                 pins: Vec::new(),
@@ -605,34 +611,32 @@ impl Project {
         // that one name is one row. When another schematic net has the name of this board net, the
         // pin joins the one that the board net belongs to.
         let on_schematic: HashSet<&str> = self.nets.iter().map(|n| n.name.as_str()).collect();
-        let shown_as_board = |board: &str| -> Option<String> {
+        let shown_as_board = |board: &str| {
             let nets = board_to_sch.get(board)?;
-            let first = nets.first()?;
-            let own = nets.len() == 1 && shown(first) == board;
+            let first = *nets.first()?;
+            let own = nets.len() == 1 && board_alias(first).unwrap_or(first) == board;
             let taken = on_schematic.contains(board) && !nets.contains(&board);
-            (own || taken).then(|| (*first).to_owned())
+            (own || taken).then_some(first)
         };
+        let mut listed = HashSet::new();
         let mut last = None;
         for p in &self.pins {
-            let Some(key) = p.schematic_net.clone().or_else(|| {
-                let board = p.board_net.as_deref()?;
-                shown_as_board(board).or_else(|| Some(board.to_owned()))
-            }) else {
+            let board = p.board_net.as_deref();
+            let sch = p
+                .schematic_net
+                .as_deref()
+                .or_else(|| board.and_then(shown_as_board));
+            let Some(key) = sch.or(board) else {
                 continue;
             };
-            let acc = rows.entry(key.clone()).or_insert_with(|| {
-                let sch = p
-                    .schematic_net
-                    .clone()
-                    .or_else(|| p.board_net.as_deref().and_then(shown_as_board));
-                new_row(sch.as_deref().map_or(key, shown), sch)
-            });
-            if let Some(b) = &p.board_net
-                && acc.boards.insert(b.clone())
+            let acc = rows.entry(key).or_insert_with(|| new_row(key, sch));
+            if let Some(b) = board
+                && acc.boards.insert(b)
             {
-                acc.row.board_names.push(b.clone());
+                listed.insert(b);
+                acc.row.board_names.push(b.to_owned());
             }
-            if acc.designators.insert(p.designator.clone()) {
+            if acc.designators.insert(&p.designator) {
                 acc.row.designators.push(p.designator.clone());
             }
             // A pin whose pads are on several nets has a row for each of them.
@@ -649,33 +653,32 @@ impl Project {
             acc.row.pins.push((p.designator.clone(), p.number.clone()));
         }
         for n in &self.nets {
-            rows.entry(n.name.clone())
-                .or_insert_with(|| new_row(shown(&n.name), Some(n.name.clone())));
+            rows.entry(&n.name)
+                .or_insert_with(|| new_row(&n.name, Some(&n.name)));
         }
         let mut out: Vec<NetRow> = rows.into_values().map(|a| a.row).collect();
-        let on_pins: HashSet<&str> = self
-            .pins
+        let mut bare = self
+            .board_nets
             .iter()
-            .filter_map(|p| p.board_net.as_deref())
-            .collect();
-        let named: HashMap<String, usize> = out
-            .iter()
-            .enumerate()
-            .map(|(i, r)| (r.name.clone(), i))
-            .collect();
-        let mut listed = HashSet::new();
-        for name in &self.board_nets {
-            if on_pins.contains(name.as_str()) || !listed.insert(name) {
-                continue;
-            }
+            .filter(|b| listed.insert(b.as_str()))
+            .peekable();
+        if bare.peek().is_some() {
             // A schematic net of this name is the same net: one name is one row.
-            if let Some(row) = named.get(name).and_then(|&i| out.get_mut(i)) {
-                row.board_names.push(name.clone());
-            } else {
-                let mut row = new_row(name.clone(), None).row;
-                row.board_names.push(name.clone());
-                out.push(row);
+            let mut named: HashMap<&str, _> = out
+                .iter_mut()
+                .map(|r| (r.name.as_str(), &mut r.board_names))
+                .collect();
+            let mut extra = Vec::new();
+            for name in bare {
+                if let Some(boards) = named.get_mut(name.as_str()) {
+                    boards.push(name.clone());
+                } else {
+                    let mut row = new_row(name, None).row;
+                    row.board_names.push(name.clone());
+                    extra.push(row);
+                }
             }
+            out.extend(extra);
         }
         for r in &mut out {
             r.designators.sort_by(|a, b| natural_cmp(a, b));
