@@ -9,9 +9,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::f64::consts::PI;
 use std::sync::Arc;
 
-use ecad_egui::assembly::{
-    Feature, FeatureId, FeatureKind, LengthUnit, Pose, Shape, SuppliedFeature,
-};
+use ecad_egui::assembly::{FeatureId, FeatureKind, LengthUnit, Pose, Shape, SuppliedFeature};
 use ecad_egui::measure::{
     Anchor, BodyId, BodyPart, Direction, MeasureError, MeasureEvent, MeasurePrompt, Measurement,
     Method, PickFilter, Quantity, Query, RoundKind, RoundLength, Spot, Subject,
@@ -158,16 +156,8 @@ impl Shown {
         self.release(at)
     }
 
-    /// The only feature of an instance that fits.
-    fn feature(&mut self, instance: u32, fits: impl Fn(&Feature) -> bool) -> FeatureId {
-        let all = self.view.features(instance).unwrap();
-        let found: Vec<_> = all.into_iter().filter(fits).collect();
-        assert_eq!(found.len(), 1, "{found:?}");
-        found[0].id
-    }
-
     fn face(&mut self, instance: u32, way: V3) -> FeatureId {
-        self.feature(
+        self.feature_id(
             instance,
             |f| matches!(f.shape, Shape::Plane { normal, .. } if length(sub(normal, way)) < 1e-4),
         )
@@ -190,14 +180,14 @@ impl Shown {
     }
 
     fn rim(&mut self) -> FeatureId {
-        self.feature(
+        self.feature_id(
             PLATE,
             |f| matches!(f.shape, Shape::Circle { center, .. } if center[2] > 1.0),
         )
     }
 
     fn wall(&mut self) -> FeatureId {
-        self.feature(PLATE, |f| matches!(f.shape, Shape::Cylinder { .. }))
+        self.feature_id(PLATE, |f| matches!(f.shape, Shape::Cylinder { .. }))
     }
 }
 
@@ -354,7 +344,7 @@ fn a_ring_of_eight_flat_sides_is_not_called_a_circle_until_the_host_says_so() {
         .append(&solid(mesh), &at([5.0, 0.0, 0.0]), 1, 0)
         .unwrap();
     let mut shown = Shown::new(scene);
-    let rim = shown.feature(1, |f| {
+    let rim = shown.feature_id(1, |f| {
         f.shape == Shape::Ambiguous && f.kind == FeatureKind::Face
     });
     let found = shown.measure(Quantity::Radius, [Subject::Feature(rim)]);
@@ -372,7 +362,7 @@ fn a_ring_of_eight_flat_sides_is_not_called_a_circle_until_the_host_says_so() {
         outline: Vec::new(),
     };
     shown.view.supply_features(1, vec![wall]).unwrap();
-    let given = shown.feature(1, |f| matches!(f.shape, Shape::Cylinder { .. }));
+    let given = shown.feature_id(1, |f| matches!(f.shape, Shape::Cylinder { .. }));
     let hole = shown
         .measure(Quantity::Radius, [Subject::Feature(given)])
         .unwrap();
@@ -467,7 +457,7 @@ fn a_body_of_triangles_alone_tells_how_far_its_curve_may_be() {
     // From y = 5 to the ball around y = 25.
     is(&gap, 16.0, 0.05);
     assert!(gap.tolerance > 1e-3, "{}", gap.tolerance);
-    let skin = shown.feature(BALL, |f| f.kind == FeatureKind::Face);
+    let skin = shown.feature_id(BALL, |f| f.kind == FeatureKind::Face);
     for quantity in [Quantity::Radius, Quantity::Along(Direction::Y)] {
         let subjects = [Subject::Feature(skin), shown.point(RIGHT, [0.0; 3])];
         let (_, most) = quantity.subjects();
@@ -490,7 +480,7 @@ fn the_axes_of_two_holes_are_as_far_apart_as_their_middles() {
         .unwrap();
     let mut shown = Shown::new(scene);
     let one = shown.wall();
-    let two = shown.feature(9, |f| matches!(f.shape, Shape::Cylinder { .. }));
+    let two = shown.feature_id(9, |f| matches!(f.shape, Shape::Cylinder { .. }));
     let axes = [Subject::Axis(one), Subject::Axis(two)];
     is(
         &shown.measure(Quantity::Clearance, axes).unwrap(),
@@ -513,8 +503,8 @@ fn a_clearance_of_round_things_has_the_distance_of_their_middles_too() {
     (scene.append(&plate(), &at([30.0, 40.0, 7.0]), 9, 0)).unwrap();
     let mut shown = Shown::new(scene);
     let (wall, rim) = (shown.wall(), shown.rim());
-    let other = shown.feature(9, |f| matches!(f.shape, Shape::Cylinder { .. }));
-    let upper = shown.feature(
+    let other = shown.feature_id(9, |f| matches!(f.shape, Shape::Cylinder { .. }));
+    let upper = shown.feature_id(
         9,
         |f| matches!(f.shape, Shape::Circle { center, .. } if center[2] > 8.0),
     );
@@ -603,8 +593,8 @@ fn the_axis_of_a_hole_does_not_reach_a_lid_over_it_or_the_hole_in_a_side_wall() 
     ]);
     let (wall, rim) = (shown.wall(), shown.rim());
     let lid = shown.face(10, [0.0, 0.0, -1.0]);
-    let other = shown.feature(11, |f| matches!(f.shape, Shape::Cylinder { .. }));
-    let upright_rim = shown.feature(
+    let other = shown.feature_id(11, |f| matches!(f.shape, Shape::Cylinder { .. }));
+    let upright_rim = shown.feature_id(
         11,
         |f| matches!(f.shape, Shape::Circle { center, .. } if center[0] < 91.0),
     );
@@ -749,7 +739,7 @@ fn the_axis_of_a_hole_agrees_with_a_search_along_it() {
         scene.append(&plate(), &hole, PLATE, 0).unwrap();
         scene.append(&block(), &block_at, 1, 0).unwrap();
         let mut shown = Shown::new(scene);
-        let wall = shown.feature(PLATE, |f| matches!(f.shape, Shape::Cylinder { .. }));
+        let wall = shown.feature_id(PLATE, |f| matches!(f.shape, Shape::Cylinder { .. }));
         let on = |t: f64| hole.point([HOLE_AT[0], HOLE_AT[1], t]);
         let along = hole.direction([0.0, 0.0, 1.0]);
 
@@ -768,7 +758,7 @@ fn the_axis_of_a_hole_agrees_with_a_search_along_it() {
             let mut ends = [[5.0; 2]; 3];
             ends[free] = whole;
             let corners = [0, 1].map(|k| block_at.point(ends.map(|e| e[k])));
-            let edge = shown.feature(1, |f| match f.shape {
+            let edge = shown.feature_id(1, |f| match f.shape {
                 Shape::Line { from, to } => {
                     let same = |a, b| length(sub(from, a)) + length(sub(to, b)) < 1e-3;
                     same(corners[0], corners[1]) || same(corners[1], corners[0])
@@ -863,7 +853,8 @@ fn two_holes_agree_with_a_search_along_both_axes() {
         scene.append(&plate(), &one, 1, 0).unwrap();
         scene.append(&plate(), &two, 2, 0).unwrap();
         let mut shown = Shown::new(scene);
-        let walls = [1, 2].map(|i| shown.feature(i, |f| matches!(f.shape, Shape::Cylinder { .. })));
+        let walls =
+            [1, 2].map(|i| shown.feature_id(i, |f| matches!(f.shape, Shape::Cylinder { .. })));
         let on = |place: &Transform, t: f64| place.point([HOLE_AT[0], HOLE_AT[1], t]);
         let gap = |s: f64, t: f64| length(sub(on(&two, t), on(&one, s)));
         let search =
@@ -873,7 +864,7 @@ fn two_holes_agree_with_a_search_along_both_axes() {
         let pair = walls.map(Subject::Feature);
         let found = shown.measure(Quantity::Clearance, pair).unwrap();
         let middle = on(&two, SIZE[2]);
-        let rim = shown.feature(
+        let rim = shown.feature_id(
             2,
             |f| matches!(f.shape, Shape::Circle { center, .. } if length(sub(center, middle)) < 1e-3),
         );
@@ -1417,8 +1408,8 @@ fn a_short_arc_says_how_little_it_knows_of_its_radius() {
             let plate = fillet(radius, span, center, turn - span / 2.0);
             scene.append(&plate, &at([0.0; 3]), 1, 0).unwrap();
             let mut shown = Shown::new(scene);
-            let wall = shown.feature(1, |f| matches!(f.shape, Shape::Cylinder { .. }));
-            let rim = shown.feature(
+            let wall = shown.feature_id(1, |f| matches!(f.shape, Shape::Cylinder { .. }));
+            let rim = shown.feature_id(
                 1,
                 |f| matches!(f.shape, Shape::Circle { center, .. } if center[2] > 1.0),
             );
@@ -1459,7 +1450,7 @@ fn dimensions_follow_the_shapes_that_the_host_gives() {
         outline: Vec::new(),
     };
     shown.view.supply_features(LEFT, vec![post(2.0)]).unwrap();
-    let id = shown.feature(LEFT, |f| matches!(f.shape, Shape::Cylinder { .. }));
+    let id = shown.feature_id(LEFT, |f| matches!(f.shape, Shape::Cylinder { .. }));
     let query = Query::new(Quantity::Radius, [Subject::Feature(id)]);
     shown.view.annotate(&query).unwrap();
     let value = |shown: &Shown| {
@@ -1557,7 +1548,7 @@ fn axes_that_are_nearly_parallel_are_as_far_apart_from_both_sides() {
     ];
     shown.view.supply_features(LEFT, given).unwrap();
     let mut on = |x: f64| {
-        shown.feature(LEFT, |f| match f.shape {
+        shown.feature_id(LEFT, |f| match f.shape {
             Shape::Cylinder { point, .. } => (point[0] - x).abs() < 1e-9,
             _ => false,
         })
@@ -1578,7 +1569,7 @@ fn axes_that_are_nearly_parallel_are_as_far_apart_from_both_sides() {
     let mut shown = Shown::new(scene);
     let own = shown.wall();
     let mut off = |instance| {
-        let hole = shown.feature(instance, |f| matches!(f.shape, Shape::Cylinder { .. }));
+        let hole = shown.feature_id(instance, |f| matches!(f.shape, Shape::Cylinder { .. }));
         let axes = [Subject::Axis(own), Subject::Axis(hole)];
         let found = shown.measure(Quantity::Clearance, axes).unwrap();
         is(&found, 40.0, 0.01);

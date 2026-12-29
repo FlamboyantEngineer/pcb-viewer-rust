@@ -2,6 +2,8 @@
 #![allow(missing_docs, reason = "a test file has no public items to document")]
 
 mod fixture;
+#[path = "fixture/shown.rs"]
+mod shown;
 
 use std::collections::BTreeSet;
 use std::sync::Arc;
@@ -26,6 +28,7 @@ use egui::{
 use fixture::{Harness, p};
 use pcb_scene3d::loaders::NoModels;
 use pcb_scene3d::{SceneOptions, build_scene};
+use shown::{Shown, shapes};
 
 const VIEW: Rect = Rect::from_min_max(Pos2::ZERO, pos2(800.0, 600.0));
 
@@ -52,10 +55,7 @@ fn scene() -> Scene3dData {
             component: Some(i),
             position,
             size: Size::new(mm(6.0), mm(6.0)),
-            copper: Some(LayerSpan {
-                from: layer,
-                to: layer,
-            }),
+            copper: Some(LayerSpan::on(layer)),
             ..Pad::default()
         });
     }
@@ -80,55 +80,18 @@ fn with_cube(scene: Scene3dData) -> Scene3dView {
     view
 }
 
-fn button(pos: Pos2, pressed: bool) -> Event {
-    Event::PointerButton {
-        pos,
-        button: PointerButton::Primary,
-        pressed,
-        modifiers: Modifiers::NONE,
-    }
-}
-
 /// How soon the next frame was asked for.
 fn delay(out: &FullOutput) -> Duration {
     out.viewport_output.values().next().unwrap().repaint_delay
-}
-
-fn walk(shape: &Shape, each: &mut impl FnMut(&Shape)) {
-    if let Shape::Vec(all) = shape {
-        for shape in all {
-            walk(shape, each);
-        }
-    } else {
-        each(shape);
-    }
-}
-
-fn shapes(out: &FullOutput) -> Vec<Shape> {
-    let mut all = Vec::new();
-    for clipped in &out.shapes {
-        walk(&clipped.shape, &mut |shape| all.push(shape.clone()));
-    }
-    all
 }
 
 fn level() -> Plane {
     Plane::across([0.0; 3], [0.0, 0.0, 1.0]).unwrap()
 }
 
-struct Shown {
-    h: Harness,
-    view: Scene3dView,
-    markers: Vec<Overlay3d>,
-}
-
 impl Shown {
     fn with(scene: Scene3dData) -> Self {
-        let mut shown = Self {
-            h: Harness::new(),
-            view: with_cube(scene),
-            markers: Vec::new(),
-        };
+        let mut shown = Self::showing(with_cube(scene));
         shown.frame();
         shown
     }
@@ -145,37 +108,10 @@ impl Shown {
         shown
     }
 
-    fn output(&mut self) -> (Scene3dEvents, FullOutput) {
-        let mut events = Scene3dEvents::default();
-        let (view, markers) = (&mut self.view, &self.markers);
-        let out = (self.h).output(|ui| events = view.show_with(ui, &BTreeSet::new(), markers));
-        (events, out)
-    }
-
-    fn frame(&mut self) -> Scene3dEvents {
-        self.output().0
-    }
-
     fn frames(&mut self, count: usize) {
         for _ in 0..count {
             self.frame();
         }
-    }
-
-    fn to(&mut self, at: Pos2) -> Scene3dEvents {
-        self.h.hover(at.x, at.y);
-        self.frame()
-    }
-
-    fn press(&mut self, at: Pos2) -> Scene3dEvents {
-        self.to(at);
-        self.h.event(button(at, true));
-        self.frame()
-    }
-
-    fn release(&mut self, at: Pos2) -> Scene3dEvents {
-        self.h.event(button(at, false));
-        self.frame()
     }
 
     fn click(&mut self, at: Pos2) -> Scene3dEvents {
@@ -267,7 +203,7 @@ fn each_of_two_views_beside_each_other_has_its_own_cube_and_handles() {
             h.hover(at.x, at.y);
             show(&mut h, &mut views);
             for pressed in [true, false] {
-                h.event(button(at, pressed));
+                h.primary(at.x, at.y, pressed);
                 show(&mut h, &mut views);
             }
             for _ in 0..40 {
@@ -284,11 +220,11 @@ fn each_of_two_views_beside_each_other_has_its_own_cube_and_handles() {
             let at = area.min + vec2(f32::from(k % 20), f32::from(k / 20)) * 20.0;
             h.hover(at.x, at.y);
             show(&mut h, &mut views);
-            h.event(button(at, true));
+            h.primary(at.x, at.y, true);
             show(&mut h, &mut views);
             h.hover(at.x, at.y - 15.0);
             let dragged = show(&mut h, &mut views);
-            h.event(button(at, false));
+            h.primary(at.x, at.y, false);
             show(&mut h, &mut views);
             found = [0, 1].map(|k| found[k] || dragged[k]);
         }
@@ -308,7 +244,7 @@ fn what_lies_under_the_cube_is_not_found_by_the_pointer() {
     let marker = Overlay3d::new(OverlayKind::Point(point), Color32::RED);
     s.markers = vec![marker];
     s.view.view_cube = None;
-    s.to(cube);
+    s.move_to(cube);
     let free = s.frame();
     let part = |e: &Scene3dEvents| e.hovered.and_then(|h| h.component);
     assert_eq!((part(&free), free.overlay), (Some(0), Some(0)));
@@ -339,7 +275,7 @@ fn nothing_is_found_under_the_pointer_while_the_view_turns() {
     let mut s = Shown::new();
     s.view.camera.preset(ViewPreset::Top);
     let at = s.view.project([0.0, 0.0, 1.0]).unwrap();
-    assert!(s.to(at).hovered.is_some());
+    assert!(s.move_to(at).hovered.is_some());
     let mut goal = s.view.camera;
     goal.yaw += 40.0;
     s.view.glide_to(goal);
@@ -382,7 +318,7 @@ fn a_press_on_the_cube_takes_no_handle_of_a_part_or_a_plane() {
     s.bring(|s| s.view.handle_position(handle).unwrap(), cube);
     let before = s.view.settled_camera();
     let mut events = s.press(cube).assembly;
-    events.extend(s.to(cube - vec2(0.0, 4.0)).assembly);
+    events.extend(s.move_to(cube - vec2(0.0, 4.0)).assembly);
     events.extend(s.release(cube - vec2(0.0, 4.0)).assembly);
     assert_eq!(events, []);
     assert_ne!(s.view.settled_camera(), before);
@@ -423,14 +359,14 @@ fn a_finger_on_the_cube_takes_no_handle_and_one_beside_it_does() {
     s.bring(|s| knob(s).unwrap(), beside);
     assert!(knob(&s).unwrap().distance(on) < 12.0, "both could have it");
 
-    s.h.event(Event::PointerGone);
+    s.harness.event(Event::PointerGone);
     s.frame();
     // Down on the cube and away from it, and the other way round, each in one frame.
     for (from, to, is_plane) in [(on, beside, false), (beside, on, true), (on, on, false)] {
         let camera = s.view.camera;
-        s.h.event(Event::PointerMoved(from));
-        s.h.event(button(from, true));
-        s.h.event(Event::PointerMoved(to));
+        s.harness.event(Event::PointerMoved(from));
+        s.harness.primary(from.x, from.y, true);
+        s.harness.event(Event::PointerMoved(to));
         let mut events = s.frame().plane;
         assert_eq!(!events.is_empty(), is_plane, "{from} to {to}");
         events.extend(s.release(to).plane);
@@ -441,7 +377,7 @@ fn a_finger_on_the_cube_takes_no_handle_and_one_beside_it_does() {
             )
         });
         assert_eq!(ends.count(), usize::from(is_plane));
-        s.h.event(Event::PointerGone);
+        s.harness.event(Event::PointerGone);
         s.view.restore_camera(camera);
         s.frames(25);
     }
@@ -539,7 +475,7 @@ fn the_view_with_its_cube_is_one_stop_of_the_keyboard() {
     let mut stops = BTreeSet::new();
     for _ in 0..5 {
         for pressed in [true, false] {
-            s.h.event(Event::Key {
+            s.harness.event(Event::Key {
                 key: Key::Tab,
                 physical_key: None,
                 pressed,
@@ -548,7 +484,7 @@ fn the_view_with_its_cube_is_one_stop_of_the_keyboard() {
             });
         }
         s.frames(2);
-        let focused = s.h.ctx.memory(egui::Memory::focused);
+        let focused = s.harness.ctx.memory(egui::Memory::focused);
         stops.extend(focused.map(|id| format!("{id:?}")));
     }
     assert_eq!(stops.len(), 1, "{stops:?}");
@@ -592,9 +528,9 @@ fn a_turn_waits_while_a_plane_is_in_the_hand() {
     s.frames(3);
     // The handle that moves the plane is in the middle of the frame.
     let knob = s.view.project([0.0; 3]).unwrap();
-    s.to(knob);
+    s.move_to(knob);
     s.press(knob);
-    s.to(knob - vec2(0.0, 12.0));
+    s.move_to(knob - vec2(0.0, 12.0));
     let camera = s.view.camera;
     for _ in 0..30 {
         assert_eq!(s.frame().plane, [], "the hand is still");
@@ -634,7 +570,7 @@ fn a_drag_during_a_turn_of_the_picture_leaves_no_tilt() {
         s.frames(10);
         s.press(pos2(300.0, 300.0));
         for k in 0..10u8 {
-            s.to(pos2(300.0 + 10.0 * f32::from(k), 300.0));
+            s.move_to(pos2(300.0 + 10.0 * f32::from(k), 300.0));
         }
         let (yaw, pitch) = (s.view.camera.yaw, s.view.camera.pitch);
         let goal = s.view.settled_camera().roll;
@@ -654,8 +590,8 @@ fn a_drag_ends_a_turn_and_a_zoom_goes_beside_it() {
     s.click(at);
     s.frames(2);
     s.press(pos2(300.0, 400.0));
-    s.to(pos2(330.0, 400.0));
-    s.to(pos2(340.0, 400.0));
+    s.move_to(pos2(330.0, 400.0));
+    s.move_to(pos2(340.0, 400.0));
     let after = s.view.camera;
     s.release(pos2(340.0, 400.0));
     s.frames(40);
@@ -664,8 +600,8 @@ fn a_drag_ends_a_turn_and_a_zoom_goes_beside_it() {
     s.view.restore_camera(start);
     s.frame();
     s.click(at);
-    s.to(pos2(300.0, 400.0));
-    s.h.zoom(1.5);
+    s.move_to(pos2(300.0, 400.0));
+    s.harness.zoom(1.5);
     s.frames(40);
     assert_eq!(s.angles(), [-90.0, 0.0, 0.0]);
     assert!((s.view.camera.distance - start.distance / 1.5).abs() < 0.1);
@@ -697,7 +633,7 @@ fn a_turn_asks_for_its_frames_and_for_none_after_it() {
         assert_eq!(delay(&s.output().1), Duration::MAX);
         let at = s.place(CubePlace::FRONT);
         s.press(at);
-        s.h.event(button(at, false));
+        s.harness.primary(at.x, at.y, false);
         let (_, mut out) = s.output();
         let mut count = 0_u8;
         while s.view.is_turning() {
@@ -719,7 +655,9 @@ fn without_animations_the_camera_is_there_at_once() {
     for is_style in [true, false] {
         let mut s = Shown::new();
         if is_style {
-            s.h.ctx.all_styles_mut(|style| style.animation_time = 0.0);
+            s.harness
+                .ctx
+                .all_styles_mut(|style| style.animation_time = 0.0);
         } else {
             s.view.turn_seconds = 0.0;
         }
@@ -794,8 +732,8 @@ fn a_drag_from_the_cube_turns_the_view_and_arrows_are_there_only_straight_at_a_s
     assert_eq!(s.view.view_cube_arrow_position(CubeArrow::Up), None);
     let (at, before) = (s.cube(), s.view.camera);
     s.press(at);
-    s.to(at + vec2(30.0, 0.0));
-    s.to(at + vec2(60.0, 0.0));
+    s.move_to(at + vec2(30.0, 0.0));
+    s.move_to(at + vec2(60.0, 0.0));
     let events = s.release(at + vec2(60.0, 0.0));
     assert_eq!(events.clicked, None);
     assert!((before.yaw - s.view.camera.yaw - 24.0).abs() < 0.5);
@@ -885,7 +823,7 @@ fn the_cube_is_in_its_corner_and_its_axes_point_as_those_of_the_scene() {
     };
     assert_eq!(filled(&all), 3);
     let at = s.place(CubePlace::FRONT);
-    s.to(at);
+    s.move_to(at);
     let hot = cube_shapes(&mut s);
     assert_eq!(filled(&hot), 4);
     let lit = |shape: &&Shape| matches!(shape, Shape::Path(p) if p.closed) && !all.contains(shape);
@@ -924,7 +862,7 @@ fn the_arrows_are_read_on_every_background_with_every_style() {
     for theme in [egui::Theme::Light, egui::Theme::Dark] {
         for background in [Color32::from_rgb(0x1b, 0x1e, 0x24), Color32::WHITE] {
             let mut s = Shown::front();
-            s.h.ctx.set_theme(theme);
+            s.harness.ctx.set_theme(theme);
             s.view.background = background;
             let mut heads = 0;
             for shape in cube_shapes(&mut s) {
@@ -997,7 +935,7 @@ fn a_zone_seen_from_its_edge_stays_in_its_place() {
     };
     let frame = |s: &mut Shown| {
         let (_, out) = s.output();
-        s.h.ctx.tessellate(out.shapes, 1.0)
+        s.harness.ctx.tessellate(out.shapes, 1.0)
     };
     let meshes = |all: Vec<egui::ClippedPrimitive>| {
         let areas = all.into_iter().filter_map(|drawn| match drawn.primitive {
@@ -1045,7 +983,7 @@ fn a_side_of_the_cube_seen_from_its_edge_stays_in_its_place() {
         let is_here = |shape: &Shape| place.contains(shape.visual_bounding_rect().center());
         out.shapes.retain(|drawn| is_here(&drawn.shape));
         assert!(out.shapes.len() >= 2, "{pitch}");
-        for drawn in s.h.ctx.tessellate(out.shapes, 1.0) {
+        for drawn in s.harness.ctx.tessellate(out.shapes, 1.0) {
             let egui::epaint::Primitive::Mesh(mesh) = drawn.primitive else {
                 continue;
             };
@@ -1065,16 +1003,16 @@ fn a_pan_takes_a_turned_picture_along() {
     s.frame();
     let point = [2.0, 3.0, 0.8];
     let (from, by) = (s.view.project(point).unwrap(), vec2(60.0, -35.0));
-    s.to(from);
-    s.h.event(Event::PointerButton {
+    s.move_to(from);
+    s.harness.event(Event::PointerButton {
         pos: from,
         button: PointerButton::Middle,
         pressed: true,
         modifiers: Modifiers::NONE,
     });
     s.frame();
-    s.to(from + by * 0.5);
-    s.to(from + by);
+    s.move_to(from + by * 0.5);
+    s.move_to(from + by);
     let now = s.view.project(point).unwrap();
     assert!(now.distance(from + by) < 1.0, "{from} {now}");
 }

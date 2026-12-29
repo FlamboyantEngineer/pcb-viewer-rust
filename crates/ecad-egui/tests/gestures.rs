@@ -2,6 +2,8 @@
 //! (`specs/FIELDS-SECTIONS.md` 26, `specs/ASSEMBLY.md` 3).
 
 mod fixture;
+#[path = "fixture/shown.rs"]
+mod shown;
 
 use std::collections::BTreeSet;
 use std::sync::Arc;
@@ -16,11 +18,12 @@ use ecad_egui::{
 use ecad_field::geometry::{V3, add, cross, dot, scaled, sub};
 use ecad_field::{Plane, Transform};
 use ecad_model::Board;
-use egui::{CursorIcon, Event, Key, Modifiers, PointerButton, Pos2, Rect, pos2, vec2};
+use egui::{CursorIcon, Event, Key, PointerButton, Pos2, Rect, pos2, vec2};
 use fixture::Harness;
 use pcb_scene3d::loaders::NoModels;
 use pcb_scene3d::mesh::Mesh;
 use pcb_scene3d::{Material, Scene};
+use shown::Shown;
 
 const TURNS: [PlaneGrip; 2] = [PlaneGrip::TurnU, PlaneGrip::TurnV];
 const FREE: Snap = Snap {
@@ -56,22 +59,10 @@ fn pair() -> Scene3dData {
     data
 }
 
-struct Shown {
-    harness: Harness,
-    view: Scene3dView,
-    cursor: CursorIcon,
-    /// All that was told of the plane.
-    told: Vec<PlaneEvent>,
-}
-
 impl Shown {
     fn new(data: Scene3dData) -> Self {
-        let mut shown = Self {
-            harness: Harness::new(),
-            view: Scene3dView::new(Arc::new(data)),
-            cursor: CursorIcon::Default,
-            told: Vec::new(),
-        };
+        let mut shown = Self::showing(Scene3dView::new(Arc::new(data)));
+        shown.is_following = true;
         shown.frame();
         shown
     }
@@ -92,25 +83,6 @@ impl Shown {
         shown
     }
 
-    /// A frame of a host that does with the plane what it is told.
-    fn frame(&mut self) -> Scene3dEvents {
-        let mut events = Scene3dEvents::default();
-        let (view, cursor) = (&mut self.view, &mut self.cursor);
-        self.harness.frame_only(|ui| {
-            events = view.show(ui, &BTreeSet::new());
-            *cursor = ui.ctx().output(|o| o.cursor_icon);
-        });
-        for event in &events.plane {
-            if let PlaneEvent::Previewed { plane, .. } | PlaneEvent::Cancelled { plane } = event
-                && let Some(handle) = &mut self.view.plane_handle
-            {
-                handle.plane = *plane;
-            }
-        }
-        self.told.extend(&events.plane);
-        events
-    }
-
     /// A frame of a host that shows something else.
     fn frame_without(&mut self) {
         self.harness.frame_only(|ui| {
@@ -118,43 +90,8 @@ impl Shown {
         });
     }
 
-    fn to(&mut self, at: Pos2) -> Scene3dEvents {
-        self.harness.hover(at.x, at.y);
-        self.frame()
-    }
-
-    fn button(&mut self, at: Pos2, button: PointerButton, pressed: bool) -> Scene3dEvents {
-        self.harness.event(Event::PointerButton {
-            pos: at,
-            button,
-            pressed,
-            modifiers: Modifiers::NONE,
-        });
-        self.frame()
-    }
-
-    fn press(&mut self, at: Pos2) -> Scene3dEvents {
-        self.to(at);
-        self.button(at, PointerButton::Primary, true)
-    }
-
-    fn release(&mut self, at: Pos2) -> Scene3dEvents {
-        self.button(at, PointerButton::Primary, false)
-    }
-
     fn escape(&mut self) -> Scene3dEvents {
-        self.harness.event(Event::Key {
-            key: Key::Escape,
-            physical_key: None,
-            pressed: true,
-            repeat: false,
-            modifiers: Modifiers::NONE,
-        });
-        self.frame()
-    }
-
-    fn seen(&self, p: V3) -> Pos2 {
-        self.view.project(p.map(|v| v as f32)).unwrap()
+        self.key(Key::Escape)
     }
 
     fn plane(&self) -> Plane {
@@ -310,8 +247,8 @@ fn a_handle_that_turns_a_plane_stays_under_the_pointer_from_every_side() {
                 let to = on(&shown, &start, swing + by);
                 shown.view.plane_handle = Some(handle);
                 shown.press(at);
-                shown.to(at + (to - at) * 0.5);
-                shown.to(to);
+                shown.move_to(at + (to - at) * 0.5);
+                shown.move_to(to);
                 let off = shown.grip(grip).distance(to);
                 let turned = between(&start, &shown.plane());
                 assert!(
@@ -354,8 +291,8 @@ fn the_handle_that_moves_a_plane_stays_under_the_pointer_from_every_side() {
         seen += 1;
         let to = at + way.normalized() * dice.between(-60.0, 60.0) as f32;
         shown.press(at);
-        shown.to(at + (to - at) * 0.5);
-        shown.to(to);
+        shown.move_to(at + (to - at) * 0.5);
+        shown.move_to(to);
         let now = shown.grip(PlaneGrip::Move);
         let off = (now - to).dot(way.normalized()).abs();
         assert!(off < 6.0, "{k}: {now:?} is not {to:?}");
@@ -403,8 +340,8 @@ fn a_handle_of_an_instance_stays_under_the_pointer_from_every_side() {
                 _ => panic!("no way is known for {handle:?}"),
             };
             shown.press(at);
-            shown.to(at + (to - at) * 0.5);
-            shown.to(to);
+            shown.move_to(at + (to - at) * 0.5);
+            shown.move_to(to);
             let travel = shown.view.drag_state().unwrap().travel;
             seen += 1;
             match handle {
@@ -442,7 +379,7 @@ fn a_long_drag_has_even_steps_wherever_the_plane_is_seen_from() {
             shown.press(at);
             let mut before = shown.plane().origin()[2];
             for k in 1..=26_u8 {
-                shown.to(at - vec2(0.0, 10.0 * f32::from(k)));
+                shown.move_to(at - vec2(0.0, 10.0 * f32::from(k)));
                 let now = shown.plane().origin()[2];
                 let step = now - before;
                 assert!((1.0..20.0).contains(&step.abs()), "{k}: {before} to {now}");
@@ -468,13 +405,13 @@ fn a_long_drag_has_even_steps_wherever_the_plane_is_seen_from() {
         shown.press(at);
         let mut before = shown.plane();
         for k in 1..=20_u8 {
-            shown.to(at + vec2(10.0 * f32::from(k), 0.0));
+            shown.move_to(at + vec2(10.0 * f32::from(k), 0.0));
             let step = between(&before, &shown.plane());
             assert!((8.0..20.0).contains(&step), "{k}: {step}");
             before = shown.plane();
         }
         // Across the arc nothing is meant.
-        shown.to(at + vec2(200.0, 150.0));
+        shown.move_to(at + vec2(200.0, 150.0));
         assert!(between(&before, &shown.plane()) < 1e-3);
     }
 }
@@ -511,7 +448,7 @@ fn the_handles_of_a_plane_have_one_size_at_every_depth() {
     // The middle one moves it.
     let way = shown.seen([10.0, 0.0, 1.0]) - shown.seen([0.0, 0.0, 1.0]);
     shown.press(middle);
-    shown.to(middle + way.normalized() * 20.0);
+    shown.move_to(middle + way.normalized() * 20.0);
     // It may snap within 7 points of where it is, far behind what the camera looks at.
     let (told, grain) = (shown.told.last().copied(), shown.grain([0.0, 0.0, 1.0]));
     let Some(PlaneEvent::Previewed { reach, .. }) = told else {
@@ -544,7 +481,7 @@ fn a_plane_with_its_middle_out_of_view_has_its_handles_at_a_side() {
     assert!(view.shrink(20.0).contains(at), "{at}");
     // It moves the plane from there too.
     shown.press(at);
-    shown.to(at - vec2(0.0, 30.0));
+    shown.move_to(at - vec2(0.0, 30.0));
     assert!(shown.plane().origin()[2] > 1.5);
 }
 
@@ -568,7 +505,7 @@ fn a_turn_there_and_back_ends_exactly_where_it_began() {
                     if is_back {
                         to = from + (at - from) * (f32::from(k) / 40.0);
                     }
-                    shown.to(to);
+                    shown.move_to(to);
                     if !is_back || between(&start, &shown.plane()) < 1e-3 {
                         break;
                     }
@@ -619,7 +556,7 @@ fn a_drag_of_a_plane_begins_and_ends_once() {
             shown.told.clear();
             let (at, camera) = (shown.grip(grip), shown.view.camera);
             shown.press(at);
-            shown.to(at + vec2(9.0, -30.0));
+            shown.move_to(at + vec2(9.0, -30.0));
             // While the hand rests there is nothing new.
             assert_eq!(shown.frame().plane, []);
             if ends_with_escape {
@@ -629,7 +566,7 @@ fn a_drag_of_a_plane_begins_and_ends_once() {
                 );
                 assert_eq!(shown.plane(), start);
                 // The rest of the way is nobody's.
-                assert_eq!(shown.to(at + vec2(90.0, 40.0)).plane, []);
+                assert_eq!(shown.move_to(at + vec2(90.0, 40.0)).plane, []);
                 assert_eq!(shown.release(at + vec2(90.0, 40.0)).plane, []);
             } else {
                 // What is moved in the frame in which it is let go counts too.
@@ -657,8 +594,8 @@ fn a_drag_of_a_plane_begins_and_ends_once() {
         let at = shown.grip(grip);
         shown.told.clear();
         shown.press(at);
-        shown.to(at + vec2(30.0, 40.0));
-        shown.to(at);
+        shown.move_to(at + vec2(30.0, 40.0));
+        shown.move_to(at);
         shown.release(at);
         assert_eq!(shown.plane(), start);
         let end = shown.told.last();
@@ -670,7 +607,7 @@ fn a_drag_of_a_plane_begins_and_ends_once() {
         shown.frame();
         let at = shown.grip(PlaneGrip::Move);
         shown.press(at);
-        shown.to(at - vec2(0.0, 40.0));
+        shown.move_to(at - vec2(0.0, 40.0));
         if is_call {
             shown.view.cancel_gesture();
         } else {
@@ -690,21 +627,21 @@ fn the_wheel_and_the_other_buttons_over_a_plane_handle_are_the_cameras() {
     shown.view.navigation = NavigationScheme::SolidWorks;
     for grip in [PlaneGrip::Move, PlaneGrip::TurnU, PlaneGrip::TurnV] {
         let (at, camera) = (shown.grip(grip), shown.view.camera);
-        shown.to(at);
+        shown.move_to(at);
         assert_eq!(shown.cursor, CursorIcon::Grab);
         shown.button(at, PointerButton::Middle, true);
-        shown.to(at + vec2(0.0, -10.0));
-        shown.to(at + vec2(30.0, -40.0));
+        shown.move_to(at + vec2(0.0, -10.0));
+        shown.move_to(at + vec2(30.0, -40.0));
         assert_ne!(shown.view.camera, camera);
         // Not even a press of the primary button takes a handle out of the camera's drag.
         let on = shown.grip(grip);
-        shown.to(on);
+        shown.move_to(on);
         shown.button(on, PointerButton::Primary, true);
         shown.button(on, PointerButton::Primary, false);
         shown.button(on, PointerButton::Middle, false);
         assert_eq!(shown.told, []);
         let (at, distance) = (shown.grip(grip), shown.view.camera.distance);
-        shown.to(at);
+        shown.move_to(at);
         shown.harness.zoom(1.25);
         shown.frame();
         assert!(shown.view.camera.distance < distance);
@@ -718,12 +655,12 @@ fn a_drag_goes_on_when_the_pointer_comes_back_to_the_window() {
     let mut shown = Shown::with_plane(block(50.0, 40.0, -1.0, 3.0), PlaneHandle::turning(start));
     let at = shown.grip(PlaneGrip::Move);
     shown.press(at);
-    shown.to(at - vec2(0.0, 20.0));
+    shown.move_to(at - vec2(0.0, 20.0));
     let before = shown.plane();
     shown.harness.event(Event::PointerGone);
     shown.frame();
     shown.frame();
-    shown.to(at - vec2(0.0, 60.0));
+    shown.move_to(at - vec2(0.0, 60.0));
     assert!(shown.plane().origin()[2] > before.origin()[2] + 1.0);
     assert!(matches!(
         shown.release(at - vec2(0.0, 60.0)).plane[..],
@@ -741,7 +678,7 @@ fn a_drag_is_cancelled_when_the_view_is_away_or_the_window_loses_the_focus() {
             let pose = shown.view.data().instance_pose(1).unwrap();
             let at = shown.view.handle_position(Handle::Move(Axis::X)).unwrap();
             shown.press(at);
-            shown.to(at + vec2(30.0, 0.0));
+            shown.move_to(at + vec2(30.0, 0.0));
             assert_ne!(shown.view.data().instance_pose(1), Some(pose));
             let interrupt = |shown: &mut Shown| {
                 if loses_focus {
@@ -762,7 +699,7 @@ fn a_drag_is_cancelled_when_the_view_is_away_or_the_window_loses_the_focus() {
             let events = shown.frame().assembly;
             assert_eq!(events, [AssemblyEvent::Cancelled { instance: 1, pose }]);
             assert_eq!(shown.view.data().instance_pose(1), Some(pose));
-            shown.to(pos2(600.0, 400.0));
+            shown.move_to(pos2(600.0, 400.0));
             shown.release(pos2(600.0, 400.0));
             assert_eq!(shown.view.camera, camera, "the rest is nobody's");
             // The next press is a new one.
@@ -775,7 +712,7 @@ fn a_drag_is_cancelled_when_the_view_is_away_or_the_window_loses_the_focus() {
                 Shown::with_plane(block(50.0, 40.0, -1.0, 3.0), PlaneHandle::turning(start));
             let at = shown.grip(PlaneGrip::Move);
             shown.press(at);
-            shown.to(at - vec2(0.0, 30.0));
+            shown.move_to(at - vec2(0.0, 30.0));
             interrupt(&mut shown);
             let told = shown.frame().plane;
             assert_eq!(told, [PlaneEvent::Cancelled { plane: start }]);
@@ -799,7 +736,7 @@ fn a_drag_ends_where_the_button_was_let_go() {
         let at = shown.view.handle_position(Handle::Move(Axis::X)).unwrap();
         shown.press(at);
         let to = at + vec2(40.0, 0.0);
-        shown.to(to);
+        shown.move_to(to);
         let there = shown.view.data().instance_pose(1).unwrap();
         let from = Pose::at([-30.0, 0.0, 0.0]);
         let committed = AssemblyEvent::Committed {
@@ -811,7 +748,7 @@ fn a_drag_ends_where_the_button_was_let_go() {
         let then = shown.view.handle_position(Handle::Move(Axis::Y)).unwrap();
         let events = hurry(&mut shown, to, then, presses).assembly;
         assert_eq!(events, [committed]);
-        shown.to(then + vec2(0.0, 50.0));
+        shown.move_to(then + vec2(0.0, 50.0));
         assert_eq!(shown.view.data().instance_pose(1), Some(there));
 
         // The whole way in the frame of its end counts too.
@@ -825,7 +762,7 @@ fn a_drag_ends_where_the_button_was_let_go() {
         let at = shown.grip(PlaneGrip::Move);
         shown.press(at);
         let to = at - vec2(0.0, 30.0);
-        shown.to(to);
+        shown.move_to(to);
         let there = shown.plane();
         assert_ne!(there, start);
         let told = hurry(&mut shown, to, pos2(20.0, 20.0), presses).plane;
@@ -875,7 +812,7 @@ fn a_part_in_the_hand_stays_where_it_is_when_the_host_moves_the_camera() {
             let at = shown.view.handle_position(handle).unwrap();
             shown.press(at);
             let to = at + vec2(30.0, -12.0);
-            shown.to(to);
+            shown.move_to(to);
             let pose = |shown: &Shown| shown.view.data().instance_pose(1).unwrap();
             let travel = |shown: &Shown| shown.view.drag_state().unwrap().travel;
             let (there, before) = (pose(&shown), travel(&shown));
@@ -888,7 +825,7 @@ fn a_part_in_the_hand_stays_where_it_is_when_the_host_moves_the_camera() {
             // From there on it follows the hand, a little for a little.
             let (mut last, mut most) = (before, 0.0_f64);
             for step in 1..=10_u8 {
-                shown.to(to - vec2(1.0, 1.0) * f32::from(step));
+                shown.move_to(to - vec2(1.0, 1.0) * f32::from(step));
                 let now = travel(&shown);
                 assert!((now - last).abs() < 15.0, "{k} {handle:?}: {last} {now}");
                 most = most.max((now - before).abs());
@@ -915,7 +852,7 @@ fn a_plane_in_the_hand_stays_where_it_is_when_the_host_moves_the_camera() {
             let at = shown.grip(grip);
             shown.press(at);
             let to = at + vec2(20.0, 20.0);
-            shown.to(to);
+            shown.move_to(to);
             let there = shown.plane();
             assert_ne!(there, start);
             change(&mut shown.view);
@@ -924,7 +861,7 @@ fn a_plane_in_the_hand_stays_where_it_is_when_the_host_moves_the_camera() {
             }
             let mut last = there;
             for step in 1..=10_u8 {
-                shown.to(to - vec2(1.0, 1.0) * f32::from(step));
+                shown.move_to(to - vec2(1.0, 1.0) * f32::from(step));
                 let now = shown.plane();
                 let moved = (now.distance(last.origin()))
                     .abs()
@@ -944,14 +881,14 @@ fn a_part_in_the_hand_goes_back_when_a_plane_takes_the_place_of_its_handles() {
     let pose = shown.view.data().instance_pose(1).unwrap();
     let at = shown.view.handle_position(Handle::Move(Axis::X)).unwrap();
     shown.press(at);
-    shown.to(at + vec2(40.0, 0.0));
+    shown.move_to(at + vec2(40.0, 0.0));
     // A plane with one handle leaves it in the hand.
     let plane = across([0.0; 3], [1.0, 0.0, 0.0]);
     shown.view.plane_handle = Some(PlaneHandle::new(plane));
     assert_eq!(shown.frame().assembly, []);
     assert!(shown.view.drag_state().is_some());
     shown.view.plane_handle = Some(PlaneHandle::turning(plane));
-    let events = shown.to(at + vec2(60.0, 0.0)).assembly;
+    let events = shown.move_to(at + vec2(60.0, 0.0)).assembly;
     assert_eq!(events, [AssemblyEvent::Cancelled { instance: 1, pose }]);
     assert_eq!(shown.view.data().instance_pose(1), Some(pose));
     assert_eq!(shown.release(at).assembly, []);
@@ -964,12 +901,12 @@ fn a_part_that_is_locked_in_the_hand_goes_back() {
     let pose = shown.view.data().instance_pose(1).unwrap();
     let at = shown.view.handle_position(Handle::Move(Axis::X)).unwrap();
     shown.press(at);
-    shown.to(at + vec2(40.0, 0.0));
+    shown.move_to(at + vec2(40.0, 0.0));
     // Another one that is locked is no matter.
     shown.view.assembly.locked.insert(2);
     assert_eq!(shown.frame().assembly, []);
     shown.view.assembly.locked.insert(1);
-    let events = shown.to(at + vec2(60.0, 0.0)).assembly;
+    let events = shown.move_to(at + vec2(60.0, 0.0)).assembly;
     assert_eq!(events, [AssemblyEvent::Cancelled { instance: 1, pose }]);
     assert_eq!(shown.view.data().instance_pose(1), Some(pose));
     assert_eq!(shown.release(at).assembly, []);
@@ -981,15 +918,15 @@ fn the_rest_of_a_drag_is_nobodys_when_editing_is_turned_off() {
     let mut shown = Shown::editing();
     let at = shown.view.handle_position(Handle::Move(Axis::X)).unwrap();
     shown.press(at);
-    shown.to(at + vec2(10.0, 0.0));
+    shown.move_to(at + vec2(10.0, 0.0));
     let camera = shown.view.camera;
     shown.view.set_assembly_editing(false);
-    shown.to(at + vec2(40.0, 0.0));
+    shown.move_to(at + vec2(40.0, 0.0));
     let last = shown.release(at + vec2(80.0, 0.0));
     assert_eq!((shown.view.camera, last.clicked), (camera, None));
     // The next press turns the view.
     shown.press(at);
-    shown.to(at + vec2(40.0, 20.0));
+    shown.move_to(at + vec2(40.0, 20.0));
     assert_ne!(shown.view.camera, camera);
 }
 
@@ -1021,7 +958,7 @@ fn what_lies_over_a_handle_has_the_press() {
     let pose = shown.view.data().instance_pose(1);
     let camera = shown.view.camera;
     let mut told = shown.press(at).assembly;
-    told.extend(shown.to(at + vec2(3.0, 3.0)).assembly);
+    told.extend(shown.move_to(at + vec2(3.0, 3.0)).assembly);
     told.extend(shown.release(at + vec2(3.0, 3.0)).assembly);
     shown.frame();
     assert_eq!(told, []);
@@ -1104,7 +1041,7 @@ fn a_section_goes_along_with_the_handles_that_turn_it() {
             shown.told.clear();
             shown.press(at);
             for k in 1..=4_u8 {
-                shown.to(at + vec2(15.0, -15.0) * f32::from(k));
+                shown.move_to(at + vec2(15.0, -15.0) * f32::from(k));
                 for event in std::mem::take(&mut shown.told) {
                     section.follow(&event, &[]);
                 }
