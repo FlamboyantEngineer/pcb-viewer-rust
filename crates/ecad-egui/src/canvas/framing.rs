@@ -30,16 +30,10 @@ impl DrawingView {
         if self.fit_area == FitArea::Frame {
             return self.drawing.frame;
         }
-        let mut shown = Bounds::EMPTY;
-        let layers = self.drawing.layers.iter().zip(&self.item_bounds.0);
-        for (layer, bounds) in layers {
-            // The ratsnest runs between copper that is drawn, so it adds nothing.
-            if self.is_visible(&layer.key) && layer.kind != LayerKind::Ratsnest {
-                for b in bounds {
-                    shown.union(b);
-                }
-            }
-        }
+        // The ratsnest runs between copper that is drawn, so it adds nothing.
+        let layers = (self.drawing.layers.iter().zip(&self.item_bounds.0))
+            .filter(|(l, _)| self.is_visible(&l.key) && l.kind != LayerKind::Ratsnest);
+        let shown = Bounds::around_all(layers.flat_map(|(_, bounds)| bounds.iter().copied()));
         if shown.is_empty() {
             return self.drawing.frame;
         }

@@ -473,19 +473,14 @@ impl Frame {
 
 /// The board's extent: its outline, else everything on it.
 pub(crate) fn board_bounds(board: &Board) -> Bounds {
-    let bb = board.bbox();
-    let mut b = Bounds::EMPTY;
-    if !bb.is_empty() {
-        b.include(ecad_draw::pt(bb.min));
-        b.include(ecad_draw::pt(bb.max));
-    }
-    if b.is_empty() {
-        b = Bounds {
+    let extent = Bounds::from(board.bbox());
+    if extent.is_empty() {
+        return Bounds {
             min: [0.0, 0.0],
             max: [10.0, 10.0],
         };
     }
-    b
+    extent
 }
 
 #[cfg(test)]

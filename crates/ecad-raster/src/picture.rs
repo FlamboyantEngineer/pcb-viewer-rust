@@ -356,10 +356,7 @@ mod tests {
             shape: PadShape::Rect,
             size: Size::new(mm(4.0), mm(4.0)),
             position: Point::from_mm(10.0, 10.0),
-            copper: Some(LayerSpan {
-                from: Layer::TOP_COPPER,
-                to: Layer::TOP_COPPER,
-            }),
+            copper: Some(LayerSpan::on(Layer::TOP_COPPER)),
             ..Pad::default()
         });
         let spec = PictureSpec::default();
@@ -477,10 +474,7 @@ mod tests {
         };
         let corner = |[x, y]: [f64; 2]| ecad_draw::pt(Point::from_mm(x, y));
         let area = |[x, y]: [f64; 2], size: f64| {
-            let mut b = ecad_draw::Bounds::EMPTY;
-            b.include(corner([x, y]));
-            b.include(corner([x + size, y + size]));
-            b
+            ecad_draw::Bounds::of([corner([x, y]), corner([x + size, y + size])])
         };
         let (window, part) = draw(area([10.0, 5.0], 10.0));
         assert_eq!((part.width, part.height), (200, 200));

@@ -200,16 +200,13 @@ impl SectionView {
     fn frame(&mut self, rect: Rect, section: &Section<'_>) {
         let (low, high) = section.scene.bounds;
         let scene = [low, high].map(|c| c.map(f64::from));
-        let mut out = ecad_draw::Bounds::EMPTY;
         let field = shown_field(section);
         let boxes = [
             plane_box(scene, section.plane),
             field.map(|f| f.extent(section.plane)),
         ];
-        for (from, to) in boxes.into_iter().flatten() {
-            out.include(single(from));
-            out.include(single(to));
-        }
+        let corners = boxes.into_iter().flatten().flat_map(|(a, b)| [a, b]);
+        let out = ecad_draw::Bounds::of(corners.map(single));
         self.camera = Camera2d::default();
         // Room for the names of the axes and the bar.
         self.camera

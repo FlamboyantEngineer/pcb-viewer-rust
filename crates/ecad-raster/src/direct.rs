@@ -79,10 +79,8 @@ fn mix(over: [u8; 4], under: [u8; 4], opacity: f32) -> [u8; 4] {
 
 /// The pixel rectangle `[x, y, width, height]` holding the ink of `l`, if any is on `frame`.
 fn layer_rect(l: &DrawLayer, frame: &Frame) -> Option<[u32; 4]> {
-    let mut b = ecad_draw::Bounds::EMPTY;
-    for it in l.items.iter().filter(|it| !it.clear) {
-        b.union(&it.bounds());
-    }
+    let ink = l.items.iter().filter(|it| !it.clear);
+    let b = ecad_draw::Bounds::around_all(ink.map(ecad_draw::Item::bounds));
     if b.is_empty() {
         return None;
     }

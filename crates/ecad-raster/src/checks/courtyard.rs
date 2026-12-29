@@ -118,11 +118,7 @@ const LARGE_OUTLINE_PX: u32 = 4096;
 
 /// The box around all of `prims`.
 fn bounds_of(prims: &[Prim]) -> Bounds {
-    let mut b = Bounds::EMPTY;
-    for p in prims {
-        b.union(&p.bounds());
-    }
-    b
+    Bounds::around_all(prims.iter().map(Prim::bounds))
 }
 
 /// The area enclosed by `prims` (outlines or filled), on `frame`: everything the outside
