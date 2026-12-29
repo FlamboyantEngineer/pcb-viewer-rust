@@ -251,6 +251,7 @@ frame of a mesh, with its tolerance `cut::ON_PLANE`. `Validity` is ordered by wh
 | --- | --- |
 | `Binding::gesture: String` | A `Gesture { modifiers, input }`; `to_string()` has the same text |
 | `DrawingView::set_gpu(bool)` and `use_gpu(ctx, bool)` | They take `GpuLayers` too. `true` is `GpuLayers::On`, as before; `GpuLayers::Auto` leaves a board with six or more copper layers to the CPU |
+| A layer list with `LegendOptions::stack` sorts its rows anew in each frame | `DrawingView` keeps the order until `set_drawing` or `set_side`. After a change of `Board::stackup` or `Board::layers` give the view a new drawing |
 
 New: `DrawingView::{fit_area, fit_to, keep_fit, gestures, look, prepare}`, `ViewEvents::box_area`, `SelectionLook::Outline`,
 `legend::drawing_controls`, `legend::NavigationLegend`, and `layer_legend_with_overlays`, which lists the markers of the host
@@ -357,6 +358,9 @@ New:
 | `SceneState` without looks of instances | It has `instances`, and `Scene3dView::restore` puts them back |
 | `GpuMemory::scene` counts a mesh that two views share once | Each view counts it. `Uploads::geometry` counts it for the view that uploaded it |
 | A literal of `CpuMesh` | It has `pin`, as `mesh::Mesh` has |
+| `Scene3dData::component_batches` with `ComponentBatches`, and `Scene3dData::load_components` | `ModelStream`: with 0 threads each `poll()` loads the models of at most one component, in the thread of the host |
+| A mesh without points makes the box of its component, the scene or a grid of a `Sampler` endless | It is left out of them |
+| The fields of a 2D or a section view upload the copper that a 3D view has on the GPU | They share it, so `Uploads::geometry` of a 3D view leaves out what such a view had uploaded before |
 | `ModelStream::update(&mut view)` | `view.load_from(&mut stream)`. `ModelStream` is in `ecad-scene`; without a view, `poll()` gives the scene with what was loaded |
 | The decoder of `Scene3dData::load_components_parallel` returns `Option<LoadedModel>` | `Result<M, ModelError>` with a `LoadedModel` or a `PreparedModel`: `.ok_or(ModelError::Unsupported)` for a decoder that knows no reason. `Scene3dData::missing_models` has the reason |
 | `Scene3dData::append` and `assembled` give a `FieldError` | They give an `AssemblyError`: `Range`, or `InstanceTaken` for a number that is 0 or has an instance already |
@@ -403,6 +407,15 @@ fn clicked(events: &Scene3dEvents) -> Option<(u32, Option<usize>, [f64; 3])> {
     Some((hit.mesh.instance, hit.component, hit.world))
 }
 ```
+
+### What the views draw
+
+- An edge of the box around the selected instance, and a side of the frame of a plane, that go past the eye are drawn as far
+  as they are in front. The whole edge was missing before.
+- The label of a `SetupMarker` has the see-through ground of all other labels.
+- `TraceWork` asks for a frame when its job fails, so that `poll` ends it. `is_running` could stay true before.
+- `figure_list` writes `0` for a number below zero that rounds to nothing, in place of `-0`.
+- An antipad of a negative plane is cleared by the rule of fills in captures and masks too, as in the views.
 
 ### Sections and the handles of a plane
 
