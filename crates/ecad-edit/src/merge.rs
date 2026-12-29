@@ -2,12 +2,13 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
+use ecad_model::geometry::degrees_apart;
 #[cfg(feature = "serde")]
 use serde::{Deserialize, Serialize};
 
 use crate::change::Lookup;
 use crate::check::{Found, violations};
-use crate::snapshot::hashed;
+use crate::snapshot::{hashed, id_at};
 use crate::{Change, ChangeError, ItemId, Snapshot, Violation, ViolationKind};
 
 /// Why changes were left out.
@@ -272,13 +273,12 @@ impl<'a> Finder<'a> {
         // came back under a new id.
         let stable = now.ids.stable && base.ids.stable;
         let free = |ids: &[Option<ItemId>], known: &dyn Fn(&str) -> bool, count: usize| {
-            let id = |i: usize| ids.get(i).and_then(Option::as_deref);
             let mut free: Vec<usize> = (0..count)
-                .filter(|&i| !stable || id(i).is_none_or(|id| !known(id)))
+                .filter(|&i| !stable || id_at(ids, i).is_none_or(|id| !known(id)))
                 .collect();
             // What can be removed is taken before an equal one that is locked.
             if stable {
-                free.sort_by_key(|&i| id(i).is_none());
+                free.sort_by_key(|&i| id_at(ids, i).is_none());
             }
             free
         };
@@ -347,8 +347,8 @@ impl<'a> Finder<'a> {
             (&mut self.tracks, &now.ids.tracks)
         };
         if let Some(index) = list.get_mut(&key).and_then(Vec::pop) {
-            let id = ids.get(index).cloned().flatten();
             // What is there and has no id is locked by now.
+            let id = id_at(ids, index).cloned();
             return Ok(id.map_or(Match::Changed, Match::At));
         }
         let others = self.places.get(&place);
@@ -447,10 +447,7 @@ fn fate(change: &Change, finder: &mut Finder<'_>) -> Fate {
             };
             let is = &finder.now.board.components[is];
             let place = |c: &ecad_model::board::Component| (c.position, c.side);
-            let turned = |a: f64, b: f64| {
-                let by = ecad_model::geometry::normalize_degrees(a - b);
-                by.min(360.0 - by) > 0.001
-            };
+            let turned = |a: f64, b: f64| degrees_apart(a, b) > 0.001;
             // A file can round places to its own unit.
             if is.position.distance(*position) < 10.0 && !turned(is.rotation, *rotation) {
                 Fate::Already
@@ -534,7 +531,7 @@ pub(crate) fn merge_with(
 
     // What breaks a rule goes, and what depends on it, until all fits.
     let on_part = nets_by_part(base);
-    let id_of = |part: usize| base.ids.components.get(part).cloned().flatten();
+    let id_of = |part: usize| id_at(&base.ids.components, part).cloned();
     let kept = loop {
         let parts = left_out.keys().filter_map(|g| match g {
             Group::Part(part) => Some(*part),

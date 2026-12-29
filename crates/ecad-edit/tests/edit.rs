@@ -1,5 +1,7 @@
 //! PV-EDIT: bursts of changes on a small board.
 
+use std::sync::Arc;
+
 use ecad_edit::{
     Access, Applied, ApplyError, Area, BoardIds, Change, ChangeError, Conflict, Content, Detached,
     NetRule, Obstacle, Options, PairRule, Plan, PlanError, Reason, Rules, RunError, Snapshot,
@@ -8,10 +10,10 @@ use ecad_edit::{
 use ecad_model::Owner;
 use ecad_model::board::{
     Board, BoardText, Component, DiffPair, Drill, EdgeContour, Graphic, Hole, KeepOut, Model3d,
-    ModelSource, Net, Pad, PadCopper, PadShape, PlatedEdge, TextRole, Track, ValueSource, Via,
+    ModelFormat, ModelSource, Net, Pad, PadCopper, PadShape, PlatedEdge, Track, ValueSource, Via,
     ViaMask, ViaProtection, Zone,
 };
-use ecad_model::geometry::{Contour, Point, Polygon, Shape, Size, Stroke, Text, TextStyle, mm};
+use ecad_model::geometry::{Contour, Point, Polygon, Shape, Size, Stroke, Text, mm};
 use ecad_model::layer::{Layer, LayerSpan, Side};
 use ecad_model::stackup::SurfaceFinish;
 
@@ -38,10 +40,7 @@ fn board() -> Snapshot {
         position: at(x, y),
         size: Size::new(mm(1.0), mm(1.0)),
         shape: PadShape::Rect,
-        copper: Some(LayerSpan {
-            from: Layer::TOP_COPPER,
-            to: Layer::TOP_COPPER,
-        }),
+        copper: Some(LayerSpan::on(Layer::TOP_COPPER)),
         net: Some(net),
         ..Pad::default()
     };
@@ -87,12 +86,8 @@ fn track(s: &mut Snapshot, id: &str, net: Option<usize>, a: Point, b: Point) {
     s.ids.tracks.resize(s.board.tracks.len(), None);
     s.ids.tracks.push(Some(id.into()));
     s.board.tracks.push(Track {
-        layer: Layer::TOP_COPPER,
-        width: mm(0.2),
-        shape: line(a, b),
         net,
-        component: None,
-        id: None,
+        ..Track::new(Layer::TOP_COPPER, mm(0.2), line(a, b))
     });
 }
 
@@ -137,6 +132,38 @@ fn what_does_not_matter_is_no_change() {
         (tracks.area.as_str(), tracks.gone, tracks.new),
         ("tracks", 1, 3)
     );
+}
+
+#[test]
+fn parts_with_one_embedded_model_count_by_its_bytes() {
+    // PV-EDIT-2.1
+    let of = |first: &Arc<[u8]>, second: &Arc<[u8]>| {
+        let mut s = board();
+        for (part, data) in s.board.components.iter_mut().zip([first, second]) {
+            part.models = vec![Model3d::embedded("m", ModelFormat::Step, data.clone())];
+        }
+        s
+    };
+    let bytes = |text: &[u8]| Arc::<[u8]>::from(text);
+    let (a, same, b) = (bytes(b"one"), bytes(b"one"), bytes(b"two"));
+    let shared = of(&a, &a);
+    assert!(shared.same_design(&of(&a, &same)));
+    assert_eq!(shared.content(), of(&a, &same).content());
+    let other = of(&a, &b);
+    assert!(!shared.same_design(&other));
+    assert_eq!(
+        areas(&other.content(), &shared.content()),
+        [Area::Components]
+    );
+
+    // Another order is another board, and the same design.
+    let mut turned = shared.clone();
+    turned.board.components.reverse();
+    for pad in &mut turned.board.pads {
+        pad.component = pad.component.map(|c| 1 - c);
+    }
+    assert_ne!(turned, shared);
+    assert!(turned.same_design(&shared));
 }
 
 #[test]
@@ -216,16 +243,9 @@ fn a_move_takes_the_pads_along() {
     // A via of the part goes along, and is no obstacle for it.
     let mut s = s;
     let via = Via {
-        position: at(5.0, 11.0),
-        diameter: mm(0.6),
-        drill: mm(0.3),
-        span: LayerSpan::THROUGH,
         net: Some(1),
-        mask: [ViaMask::Covered; 2],
-        layer_diameters: Vec::new(),
-        protection: ViaProtection::default(),
         component: Some(0),
-        id: None,
+        ..Via::new(at(5.0, 11.0), mm(0.6), mm(0.3))
     };
     let free = Via {
         position: at(2.0, 2.0),
@@ -462,18 +482,9 @@ fn vias_keep_away_from_holes_edges_and_keepouts() {
         })
     };
     let mut now = base.clone();
-    now.board.vias.push(Via {
-        position: at(10.0, 5.0),
-        diameter: mm(0.6),
-        drill: mm(0.3),
-        span: LayerSpan::THROUGH,
-        net: None,
-        mask: [ViaMask::Covered; 2],
-        layer_diameters: Vec::new(),
-        protection: ViaProtection::default(),
-        component: None,
-        id: None,
-    });
+    now.board
+        .vias
+        .push(Via::new(at(10.0, 5.0), mm(0.6), mm(0.3)));
     assert_eq!(kind(&now, via(10.7, 5.0)), Some(ViolationKind::Clearance));
     assert_eq!(kind(&now, via(10.9, 5.0)), None);
 
@@ -669,16 +680,8 @@ fn drawing(shape: Shape, pen: f64, filled: bool, net: Option<usize>) -> Graphic 
 
 fn free_via(net: Option<usize>) -> Via {
     Via {
-        position: at(5.0, 5.0),
-        diameter: mm(0.6),
-        drill: mm(0.3),
-        span: LayerSpan::THROUGH,
         net,
-        mask: [ViaMask::Covered; 2],
-        layer_diameters: Vec::new(),
-        protection: ViaProtection::default(),
-        component: None,
-        id: None,
+        ..Via::new(at(5.0, 5.0), mm(0.6), mm(0.3))
     }
 }
 
@@ -733,10 +736,7 @@ fn places_and_arcs_that_no_tool_can_hold_are_refused() {
         position: at(5.0, 5.0),
         diameter: mm(0.6),
         drill: mm(0.3),
-        span: LayerSpan {
-            from: Layer::TOP_COPPER,
-            to: Layer::TOP_COPPER,
-        },
+        span: LayerSpan::on(Layer::TOP_COPPER),
         net: None,
         finish: None,
     };
@@ -758,17 +758,11 @@ fn places_and_arcs_that_no_tool_can_hold_are_refused() {
         );
     }
     // A router's ring becomes two halves.
-    let ring = Track {
-        layer: Layer::TOP_COPPER,
-        width: mm(0.2),
-        shape: Shape::Circle {
-            center: at(5.0, 5.0),
-            radius: mm(1.0),
-        },
-        net: None,
-        component: None,
-        id: None,
+    let circle = Shape::Circle {
+        center: at(5.0, 5.0),
+        radius: mm(1.0),
     };
+    let ring = Track::new(Layer::TOP_COPPER, mm(0.2), circle);
     let halves = copper(&base.board, &[ring], &[]);
     assert_eq!(base.with(&halves).unwrap().board.tracks.len(), 2);
 }
@@ -904,23 +898,11 @@ fn copper_drawings_of_every_shape_are_seen() {
 fn copper_texts_are_in_the_way() {
     // PV-EDIT-4.6
     let base = board();
-    let text = |layer, visible| BoardText {
-        layer,
-        text: Text {
-            text: "REV A".into(),
-            position: at(8.0, 10.5),
-            rotation: 0.0,
-            style: TextStyle {
-                height: mm(1.0),
-                ..TextStyle::default()
-            },
-            visible,
-        },
-        role: TextRole::Plain,
-        component: None,
-        knockout: false,
-        frame: None,
-        id: None,
+    let text = |layer, visible| {
+        let mut text = Text::new("REV A", at(8.0, 10.5));
+        text.style.height = mm(1.0);
+        text.visible = visible;
+        BoardText::new(layer, text)
     };
     // Planned over the text: it is applied, and says so.
     let mut with_text = base.clone();
