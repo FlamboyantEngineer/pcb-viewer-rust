@@ -766,7 +766,7 @@ pub(crate) fn triangulate(face: &[[f64; 3]], n: [f64; 3], cut: bool) -> Vec<[usi
         .collect()
 }
 
-/// Writes a model as VRML that [`parse`] reads the same: a shape for each mesh, whose material has the
+/// Writes a model as VRML that [`read`] reads the same: a shape for each mesh, whose material has the
 /// name of the finish when it has one.
 pub(crate) fn write(model: &LoadedModel) -> String {
     let mut out = String::from("#VRML V2.0 utf8\n");

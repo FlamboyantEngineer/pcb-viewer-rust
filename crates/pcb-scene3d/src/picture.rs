@@ -11,7 +11,7 @@ use crate::loaders::{FailedModel, LoadedModel, ModelError, ModelKey, ModelLoader
 use crate::math::{IDENTITY, Mat4, apply, cross, dot, mul, normalize, rotate_x, rotate_z, sub};
 use crate::mesh::Mesh;
 use crate::refine::Pieces;
-use crate::{Material, SceneOptions, build_scene};
+use crate::{Material, SceneOptions, build_scene, linear_to_srgb, srgb_to_linear};
 
 /// Most pixels along one side of a view.
 pub const MAX_SIZE: u32 = 4096;
@@ -411,12 +411,10 @@ pub fn draw_pieces(
     })
 }
 
-const GAMMA: f64 = 2.2;
-
 /// In linear light, multiplied with the opacity.
 fn linear([r, g, b, alpha]: [u8; 4]) -> [f64; 4] {
     let alpha = f64::from(alpha) / 255.0;
-    let [r, g, b] = [r, g, b].map(|v| (f64::from(v) / 255.0).powf(GAMMA) * alpha);
+    let [r, g, b] = [r, g, b].map(|v| f64::from(srgb_to_linear(f32::from(v) / 255.0)) * alpha);
     [r, g, b, alpha]
 }
 
@@ -439,7 +437,7 @@ impl Canvas {
             let byte = |v: f64| (v.clamp(0.0, 1.0) * 255.0).round() as u8;
             // Where nothing is there is no colour either.
             let part = if alpha > 0.0 { alpha } else { 1.0 };
-            let [r, g, b] = [r, g, b].map(|v| byte((v / part).clamp(0.0, 1.0).powf(1.0 / GAMMA)));
+            let [r, g, b] = [r, g, b].map(|v| byte(f64::from(linear_to_srgb((v / part) as f32))));
             [r, g, b, byte(alpha)]
         });
         Picture {

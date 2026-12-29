@@ -107,6 +107,13 @@ pub(crate) fn decode(bytes: &[u8]) -> Cow<'_, str> {
     }
 }
 
+/// [`decode`], and whether the file is in ISO 8859-1, as [`encode`] asks.
+pub(crate) fn text_of(bytes: &[u8]) -> (Cow<'_, str>, bool) {
+    let text = decode(bytes);
+    let is_latin = matches!(text, Cow::Owned(_));
+    (text, is_latin)
+}
+
 /// An edited text as bytes, in the characters that the file is written in.
 pub(crate) fn encode(text: &str, is_latin: bool) -> Vec<u8> {
     if is_latin {

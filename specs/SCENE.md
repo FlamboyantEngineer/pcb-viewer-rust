@@ -98,7 +98,7 @@ Sources: `crates/pcb-scene3d/src/`. Tests: `crates/pcb-scene3d/tests/`, mainly `
   asks. Do not scale again.
 - **5.3** Each component is a node named by its designator, with designator, value, footprint and
   side in `extras`, also when it has nothing to show and so no children. Each distinct model is
-  stored once.
+  stored once, and so is a material that several models have.
 - **5.4** The root's `extras` hold the board origin in nanometres and the thickness in millimetres.
 - **5.5** A model that cannot be loaded is replaced by the placeholder box.
 - **5.6** `Glb::failed` names each place of a model that is not in the file: the component, the path and the reason.
@@ -122,6 +122,7 @@ Sources: `crates/pcb-scene3d/src/`. Tests: `crates/pcb-scene3d/tests/`, mainly `
   gray. On a clear background the alpha of a pixel says how much is drawn there, and its colour is not multiplied with it.
 - **6.6** `picture::render_model` draws one model and `picture::render_bodies` what a host has. A body that others stand on
   is drawn as the board is: only where the view asks for it, or when there is nothing else.
+- **6.7** Colours are mixed in linear light and turned from and to sRGB by the curve of that standard, as those of the materials.
 
 ## Known gaps
 

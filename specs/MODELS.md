@@ -61,7 +61,7 @@ Sources: `crates/pcb-scene3d/src/{loaders,kicad,step,iges,vrml,gzip}.rs`. Tests:
   All instances of a part are shown. A `MAPPED_ITEM` whose target is a
   `CARTESIAN_TRANSFORMATION_OPERATOR_3D` is not read. The wall of a void has the place and the colour
   of its solid, and belongs to the same part.
-- **3.4** `step::parts` lists the parts of a file with their names and colours. Names are decoded from
+- **3.4** `step::parts` lists the parts of a file with their names and colours, the same ones each time. Names are decoded from
   the control directives of ISO 10303-21. `step::recolor` changes colours, clamped to 0..=1. It refuses
   a colour that is not finite, a part without faces, a file without a shape, and one in which two entities have the same number,
   and says which it was.

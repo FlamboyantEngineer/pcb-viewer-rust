@@ -61,8 +61,10 @@ in `crates/pcb-scene3d/examples/`.
   is whole and exact, and among triangles the hole is filled in the plane of the face.
 - **4.6** Only the marks that are named go. The ids of those left can be others in the new file.
 - **4.7** A colour, finish or mark that is not there is an error, and nothing is written. What was written is read
-  back before it is given out.
+  back before it is given out. With finishes by colour alone a STEP file is parsed for that and not cut into triangles, so
+  one that gives no triangles is refused when it is shown.
 - **4.8** A STEP file keeps the characters it is written in.
+- **4.9** A gzip file inside a gzip file is `ModelError::Unsupported`, as for every other reader.
 
 ## PV-REFINE-5 Pieces
 
@@ -72,7 +74,8 @@ For a model that has one colour, or the wrong ones: which body, volume or face i
   (`1.1`, `1.2`, …), and the faces of each (`f1`, `f2`, … through the whole model). In a STEP file the parts are those
   of `step::parts`. In a triangle model a body is what hangs together; where more than
   two faces meet in one edge two bodies touch, and the shapes of the file tell them apart. A face is what makes up one flat or
-  smooth surface. What is cut into a face belongs to its body.
+  smooth surface. What is cut into a face belongs to its body. The same bytes give the same pieces, to the last digit of
+  the angles between them.
 - **5.2** `Pieces::find` reads `1`, `1.*`, `1.2-1.9`, `*`, `f12`, `f12-f40` and several of them with commas. `Pieces::names` writes
   a choice as short as that.
 - **5.3** `Pieces::select` finds faces by the piece they are in, a box, the way they face, their shape, area and colour.

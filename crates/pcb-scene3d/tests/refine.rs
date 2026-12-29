@@ -5,12 +5,16 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fmt::Write as _;
 
 use ecad_model::board::ModelFormat::{self, Step, Wrl};
-use pcb_scene3d::loaders::read_bytes;
+use pcb_scene3d::loaders::{ModelError, read_bytes};
 use pcb_scene3d::mesh::Mesh;
 use pcb_scene3d::refine::{
     Area, Choices, FaceShape, FinishKind, Form, MarkKind, Pieces, RefineError, Select, Spread,
     Survey, finish, pieces, refine, survey,
 };
+
+#[path = "support/gzip.rs"]
+mod gzip;
+use gzip::packed;
 
 type Ring = Vec<[f64; 2]>;
 
@@ -1165,4 +1169,49 @@ fn other_characters_of_a_step_file_stay() {
     let found = survey(&bytes, Step).unwrap();
     let out = refine(&bytes, Step, &found.recommended()).unwrap();
     assert!(out.windows(5).any(|w| w == b"Geh\xe4u"));
+}
+
+/// PV-REFINE-5.1: two faces that meet along an edge in pieces of many lengths.
+#[test]
+fn pieces_are_the_same_each_time() {
+    let mut points = String::from("2 1 0, 2 -1 1, 0 0 0");
+    let mut corners = String::new();
+    let mut x = 0.0;
+    for k in 0..12 {
+        x += 0.1 + 0.037 * f64::from(k);
+        let _ = write!(points, ", {x} 0 0");
+        let (a, b) = (k + 2, k + 3);
+        let _ = write!(corners, "{a},{b},0,-1,{b},{a},1,-1,");
+    }
+    let shape = format!(
+        "#VRML V2.0 utf8\nShape {{ geometry IndexedFaceSet {{ coord Coordinate {{ point [{points}] }} \
+         coordIndex [{corners}] }} }}"
+    );
+    let read = || pieces(shape.as_bytes(), Wrl).unwrap();
+    let first = read();
+    assert_eq!(first.faces.len(), 2);
+    assert!((0..100).all(|_| read() == first));
+}
+
+/// PV-REFINE-4.7: with colours alone the file is parsed and not cut into triangles.
+#[test]
+fn finishes_go_into_a_step_file_that_cannot_be_drawn() {
+    let text = step(&block(&[]), &[GRAY]).replace("=PLANE(", "=OFFSET_SURFACE(");
+    let choices = choose(&[("#bfbfbf", "metal")], &[]);
+    let shiny = refine(text.as_bytes(), Step, &choices).unwrap();
+    let written = String::from_utf8(shiny.clone()).unwrap();
+    assert!(written.contains("COLOUR_RGB('metal'"));
+    assert_eq!(read_bytes(&shiny, Step).unwrap_err(), ModelError::Empty);
+}
+
+/// PV-REFINE-4.9
+#[test]
+fn a_gzip_file_in_another_one_is_not_supported() {
+    let once = packed(step(&block(&[]), &[GRAY]).as_bytes());
+    let choices = choose(&[("#bfbfbf", "metal")], &[]);
+    assert!(refine(&once, Step, &choices).is_ok());
+    let twice = packed(&once);
+    let unsupported = RefineError::Model(ModelError::Unsupported);
+    assert_eq!(refine(&twice, Step, &choices), Err(unsupported.clone()));
+    assert_eq!(survey(&twice, Step), Err(unsupported));
 }

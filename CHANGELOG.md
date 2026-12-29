@@ -359,13 +359,22 @@ Without default features `ecad-raster` has no bundled fonts.
 | `StepPart::write_all`, `read_all` | `write_answer`, `read_answer`, which also carry a refusal |
 | Models and STEP parts that were packed before | They have a new version. The older form is refused, so decode the file again |
 | The material of STEP surfaces without a colour is named `step` with a number | It is `uncolored` (`loaders::UNCOLORED`) |
+| `step::source::Surface::{Plane(frame), Other(name)}`, `Curve::Other(name)` | `Plane { frame }`, `Other { name }`. Saved files stay the same |
+| `refine` with finishes by colour alone refuses a STEP file without triangles | It parses the result only, which is faster. Such a file is refused when it is shown |
+| `edit::Fetched`, `Source` and the findings have a STEP face whose outline is damaged, such as an edge without its direction | The face is `Unresolved`, as it was never drawn |
+| `refine` and `survey` call a gzip file inside a gzip file damaged | `ModelError::Unsupported`, as the other readers say |
+| `Geometry::step` has to be plain text | It can be a compressed file too |
+| `step::parts`, `refine::pieces` and `Inventory` of a few files differ from run to run | They are the same each time, also in the last digit of an angle |
+| Letters outside ASCII in the names of written STEP files are `\X4\` directives | `\X2\`, which is shorter and which more programs read |
+| `write_glb` writes equal materials once for each model | Once for the file |
+| `picture` uses a gamma of 2.2 | The sRGB curve: dark colours are up to 6 of 255 steps darker |
 
 New: `step::worker` reads STEP in a process that a stop or a deadline ends; `ReadOptions` for units and tolerance;
 `sniff_format`; `FileLoader::confined` for boards of others; `glb::write_model` and `GlbWriter`; `picture::render_model` and
 `render_bodies`, and a clear background; `Scene3dData::to_glb` and `Scene3dData::picture`; `serde` and `name` for what `edit`
 and `step::source` give; `Feature` from text. All `DATA` sections of a STEP file are read.
 `loaders::missing_models` lists what a board lacks before anything is loaded, `loaders::MemoryModels` loads from bytes, and
-`kicad::read_models` reads the files that a board names.
+`kicad::read_models` reads the files that a board names. `gzip::unpacked` gives a file without its compression.
 
 `pcb_scene3d::refine` says which colours and which writing a STEP or VRML model has, with a recommendation for each,
 and writes the model with the finishes and without the marks that were chosen ([REFINE.md](specs/REFINE.md)).
@@ -388,6 +397,7 @@ Models show metallic materials as metal.
 | `ecad_egui::contact::class_name(class)` | `class.to_string()`; `Class::name` is the name for files |
 | `ContactFilter::list` gives indices into the pairs of a report | It gives the pairs |
 | `pairs` of a report sorted by the host | `Report::worst_first` |
+| A point exactly on an edge of a solid or of an area of copper is on one side by rounding | It can be on the other one: the side that `ecad_model::plane2d::ring_contains` gives |
 | A literal of `mesh::Mesh` | It has `pin`, the pin of the part that the mesh belongs to, with `layer` and `requires` |
 
 New:

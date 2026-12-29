@@ -38,7 +38,8 @@ Sources: `crates/pcb-scene3d/src/{edit,feature}.rs`, `edit/`, `step/{source,text
 - **2.2** Findings tell apart: edges without a second face in a solid (`MissingFace`), the end of an open
   surface (`OpenBoundary`), shells that were never sewn (`Unsewn`), an inner outline with walls around it
   (`Opening`), a face that is in the file and cannot be cut into triangles (`NotDrawn`), and entities
-  that are missing or not read (`Unresolved`). A gap in the triangles is never taken for a hole. Two holes
+  that are missing or not read (`Unresolved`). A face whose outline is not said in full, such as an edge without its
+  direction, is not read either, and it is not drawn. A gap in the triangles is never taken for a hole. Two holes
   that touch in a corner are two. A flat face that has no width between the chords of
   its edges is drawn as nothing, and is no finding; no flat face is drawn beyond its edges.
 - **2.3** `Model::faces_in` gives the ids of the faces that reach into a box with their surface, so that a
@@ -76,7 +77,7 @@ Sources: `crates/pcb-scene3d/src/{edit,feature}.rs`, `edit/`, `step/{source,text
   becomes a solid.
 - **3.5** `Patch` sews the faces of another STEP file in. Every open edge of the patch has to lie on an edge of
   the hole, within 0.001 mm for straight edges and 0.02 mm for others, and none may be left over. The faces then use
-  the edges of the model. A patch that faces inward is refused. Its colours come with it, also one that it
+  the edges of the model. The file can be a compressed one. A patch that faces inward is refused. Its colours come with it, also one that it
   has as a whole. The wall of a void takes a patch like any other face.
 - **3.6** `Split` cuts a closed solid along edges that the caller names, and closes both sides with
   the same flat faces. What then hangs together is a solid of its own: a cut around the feet of two posts

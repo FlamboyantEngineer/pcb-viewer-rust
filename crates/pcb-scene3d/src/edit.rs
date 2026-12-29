@@ -60,6 +60,7 @@ pub use model::{BodyEntry, Fetched, Inventory, Model, Totals};
 pub use reason::{Inferred, Mismatch, Missing, Obstacle};
 
 use crate::feature::{Feature, Revision};
+use crate::gzip::unpacked;
 use crate::loaders::ModelError;
 use crate::math::{IDENTITY, Mat4, mul, rigid_inverse};
 use crate::step::source::Source;
@@ -78,7 +79,7 @@ pub enum Frame {
 /// Geometry from outside.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Geometry {
-    /// A STEP file.
+    /// A STEP file, or a compressed one.
     pub step: Arc<Vec<u8>>,
     /// Millimetres per unit of the file. It has to be what the file itself says and that of the
     /// body it is for: lengths are not converted.
@@ -571,7 +572,8 @@ fn holes(source: &Source) -> EditError {
 
 /// Reads geometry from outside, in the unit and the frame of a body.
 fn given(source: &Source, body: u64, geometry: &Geometry) -> Result<Source, EditError> {
-    let text = crate::step::decode(&geometry.step);
+    let bytes = unpacked(&geometry.step).map_err(EditError::Damaged)?;
+    let text = crate::step::decode(&bytes);
     let read = Source::read(&text).map_err(EditError::Damaged)?;
     let target = &source.bodies()[&body];
     let same = |a: f64, b: f64| (a - b).abs() <= 1e-9 * a.abs().max(b.abs());

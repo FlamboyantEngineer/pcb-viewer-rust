@@ -33,8 +33,6 @@ mod pieces;
 mod skin;
 mod triangles;
 
-#[cfg(feature = "step")]
-use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 
 use ecad_model::board::ModelFormat;
@@ -240,26 +238,12 @@ fn open(bytes: &[u8], format: ModelFormat) -> Result<Read, ModelError> {
         }
         #[cfg(feature = "step")]
         ModelFormat::Step => {
-            let (text, is_latin) = {
-                let bytes = plain(bytes)?;
-                let text = crate::step::decode(&bytes);
-                let is_latin = matches!(text, Cow::Owned(_));
-                (text.into_owned(), is_latin)
-            };
+            let bytes = crate::gzip::unpacked(bytes)?;
+            let (text, is_latin) = crate::step::text_of(&bytes);
             let source = crate::step::source::Source::read(&text)?;
             Ok(Read::Step(Box::new(source), is_latin))
         }
         _ => read_bytes(bytes, format).map(Read::Triangles),
-    }
-}
-
-/// The bytes without the compression that they may have.
-#[cfg(feature = "step")]
-fn plain(bytes: &[u8]) -> Result<Cow<'_, [u8]>, ModelError> {
-    if crate::gzip::is_gzip(bytes) {
-        crate::gzip::gunzip(bytes, crate::gzip::MAX_INFLATED).map(Cow::Owned)
-    } else {
-        Ok(Cow::Borrowed(bytes))
     }
 }
 
@@ -379,7 +363,13 @@ pub fn refine(
             crate::vrml::write(&model).into_bytes()
         }
     };
-    // What cannot be read again is not given out.
+    // What cannot be read again is not given out. Colours alone leave the shape of a STEP file as it is, so
+    // that no triangles are needed to tell.
+    #[cfg(feature = "step")]
+    if format == ModelFormat::Step && choices.remove.is_empty() && choices.areas.is_empty() {
+        crate::step::source::Source::read(&crate::step::decode(&out))?;
+        return Ok(out);
+    }
     read_bytes(&out, format)?;
     Ok(out)
 }

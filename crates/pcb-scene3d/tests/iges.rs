@@ -131,6 +131,22 @@ fn a_solid_keeps_its_hollow_and_its_name() {
     assert_near(volume(&shown(&made)), 1000.0 - 27.0, 1e-3);
 }
 
+/// PV-IGES-6.5
+#[test]
+fn letters_outside_ascii_are_written_in_the_short_form() {
+    let mut file = Iges::new();
+    let shell = file.shell(&cube(10.0));
+    let name = file.add(406, 15, "1,10HGeh\u{e4}use 5\u{b5}");
+    file.add(186, 0, &format!("{shell},1,0,0,1,{name}"));
+    // Each byte of an IGES file is a character.
+    let bytes: Vec<u8> = file.file().chars().map(|c| c as u8).collect();
+    let made = to_step(&bytes).expect("reads");
+    assert!(made.step.is_ascii());
+    let written = r"MANIFOLD_SOLID_BREP('Geh\X2\00E4\X0\use 5\X2\00B5\X0\'";
+    assert!(made.step.contains(written));
+    assert_eq!(inventory(&made).bodies[0].name, "Geh\u{e4}use 5\u{b5}");
+}
+
 /// PV-IGES-2.3
 #[test]
 fn instances_are_placed() {
