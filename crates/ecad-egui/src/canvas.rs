@@ -1426,7 +1426,10 @@ impl DrawingView {
         self.prepare_repaint(h, dim_sheet);
         let mask = net.and(self.net_mask.as_ref());
         let order = self.layer_order();
+        let selected = self.selected(h);
         let view = cam.visible(rect);
+        // With room for a line at the border that is drawn wider than it is.
+        let near = view.expand(4.0 / cam.scale);
         let min_text_px = 3.5;
         // With `nets_on_top`, the highlighted nets' copper goes above every other layer;
         // only the drill holes are drawn over it.
@@ -1477,7 +1480,6 @@ impl DrawingView {
                 },
                 ..net_dim
             };
-            let selected = self.selected(h);
             let ink = |it: &Item| {
                 if net.is_some_and(|n| it.net.is_some_and(|i| n.contains(&i))) {
                     Tint::from(alpha)
@@ -1563,6 +1565,7 @@ impl DrawingView {
                 };
                 for it in lines
                     .iter()
+                    .filter(|&&i| self.item_bounds.0[li][i].intersects(&near))
                     .map(|&i| &layer.items[i])
                     .filter(|it| second_pass(it))
                 {
@@ -3268,6 +3271,36 @@ mod tests {
             assert_eq!(draw.len(), 1);
             let hits = view.drawing.hit([1.0, 0.0], 0.01, |l| view.visible[&l.key]);
             assert!(hits.contains(&Owner::Track(0)) && hits.contains(&Owner::Track(1)));
+        });
+    }
+
+    /// Thin lines are drawn once more, those out of the picture excepted.
+    #[test]
+    fn hairlines_are_made_for_what_is_in_view() {
+        use ecad_draw::{DrawLayer, Item, LayerKind, Prim, Rgba};
+        use egui::{Pos2, Rect, Shape, vec2};
+        let mut h = Harness::new();
+        let mut d = board_view_drawing(Side::Top);
+        let ink = Rgba([200, 200, 200, 255]);
+        let mut layer = DrawLayer::new("1", "thin", LayerKind::Other, ink, true);
+        for x in [0.0, 9.99, 10.01, 200.0] {
+            layer.items.push(Item::new(Prim::Stroke {
+                points: vec![[x, -1.0], [x, 1.0]],
+                width: 0.001,
+                closed: false,
+            }));
+        }
+        d.layers = vec![layer];
+        d.substrate = None;
+        let mut view = DrawingView::new(arc(d));
+        view.camera.center = [0.0; 2];
+        view.camera.scale = 30.0;
+        let rect = Rect::from_min_size(Pos2::ZERO, vec2(600.0, 400.0));
+        h.frame_only(|ui| {
+            let shapes = view.build_shapes(ui, rect, &Highlight::default());
+            let lines = shapes.iter().filter(|s| !matches!(s, Shape::Mesh(_)));
+            // The one just outside the border still reaches into the picture.
+            assert_eq!(lines.count(), 3);
         });
     }
 
