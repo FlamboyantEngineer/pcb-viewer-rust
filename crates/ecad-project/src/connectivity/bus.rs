@@ -3,8 +3,8 @@
 use std::cmp::Reverse;
 use std::rc::Rc;
 
-use super::segments::Segments;
-use super::{HashMap, HashSet, LabelKind, Point, Sheet, UnionFind, cmp_joined};
+use super::segments::{Lines, wholly_masked};
+use super::{HashMap, HashSet, LabelKind, Point, Sets, Sheet, Wire, cmp_joined};
 
 /// Driver strength of a bus item, in KiCad's order (higher wins); hierarchical labels and
 /// above are strong drivers.
@@ -94,7 +94,7 @@ pub(super) struct Place<'s, 'a> {
     /// Whether ports name nets like any global label.
     pub(super) ports_name_nets: bool,
     /// The net nodes of the wires, labels and pins at a point.
-    pub(super) nodes_at: &'s dyn Fn(Point) -> Vec<usize>,
+    pub(super) lines: &'s Lines,
 }
 
 /// The name nodes of the whole design.
@@ -176,7 +176,7 @@ impl<'a> Buses<'a> {
         &mut self,
         place: &Place<'_, 'a>,
         names: &mut NameNodes<'_>,
-        uf: &mut UnionFind,
+        uf: &mut Sets,
     ) {
         let (sheet, ii, masked) = (place.sheet, place.instance, place.masked);
         // Bus names on the sheet: labels and sheet pins.
@@ -232,11 +232,10 @@ impl<'a> Buses<'a> {
         }
         let mut lines = BusLines::new(sheet, masked);
         // Subgraphs: items on one connected bus, and labels of one name.
-        let mut subs = UnionFind::default();
+        let mut subs = Sets::new(items.len());
         let mut by_root: HashMap<usize, usize> = HashMap::new();
         let mut by_name: HashMap<&str, usize> = HashMap::new();
         for (i, item) in items.iter().enumerate() {
-            subs.add();
             if let Some(root) = lines.at(at[i]) {
                 let j = *by_root.entry(root).or_insert(i);
                 subs.join(i, j);
@@ -352,7 +351,9 @@ impl<'a> Buses<'a> {
                     {
                         let sub = items[i].sub;
                         found.extend(
-                            (place.nodes_at)(wire)
+                            place
+                                .lines
+                                .nodes_at(wire)
                                 .into_iter()
                                 .map(|n| (sub, uf.find(n))),
                         );
@@ -386,7 +387,7 @@ impl<'a> Buses<'a> {
     }
 
     /// Joins the members of each sheet pin to those of the hierarchical label it meets.
-    pub(super) fn connect(&self, uf: &mut UnionFind) {
+    pub(super) fn connect(&self, uf: &mut Sets) {
         let ports = self.ports();
         for item in &self.items {
             let Some(&port) = item.child.and_then(|key| ports.get(&key)) else {
@@ -419,10 +420,7 @@ impl<'a> Buses<'a> {
         if wanted.is_empty() || self.items.is_empty() {
             return out;
         }
-        let mut chain = UnionFind::default();
-        for _ in 0..self.subs {
-            chain.add();
-        }
+        let mut chain = Sets::new(self.subs);
         let ports = self.ports();
         let mut global: HashMap<&str, usize> = HashMap::new();
         for item in &self.items {
@@ -534,8 +532,8 @@ fn driver(items: &[BusItem<'_>], group: &[usize]) -> Option<usize> {
 /// end, and wires drawn onto the bus.
 fn breakouts(sheet: &Sheet, masked: &dyn Fn(Point) -> bool) -> Vec<(Point, Point)> {
     let mut out = Vec::new();
-    let ends = |w: &ecad_model::schematic::Wire| Some((*w.points.first()?, *w.points.last()?));
-    let live = |w: &&ecad_model::schematic::Wire| !w.points.iter().all(|p| masked(*p));
+    let ends = |w: &Wire| Some((*w.points.first()?, *w.points.last()?));
+    let live = |w: &&Wire| !wholly_masked(w, masked);
     for (a, b) in sheet.bus_entries.iter().filter(live).filter_map(ends) {
         out.extend([(a, b), (b, a)]);
     }
@@ -547,64 +545,27 @@ fn breakouts(sheet: &Sheet, masked: &dyn Fn(Point) -> bool) -> Vec<(Point, Point
 
 /// The connected bus wires of one sheet.
 struct BusLines {
-    nets: UnionFind,
-    points: HashMap<Point, usize>,
-    segments: Segments,
+    nets: Sets,
+    lines: Lines,
 }
 
 impl BusLines {
     fn new(sheet: &Sheet, masked: &dyn Fn(Point) -> bool) -> Self {
-        let live = || {
-            sheet
-                .buses
-                .iter()
-                .filter(|w| !w.points.iter().all(|p| masked(*p)))
-        };
-        let mut out = Self {
-            nets: UnionFind::default(),
-            points: HashMap::new(),
-            segments: Segments::new(live()),
-        };
-        for w in live() {
-            for s in w.points.windows(2) {
-                let (a, b) = (out.node(s[0]), out.node(s[1]));
-                out.nets.join(a, b);
-            }
-        }
-        for w in live() {
-            for p in [w.points.first(), w.points.last()].into_iter().flatten() {
-                out.anchor(*p);
-            }
-        }
+        let live = sheet.buses.iter().filter(|w| !wholly_masked(w, masked));
+        let mut nets = Sets::default();
+        let mut lines = Lines::new(live, &mut nets);
         for j in &sheet.junctions {
-            if !masked(j.position) && out.at(j.position).is_some() {
-                out.anchor(j.position);
+            if !masked(j.position) && !lines.nodes_at(j.position).is_empty() {
+                lines.anchor(j.position, &mut nets);
             }
         }
-        out
-    }
-
-    fn node(&mut self, p: Point) -> usize {
-        *self.points.entry(p).or_insert_with(|| self.nets.add())
-    }
-
-    fn anchor(&mut self, p: Point) {
-        let n = self.node(p);
-        let (points, nets) = (&self.points, &mut self.nets);
-        self.segments.join_through(p, |a| {
-            if let Some(&a) = points.get(&a) {
-                nets.join(n, a);
-            }
-        });
+        Self { nets, lines }
     }
 
     /// The bus at a point, by its root node.
     fn at(&mut self, p: Point) -> Option<usize> {
-        let n = self.points.get(&p).copied().or_else(|| {
-            let a = self.segments.one_per_line(p);
-            a.first().and_then(|a| self.points.get(a)).copied()
-        })?;
-        Some(self.nets.find(n))
+        let node = *self.lines.nodes_at(p).first()?;
+        Some(self.nets.find(node))
     }
 }
 
@@ -885,6 +846,8 @@ mod tests {
             });
         }
         let sheets = [sheet];
+        let mut nodes = Sets::default();
+        let lines = Lines::new(std::iter::empty(), &mut nodes);
         for (budget, items, cut) in [(12, 3, false), (11, 2, true)] {
             let mut buses = Buses::new(&sheets);
             buses.budget = budget;
@@ -897,14 +860,14 @@ mod tests {
                 masked: &|_| false,
                 local_supplies: &HashSet::new(),
                 ports_name_nets: true,
-                nodes_at: &|_| Vec::new(),
+                lines: &lines,
             };
             let mut names = NameNodes {
                 local: &mut HashMap::new(),
                 global: &mut HashMap::new(),
                 named_globals: &mut HashSet::new(),
             };
-            buses.add_sheet(&place, &mut names, &mut UnionFind::default());
+            buses.add_sheet(&place, &mut names, &mut nodes);
             assert_eq!((buses.items.len(), buses.cut), (items, cut));
         }
     }

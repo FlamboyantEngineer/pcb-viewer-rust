@@ -47,7 +47,6 @@ mod mismatch;
 mod named;
 mod same;
 
-use std::borrow::Cow;
 use std::collections::btree_map::Entry;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
@@ -67,7 +66,7 @@ pub use named::Named;
 pub use same::{FootprintChange, compare_footprints};
 
 /// Net name to the names of the nets it meets on the other side.
-type NetMap<'a> = BTreeMap<&'a str, Vec<String>>;
+type NetMap<'a> = BTreeMap<&'a str, Vec<&'a str>>;
 
 /// Whether a component was found in the schematic, the board, or both.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -296,20 +295,13 @@ impl Project {
         let mut placed: BTreeMap<(String, u32), Placed> = BTreeMap::new();
         let mut duplicated: BTreeSet<String> = BTreeSet::new();
 
-        // The schematic with its instance list, borrowed when the reader built it.
-        let schematic = design.schematic.as_ref().map(|s| {
-            if !s.instances.is_empty() && s.has_valid_instances() {
-                return Cow::Borrowed(s);
-            }
-            let mut s = s.clone();
-            let notes = s.ensure_instances(design.source.format);
+        let schematic = connectivity::placed(design).map(|(schematic, notes)| {
             out.checks.extend(notes.iter().map(noted));
-            Cow::Owned(s)
+            schematic
         });
         if let Some(sch) = &schematic {
             for (ii, inst) in sch.instances.iter().enumerate() {
                 let sheet = &sch.sheets[inst.sheet];
-                let masks = connectivity::has_compile_masks(sheet);
                 for (si, sym) in sheet.symbols.iter().enumerate() {
                     let des = sym.designator_in(&inst.path).to_owned();
                     // Power and other virtual symbols carry a leading '#'.
@@ -317,7 +309,7 @@ impl Project {
                         continue;
                     }
                     // Altium does not compile what lies inside a compile mask.
-                    if masks && connectivity::symbol_masked(sheet, sym, &inst.path) {
+                    if connectivity::symbol_masked(sheet, sym, &inst.path) {
                         continue;
                     }
                     // An unannotated designator (`R?`) names no one part: each placement is
@@ -591,9 +583,9 @@ impl Project {
                 && let Some(boards) = sch_to_board.get(sch)
                 && boards.len() == 1
                 && let Some(b) = boards.first()
-                && board_to_sch.get(b.as_str()).is_some_and(|s| s.len() == 1)
+                && board_to_sch.get(b).is_some_and(|s| s.len() == 1)
             {
-                return b.clone();
+                return (*b).to_owned();
             }
             sch.to_owned()
         };
@@ -617,8 +609,8 @@ impl Project {
             let nets = board_to_sch.get(board)?;
             let first = nets.first()?;
             let own = nets.len() == 1 && shown(first) == board;
-            let taken = on_schematic.contains(board) && nets.iter().all(|n| n != board);
-            (own || taken).then(|| first.clone())
+            let taken = on_schematic.contains(board) && !nets.contains(&board);
+            (own || taken).then(|| (*first).to_owned())
         };
         let mut last = None;
         for p in &self.pins {
@@ -687,8 +679,7 @@ impl Project {
         }
         for r in &mut out {
             r.designators.sort_by(|a, b| natural_cmp(a, b));
-            r.pins
-                .sort_by(|a, b| natural_cmp(&a.0, &b.0).then_with(|| natural_cmp(&a.1, &b.1)));
+            r.pins.sort_by(by_pin);
         }
         out.sort_by(|a, b| natural_cmp(&a.name, &b.name));
         out
@@ -704,8 +695,8 @@ impl Project {
             if let (Some(s), Some(b)) = (&p.schematic_net, &p.board_net)
                 && pairs.insert((s, b))
             {
-                sch_to_board.entry(s).or_default().push(b.clone());
-                board_to_sch.entry(b).or_default().push(s.clone());
+                sch_to_board.entry(s).or_default().push(b);
+                board_to_sch.entry(b).or_default().push(s);
             }
         }
         (sch_to_board, board_to_sch)
@@ -848,19 +839,13 @@ fn unmatched(components: &[ComponentRow]) -> impl Iterator<Item = Check> + '_ {
 /// A diagnostic of the reader as a finding.
 fn noted(d: &ecad_model::Diagnostic) -> Check {
     Check {
-        severity: d.severity,
-        code: d.code.clone(),
-        message: d.message.clone(),
-        designator: None,
-        components: Vec::new(),
-        pins: Vec::new(),
-        nets: Vec::new(),
         file: d.file.clone(),
         line: d.line,
         items: d.items.clone(),
         layer: d.layer.clone(),
         at: d.at,
         count: d.count,
+        ..check(d.severity, &d.code, d.message.clone(), None)
     }
 }
 
@@ -880,6 +865,11 @@ fn check(severity: Severity, code: &str, message: String, designator: Option<&st
         at: None,
         count: None,
     }
+}
+
+/// The order of pins, given as designator and number.
+fn by_pin(a: &(String, String), b: &(String, String)) -> std::cmp::Ordering {
+    natural_cmp(&a.0, &b.0).then_with(|| natural_cmp(&a.1, &b.1))
 }
 
 /// Whether a designator has been annotated. Unannotated ones (`R?`, `REF**`, `G***`, empty)

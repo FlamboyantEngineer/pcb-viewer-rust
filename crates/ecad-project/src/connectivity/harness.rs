@@ -4,7 +4,8 @@
 
 use ecad_model::schematic::NetLabel;
 
-use super::{HashMap, HashSet, LabelKind, Point, Segments, Sheet, UnionFind};
+use super::segments::{Lines, wholly_masked};
+use super::{HashMap, HashSet, LabelKind, Point, Sets, Sheet};
 
 /// An intermediate sheet can simply pass a bundle through. Both its port and
 /// its sheet pin may omit the definition, even when the leaves are typed.
@@ -33,7 +34,7 @@ struct Port {
 
 #[derive(Default)]
 pub(super) struct Harnesses<'a> {
-    trunks: UnionFind,
+    trunks: Sets,
     ports: HashMap<(Option<usize>, String), Port>,
     contacts: Vec<(usize, &'a str, &'a str, usize)>,
 }
@@ -58,38 +59,13 @@ impl<'a> Harnesses<'a> {
         {
             return;
         }
-        let wires = || {
-            sheet
-                .harnesses
-                .iter()
-                .filter(|w| !w.points.iter().all(|p| masked(*p)))
-        };
-        let segments = Segments::new(wires());
-        let mut points = HashMap::new();
-        let mut at = |trunks: &mut UnionFind, p| *points.entry(p).or_insert_with(|| trunks.add());
-        for w in wires() {
-            for pair in w.points.windows(2) {
-                let a = at(&mut self.trunks, pair[0]);
-                let b = at(&mut self.trunks, pair[1]);
-                self.trunks.join(a, b);
-            }
-        }
-        let mut tap = |trunks: &mut UnionFind, p| {
-            let n = at(trunks, p);
-            segments.join_through(p, |a| {
-                let other = at(trunks, a);
-                trunks.join(n, other);
-            });
-            n
-        };
-        for w in wires() {
-            for &p in [w.points.first(), w.points.last()].into_iter().flatten() {
-                tap(&mut self.trunks, p);
-            }
-        }
+        let trunks = &mut self.trunks;
+        let live = sheet.harnesses.iter();
+        let live = live.filter(|w| !wholly_masked(w, &masked));
+        let mut lines = Lines::new(live, trunks);
         for j in &sheet.junctions {
             if !masked(j.position) {
-                tap(&mut self.trunks, j.position);
+                lines.anchor(j.position, trunks);
             }
         }
         let ports = sheet.labels.iter().map(|l| {
@@ -107,7 +83,7 @@ impl<'a> Harnesses<'a> {
             if name.is_empty() || masked(port.text.position) || !is_port(port, contacts) {
                 continue;
             }
-            let n = tap(&mut self.trunks, port.text.position);
+            let n = lines.anchor(port.text.position, trunks);
             let peers = self
                 .ports
                 .entry((scope, name.to_ascii_uppercase()))
@@ -116,14 +92,14 @@ impl<'a> Harnesses<'a> {
                 Some(kind) => peers.typed.entry(kind.to_ascii_uppercase()).or_insert(n),
                 None => peers.untyped.get_or_insert(n),
             };
-            self.trunks.join(n, *peer);
+            trunks.join(n, *peer);
         }
         for connector in &sheet.harness_connectors {
             let kind = connector.harness_type.trim();
             if kind.is_empty() || masked(connector.position) {
                 continue;
             }
-            let trunk = tap(&mut self.trunks, connector.position);
+            let trunk = lines.anchor(connector.position, trunks);
             for member in &connector.entries {
                 let name = member.name.trim();
                 if !name.is_empty() && !masked(member.position) {
@@ -134,7 +110,7 @@ impl<'a> Harnesses<'a> {
         }
     }
 
-    pub(super) fn connect(mut self, wires: &mut UnionFind) {
+    pub(super) fn connect(mut self, wires: &mut Sets) {
         // Do not guess between two incompatible definitions of the same name.
         for p in self.ports.into_values() {
             if let Some(a) = p.untyped

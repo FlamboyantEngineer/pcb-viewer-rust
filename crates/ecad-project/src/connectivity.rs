@@ -1,18 +1,20 @@
 //! Schematic connectivity: which pins share a net, across sheets and repeated sheet instances.
 
+use std::borrow::Cow;
 use std::collections::hash_map::Entry;
 use std::collections::{BTreeMap, HashMap, HashSet};
 
-use ecad_model::{Design, Point, SourceFormat};
+use ecad_model::sets::Sets;
+use ecad_model::{Design, Diagnostic, Point};
 
 mod bus;
 mod harness;
 mod segments;
 use ecad_model::schematic::{
     GeneratedNames, LabelKind, LabelShape, LocalPath, NetLabel, NetRules, Pin, PinElectrical,
-    SchAreaKind, SchSymbol, Schematic, Sheet, SheetInstance, unit_letters,
+    SchSymbol, Schematic, Sheet, SheetInstance, UniqueNames, Wire, unit_letters,
 };
-use segments::Segments;
+use segments::{Lines, wholly_masked};
 
 #[cfg(feature = "serde")]
 use serde::Serialize;
@@ -67,15 +69,28 @@ pub struct SchNet {
 /// pins, and a net carrying a bus member is named after the matching member of the bus
 /// chain's strongest driver.
 pub fn schematic_nets(design: &Design) -> Vec<SchNet> {
-    let nets = |s| nets_of(design, s, &mut Notes::default());
-    design.schematic.as_ref().map_or_else(Vec::new, nets)
+    let Some((schematic, _)) = placed(design) else {
+        return Vec::new();
+    };
+    nets_of(design, &schematic, &mut Notes::default())
 }
 
-/// [`schematic_nets`] of a design whose schematic has its instances by now.
+/// The schematic with its instance list, borrowed when the reader built it, and what was wrong with the list.
+pub(crate) fn placed(design: &Design) -> Option<(Cow<'_, Schematic>, Vec<Diagnostic>)> {
+    let schematic = design.schematic.as_ref()?;
+    if !schematic.instances.is_empty() && schematic.has_valid_instances() {
+        return Some((Cow::Borrowed(schematic), Vec::new()));
+    }
+    let mut schematic = schematic.clone();
+    // Past the limit each sheet stands once, which still gives its nets.
+    let notes = schematic.ensure_instances(design.source.format);
+    Some((Cow::Owned(schematic), notes))
+}
+
+/// [`schematic_nets`] of a schematic from [`placed`].
 pub(super) fn nets_of(design: &Design, schematic: &Schematic, notes: &mut Notes) -> Vec<SchNet> {
-    let format = design.source.format;
-    let rules = schematic.net_rules(format);
-    let mut nets = nets_by(schematic, format, rules, notes);
+    let rules = schematic.net_rules(design.source.format);
+    let mut nets = nets_by(schematic, rules, notes);
     if rules.board_spelling
         && let Some(board) = &design.board
     {
@@ -138,7 +153,7 @@ fn short_path(instance: usize) -> String {
 /// long to keep.
 fn display_paths(instances: &[SheetInstance]) -> (Vec<String>, bool) {
     let mut out: Vec<String> = Vec::with_capacity(instances.len());
-    let mut used = Unique::default();
+    let mut used = UniqueNames::default();
     let (mut bytes, mut cut) = (0_usize, false);
     for (ii, inst) in instances.iter().enumerate() {
         let parent = match inst.parent {
@@ -168,34 +183,6 @@ fn display_paths(instances: &[SheetInstance]) -> (Vec<String>, bool) {
         out.push(path);
     }
     (out, cut)
-}
-
-/// Tells equal names apart: the first keeps its name, the next ones get ` #2`, ` #3`, …
-#[derive(Default)]
-struct Unique {
-    used: HashSet<String>,
-    next: HashMap<String, usize>,
-}
-
-impl Unique {
-    /// Takes a name as it is; false when it was taken before.
-    fn claim(&mut self, name: String) -> bool {
-        self.used.insert(name)
-    }
-
-    fn name(&mut self, name: String) -> String {
-        if self.claim(name.clone()) {
-            return name;
-        }
-        let next = self.next.entry(name.clone()).or_insert(2);
-        loop {
-            let numbered = format!("{name} #{next}");
-            *next += 1;
-            if self.used.insert(numbered.clone()) {
-                return numbered;
-            }
-        }
-    }
 }
 
 /// Compares two names given in two parts, as if the parts were joined.
@@ -263,30 +250,14 @@ fn port_aliases<'a>(
         .collect()
 }
 
-fn nets_by(
-    schematic: &Schematic,
-    format: SourceFormat,
-    rules: NetRules,
-    notes: &mut Notes,
-) -> Vec<SchNet> {
-    let built;
-    let instances: &[SheetInstance] =
-        if schematic.instances.is_empty() || !schematic.has_valid_instances() {
-            let mut copy = Schematic::default();
-            copy.sheets.clone_from(&schematic.sheets);
-            // Past the limit each sheet stands once, which still gives its nets. `Project::analyze` reports it.
-            let _ = copy.ensure_instances(format);
-            built = copy.instances;
-            &built
-        } else {
-            &schematic.instances
-        };
+fn nets_by(schematic: &Schematic, rules: NetRules, notes: &mut Notes) -> Vec<SchNet> {
+    let instances = schematic.instances.as_slice();
     let (display, path_cut) = display_paths(instances);
     let mut depth: Vec<usize> = Vec::with_capacity(instances.len());
     for inst in instances {
         depth.push(inst.parent.map_or(0, |p| depth[p] + 1));
     }
-    let mut uf = UnionFind::default();
+    let mut uf = Sets::default();
     // Named anchors: global names join across the whole design, local ones within an instance.
     let mut global_names: HashMap<String, usize> = HashMap::new();
     // Global names that are net names wherever they are used: all but the ports whose names
@@ -342,57 +313,21 @@ fn nets_by(
 
     for (ii, inst) in instances.iter().enumerate() {
         let sheet = &schematic.sheets[inst.sheet];
-        let mut points: HashMap<Point, usize> = HashMap::new();
-        let mut node_at =
-            |uf: &mut UnionFind, p: Point| *points.entry(p).or_insert_with(|| uf.add());
-        // Altium compile masks: objects lying wholly inside one are not compiled.
-        let masks = has_compile_masks(sheet);
         let contacts = harness::contacts(sheet);
-        let masked = |p: Point| masks && sheet.masked(p);
-        let live_wire: Vec<bool> = sheet
-            .wires
-            .iter()
-            .map(|w| !masks || !w.points.iter().all(|p| sheet.masked(*p)))
-            .collect();
-        let live_wires = || {
-            sheet
-                .wires
-                .iter()
-                .enumerate()
-                .filter(|(wi, _)| live_wire[*wi])
-        };
-        let segments = Segments::new(live_wires().map(|(_, w)| w));
-        // Every wire vertex is a node; consecutive vertices join.
+        // Altium compile masks: objects lying wholly inside one are not compiled.
+        let masked = |p: Point| sheet.masked(p);
+        let wires = sheet.wires.iter().enumerate();
+        let wires: Vec<(usize, &Wire)> = wires.filter(|(_, w)| !wholly_masked(w, masked)).collect();
+        let mut lines = Lines::new(wires.iter().map(|(_, w)| *w), &mut uf);
         let mut wired: HashSet<Point> = HashSet::new();
-        for (wi, w) in live_wires() {
+        for (wi, w) in wires {
             wired.extend(w.points.iter().copied());
-            for s in w.points.windows(2) {
-                let a = node_at(&mut uf, s[0]);
-                let b = node_at(&mut uf, s[1]);
-                uf.join(a, b);
-            }
             if let Some(p) = w.points.first() {
-                wire_nodes.push(((ii, wi), node_at(&mut uf, *p)));
+                wire_nodes.push(((ii, wi), lines.node(*p, &mut uf)));
             }
         }
-        let touches_wire = |p: Point| wired.contains(&p) || !segments.one_per_line(p).is_empty();
-        let mut anchor = |uf: &mut UnionFind, p: Point| {
-            let n = node_at(uf, p);
-            // An anchor on the inside of a segment joins that segment.
-            segments.join_through(p, |a| {
-                let na = node_at(uf, a);
-                uf.join(n, na);
-            });
-            n
-        };
-        // Junctions and wire ends that land on other wires.
         for j in sheet.junctions.iter().filter(|j| !masked(j.position)) {
-            anchor(&mut uf, j.position);
-        }
-        for (_, w) in live_wires() {
-            for p in [w.points.first(), w.points.last()].into_iter().flatten() {
-                anchor(&mut uf, *p);
-            }
+            lines.anchor(j.position, &mut uf);
         }
         let labelled: HashSet<Point> = sheet
             .labels
@@ -408,7 +343,7 @@ fn nets_by(
             .collect();
         let no_connects: HashSet<Point> = sheet.no_connects.iter().copied().collect();
         for (si, sym) in sheet.symbols.iter().enumerate() {
-            if masks && symbol_masked(sheet, sym, &inst.path) {
+            if symbol_masked(sheet, sym, &inst.path) {
                 continue;
             }
             // A sheet used several times may show a different unit per instance.
@@ -421,7 +356,7 @@ fn nets_by(
                     repeated_names.insert((ii, si, pin.name.as_str()));
                 }
                 let at = pin.position;
-                let alone = !touches_wire(at) && !labelled.contains(&at);
+                let alone = !wired.contains(&at) && !lines.pass(at) && !labelled.contains(&at);
                 // Pins stacked under a no-connect marker with nothing else there stay apart:
                 // KiCad gives each its own `unconnected-(…)` net.
                 let pin_ref = PinRef {
@@ -432,7 +367,7 @@ fn nets_by(
                 let n = if alone && no_connects.contains(&at) {
                     uf.add()
                 } else {
-                    anchor(&mut uf, at)
+                    lines.anchor(at, &mut uf)
                 };
                 pin_nodes.push((pin_ref, n));
                 // Altium stores "Connect To" on the pin. A hidden power
@@ -477,9 +412,11 @@ fn nets_by(
                     continue;
                 }
                 match l.kind {
-                    LabelKind::Hierarchical => sheet_ports.push(anchor(&mut uf, l.text.position)),
+                    LabelKind::Hierarchical => {
+                        sheet_ports.push(lines.anchor(l.text.position, &mut uf));
+                    }
                     LabelKind::Power => {
-                        power.push((anchor(&mut uf, l.text.position), l.text.text.as_str()));
+                        power.push((lines.anchor(l.text.position, &mut uf), l.text.text.as_str()));
                     }
                     _ => {}
                 }
@@ -495,7 +432,7 @@ fn nets_by(
             if masked(l.text.position) || harness::is_port(l, &contacts) {
                 continue;
             }
-            let n = anchor(&mut uf, l.text.position);
+            let n = lines.anchor(l.text.position, &mut uf);
             label_nodes.push(((ii, li), n));
             let name = l.text.text.clone();
             if name.is_empty() {
@@ -588,7 +525,7 @@ fn nets_by(
             .map(|si| placements.get(&(ii, si)).copied())
             .collect();
         harnesses.add_sheet(sheet, ii, &children, &contacts, masked, |p| {
-            anchor(&mut uf, p)
+            lines.anchor(p, &mut uf)
         });
         let ports: Vec<HashMap<&str, &str>> = sheet
             .sheet_symbols
@@ -606,7 +543,7 @@ fn nets_by(
                 .iter()
                 .filter(|p| !masked(p.text.position) && !harness::is_port(p, &contacts))
             {
-                let n = anchor(&mut uf, p.text.position);
+                let n = lines.anchor(p.text.position, &mut uf);
                 if let Some(child) = child {
                     let name = p.text.text.as_str();
                     let port = aliases.get(name).copied().unwrap_or(name);
@@ -615,13 +552,6 @@ fn nets_by(
             }
         }
         // Buses: names on one bus alias each other member by member.
-        let nodes_at = |p: Point| {
-            let through = segments.one_per_line(p);
-            std::iter::once(&p)
-                .chain(&through)
-                .filter_map(|p| points.get(p).copied())
-                .collect()
-        };
         buses.add_sheet(
             &bus::Place {
                 sheet,
@@ -632,7 +562,7 @@ fn nets_by(
                 masked: &masked,
                 local_supplies: &local_supplies,
                 ports_name_nets: schematic.ports_name_nets.is_none(),
-                nodes_at: &nodes_at,
+                lines: &lines,
             },
             &mut bus::NameNodes {
                 local: &mut local_names,
@@ -808,7 +738,7 @@ fn nets_by(
     // Two nets can still share a name (unannotated designators, a label that reads like a
     // generated name): the later ones get a number, in pin order. A label keeps its name
     // before a generated one does.
-    let mut unique = Unique::default();
+    let mut unique = UniqueNames::default();
     let mut order: Vec<usize> = (0..nets.len()).collect();
     order.sort_by_key(|&i| (!nets[i].named, nets[i].pins.first().copied()));
     let (first, again): (Vec<usize>, Vec<usize>) = order
@@ -856,14 +786,6 @@ fn is_virtual(schematic: &Schematic, instances: &[SheetInstance], p: &PinRef) ->
 /// ([`Schematic::ports_name_nets`] `Some(true)`): below every local label, qualified or not
 /// (at most 8), and power names.
 const PORT_NAME: u8 = 9;
-
-/// Whether the sheet has any enabled Altium compile mask (a collapsed mask is disabled).
-pub(crate) fn has_compile_masks(sheet: &Sheet) -> bool {
-    sheet
-        .areas
-        .iter()
-        .any(|a| a.kind == SchAreaKind::CompileMask && !a.collapsed)
-}
 
 /// Whether a symbol lies wholly inside a compile mask in the instance at `path`: its origin
 /// and every pin it shows there ([`Sheet::masked`]). Such a symbol is not compiled: it has no
@@ -1110,33 +1032,6 @@ pub fn natural_cmp(a: &str, b: &str) -> std::cmp::Ordering {
 fn trim_zeros(d: &[u8]) -> &[u8] {
     let n = d.iter().take_while(|&&c| c == b'0').count();
     &d[n.min(d.len().saturating_sub(1))..]
-}
-
-#[derive(Default)]
-struct UnionFind {
-    parent: Vec<usize>,
-}
-
-impl UnionFind {
-    fn add(&mut self) -> usize {
-        self.parent.push(self.parent.len());
-        self.parent.len() - 1
-    }
-
-    fn find(&mut self, mut x: usize) -> usize {
-        while self.parent[x] != x {
-            self.parent[x] = self.parent[self.parent[x]];
-            x = self.parent[x];
-        }
-        x
-    }
-
-    fn join(&mut self, a: usize, b: usize) {
-        let (ra, rb) = (self.find(a), self.find(b));
-        if ra != rb {
-            self.parent[ra.max(rb)] = ra.min(rb);
-        }
-    }
 }
 
 #[cfg(test)]
