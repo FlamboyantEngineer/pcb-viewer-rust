@@ -257,6 +257,9 @@ pub struct MassTotals {
     pub whole: Option<MassProperties>,
     /// The same of all parts with a known mass. `None` when there is none.
     pub known: Option<MassProperties>,
+    /// Whether the known mass includes a typical density or a nominal finish thickness.
+    #[cfg_attr(feature = "serde", serde(skip_serializing_if = "std::ops::Not::not"))]
+    pub known_is_estimated: bool,
     /// The heat that warms it by one kelvin, joules. `None` when the mass or the specific heat of one part is unknown.
     pub heat_capacity_j_k: Option<f64>,
     /// The same of the parts of which it is known, joules per kelvin.
@@ -1458,13 +1461,12 @@ impl<'a, 'b> Work<'a, 'b> {
                 continue;
             };
             out.volume += solid.volume;
-            out.is_estimated |= piece.has_nominal_thickness;
             if let Some((density, from)) = piece.figures.density {
                 out.mass.add(solid, density * 1e-3);
                 let grams = solid.volume * density * 1e-3;
                 out.heat += grams * piece.figures.specific_heat.unwrap_or(0.0);
                 out.is_placed &= piece.is_placed;
-                out.is_estimated |= from == DensitySource::Typical;
+                out.is_estimated |= piece.has_nominal_thickness || from == DensitySource::Typical;
             } else {
                 out.open += solid.volume;
             }
@@ -1493,6 +1495,7 @@ impl<'a, 'b> Work<'a, 'b> {
             },
             whole,
             known: (sums.mass.volume > 0.0).then(|| self.properties(&sums.mass, sums.is_placed)),
+            known_is_estimated: sums.is_estimated && sums.mass.volume > 0.0,
             heat_capacity_j_k: sums.is_warm().then_some(sums.heat),
             known_heat_capacity_j_k: sums.heat,
         }

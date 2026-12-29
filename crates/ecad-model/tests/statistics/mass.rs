@@ -524,6 +524,21 @@ fn a_finish_without_a_stated_density_has_that_of_its_kind() {
     assert!(m.missing[0].figures.contains(&MassFigure::Thickness));
 }
 
+/// PV-STAT-21.17: missing ink mass does not hide that the known finish mass is an estimate.
+#[test]
+fn the_known_part_of_an_incomplete_mass_can_be_an_estimate() {
+    let mut b = coated();
+    b.stackup[0].properties.density_g_cm3 = None;
+    assert!(!mass(&b).finished.known_is_estimated);
+    b.fabrication.finishes = Default::default();
+    let m = mass(&b);
+    assert!(m.finished.known.is_some() && m.finished.known_is_estimated);
+    assert!(m.finished.whole.is_none() && !m.is_estimated);
+    assert_eq!(m.finished.provenance, Provenance::Unavailable);
+    b.finish_layers[0].as_mut().unwrap().thickness = None;
+    assert!(!mass(&b).finished.known_is_estimated);
+}
+
 /// PV-STAT-21.18: on request a finish that is known by its name only has the usual thickness, which the row tells.
 #[test]
 fn a_finish_has_its_usual_thickness_on_request_only() {
