@@ -300,6 +300,27 @@ fn a_part_is_compared_with_its_library() {
 }
 
 #[test]
+fn lines_across_the_whole_range_of_coordinates_are_compared() {
+    // PV-PRJ-9.2
+    let far = Point::new(i64::MAX / 2 + 9, 0);
+    let line = |y| {
+        let ends = [Point::new(-far.x, y), Point::new(far.x, y)];
+        let mut footprint = Board::default();
+        footprint.graphics.push(Graphic::new(
+            Layer::Silkscreen(Side::Top),
+            Shape::Line {
+                start: ends[0],
+                end: ends[1],
+            },
+            Stroke::default(),
+        ));
+        footprint
+    };
+    assert_eq!(compare_footprints(&line(0), &line(0), 1000), []);
+    assert_eq!(compare_footprints(&line(0), &line(mm(1.0)), 1000).len(), 2);
+}
+
+#[test]
 fn how_an_outline_is_written_does_not_matter() {
     // PV-PRJ-9.2
     let library = footprint();
