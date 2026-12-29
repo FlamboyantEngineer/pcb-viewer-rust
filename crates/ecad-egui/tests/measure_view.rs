@@ -2,6 +2,8 @@
 //! cuts and behind other parts, and what is written over the scene.
 
 mod fixture;
+#[path = "fixture/shown.rs"]
+mod shown;
 
 use std::collections::BTreeSet;
 use std::sync::Arc;
@@ -18,9 +20,9 @@ use ecad_egui::{Clip, Projection};
 use ecad_field::geometry::{V3, length, sub};
 use ecad_field::{Plane, Transform};
 use egui::{Pos2, Rect};
-use fixture::Harness;
 use pcb_scene3d::Material;
 use pcb_scene3d::mesh::{Mesh, circle};
+use shown::Shown;
 
 fn solid(mesh: Mesh, opacity: f32) -> Scene3dData {
     let metal = Material::from_srgb_f32("metal", [0.7, 0.7, 0.75, opacity], 0.9, 0.3);
@@ -91,17 +93,9 @@ fn scene(parts: &[(&Scene3dData, V3)]) -> Scene3dData {
     scene
 }
 
-struct Shown {
-    harness: Harness,
-    view: Scene3dView,
-}
-
 impl Shown {
     fn new(scene: Scene3dData) -> Self {
-        let mut shown = Self {
-            harness: Harness::new(),
-            view: Scene3dView::new(Arc::new(scene)),
-        };
+        let mut shown = Self::showing(Scene3dView::new(Arc::new(scene)));
         shown.frame();
         shown
     }
@@ -112,13 +106,6 @@ impl Shown {
         shown.view.measure.quantity = quantity;
         shown.frame();
         shown
-    }
-
-    fn frame(&mut self) -> Scene3dEvents {
-        let mut events = Scene3dEvents::default();
-        let view = &mut self.view;
-        (self.harness).frame_only(|ui| events = view.show(ui, &BTreeSet::new()));
-        events
     }
 
     /// Frames until something is so that a thread works out.
@@ -146,22 +133,14 @@ impl Shown {
         texts.collect()
     }
 
-    fn seen(&self, p: V3) -> Pos2 {
-        self.view.project(p.map(|v| v as f32)).unwrap()
-    }
-
     fn hover(&mut self, at: Pos2) -> Scene3dEvents {
-        self.harness.hover(at.x, at.y);
-        self.frame()
+        self.move_to(at)
     }
 
     /// A click right after what was before it.
     fn quick(&mut self, at: Pos2) -> Scene3dEvents {
-        self.hover(at);
-        self.harness.primary(at.x, at.y, true);
-        self.frame();
-        self.harness.primary(at.x, at.y, false);
-        self.frame()
+        self.press(at);
+        self.release(at)
     }
 
     /// A click long after the one before.

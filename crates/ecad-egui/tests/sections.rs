@@ -2,17 +2,16 @@
 //! themselves, and values against formulas.
 
 mod fixture;
+#[path = "fixture/shown.rs"]
+mod shown;
 
-use std::collections::BTreeSet;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use ecad_egui::assembly::LengthUnit;
 use ecad_egui::assembly::Pose;
 use ecad_egui::field::{Pin, Probe, ResultSurface, SampleId, SurfaceSamples};
-use ecad_egui::scene3d::{
-    CubePlace, Scene3dData, Scene3dEvents, Scene3dView, ViewCube, ViewPreset,
-};
+use ecad_egui::scene3d::{CubePlace, Scene3dData, Scene3dView, ViewCube, ViewPreset};
 use ecad_egui::section::{Facing, Section, SectionPlane, SectionTool, SectionView, layer_heights};
 use ecad_egui::{Clip, FieldPlane, MeshId, PlaneEvent, PlaneGrip, PlaneHandle};
 use ecad_egui::{NavigationScheme, Projection, Surroundings, section_controls};
@@ -29,6 +28,7 @@ use fixture::{Harness, p};
 use pcb_scene3d::loaders::NoModels;
 use pcb_scene3d::mesh::Mesh;
 use pcb_scene3d::{Material, SceneOptions, build_scene};
+use shown::Shown;
 
 fn linear([x, y, z]: V3) -> f64 {
     x + 2.0 * y - 3.0 * z
@@ -168,31 +168,11 @@ fn formula_on(scene: &Scene3dData, plane: &Plane) -> FieldPlane {
     made.unwrap().unwrap()
 }
 
-struct Shown {
-    harness: Harness,
-    view: Scene3dView,
-    cursor: egui::CursorIcon,
-}
-
 impl Shown {
     fn new(scene: Arc<Scene3dData>) -> Self {
-        let mut shown = Self {
-            harness: Harness::new(),
-            view: Scene3dView::new(scene),
-            cursor: egui::CursorIcon::Default,
-        };
+        let mut shown = Self::showing(Scene3dView::new(scene));
         shown.frame();
         shown
-    }
-
-    fn frame(&mut self) -> Scene3dEvents {
-        let mut events = Scene3dEvents::default();
-        let (view, cursor) = (&mut self.view, &mut self.cursor);
-        self.harness.frame_only(|ui| {
-            events = view.show(ui, &BTreeSet::new());
-            *cursor = ui.ctx().output(|o| o.cursor_icon);
-        });
-        events
     }
 
     /// Lets a turn of the camera come to its end.
@@ -204,8 +184,7 @@ impl Shown {
 
     /// The component under a screen position.
     fn part(&mut self, at: egui::Pos2) -> Option<usize> {
-        self.harness.hover(at.x, at.y);
-        self.frame();
+        self.move_to(at);
         self.frame().hovered?.component
     }
 }
@@ -1223,11 +1202,7 @@ fn large_bodies_are_cut_over_several_frames() {
         .zip(&columns)
         .map(|(i, part)| (i, part, Transform::IDENTITY));
     let data = Scene3dData::assembled(parts).unwrap();
-    let mut shown = Shown {
-        harness: Harness::new(),
-        view: Scene3dView::new(Arc::new(data)),
-        cursor: egui::CursorIcon::Default,
-    };
+    let mut shown = Shown::showing(Scene3dView::new(Arc::new(data)));
     let level = Plane::across([0.0, 0.0, 2.001], [0.0, 0.0, 1.0]).unwrap();
     shown.view.clip = Some(Clip::new(level));
     shown.view.camera.preset(ViewPreset::Top);

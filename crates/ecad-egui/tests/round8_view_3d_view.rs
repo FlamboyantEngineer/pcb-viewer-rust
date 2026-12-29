@@ -1,6 +1,8 @@
 //! Corner cases of the 3D view: cameras, the first fit and picking.
 #![allow(missing_docs, reason = "a test file has no public items to document")]
 
+mod fixture;
+
 use std::collections::BTreeSet;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -11,36 +13,10 @@ use ecad_model::Board;
 use ecad_model::board::{Component, Model3d, ModelFormat, ModelSource, Track};
 use ecad_model::geometry::{Contour, Point, Shape, mm};
 use ecad_model::layer::{Layer, Side};
+use fixture::Harness;
 use pcb_scene3d::loaders::{LoadedModel, ModelError, ModelKey, ModelLoader, NoModels};
 use pcb_scene3d::mesh::Mesh;
 use pcb_scene3d::{SceneOptions, build_scene};
-
-/// Runs frames of 800 by 600 points without a window.
-#[derive(Default)]
-struct Harness {
-    ctx: egui::Context,
-    events: Vec<egui::Event>,
-}
-
-impl Harness {
-    fn hover(&mut self, x: f32, y: f32) {
-        let at = egui::pos2(x, y);
-        self.events.push(egui::Event::PointerMoved(at));
-    }
-
-    fn frame_only(&mut self, mut ui_fn: impl FnMut(&mut egui::Ui)) {
-        let input = egui::RawInput {
-            screen_rect: Some(egui::Rect::from_min_size(
-                egui::Pos2::ZERO,
-                egui::vec2(800.0, 600.0),
-            )),
-            events: std::mem::take(&mut self.events),
-            ..Default::default()
-        };
-        let mut out = self.ctx.run_ui(input, |ui| ui_fn(ui));
-        out.textures_delta.clear();
-    }
-}
 
 /// A box-shaped part of the given width, depth and height.
 fn body(w: f64, d: f64, h: f64) -> Model3d {
@@ -150,7 +126,7 @@ fn a_camera_at_a_pole_shows_what_one_next_to_it_shows() {
 fn a_scene_that_follows_an_empty_one_is_framed() {
     let framed = |d: &Arc<Scene3dData>| {
         let mut v = Scene3dView::new(d.clone());
-        frame(&mut Harness::default(), &mut v);
+        frame(&mut Harness::new(), &mut v);
         v.camera
     };
     let real = build(&board(100.0, vec![]));
@@ -176,12 +152,12 @@ fn a_scene_that_follows_an_empty_one_is_framed() {
         ("board only", start.clone(), &real),
         ("part only", start.clone(), &loaded),
     ] {
-        let mut h = Harness::default();
+        let mut h = Harness::new();
         let mut v = Scene3dView::new(first);
         // Home has nothing to fit either.
         h.hover(400.0, 300.0);
         frame(&mut h, &mut v);
-        h.events.push(home());
+        h.event(home());
         frame(&mut h, &mut v);
         v.set_data(next.clone());
         frame(&mut h, &mut v);
@@ -190,7 +166,7 @@ fn a_scene_that_follows_an_empty_one_is_framed() {
     // A camera the host restored before the first scene stays.
     let mut camera = OrbitCamera::default();
     camera.distance = 33.0;
-    let mut h = Harness::default();
+    let mut h = Harness::new();
     let mut v = Scene3dView::new(start);
     v.restore_camera(camera);
     frame(&mut h, &mut v);
@@ -215,7 +191,7 @@ fn shown_copper_hides_the_parts_behind_it() {
     });
     let mut v = Scene3dView::new(build(&b));
     v.camera.preset(ViewPreset::Top);
-    let mut h = Harness::default();
+    let mut h = Harness::new();
     for (show_board, show_copper, want) in [
         (true, true, None),
         (true, false, None),
@@ -243,7 +219,7 @@ fn of_two_parts_at_one_place_the_one_drawn_last_is_picked() {
     for preset in [ViewPreset::Top, ViewPreset::Iso] {
         v.camera.preset(preset);
         for x in [-1.2, -0.7, 0.0, 0.3, 1.1] {
-            let got = hover(&mut Harness::default(), &mut v, [x, 0.2, 1.8]);
+            let got = hover(&mut Harness::new(), &mut v, [x, 0.2, 1.8]);
             assert_eq!(got, Some(1), "{preset:?} at {x}");
         }
     }
@@ -304,7 +280,7 @@ fn a_focused_tall_part_is_in_view() {
             v.restore_camera(camera);
             v.camera.preset(ViewPreset::Front);
             v.focus_component(0);
-            frame(&mut Harness::default(), &mut v);
+            frame(&mut Harness::new(), &mut v);
             for z in [bounds.0[2], bounds.1[2]] {
                 let y = v.project([0.0, 0.0, z]).unwrap().y;
                 assert!((0.0..=600.0).contains(&y), "{tall} mm from {start}: {y}");
@@ -326,12 +302,12 @@ fn home() -> egui::Event {
 /// PV-V3D-3.2: Home acts on the view under the pointer and on the one that was clicked.
 #[test]
 fn home_goes_to_the_view_under_the_pointer_or_with_the_focus() {
-    let mut h = Harness::default();
+    let mut h = Harness::new();
     let mut v = Scene3dView::new(build(&board(50.0, vec![])));
     let mut run = |h: &mut Harness, home_key: bool| {
         v.camera.distance = 7.0;
         if home_key {
-            h.events.push(home());
+            h.event(home());
         }
         h.frame_only(|ui| {
             egui::Panel::left("side").exact_size(200.0).show(ui, |_| {});
@@ -348,7 +324,7 @@ fn home_goes_to_the_view_under_the_pointer_or_with_the_focus() {
     run(&mut h, false);
     assert!(run(&mut h, true), "under the pointer");
     for pressed in [true, false] {
-        h.events.push(egui::Event::PointerButton {
+        h.event(egui::Event::PointerButton {
             pos: egui::pos2(500.0, 300.0),
             button: egui::PointerButton::Primary,
             pressed,
@@ -365,7 +341,7 @@ fn home_goes_to_the_view_under_the_pointer_or_with_the_focus() {
 fn home_in_a_text_field_leaves_the_view_alone() {
     let mut v = Scene3dView::new(build(&board(50.0, vec![])));
     let mut text = String::from("hello");
-    let mut h = Harness::default();
+    let mut h = Harness::new();
     let mut run = |h: &mut Harness, v: &mut Scene3dView, focus: bool| {
         h.frame_only(|ui| {
             let field = ui.text_edit_singleline(&mut text);
@@ -382,11 +358,11 @@ fn home_in_a_text_field_leaves_the_view_alone() {
         run(&mut h, &mut v, true);
     }
     v.camera.distance = 7.0;
-    h.events.push(home());
+    h.event(home());
     run(&mut h, &mut v, true);
     assert!((v.camera.distance - 7.0).abs() < 1e-3);
     run(&mut h, &mut v, false);
-    h.events.push(home());
+    h.event(home());
     run(&mut h, &mut v, false);
     assert!(v.camera.distance > 50.0, "{}", v.camera.distance);
 }

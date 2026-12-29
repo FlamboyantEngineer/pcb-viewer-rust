@@ -2,6 +2,8 @@
 //! scene, with the pointer and by calls.
 
 mod fixture;
+#[path = "fixture/shown.rs"]
+mod shown;
 
 #[path = "assembly/aligning.rs"]
 mod aligning;
@@ -25,10 +27,11 @@ use ecad_model::board::{Component, Drill, Hole, Pad, Track};
 use ecad_model::geometry::{Contour, Point, Size, mm};
 use ecad_model::layer::{Layer, LayerSpan};
 use egui::{Event, Key, Modifiers, Pos2, Vec2, vec2};
-use fixture::{Harness, p};
+use fixture::p;
 use pcb_scene3d::loaders::NoModels;
 use pcb_scene3d::mesh::{Mesh, circle};
 use pcb_scene3d::{Material, Scene, SceneOptions, build_scene};
+use shown::Shown;
 
 /// The four instances of [`assembly`].
 const LEFT: u32 = 1;
@@ -158,17 +161,9 @@ fn assembly() -> Scene3dData {
     scene
 }
 
-struct Shown {
-    harness: Harness,
-    view: Scene3dView,
-}
-
 impl Shown {
     fn new(scene: Scene3dData) -> Self {
-        let mut shown = Self {
-            harness: Harness::new(),
-            view: Scene3dView::new(Arc::new(scene)),
-        };
+        let mut shown = Self::showing(Scene3dView::new(Arc::new(scene)));
         ecad_egui::run_unpainted(&shown.harness.ctx);
         shown.frame();
         shown
@@ -183,52 +178,11 @@ impl Shown {
         shown
     }
 
-    fn frame(&mut self) -> Scene3dEvents {
-        let mut events = Scene3dEvents::default();
-        let view = &mut self.view;
-        self.harness
-            .frame_only(|ui| events = view.show(ui, &BTreeSet::new()));
-        events
-    }
-
-    fn seen(&self, p: V3) -> Pos2 {
-        self.view.project(p.map(|v| v as f32)).unwrap()
-    }
-
-    fn move_to(&mut self, at: Pos2) -> Scene3dEvents {
-        self.harness.hover(at.x, at.y);
-        self.frame()
-    }
-
-    fn press(&mut self, at: Pos2) -> Scene3dEvents {
-        self.move_to(at);
-        self.harness.primary(at.x, at.y, true);
-        self.frame()
-    }
-
-    fn release(&mut self, at: Pos2) -> Scene3dEvents {
-        self.harness.primary(at.x, at.y, false);
-        self.frame()
-    }
-
     fn click(&mut self, at: Pos2) -> Scene3dEvents {
         self.press(at);
         let events = self.release(at);
         self.frame();
         events
-    }
-
-    fn key(&mut self, key: Key) -> Scene3dEvents {
-        for pressed in [true, false] {
-            self.harness.event(Event::Key {
-                key,
-                physical_key: None,
-                pressed,
-                repeat: false,
-                modifiers: Modifiers::NONE,
-            });
-        }
-        self.frame()
     }
 
     fn pose(&self, instance: u32) -> Pose {
