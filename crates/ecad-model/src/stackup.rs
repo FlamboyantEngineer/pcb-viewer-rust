@@ -642,6 +642,22 @@ impl SurfaceFinish {
         let name = name.or_else(|| finish_name(&self.material))?;
         known_finishes().into_iter().find(|m| m.name == name)
     }
+
+    /// The usual thickness of this kind of finish, for the kinds of [`known_finishes`]. It is a rough figure: solder of
+    /// [`HASL`](Self::known_material) is anything from 1 to 40 µm. See PV-BOARD-11.15.
+    pub fn nominal_thickness(&self) -> Option<Coord> {
+        let nanometres = match self.known_material()?.name.as_ref() {
+            "ENIG" => 4_570,
+            "ENEPIG" => 4_700,
+            "Hard gold" => 3_300,
+            "Immersion silver" => 250,
+            "Immersion tin" => 1_200,
+            "HASL" | "Lead-free HASL" => 10_000,
+            "OSP" => 400,
+            _ => return None,
+        };
+        Some(nanometres)
+    }
 }
 
 #[cfg(feature = "serde")]
@@ -1121,6 +1137,25 @@ mod tests {
             };
             assert_eq!(finish.kind(), kind, "{name}");
         }
+    }
+
+    /// PV-BOARD-11.15
+    #[test]
+    fn every_known_finish_has_a_nominal_thickness() {
+        for known in known_finishes() {
+            let finish = SurfaceFinish {
+                name: known.name.to_string(),
+                ..SurfaceFinish::default()
+            };
+            assert_eq!(finish.known_material().as_ref(), Some(&known));
+            let thickness = finish.nominal_thickness();
+            assert!(
+                thickness.is_some_and(|t| (250..=10_000).contains(&t)),
+                "{}",
+                known.name
+            );
+        }
+        assert_eq!(SurfaceFinish::default().nominal_thickness(), None);
     }
 
     /// PV-BOARD-11.14

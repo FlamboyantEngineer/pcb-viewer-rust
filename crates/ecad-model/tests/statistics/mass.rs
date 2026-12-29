@@ -524,6 +524,44 @@ fn a_finish_without_a_stated_density_has_that_of_its_kind() {
     assert!(m.missing[0].figures.contains(&MassFigure::Thickness));
 }
 
+/// PV-STAT-21.18: on request a finish that is known by its name only has the usual thickness, which the row tells.
+#[test]
+fn a_finish_has_its_usual_thickness_on_request_only() {
+    let mut options = DetailOptions::default();
+    options.nominal_finish_thickness = true;
+    let mut b = finished_via();
+    let stated = with(&b, &options);
+    assert_eq!(stated, mass(&b));
+    assert!(!row(&stated, MassPart::SurfaceFinish).has_nominal_thickness);
+
+    b.finish_layers = [None, None];
+    b.finish = Some("ENIG".to_owned());
+    assert!(mass(&b).finished.whole.is_none());
+    let m = with(&b, &options);
+    let finish = row(&m, MassPart::SurfaceFinish);
+    close(finish.thickness_um, 4.57);
+    close(finish.volume_mm3, 4.0 * 0.004_57);
+    assert!(finish.has_nominal_thickness);
+    // The stated density of 8 stays, and the totals are assumed for the thickness alone.
+    assert_eq!(finish.density_source, Some(DensitySource::Stated));
+    for total in [
+        Some(&m.finished),
+        m.surface_finish.as_ref(),
+        m.plated_finish.as_ref(),
+    ] {
+        let total = total.expect("a total");
+        assert!(total.whole.is_some());
+        assert_eq!(total.provenance, Provenance::Assumed);
+    }
+    assert!(m.missing.is_empty() && !m.is_estimated);
+
+    // A finish that nothing is known of stays open.
+    b.finish = Some("Special".to_owned());
+    let m = with(&b, &options);
+    assert!(m.finished.whole.is_none());
+    assert!(!row(&m, MassPart::SurfaceFinish).has_nominal_thickness);
+}
+
 /// A block: its mass, centre and size.
 type Block = (f64, [f64; 3], [f64; 3]);
 

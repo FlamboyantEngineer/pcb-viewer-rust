@@ -33,6 +33,10 @@ pub struct DetailOptions {
     /// [`StackEntry::known_material`](crate::layer::StackEntry::known_material). Such a mass is an estimate and is marked as
     /// one. The default is `false`. A surface finish has the density of its kind in any case.
     pub typical_materials: bool,
+    /// Whether a surface finish without a thickness gets the usual one of its kind,
+    /// [`SurfaceFinish::nominal_thickness`](crate::stackup::SurfaceFinish::nominal_thickness). It is a rough figure, and
+    /// totals with it are assumed. The default is `false`.
+    pub nominal_finish_thickness: bool,
 }
 
 impl Default for DetailOptions {
@@ -49,6 +53,7 @@ impl Default for DetailOptions {
             pitch_intervals_mm: vec![0.0, 0.3, 0.4, 0.5, 0.65, 0.8, 1.0, 1.27, 2.0, 2.54, 5.0],
             stagger_reach_mm: 1.0,
             typical_materials: false,
+            nominal_finish_thickness: false,
         }
     }
 }

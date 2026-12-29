@@ -101,6 +101,9 @@ pub struct LayerMass {
     pub substance: String,
     /// Its thickness. `None` when the source has none.
     pub thickness_um: Option<f64>,
+    /// Whether that thickness is the usual one for a finish of this kind, on request: see
+    /// [`DetailOptions::nominal_finish_thickness`](super::DetailOptions::nominal_finish_thickness).
+    pub has_nominal_thickness: bool,
     /// The finished area, without holes.
     pub area_mm2: Option<f64>,
     /// The area times the thickness.
@@ -488,6 +491,8 @@ struct Piece {
     solid: Option<Solid>,
     /// Whether the heights of the solid are known.
     is_placed: bool,
+    /// Whether the usual thickness of a finish stands in for its own.
+    has_nominal_thickness: bool,
     figures: Figures,
 }
 
@@ -893,6 +898,7 @@ impl<'a, 'b> Work<'a, 'b> {
             part,
             substance: substance.clone(),
             thickness_um: slab.thickness.map(|t| t * 1e3),
+            has_nominal_thickness: false,
             area_mm2: area.map(|m| m.area.max(0.0)),
             volume_mm3: volume,
             density_g_cm3: figures.density.map(|(v, _)| v),
@@ -910,6 +916,7 @@ impl<'a, 'b> Work<'a, 'b> {
             area: area.map(|m| m.area.max(0.0)),
             solid,
             is_placed,
+            has_nominal_thickness: false,
             figures,
         });
     }
@@ -949,20 +956,35 @@ impl<'a, 'b> Work<'a, 'b> {
             area: None,
             solid,
             is_placed,
+            has_nominal_thickness: false,
             figures: Figures::default(),
         }
     }
 
-    /// The finish that the source names for each side.
+    /// The finish that the source names for each side, with its usual thickness where that is asked for.
     fn finishes(&self) -> [Option<SurfaceFinish>; 2] {
         self.measured.source.stack().finish.map(|finish| {
             let finish = finish.filter(|f| !is_bare(&f.name))?;
             let thickness = finish.thickness.filter(|&t| t > 0);
+            let nominal = || {
+                finish
+                    .nominal_thickness()
+                    .filter(|_| self.options.nominal_finish_thickness)
+            };
             Some(SurfaceFinish {
-                thickness,
+                thickness: thickness.or_else(nominal),
                 ..finish
             })
         })
+    }
+
+    /// Whether the thickness that [`Self::finishes`] has for a side is not from the source.
+    fn has_nominal_thickness(&self, side: Side) -> bool {
+        let finish = &self.measured.source.stack().finish[side as usize];
+        self.options.nominal_finish_thickness
+            && finish.as_ref().is_some_and(|f| {
+                f.thickness.is_none_or(|t| t <= 0) && f.nominal_thickness().is_some()
+            })
     }
 
     /// The finish on the exposed copper of each side, where the source names one.
@@ -1015,6 +1037,7 @@ impl<'a, 'b> Work<'a, 'b> {
                 part: MassPart::SurfaceFinish,
                 substance: finish.material.clone(),
                 thickness_um: thickness.map(|t| t * 1e3),
+                has_nominal_thickness: self.has_nominal_thickness(side),
                 area_mm2: area,
                 volume_mm3: volume,
                 density_g_cm3: figures.density.map(|(v, _)| v),
@@ -1031,6 +1054,7 @@ impl<'a, 'b> Work<'a, 'b> {
                 area,
                 solid,
                 is_placed,
+                has_nominal_thickness: self.has_nominal_thickness(side),
                 figures,
             });
         }
@@ -1151,7 +1175,7 @@ impl<'a, 'b> Work<'a, 'b> {
             }
         }
         let fabrication = &measured.source.fabrication;
-        for ((side, finish), (solid, is_placed)) in finishes.iter().enumerate().zip(sums) {
+        for ((side, finish), (solid, is_placed)) in SIDES.into_iter().zip(&finishes).zip(sums) {
             if let Some(finish) = finish.as_ref().filter(|_| solid.volume > 0.0) {
                 self.pieces.push(Piece {
                     part: MassPart::SurfaceFinish,
@@ -1160,7 +1184,8 @@ impl<'a, 'b> Work<'a, 'b> {
                     area: None,
                     solid: Some(solid),
                     is_placed,
-                    figures: finish_figures(finish, &fabrication.finishes[side]),
+                    has_nominal_thickness: self.has_nominal_thickness(side),
+                    figures: finish_figures(finish, &fabrication.finishes[side as usize]),
                 });
             }
         }
@@ -1175,6 +1200,7 @@ impl<'a, 'b> Work<'a, 'b> {
                 area: None,
                 solid: None,
                 is_placed: false,
+                has_nominal_thickness: false,
                 figures: finish.map_or_else(Figures::default, |f| {
                     finish_figures(f, &fabrication.finishes[named])
                 }),
@@ -1359,6 +1385,7 @@ impl<'a, 'b> Work<'a, 'b> {
                 area: None,
                 solid: volume.map(|_| solid),
                 is_placed: true,
+                has_nominal_thickness: false,
                 figures: COPPER,
             });
         }
@@ -1431,6 +1458,7 @@ impl<'a, 'b> Work<'a, 'b> {
                 continue;
             };
             out.volume += solid.volume;
+            out.is_estimated |= piece.has_nominal_thickness;
             if let Some((density, from)) = piece.figures.density {
                 out.mass.add(solid, density * 1e-3);
                 let grams = solid.volume * density * 1e-3;

@@ -132,8 +132,11 @@ Tests: `crates/ecad-model/tests/statistics/mass.rs` and those in `solids.rs`.
 - **21.17** A finish without a density in `FabricationData::finishes` gets that of its kind, `SurfaceFinish::known_material`
   (PV-BOARD-11.14), also with `typical_materials` off. `density_source` is then `typical` and the `provenance` of a total
   of `finished` with it is assumed. The structural subtotal and `is_estimated` do not change. A finish of a kind without a
-  figure lacks its density. Nothing stands in for a thickness or a specific heat that the source does not give, so a finish
-  that is known by its name only has a density and no mass.
+  figure lacks its density. Nothing stands in for a specific heat that the source does not give.
+- **21.18** A finish that is known by its name only has a density and no mass, because its thickness is unknown. With
+  `DetailOptions::nominal_finish_thickness`, which is off by default, it gets `SurfaceFinish::nominal_thickness`
+  (PV-BOARD-11.15), on the exposed copper and on walls. `has_nominal_thickness` of its row then tells it, and the totals with it are
+  assumed, also where the density is stated. A stated thickness always wins.
 
 ## Checked with
 

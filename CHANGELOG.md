@@ -38,7 +38,7 @@ The fill of a capped via is what its caps leave of the room, in `protection` as 
 `MassStatistics::finished` has the totals of the board with silkscreen and surface finish, and `missing` what they lack. The
 totals beside it are without those two, as before. `FabricationData::finishes` takes the density of a finish.
 Without one the finish has the density of its kind, such as ENIG or lead-free HASL, from `known_finishes`, and the totals with it
-are marked as assumed. A finish still needs its thickness from the source to have a mass.
+are marked as assumed. `DetailOptions::nominal_finish_thickness`, off by default, does the same for a finish without a thickness.
 
 All parts of the statistics take a hole for a via by the same facts, and `mass` counts the microvias of the records. On a board
 with areas that lack the outer copper, caps close the copper that is there, the border of such an area is no edge of the board for
