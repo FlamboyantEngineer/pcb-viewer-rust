@@ -314,7 +314,7 @@ fn a_line_of_numbers_shrinks_and_then_leaves_the_pin_at_its_free_end() {
             let text = texts(&items).pop().expect("the numbers");
             (text_box(&items, &text), end)
         };
-        let axis = usize::from(direction == 90.0 || direction == 270.0);
+        let axis = usize::from(direction % 180.0 > 1.0);
         let across = |b: &Bounds| b.max[1 - axis] - b.min[1 - axis];
         let (one, _) = line(&["1"]);
         let (few, _) = line(&["1", "9"]);
