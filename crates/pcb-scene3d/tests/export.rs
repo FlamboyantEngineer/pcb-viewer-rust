@@ -11,7 +11,7 @@ use std::f64::consts::PI;
 use std::sync::Arc;
 
 use common::{SIG, at, board, drilled_pad, via};
-use ecad_model::board::{Board, Component, Drill, Hole, Model3d, ModelFormat};
+use ecad_model::board::{Board, Component, Drill, Hole, Model3d, ModelFormat, ModelSource};
 use ecad_model::geometry::{Contour, mm};
 use ecad_model::layer::{Layer, LayerInfo};
 use pcb_scene3d::analysis::{self, AnalysisOptions, HoleRef};
@@ -381,6 +381,46 @@ fn other_formats_and_scaled_models_become_flat_faces_and_what_fails_is_named() {
     assert_eq!((inventory(&file).bodies.len(), left_out.len()), (1, 0));
 }
 
+/// PV-EXPORT-1.6: every component is named whose model is damaged, and files of one name inside a board are apart.
+#[test]
+fn a_model_that_fails_is_named_for_each_component() {
+    let inside = |data: Vec<u8>| Model3d {
+        source: ModelSource::Embedded {
+            name: "own.step".into(),
+            data: data.into(),
+        },
+        ..Model3d::from_path("own.step")
+    };
+    let board = with_models(&[
+        ("U1", Model3d::from_path("bad.step")),
+        ("U2", inside(b"ISO-10303-21;".to_vec())),
+        ("U3", inside(block())),
+        ("U4", Model3d::from_path("bad.step")),
+        ("U5", inside(block())),
+        ("U6", inside(b"ISO-10303-21;".to_vec())),
+    ]);
+    let options = BoardOptions {
+        is_bare_board_hidden: true,
+        ..BoardOptions::default()
+    };
+    let (file, left_out) = exported(&board, &options, &files());
+    let names: Vec<_> = (left_out.iter())
+        .map(|l| (l.component.as_str(), l.model.as_str()))
+        .collect();
+    assert_eq!(
+        names,
+        [
+            ("U1", "bad.step"),
+            ("U2", "own.step"),
+            ("U4", "bad.step"),
+            ("U6", "own.step")
+        ]
+    );
+    let file = String::from_utf8(file).expect("ASCII");
+    assert_eq!(file.matches("MANIFOLD_SOLID_BREP(").count(), 1);
+    assert!(file.contains("'U3'") && file.contains("'U5'"));
+}
+
 /// PV-EXPORT-1.7: an empty board group and a model without a placement contribute no parts.
 #[test]
 fn only_placed_parts_make_an_assembly_nonempty() {
@@ -429,6 +469,23 @@ fn the_highest_ids_are_refused() {
     let mut out = StepAssembly::new("scene");
     let read = out.model_file("block", far.as_bytes(), ModelFormat::Step);
     assert_eq!(read.err(), Some(ModelError::TooLarge("ids")));
+
+    // What was written of a model before its ids were too high is not in the file.
+    let far = text.replace(
+        "ENDSEC;\nEND-ISO",
+        &format!(
+            "#{}=DIRECTION('',(0.,0.,1.));\nENDSEC;\nEND-ISO",
+            u64::MAX / 2 - 9
+        ),
+    );
+    let read = out.model_file("block", far.as_bytes(), ModelFormat::Step);
+    out.place(None, "a", read.expect("a part"), &IDENTITY);
+    let flat = read_bytes(&block(), ModelFormat::Step).expect("draws");
+    let refused = out.model("flat", &flat, &IDENTITY);
+    assert_eq!(refused.err(), Some(ModelError::Empty));
+    let file = String::from_utf8(out.finish()).expect("ASCII");
+    assert!(!file.contains("'flat'"));
+    assert_eq!(inventory(file.as_bytes()).bodies.len(), 1);
 }
 
 /// PV-EXPORT-1.1, 1.2: a file of this crate goes into another one, with groups in groups.
