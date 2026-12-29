@@ -5,10 +5,10 @@ use std::collections::BTreeSet;
 #[cfg(feature = "serde")]
 use serde::{Deserialize, Serialize};
 
-use super::area::Region;
+use super::area::{Region, millimetres};
 use super::boxes::Boxes;
 use super::holes::{Bore, LocalPeaks, known_sum, row_of, weakest};
-use super::measure::{Land, millimetres, outer_layer};
+use super::measure::{Land, outer_layer};
 use super::rings::LandIndex;
 use super::{DetailOptions, LocalPeak, Measurements, Provenance, Share};
 use crate::board::HoleFill;
@@ -450,10 +450,10 @@ impl ProtectionStatistics {
                 if !measured.passes(bore, outer_layer(side)) {
                     continue;
                 }
-                via.meets[s] = lands[s].meets(bore, &hole);
+                via.meets[s] = lands[s].meets(bore, hole);
                 if let Some(openings) = openings[s] {
-                    via.cover[s] = Some(openings.cover(&hole));
-                    let land = own_land(&lands[s], bore, &hole);
+                    via.cover[s] = Some(openings.cover(hole));
+                    let land = own_land(&lands[s], bore, hole);
                     let cover = land.map(|land| openings.cover(&land));
                     count_cover(&mut out.land_artwork[s], cover);
                 }

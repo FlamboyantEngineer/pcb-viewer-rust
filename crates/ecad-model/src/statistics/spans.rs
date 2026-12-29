@@ -5,12 +5,10 @@ use std::collections::{BTreeMap, BTreeSet};
 #[cfg(feature = "serde")]
 use serde::{Deserialize, Serialize};
 
-use super::area::{Region, Xy};
+use super::area::{Region, Xy, millimetres};
 use super::boxes::Boxes;
-use super::edges::Edges;
 use super::figures::least;
 use super::holes::{Bore, weakest};
-use super::measure::millimetres;
 use super::{DetailOptions, Distribution, Located, Measurements, Provenance};
 use crate::board::NetId;
 use crate::layer::{Layer, LayerSpan};
@@ -153,8 +151,7 @@ struct Pieces {
 
 impl Pieces {
     fn new(measured: &Measurements<'_>, layer: Layer, vias: &[Via]) -> Option<Self> {
-        let pieces: Vec<Region> = measured.copper_area(layer)?.pieces().collect();
-        let edges = Edges::new(pieces.iter().enumerate());
+        let copper = measured.split(layer)?;
         let mut of = BTreeMap::new();
         // Vias whose hole leaves no edge near them, by height: a cap, or an option, leaves the copper whole.
         let mut whole: Vec<(Xy, usize)> = Vec::new();
@@ -163,14 +160,19 @@ impl Pieces {
                 continue;
             }
             let limit = via.bore.radius() + COAXIAL;
-            if let Some(own) = edges.from_place(via.center, limit, |_| true) {
+            if let Some(own) = copper.edges.from_place(via.center, limit, |_| true) {
                 of.insert(i, own.tag);
             } else {
                 whole.push((via.center, i));
             }
         }
         whole.sort_by(|(a, _), (b, _)| a[1].total_cmp(&b[1]));
-        for (piece, region) in pieces.iter().enumerate().filter(|_| !whole.is_empty()) {
+        for (piece, region) in copper
+            .regions
+            .iter()
+            .enumerate()
+            .filter(|_| !whole.is_empty())
+        {
             of.extend(inside(region, &whole).map(|via| (via, piece)));
         }
         let source = measured.source;

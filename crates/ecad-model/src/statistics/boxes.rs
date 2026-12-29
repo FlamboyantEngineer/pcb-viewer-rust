@@ -1,7 +1,7 @@
 //! Boxes filed by place, to find what comes near something without asking everything.
 
 use super::area::Xy;
-use super::edges::box_gap;
+use crate::plane2d::length;
 
 /// `[min x, min y, max x, max y]` of some places. The minimum is above the maximum without one.
 pub(super) fn bounds_of(places: impl IntoIterator<Item = Xy>) -> [f64; 4] {
@@ -14,6 +14,29 @@ pub(super) fn bounds_of(places: impl IntoIterator<Item = Xy>) -> [f64; 4] {
     places.into_iter().fold(none, |b, [x, y]| {
         [b[0].min(x), b[1].min(y), b[2].max(x), b[3].max(y)]
     })
+}
+
+/// The box around some boxes, as [`bounds_of`].
+pub(super) fn around<'a>(boxes: impl IntoIterator<Item = &'a [f64; 4]>) -> [f64; 4] {
+    boxes.into_iter().fold(bounds_of([]), |a, b| {
+        [
+            a[0].min(b[0]),
+            a[1].min(b[1]),
+            a[2].max(b[2]),
+            a[3].max(b[3]),
+        ]
+    })
+}
+
+/// How far two boxes are apart.
+pub(super) fn box_gap(a: [f64; 4], b: [f64; 4]) -> f64 {
+    let apart = |k: usize| (b[k] - a[k + 2]).max(a[k] - b[k + 2]).max(0.0);
+    length([apart(0), apart(1)])
+}
+
+/// Whether two boxes meet, or come within `margin` of each other along both axes.
+pub(super) fn is_near(a: [f64; 4], b: [f64; 4], margin: f64) -> bool {
+    (0..2).all(|k| a[k] <= b[k + 2] + margin && a[k + 2] >= b[k] - margin)
 }
 
 /// How many boxes a node of the tree holds.
@@ -52,9 +75,6 @@ impl Boxes {
         let (tags, mut last): (Vec<usize>, Vec<[f64; 4]>) = sorted.into_iter().unzip();
         let mut levels = Vec::new();
         while last.len() > 1 {
-            let around = |boxes: &[[f64; 4]]| {
-                bounds_of(boxes.iter().flat_map(|b| [[b[0], b[1]], [b[2], b[3]]]))
-            };
             let next = last.chunks(FAN).map(around).collect();
             levels.push(std::mem::replace(&mut last, next));
         }
@@ -71,22 +91,25 @@ impl Boxes {
 
     /// The numbers of the boxes that come within `margin` of `box_`, in their order.
     pub fn near(&self, box_: [f64; 4], margin: f64) -> impl Iterator<Item = usize> + use<> {
-        let is_near = |b: &[f64; 4]| {
-            (0..2).all(|k| b[k] <= box_[k + 2] + margin && b[k + 2] >= box_[k] - margin)
-        };
         let mut found = Vec::new();
+        self.visit(box_, margin, |i| found.push(i));
+        found.sort_unstable();
+        found.into_iter()
+    }
+
+    /// Calls `visit` with the numbers of the boxes that come within `margin` of `box_`, in no order.
+    pub fn visit(&self, box_: [f64; 4], margin: f64, mut visit: impl FnMut(usize)) {
         // The highest level has one node at most.
         let mut open = vec![(self.levels.len() - 1, 0)];
         while let Some((level, node)) = open.pop() {
-            for (i, _) in self.within(level, node).filter(|(_, b)| is_near(b)) {
+            let boxes = self.within(level, node);
+            for (i, _) in boxes.filter(|(_, b)| is_near(**b, box_, margin)) {
                 match level.checked_sub(1) {
                     Some(below) => open.push((below, i)),
-                    None => found.extend(self.tags.get(i)),
+                    None => self.tags.get(i).copied().into_iter().for_each(&mut visit),
                 }
             }
         }
-        found.sort_unstable();
-        found.into_iter()
     }
 
     /// The box that `measure` finds nearest to `box_`, no further than `limit`, and what it says of it: the distance,
@@ -152,10 +175,9 @@ mod tests {
         for (place, margin) in [([50.0, 50.0, 52.0, 51.0], 0.0), ([0.0, 0.0, 9.0, 0.0], 3.0)] {
             let mut found: Vec<usize> = filed.near(place, margin).collect();
             found.sort_unstable();
-            let is_near = |b: &[f64; 4]| {
-                (0..2).all(|k| b[k] <= place[k + 2] + margin && b[k + 2] >= place[k] - margin)
-            };
-            let expected: Vec<usize> = (0..400).filter(|&i| is_near(&boxes[i])).collect();
+            let expected: Vec<usize> = (0..400)
+                .filter(|&i| is_near(boxes[i], place, margin))
+                .collect();
             assert_eq!(found, expected);
             assert_ne!(found, [0_usize; 0]);
         }

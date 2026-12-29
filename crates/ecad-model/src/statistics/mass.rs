@@ -751,7 +751,7 @@ impl<'a, 'b> Work<'a, 'b> {
     }
 
     fn moments(&self, region: &Region) -> Moments {
-        region.merged().moments(self.plated.origin)
+        region.as_merged().moments(self.plated.origin)
     }
 
     /// The board of a section without the holes of these spans.
@@ -1055,7 +1055,7 @@ impl<'a, 'b> Work<'a, 'b> {
                 Some(false)
             } else if let Some(mask) = &masks[s] {
                 let hole = measured.hole(bore);
-                Some(mask.iter().any(|m| m.cover(&hole) != Cover::Covered))
+                Some(mask.iter().any(|m| m.cover(hole) != Cover::Covered))
             } else {
                 record.and_then(|r| r.tented).map(|tented| !tented[s])
             }

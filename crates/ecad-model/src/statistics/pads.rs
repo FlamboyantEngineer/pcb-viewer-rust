@@ -16,7 +16,7 @@ use crate::board::{Board, PadCopper, PadKind, PadShape};
 use crate::fabrication::{Evidence, HoleFunction, LandFunction};
 use crate::geometry::{BBox, Coord, Point, Size};
 use crate::layer::Side;
-use crate::length::Sets;
+use crate::sets::Sets;
 use crate::{Diagnostic, Owner};
 
 /// How a pad takes its part.

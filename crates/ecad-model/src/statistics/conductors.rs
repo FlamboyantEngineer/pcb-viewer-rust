@@ -5,12 +5,12 @@ use std::collections::BTreeSet;
 #[cfg(feature = "serde")]
 use serde::{Deserialize, Serialize};
 
-use super::area::{Region, Xy, point};
+use super::area::{Region, Xy, millimetres, point};
 use super::edges::{Edges, Gap, Width, has_space, runs_by};
 use super::fabric::{Fabric, Union};
 use super::figures::least;
 use super::holes::Bore;
-use super::measure::{Feature, millimetres, note};
+use super::measure::{Feature, note};
 use super::pieces::{LayerPieces, are_apart, filled};
 use super::strokes::Conductors;
 use super::{
@@ -264,7 +264,7 @@ fn limit_completeness(measured: &Measurements<'_>, layers: &[ConductorLayer]) ->
         let all = layers.iter().map(|layer| {
             let is_bare = || {
                 let pieces = measured.pieces().get(&layer.layer);
-                pieces.is_some_and(|p| p.regions.is_empty())
+                pieces.is_some_and(|p| p.copper.regions.is_empty())
             };
             match of(layer) {
                 Some(spread) => spread.completeness,
@@ -291,7 +291,7 @@ fn limit_completeness(measured: &Measurements<'_>, layers: &[ConductorLayer]) ->
 /// A hole and the copper that belongs to it.
 struct Drilled<'a> {
     bore: &'a Bore,
-    region: Region,
+    region: &'a Region,
     /// `None` when it is not known.
     plated: Option<bool>,
     nets: Vec<NetId>,
@@ -463,7 +463,7 @@ impl Finder<'_> {
             self.gaps(&mut out, &sheet);
             let to_board = |edges: &Option<Edges>| {
                 let edges = edges.as_ref()?;
-                let ways = pieces.regions.iter();
+                let ways = pieces.copper.regions.iter();
                 let ways = ways.map(|r| edges.from_area(r, self.reach, |_| true));
                 let ways = ways.map(|gap| (gap, None));
                 Some(self.of_objects(&sheet, ways, || !edges.is_empty()))
@@ -588,11 +588,11 @@ impl Finder<'_> {
     fn widths(&self, out: &mut ConductorLayer, sheet: &Sheet<'_>) {
         let pieces = sheet.pieces;
         let plated = self.holes.iter().filter(|h| h.plated != Some(false));
-        let solid = filled(&pieces.regions, plated.map(|h| &h.region));
+        let solid = filled(&pieces.copper.regions, plated.map(|h| h.region));
         let edges = Edges::new(solid.iter().enumerate());
         let (all, necks) = edges.widths_and_necks(self.step, self.reach);
         let beyond = all.count_beyond();
-        let mut is_wide = vec![false; pieces.regions.len()];
+        let mut is_wide = vec![false; pieces.copper.regions.len()];
         for place in &all.beyond {
             is_wide[place.tag] = true;
         }
@@ -606,7 +606,7 @@ impl Finder<'_> {
         let necks = necks.iter().map(|w| (Some(gap_of(w)), None));
         out.neck = self.of_objects(sheet, necks, || true);
         settle(&mut out.neck, beyond);
-        let mut narrowest = vec![None::<Gap>; pieces.regions.len()];
+        let mut narrowest = vec![None::<Gap>; pieces.copper.regions.len()];
         for width in &widths {
             let best = &mut narrowest[width.tags[0]];
             if best.is_none_or(|b| width.width < b.width) {
@@ -623,7 +623,7 @@ impl Finder<'_> {
 
     fn gaps(&self, out: &mut ConductorLayer, sheet: &Sheet<'_>) {
         let pieces = sheet.pieces;
-        let solid = filled(&pieces.regions, self.holes.iter().map(|h| &h.region));
+        let solid = filled(&pieces.copper.regions, self.holes.iter().map(|h| h.region));
         let edges = Edges::new(solid.iter().enumerate());
         let gaps = edges.gaps(self.step, self.reach);
         let beyond = gaps.count_beyond();
@@ -729,12 +729,16 @@ impl Finder<'_> {
         counts: impl Fn(usize) -> bool,
     ) -> Option<Gap> {
         if hole.bore.drill.slot_length.is_some() {
-            return pieces.edges.from_area(&hole.region, self.reach, counts);
+            return pieces
+                .copper
+                .edges
+                .from_area(hole.region, self.reach, counts);
         }
         // The shortest way from a round wall lies on a line from its centre.
         let radius = hole.bore.drill.diameter as f64 / 2e6;
         let center = millimetres(hole.bore.center);
         let gap = pieces
+            .copper
             .edges
             .from_place(center, self.reach + radius, counts)?;
         let share = (radius / gap.width).min(1.0);
@@ -775,7 +779,7 @@ impl Finder<'_> {
             let counts = |piece: usize| !is_plated || is_apart(piece) != Some(false);
             let center: Xy = millimetres(hole.bore.center);
             // Copper over a hole that a cap closes, or that is not taken out, is no distance away.
-            let over = pieces.edges.around(center).filter(|&p| counts(p));
+            let over = pieces.copper.edges.around(center).filter(|&p| counts(p));
             let way = match over {
                 Some(tag) => Some(Gap {
                     width: 0.0,
@@ -795,7 +799,7 @@ impl Finder<'_> {
                 plated_holes.push(hole);
             }
         }
-        let count = pieces.regions.len();
+        let count = pieces.copper.regions.len();
         let doubtful = uncertain.len();
         out.to_unplated_hole = self.of_objects(sheet, unplated, || count > 0);
         out.to_plated_hole = self.of_objects(sheet, plated, || {

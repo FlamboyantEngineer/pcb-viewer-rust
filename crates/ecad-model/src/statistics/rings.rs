@@ -6,12 +6,12 @@ use std::collections::BTreeMap;
 #[cfg(feature = "serde")]
 use serde::{Deserialize, Serialize};
 
-use super::area::{Region, Xy, point};
+use super::area::{Region, Xy, millimetres, point};
 use super::drilling::BasisCounts;
-use super::edges::{Edges, Gap, nearest_on};
+use super::edges::{Edges, Gap};
 use super::figures::least;
 use super::holes::Bore;
-use super::measure::{Land, millimetres, note};
+use super::measure::{Land, note};
 use super::{
     Completeness, DetailOptions, Distribution, Interval, Located, Measurements, intervals,
 };
@@ -20,6 +20,7 @@ use crate::fabrication::{DiameterBasis, HoleFunction, LandFunction};
 use crate::geometry::Point;
 use crate::layer::Layer;
 use crate::plane::is_negative_plane;
+use crate::plane2d::nearest_on;
 use crate::{Diagnostic, Owner};
 
 /// What a hole has around it on a copper layer that it passes.
@@ -458,7 +459,7 @@ struct Survey<'a> {
     layer: Layer,
     lands: LandIndex<'a>,
     /// The finished copper. `None` for a plane without an edge.
-    copper: Option<Edges>,
+    copper: Option<&'a Edges>,
     reach: f64,
     /// The reach that is asked for, which `reach` is a hair above.
     stated_reach: f64,
@@ -513,7 +514,7 @@ impl Survey<'_> {
             row.set(ring.distances());
             [row.finished, row.drilled] =
                 radii.map(|radius| Some(self.ring(&hole.with(radius?), land, tag)?.distances()));
-        } else if let Some(copper) = &self.copper {
+        } else if let Some(copper) = self.copper {
             let widest = radii.into_iter().flatten().fold(hole.radius, f64::max);
             let bare = self.bare(&hole, center, copper, widest);
             row.state = bare.state;
@@ -719,7 +720,7 @@ impl RingStatistics {
                     source: measured.source,
                     layer,
                     lands: LandIndex::of(measured, layer),
-                    copper: copper.map(|c| Edges::new([(0, c)])),
+                    copper: measured.split(layer).map(|s| &s.edges),
                     reach: options.reach(),
                     stated_reach: options.stated_reach(),
                     // A chord may be the tolerance beside its curve on both sides of a distance.

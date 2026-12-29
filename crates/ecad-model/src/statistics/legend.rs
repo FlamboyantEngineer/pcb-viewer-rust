@@ -3,10 +3,10 @@
 #[cfg(feature = "serde")]
 use serde::{Deserialize, Serialize};
 
-use super::area::{Region, Xy, point};
+use super::area::{Region, Xy, millimetres, point};
 use super::artwork::{Pieces, WidthSpread, distance, located, overlap_pieces, place_in};
 use super::edges::Edges;
-use super::measure::{millimetres, note, outer_layer};
+use super::measure::{note, outer_layer};
 use super::{DetailOptions, Located, Measurements, percent};
 use crate::board::Graphic;
 use crate::geometry::Point;

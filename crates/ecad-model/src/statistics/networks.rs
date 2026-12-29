@@ -5,7 +5,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 #[cfg(feature = "serde")]
 use serde::{Deserialize, Serialize};
 
-use super::area::{Region, point};
+use super::area::{Region, millimetres, point};
 use super::artwork::Pieces;
 use super::boxes::Boxes;
 use super::edges::{Edges, Gap};
@@ -13,7 +13,7 @@ pub use super::fabric::UncertainJoin;
 use super::fabric::{Barrel, Fabric, PieceNets, Union};
 use super::figures::{Completeness, Located, Share, least};
 use super::holes::Bore;
-use super::measure::{Land, millimetres, note, outer_layer};
+use super::measure::{Land, note, outer_layer};
 use super::solids::missing_dielectrics;
 use super::{DetailOptions, Measurements};
 use crate::board::{Graphic, NetId, TestPoint, Track};

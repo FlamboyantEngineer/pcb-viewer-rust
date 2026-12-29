@@ -5,13 +5,13 @@ use std::collections::BTreeSet;
 #[cfg(feature = "serde")]
 use serde::{Deserialize, Serialize};
 
-use super::area::{Region, Xy, point};
+use super::area::{Region, Xy, millimetres, point};
 use super::artwork::{
     Pieces, WidthSpread, WindowCoverage, Windows, distance, located, micrometres, overlap_pieces,
     place_in,
 };
 use super::edges::{Edges, Gap, Width, Widths, has_space};
-use super::measure::{Land, millimetres, note, outer_layer};
+use super::measure::{Land, note, outer_layer};
 use super::{DetailOptions, Distribution, Located, Measurements, MinimumState};
 use crate::board::NetId;
 use crate::fabrication::{LandDefinition, LandFunction};
@@ -348,7 +348,7 @@ fn shown_lands(
     let show = |land: &Land| {
         let region = match clip {
             Some(board) => land.region.within(board),
-            None => land.region.merged(),
+            None => land.region.clone(),
         };
         let least = region.perimeter() * strip;
         let near = pieces.near(region.bounds());

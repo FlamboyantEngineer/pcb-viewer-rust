@@ -5,20 +5,20 @@ use std::collections::BTreeSet;
 #[cfg(feature = "serde")]
 use serde::{Deserialize, Serialize};
 
-use super::area::{Region, Xy, point};
+use super::area::{Region, Xy, millimetres, point};
 use super::back_drills::BackDrillStatistics;
 use super::boxes::bounds_of;
 pub use super::coincident::HoleConflicts;
-use super::edges::{Edges, between};
+use super::edges::Edges;
 use super::holes::{
     Bore, LocalPeaks, Opening, SLOT_ROUNDING, known_sum, ordered, row_of, told_sum, weakest,
 };
-use super::measure::millimetres;
 use super::{DetailOptions, Distribution, LocalPeak, Located, Measurements, Provenance};
 use crate::fabrication::{DiameterBasis, HoleFunction};
 use crate::geometry::{Coord, Point};
 use crate::layer::{Layer, LayerSpan};
 use crate::outline;
+use crate::plane2d::between;
 use crate::stackup::ViaKind;
 use crate::{Diagnostic, Owner};
 

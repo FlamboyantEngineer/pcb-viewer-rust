@@ -13,14 +13,13 @@ use std::sync::Arc;
 use serde::{Deserialize, Serialize};
 
 use super::Measurements;
-use super::area::{Region, Xy};
-use super::edges::Edges;
+use super::area::{Region, Xy, millimetres};
 use super::holes::Bore;
-use super::measure::millimetres;
+use super::pieces::Split;
 use crate::board::NetId;
 use crate::geometry::Point;
 use crate::layer::{Layer, LayerSpan};
-use crate::length::Sets;
+use crate::sets::Sets;
 use crate::{Owner, statistics::solids};
 
 /// Copper this near to a wall or a land touches it, millimetres. It is above what rounding does to a corner.
@@ -29,31 +28,20 @@ const TOUCH: f64 = 1e-3;
 /// The connected copper of one layer.
 struct Sheet {
     layer: Layer,
-    pieces: Arc<Vec<Region>>,
-    edges: Arc<Edges>,
+    copper: Arc<Split>,
     /// The number of its first piece among those of all layers.
     first: usize,
 }
 
 impl Sheet {
-    fn new(layer: Layer, copper: &Region, first: usize) -> Self {
-        let pieces: Vec<Region> = copper.pieces().collect();
-        Self {
-            layer,
-            edges: Arc::new(Edges::new(pieces.iter().enumerate())),
-            pieces: Arc::new(pieces),
-            first,
-        }
-    }
-
     /// The piece that a place lies in.
     fn around(&self, p: Xy) -> Option<usize> {
-        self.edges.around(p)
+        self.copper.edges.around(p)
     }
 
     /// The pieces that an area touches or lies in.
     fn joined(&self, area: &Region) -> Vec<usize> {
-        let mut found = self.edges.touching(area, TOUCH);
+        let mut found = self.copper.edges.touching(area, TOUCH);
         if found.is_empty() {
             let corner = area.rings().next().and_then(|r| r.first()).copied();
             found.extend(corner.and_then(|p| self.around(p)));
@@ -193,10 +181,13 @@ impl Fabric {
         let mut sheets = Vec::new();
         let mut count = 0;
         for layer in measured.copper_layers() {
-            if let Some(copper) = measured.copper_area(layer) {
-                let sheet = Sheet::new(layer, copper, count);
-                count += sheet.pieces.len();
-                sheets.push(sheet);
+            if let Some(copper) = measured.split(layer) {
+                sheets.push(Sheet {
+                    layer,
+                    copper: Arc::clone(copper),
+                    first: count,
+                });
+                count += copper.regions.len();
             }
         }
         let mut sets = Sets::new(count);
@@ -230,7 +221,8 @@ impl Fabric {
                     // Copper of the net can lie inside a piece that other objects make larger, but nearly always the
                     // first corner is on its boundary.
                     let corner = part.rings().next().and_then(|r| r.first()).copied();
-                    let near = corner.and_then(|p| sheet.edges.from_place(p, TOUCH, |_| true));
+                    let near =
+                        corner.and_then(|p| sheet.copper.edges.from_place(p, TOUCH, |_| true));
                     let piece = near
                         .map(|gap| gap.tag)
                         .or_else(|| corner.and_then(|p| sheet.around(p)));
@@ -287,7 +279,7 @@ impl Fabric {
                 let mut wider = wider.into_iter().flatten();
                 let widest = wider.find(|b| b.span.contains(sheet.layer));
                 let widest = widest.map(|b| measured.hole(b));
-                for i in sheet.edges.touching(widest.as_ref().unwrap_or(&own), TOUCH) {
+                for i in sheet.copper.edges.touching(widest.unwrap_or(own), TOUCH) {
                     if !pieces.contains(&(i + sheet.first)) {
                         pieces.push(i + sheet.first);
                     }
@@ -389,18 +381,13 @@ impl Fabric {
     /// Whether something joins each piece of a layer to another layer, in the order of the pieces of its copper.
     pub fn reach(&self, layer: Layer) -> &[Reach] {
         let sheet = self.sheets.iter().find(|s| s.layer == layer);
-        let own = sheet.and_then(|s| self.reach.get(s.first..s.first + s.pieces.len()));
+        let own = sheet.and_then(|s| self.reach.get(s.first..s.first + s.copper.regions.len()));
         own.unwrap_or_default()
     }
 
-    /// The pieces of a layer with their edges, and the number of the first. `None` where its copper is unknown.
-    pub fn sheet(&self, layer: Layer) -> Option<(Arc<Vec<Region>>, Arc<Edges>, usize)> {
-        let sheet = self.sheets.iter().find(|s| s.layer == layer)?;
-        Some((
-            Arc::clone(&sheet.pieces),
-            Arc::clone(&sheet.edges),
-            sheet.first,
-        ))
+    /// The number of the first piece of a layer. `None` where its copper is unknown.
+    pub fn first(&self, layer: Layer) -> Option<usize> {
+        Some(self.sheets.iter().find(|s| s.layer == layer)?.first)
     }
 
     /// The number of the barrel of a hole, by the number of the hole.
@@ -424,7 +411,7 @@ impl Fabric {
     /// Whether a piece is a disc around a place and nothing more, like a land that no conductor reaches.
     pub fn is_bare_land(&self, piece: usize, center: Point) -> bool {
         let of = self.sheets.iter().rev().find(|s| s.first <= piece);
-        let region = of.and_then(|s| s.pieces.get(piece - s.first));
+        let region = of.and_then(|s| s.copper.regions.get(piece - s.first));
         let Some(outline) = region.and_then(|r| r.rings().next()) else {
             return false;
         };
@@ -477,7 +464,7 @@ impl PieceNets {
     /// The nets that touch or lie in copper of another known net on a layer.
     pub fn shared_nets(&self, fabric: &Fabric, layer: Layer) -> BTreeSet<NetId> {
         let sheet = fabric.sheets.iter().find(|s| s.layer == layer);
-        let own = sheet.map(|s| s.first..s.first + s.pieces.len());
+        let own = sheet.map(|s| s.first..s.first + s.copper.regions.len());
         let own = own.and_then(|range| self.0.get(range));
         let shared = own.into_iter().flatten().filter(|nets| nets.len() > 1);
         shared.flatten().copied().collect()

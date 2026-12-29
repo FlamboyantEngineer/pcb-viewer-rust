@@ -1,14 +1,15 @@
 //! The holes of a board: how many of each kind, and those to plug.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::sync::OnceLock;
 
-use super::area::{Xy, point};
+use super::area::{Region, Xy, millimetres, point};
 use super::boxes::bounds_of;
 use super::coincident::{HoleConflicts, basis_of};
 use super::density::has_enough_board;
 use super::edges::{Edges, Grid};
 use super::figures::LocalPeak;
-use super::measure::{millimetres, note};
+use super::measure::note;
 use super::solids::missing_dielectrics;
 use super::{DetailOptions, DrillCount, HolesToPlug, Measurements, PlugHole, Provenance};
 use crate::board::{Board, Drill, NetId, StackRegion, ViaProtection};
@@ -38,6 +39,8 @@ pub(super) struct Bore {
     pub ends: [Layer; 2],
     pub protection: ViaProtection,
     pub contour: Contour,
+    /// Its opening, which [`Measurements::hole`] makes when it is first asked for.
+    pub area: OnceLock<Region>,
 }
 
 impl Bore {
@@ -58,6 +61,7 @@ impl Bore {
             center,
             place: center,
             contour: drill.contour(position, rotation),
+            area: OnceLock::new(),
             drill: Drill {
                 slot_length,
                 ..drill

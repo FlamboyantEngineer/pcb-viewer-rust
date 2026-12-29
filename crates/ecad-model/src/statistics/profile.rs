@@ -5,11 +5,11 @@ use std::f64::consts::{FRAC_PI_2, PI};
 #[cfg(feature = "serde")]
 use serde::{Deserialize, Serialize};
 
-use super::area::{Region, Xy, point};
+use super::area::{Region, Xy, millimetres, point};
 use super::edges::{Edges, Gap, neck_at_corners};
 use super::figures::least;
 use super::holes::Bore;
-use super::measure::{millimetres, note};
+use super::measure::note;
 use super::{DetailOptions, Located, Measurements, percent};
 use crate::Diagnostic;
 use crate::geometry::{Contour, PathSegment, Point};

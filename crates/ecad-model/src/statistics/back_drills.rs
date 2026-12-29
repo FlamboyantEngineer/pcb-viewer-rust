@@ -8,18 +8,18 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 #[cfg(feature = "serde")]
 use serde::{Deserialize, Serialize};
 
-use super::area::{Region, Xy, point};
+use super::area::{Region, Xy, millimetres, point};
 use super::boxes::Boxes;
 use super::drilling::{TOUCH, along, share_depth};
-use super::edges::{Edges, Gap, between};
+use super::edges::{Edges, Gap};
 use super::figures::least;
 use super::holes::{Bore, Opening, told_sum};
-use super::measure::millimetres;
 use super::solids::Slab;
 use super::{Completeness, DetailOptions, Located, Measurements, Provenance};
 use crate::fabrication::{DiameterBasis, HoleFunction};
 use crate::geometry::Point;
 use crate::layer::{Layer, LayerSpan, StackMaterial};
+use crate::plane2d::between;
 use crate::{Diagnostic, Owner};
 
 /// A plated hole with the back drills that widen it.
@@ -508,7 +508,7 @@ impl Near {
 struct Survey<'m> {
     measured: &'m Measurements<'m>,
     /// The finished copper of the layers that back drills pass.
-    copper: BTreeMap<Layer, Edges>,
+    copper: BTreeMap<Layer, &'m Edges>,
     holes: Boxes,
     board: Option<Edges>,
     reach: f64,
@@ -520,9 +520,9 @@ impl<'m> Survey<'m> {
     fn new(measured: &'m Measurements<'m>, drills: &[&Bore], options: &DetailOptions) -> Self {
         let layers = measured.copper_layers().into_iter();
         let passed = layers.filter(|&l| drills.iter().any(|d| measured.passes(d, l)));
-        let edges = |l| Some((l, Edges::new([(0, measured.copper_area(l)?)])));
+        let edges = |l| Some((l, &measured.split(l)?.edges));
         let bores = measured.bores.iter();
-        let boxes = bores.map(|b| Region::contour(&b.contour, measured.options.tolerance).bounds());
+        let boxes = bores.map(|b| measured.hole(b).bounds());
         Self {
             measured,
             copper: passed.filter_map(edges).collect(),
@@ -693,9 +693,9 @@ impl BackDrillStatistics {
         for drill in drills {
             let opening = measured.hole(drill);
             let gaps = [
-                survey.to_copper(drill, &opening),
-                survey.to_holes(drill, &opening),
-                survey.to_edge(drill, &opening),
+                survey.to_copper(drill, opening),
+                survey.to_holes(drill, opening),
+                survey.to_edge(drill, opening),
             ];
             near.insert(drill.owner, gaps);
         }

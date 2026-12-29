@@ -110,7 +110,7 @@ impl CopperStatistics {
                 free_percent: part.map(|p| 100.0 - p),
                 boundary_mm: boundary,
                 boundary_mm_per_mm2: boundary.zip(whole.filter(|&w| w > 0.0)).map(|(b, w)| b / w),
-                regions: pieces.map(|p| p.regions.len()),
+                regions: pieces.map(|p| p.copper.regions.len()),
                 undecided_regions: match &sorted {
                     Some(s) if are_lands_known => s.uncertain.len(),
                     Some(s) => s.uncertain.len() + s.apart.len(),
@@ -178,7 +178,12 @@ struct Sorted<'a> {
 fn sort<'a>(measured: &Measurements<'_>, layer: Layer, pieces: &'a LayerPieces) -> Sorted<'a> {
     let mut out = Sorted::default();
     let reach = measured.fabric().reach(layer);
-    let pieces = pieces.regions.iter().zip(&pieces.has_land).zip(reach);
+    let pieces = pieces
+        .copper
+        .regions
+        .iter()
+        .zip(&pieces.has_land)
+        .zip(reach);
     for ((region, _), reach) in pieces.filter(|((_, has_land), _)| !**has_land) {
         match reach {
             Reach::No => out.apart.push(region),

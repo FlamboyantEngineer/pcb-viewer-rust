@@ -2,15 +2,15 @@
 
 use std::borrow::Cow;
 use std::collections::BTreeMap;
-use std::sync::OnceLock;
+use std::sync::{Arc, OnceLock};
 
-use super::area::{Region, Xy};
+use super::area::{Region, millimetres};
 use super::artwork::Pieces;
 use super::back_drills::BackDrilled;
 use super::boxes::Boxes;
 use super::fabric::Fabric;
 use super::holes::{self, BackDrills, Bore};
-use super::pieces::LayerPieces;
+use super::pieces::{LayerPieces, Split};
 use super::plating::Plated;
 use super::protection::Openings;
 use super::{Provenance, StackSums, StatisticsOptions, Surface, solids};
@@ -49,6 +49,7 @@ const LAND_DETAIL: f64 = 20.0;
 #[derive(Default)]
 struct Kept {
     copper: OnceLock<Option<Region>>,
+    split: OnceLock<Option<Arc<Split>>>,
     features: OnceLock<Vec<Feature>>,
     nets: OnceLock<BTreeMap<Option<NetId>, Region>>,
     lands: OnceLock<Vec<Land>>,
@@ -223,14 +224,16 @@ impl<'a> Measurements<'a> {
     pub(super) fn all_holes(&self, which: impl Fn(&Bore) -> bool) -> Region {
         let mut holes = Region::default();
         for bore in self.bores.iter().filter(|b| which(b)) {
-            holes.add(self.hole(bore));
+            holes.add(self.hole(bore).clone());
         }
         holes
     }
 
-    /// The opening of one hole.
-    pub(super) fn hole(&self, bore: &Bore) -> Region {
-        Region::contour(&bore.contour, self.options.tolerance)
+    /// The opening of one of the holes. It is made once: each takes a boolean of polygons, and all parts ask for it on
+    /// every layer.
+    pub(super) fn hole<'b>(&self, bore: &'b Bore) -> &'b Region {
+        let make = || Region::contour(&bore.contour, self.options.tolerance);
+        bore.area.get_or_init(make)
     }
 
     /// The holes that satisfy `which`, or none when they are not to be taken out.
@@ -407,6 +410,13 @@ impl<'a> Measurements<'a> {
     pub(super) fn copper_area(&self, layer: Layer) -> Option<&Region> {
         let kept = &self.layers.get(&layer)?.copper;
         kept.get_or_init(|| self.measure_copper(layer)).as_ref()
+    }
+
+    /// The same copper in connected pieces, filed by place.
+    pub(super) fn split(&self, layer: Layer) -> Option<&Arc<Split>> {
+        let kept = &self.layers.get(&layer)?.split;
+        let split = || Some(Arc::new(Split::of(self.copper_area(layer)?)));
+        kept.get_or_init(split).as_ref()
     }
 
     fn measure_copper(&self, layer: Layer) -> Option<Region> {
@@ -590,7 +600,7 @@ impl<'a> Measurements<'a> {
             let record = records.remove(&owner);
             let region = self.pad_land_within(i, layer, tolerance);
             if !region.is_empty() && self.has_copper_at(layer, pad.position) {
-                out.push(land(owner, layer, (pad.net, pad.position), &region, record));
+                out.push(land(owner, layer, (pad.net, pad.position), region, record));
             }
         }
         for (i, via) in source.vias.iter().enumerate() {
@@ -599,7 +609,7 @@ impl<'a> Measurements<'a> {
             let is_there = || self.has_copper_at(layer, via.position);
             if let Some(diameter) = via.land_on(layer).filter(|_| is_there()) {
                 let region = Region::circle(via.position, diameter, tolerance);
-                let mut land = land(owner, layer, (via.net, via.position), &region, record);
+                let mut land = land(owner, layer, (via.net, via.position), region, record);
                 land.function = land.function.or(Some(LandFunction::Via));
                 out.push(land);
             }
@@ -629,7 +639,7 @@ impl<'a> Measurements<'a> {
                 owner,
                 layer,
                 (graphic.net, place),
-                &region,
+                region,
                 Some(record),
             ));
         }
@@ -893,7 +903,7 @@ fn land(
     owner: Owner,
     layer: Layer,
     (net, position): (Option<NetId>, Point),
-    region: &Region,
+    region: Region,
     record: Option<&LandRecord>,
 ) -> Land {
     Land {
@@ -911,11 +921,6 @@ fn land(
 /// A note on something that the statistics leave out or do not know.
 pub(super) fn note(code: &str, message: &str) -> Diagnostic {
     Diagnostic::warning(format!("model.statistics.{code}"), message)
-}
-
-/// A place on the board in the millimetres of a [`Region`].
-pub(super) fn millimetres(p: Point) -> Xy {
-    [p.x as f64 / 1e6, p.y as f64 / 1e6]
 }
 
 #[cfg(test)]

@@ -10,7 +10,7 @@ use crate::board::{Drill, ViaProtection};
 use crate::fabrication::{DiameterBasis, Evidence, HoleFunction, HoleRecord};
 use crate::geometry::{Coord, PathSegment, Point};
 use crate::layer::LayerSpan;
-use crate::length::Sets;
+use crate::sets::Sets;
 use crate::{Diagnostic, Owner};
 
 /// What the records of one opening contradict each other in.
