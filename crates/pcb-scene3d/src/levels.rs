@@ -64,11 +64,7 @@ impl Levels {
     /// The heights of the uniform board, with this thickness for outer copper that the stack-up
     /// gives none, mm. A face without copper has none.
     pub(crate) fn board(board: &Board, default_copper: f64) -> Self {
-        let total = mm(if board.thickness > 0 {
-            board.thickness
-        } else {
-            ecad_model::layer::DEFAULT_BOARD_THICKNESS
-        });
+        let total = mm(board.thickness_or_default());
         let outer = |side: Side| {
             thickness(board.stackup.iter().filter(|r| {
                 r.material == StackMaterial::Copper && r.layer.and_then(Layer::side) == Some(side)

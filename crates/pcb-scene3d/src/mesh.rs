@@ -1,9 +1,12 @@
 //! Triangle meshes and the few solids a board needs: flat faces, walls and prisms.
 
+use ecad_model::plane2d::crosses_right_of;
+pub use ecad_model::plane2d::ring_area;
 use i_overlay::core::{fill_rule::FillRule, overlay_rule::OverlayRule};
 use i_overlay::float::single::SingleFloatOverlay;
 
 use crate::SceneLayer;
+use crate::edges::segments;
 use crate::math::{Mat4, apply, cross, dot, normalize, sub};
 
 /// Most holes triangulated in one piece. Earcut joins each hole to the outline built so far,
@@ -341,33 +344,10 @@ fn split(rings: &[&Vec<Xy>]) -> Option<Vec<Vec<Vec<Xy>>>> {
     Some(out)
 }
 
-/// Whether `p` lies inside `ring` (even-odd rule).
-// anti-slop: allow(copied-block) -- in f64 for cutting meshes; ecad-draw has it in f32 for picking
+/// Whether `p` lies inside `ring` (even-odd rule). Each edge is taken from its end to its start, which decides for
+/// a `p` within rounding of it.
 pub(crate) fn contains(ring: &[Xy], p: Xy) -> bool {
-    let mut inside = false;
-    let n = ring.len();
-    let mut j = n.wrapping_sub(1);
-    for i in 0..n {
-        let (a, b) = (ring[i], ring[j]);
-        if (a[1] > p[1]) != (b[1] > p[1])
-            && p[0] < (b[0] - a[0]) * (p[1] - a[1]) / (b[1] - a[1]) + a[0]
-        {
-            inside = !inside;
-        }
-        j = i;
-    }
-    inside
-}
-
-/// Signed area of a ring, positive when counter-clockwise.
-pub fn ring_area(ring: &[Xy]) -> f64 {
-    let n = ring.len();
-    let mut s = 0.0;
-    for i in 0..n {
-        let (a, b) = (ring[i], ring[(i + 1) % n]);
-        s += a[0] * b[1] - b[0] * a[1];
-    }
-    s / 2.0
+    segments(ring).fold(false, |inside, [a, b]| inside ^ crosses_right_of([b, a], p))
 }
 
 /// A stadium (a segment `a`–`b` thickened to `width` with round ends), as a ring.
@@ -387,6 +367,19 @@ pub fn stadium(a: Xy, b: Xy, width: f64, segments_per_half: usize) -> Vec<Xy> {
         }
     }
     out
+}
+
+/// What a round pen of `width` covers along a path: a stadium for each of its segments, the one from the last
+/// point to the first too when it is `closed`.
+pub(crate) fn pen(
+    path: &[Xy],
+    closed: bool,
+    width: f64,
+    segments_per_half: usize,
+) -> impl Iterator<Item = Vec<Vec<Xy>>> {
+    let count = path.len().saturating_sub(usize::from(!closed));
+    let sides = segments(path).take(count);
+    sides.map(move |[a, b]| vec![stadium(a, b, width, segments_per_half)])
 }
 
 /// A rectangle as a counter-clockwise ring, from its lowest to its highest corner.
@@ -494,29 +487,25 @@ mod tests {
         }
     }
 
-    /// Whether `p` lies inside the ring (even-odd rule).
-    fn ring_contains(ring: &[Xy], p: Xy) -> bool {
-        let mut inside = false;
-        let n = ring.len();
-        let mut j = n.wrapping_sub(1);
-        for i in 0..n {
-            let (a, b) = (ring[i], ring[j]);
-            if (a[1] > p[1]) != (b[1] > p[1])
-                && p[0] < (b[0] - a[0]) * (p[1] - a[1]) / (b[1] - a[1]) + a[0]
-            {
-                inside = !inside;
-            }
-            j = i;
-        }
-        inside
+    #[test]
+    fn a_pen_draws_every_segment_and_closes_a_loop_only_when_asked() {
+        let path = [[0.0, 0.0], [4.0, 0.0], [4.0, 3.0]];
+        let side = |a, b| vec![stadium(a, b, 0.5, 4)];
+        let [first, second] = [side(path[0], path[1]), side(path[1], path[2])];
+        let open: Vec<_> = pen(&path, false, 0.5, 4).collect();
+        assert_eq!(open, [first.clone(), second.clone()]);
+        let closed: Vec<_> = pen(&path, true, 0.5, 4).collect();
+        assert_eq!(closed, [first, second, side(path[2], path[0])]);
+        assert_eq!(pen(&path[..1], false, 0.5, 4).count(), 0);
+        assert_eq!(pen(&[], true, 0.5, 4).count(), 0);
     }
 
     #[test]
     fn stadium_and_containment() {
         let s = stadium([0.0, 0.0], [10.0, 0.0], 2.0, 8);
-        assert!(ring_contains(&s, [5.0, 0.5]));
-        assert!(ring_contains(&s, [10.5, 0.0]));
-        assert!(!ring_contains(&s, [5.0, 1.5]));
+        assert!(contains(&s, [5.0, 0.5]));
+        assert!(contains(&s, [10.5, 0.0]));
+        assert!(!contains(&s, [5.0, 1.5]));
         assert!((ring_area(&s).abs() - (20.0 + std::f64::consts::PI)).abs() < 0.1);
     }
 }

@@ -11,9 +11,11 @@ use std::cmp::Ordering;
 use std::collections::{BTreeSet, BinaryHeap};
 use std::ops::ControlFlow;
 
+use ecad_model::plane2d::distance;
+
 use crate::math::IDENTITY;
 use crate::mesh::{Xy, contains, ring_area};
-use crate::nearest::{Soup, V3, nearest_within, on_triangle, walk};
+use crate::nearest::{Soup, V3, on_triangle, walk};
 use crate::surface::{Region, bounds, overlaps};
 use crate::sweep::Flat;
 
@@ -23,10 +25,6 @@ pub(super) const ON_LINE: f64 = 1e-6;
 /// A point of the plane for a [`Soup`].
 pub(super) fn flat([x, y]: Xy) -> V3 {
     [x, y, 0.0]
-}
-
-pub(super) fn far(a: Xy, b: Xy) -> f64 {
-    (a[0] - b[0]).hypot(a[1] - b[1])
 }
 
 /// The edges of rings.
@@ -45,10 +43,10 @@ struct Corner {
 }
 
 impl Corner {
-    /// The sides of a line from the corner to `other` that its wall is on: left, right.
-    fn sides(&self, other: Xy) -> [bool; 2] {
+    /// The sides of a line from the corner to `other` that its wall is on: left, right. `long` is the distance
+    /// between the two, which a caller has already.
+    fn sides(&self, other: Xy, long: f64) -> [bool; 2] {
         let way = [other[0] - self.at[0], other[1] - self.at[1]];
-        let long = way[0].hypot(way[1]);
         let off = [self.before, self.after].map(|p| {
             (way[0] * (p[1] - self.at[1]) - way[1] * (p[0] - self.at[0])) / long.max(ON_LINE)
         });
@@ -59,15 +57,14 @@ impl Corner {
     }
 
     /// Whether the wall stays on one side of a line through the corner. A way that is as short as it can be
-    /// has no others.
-    fn is_touched(&self, other: Xy) -> bool {
-        far(self.at, other) <= ON_LINE || self.sides(other) != [true; 2]
+    /// has no others. `long` is the distance to `other`.
+    fn is_touched(&self, other: Xy, long: f64) -> bool {
+        long <= ON_LINE || self.sides(other, long) != [true; 2]
     }
 
     /// Whether a way that comes from `from` bends around the wall here, or not at all, on its way to `to`. With
-    /// any other bend there is a shorter one.
-    fn is_tight(&self, from: Xy, to: Xy) -> bool {
-        let (a, b) = (far(from, self.at), far(self.at, to));
+    /// any other bend there is a shorter one. `a` and `b` are the distances to the two.
+    fn is_tight(&self, (from, a): (Xy, f64), (to, b): (Xy, f64)) -> bool {
         if a <= ON_LINE || b <= ON_LINE {
             return true;
         }
@@ -75,7 +72,7 @@ impl Corner {
             - (self.at[1] - from[1]) * (to[0] - self.at[0]);
         // The bend moves the way by this much where it is shorter.
         let off = turn / a.max(b);
-        match self.sides(to) {
+        match self.sides(to, b) {
             [true, true] => false,
             [true, false] => off >= -ON_LINE,
             [false, true] => off <= ON_LINE,
@@ -134,7 +131,7 @@ impl Wall {
 
     /// Whether the straight way from `a` to `b`, both on the right side, goes through the wall.
     fn bars(&self, a: Xy, b: Xy) -> bool {
-        let long = far(a, b);
+        let long = distance(a, b);
         if long <= ON_LINE {
             return false;
         }
@@ -177,7 +174,7 @@ impl Wall {
             let p = [a[0] + way[0] * s, a[1] + way[1] * s];
             let is_on = |edge: &[V3; 3]| {
                 let q = on_triangle(flat(p), edge);
-                far(p, [q[0], q[1]]) <= 2.0 * ON_LINE
+                distance(p, [q[0], q[1]]) <= 2.0 * ON_LINE
             };
             !met.iter().any(is_on) && contains(&self.ring, p) != self.is_around
         })
@@ -262,7 +259,7 @@ impl End<'_> {
                 let found = edges.nearest_to(flat(p), limit)?;
                 Some((found.distance, [found.b[0], found.b[1]]))
             }
-            Self::Point(at) => Some((far(*at, p), *at)).filter(|(cost, _)| *cost <= limit),
+            Self::Point(at) => Some((distance(*at, p), *at)).filter(|(cost, _)| *cost <= limit),
         }
     }
 
@@ -273,7 +270,7 @@ impl End<'_> {
                 let most = [0, 1].map(|i| (p[i] - low[i]).abs().max((p[i] - high[i]).abs()));
                 most[0].hypot(most[1])
             }),
-            Self::Point(at) => far(*at, p),
+            Self::Point(at) => distance(*at, p),
         }
     }
 }
@@ -283,8 +280,8 @@ struct Reached<'a> {
     corner: &'a Corner,
     cost: f64,
     from: From,
-    /// The place before it.
-    before: Xy,
+    /// The place before it, with the distance.
+    before: (Xy, f64),
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -436,10 +433,12 @@ impl<'a> Field<'a> {
         (corner, to): (usize, &Place<'a>),
     ) -> Option<Open> {
         let (to, rest) = (to.corner, to.rest);
-        let cost = near.cost + far(near.corner.at, to.at);
+        let long = distance(near.corner.at, to.at);
+        let cost = near.cost + long;
         let is_short = cost + rest <= self.limit;
-        let is_way =
-            is_short && near.corner.is_tight(near.before, to.at) && to.is_touched(near.corner.at);
+        let is_way = is_short
+            && near.corner.is_tight(near.before, (to.at, long))
+            && to.is_touched(near.corner.at, long);
         is_way.then_some(Open {
             least: cost + rest,
             corner,
@@ -467,7 +466,8 @@ impl<'a> Field<'a> {
         let Some(from) = next.from else {
             let most = wider(next.cost, place.cost).min(self.limit);
             // A way that goes on from the corner does not cut into its wall before it.
-            let found = self.direct(corner.at, most, |q| corner.is_touched(q));
+            let is_open = |q| corner.is_touched(q, distance(corner.at, q));
+            let found = self.direct(corner.at, most, is_open);
             if found.is_some() || most < self.start.farthest(corner.at).min(self.limit) {
                 let cost = found.map_or(most, |(cost, _)| cost);
                 search.open.push(Open {
@@ -491,7 +491,7 @@ impl<'a> Field<'a> {
             corner,
             cost: next.cost,
             from,
-            before,
+            before: (before, distance(before, corner.at)),
         };
         let place = search.reached.len();
         let others = search.corners.iter().enumerate();
@@ -520,12 +520,12 @@ impl<'a> Field<'a> {
             let least = Cell::new(most);
             let meets = |around: &(V3, V3)| {
                 let q = [0, 1].map(|i| p[i].clamp(around.0[i], around.1[i]));
-                far(p, q) <= least.get()
+                distance(p, q) <= least.get()
             };
             let end = edges.search::<()>(meets, |edge, _| {
                 let q = on_triangle(flat(p), edge);
                 let q = [q[0], q[1]];
-                let cost = far(p, q);
+                let cost = distance(p, q);
                 if cost <= least.get() && is_open(q) && self.is_free(q, p) {
                     least.set(cost);
                     best = Some((cost, q));
@@ -558,9 +558,10 @@ impl<'a> Field<'a> {
         loop {
             let search = self.search.borrow();
             for (i, near) in search.reached.iter().enumerate().skip(next) {
-                let cost = near.cost + far(near.corner.at, p);
+                let long = distance(near.corner.at, p);
+                let cost = near.cost + long;
                 if cost < least
-                    && near.corner.is_tight(near.before, p)
+                    && near.corner.is_tight(near.before, (p, long))
                     && self.is_free(near.corner.at, p)
                 {
                     least = cost;
@@ -605,8 +606,7 @@ impl<'a> Field<'a> {
 
     /// The shortest way from `from`, the edges it starts at, to `to`, which are among those of its goal.
     pub fn to_edges(&self, from: &Soup, to: &Soup, limit: f64) -> Option<(f64, Vec<Xy>)> {
-        let found = nearest_within(from, &IDENTITY, to, &IDENTITY, limit, || false);
-        let nearest = found.continue_value().flatten()?;
+        let nearest = from.nearest_in(to, limit)?;
         let [a, b] = [nearest.a, nearest.b].map(|p| [p[0], p[1]]);
         if self.is_free(a, b) {
             return Some((nearest.distance, vec![a, b]));

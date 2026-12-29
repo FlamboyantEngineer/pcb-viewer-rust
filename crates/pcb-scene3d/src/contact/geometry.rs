@@ -4,7 +4,9 @@ use std::collections::{HashMap, HashSet};
 use std::fmt;
 use std::ops::ControlFlow;
 
-use crate::math::{Mat4, add, apply, cross, dot, length, normal_transform, scaled, sub};
+use ecad_model::sets::Sets;
+
+use crate::math::{Mat4, add, apply, cross, distance, dot, length, normal_transform, scaled, sub};
 use crate::mesh::Mesh;
 use crate::nearest::{Box3, Soup, around, moved, normal_of, solid_angle};
 
@@ -142,7 +144,7 @@ fn is_zero(n: V3) -> bool {
 fn weld(points: &[V3], reach: f64) -> Vec<u32> {
     let mut cells: HashMap<[i64; 3], Vec<u32>> = HashMap::new();
     let mut kept: Vec<V3> = Vec::new();
-    let near = |p: V3, q: V3| length(sub(p, q)) <= reach;
+    let near = |p: V3, q: V3| distance(p, q) <= reach;
     let mut numbers = Vec::with_capacity(points.len());
     for &p in points {
         // Only cells whose side is within reach can hold a corner that is near.
@@ -165,21 +167,6 @@ fn weld(points: &[V3], reach: f64) -> Vec<u32> {
         }));
     }
     numbers
-}
-
-/// The root of a set, shortening the way to it.
-pub(super) fn root(parents: &mut [u32], mut i: u32) -> u32 {
-    while parents[i as usize] != i {
-        let up = parents[parents[i as usize] as usize];
-        parents[i as usize] = up;
-        i = up;
-    }
-    i
-}
-
-pub(super) fn join(parents: &mut [u32], a: u32, b: u32) {
-    let (a, b) = (root(parents, a), root(parents, b));
-    parents[a.max(b) as usize] = a.min(b);
 }
 
 /// The axis along which a box is longest.
@@ -291,7 +278,7 @@ impl Geometry {
             triangles.push([a, b, c]);
         }
         let bounds = around(triangles.iter().flatten().copied());
-        let size = length(sub(bounds.1, bounds.0));
+        let size = distance(bounds.1, bounds.0);
         let reach = WELD + size * WELD_SHARE;
         let numbers = weld(positions, reach);
         let welded: Vec<[u32; 3]> = (indices.as_chunks::<3>().0.iter())
@@ -321,21 +308,21 @@ impl Geometry {
             (edges, _) => Validity::Open { edges },
         };
 
-        let mut parents: Vec<u32> = (0..triangles.len() as u32).collect();
+        let mut joined = Sets::new(triangles.len());
         for at_edge in edges.values() {
             for pair in at_edge.windows(2) {
-                join(&mut parents, pair[0].0, pair[1].0);
+                joined.join(pair[0].0 as usize, pair[1].0 as usize);
             }
         }
         let mut shells: Vec<Shell> = Vec::new();
         let mut shell_of = vec![u32::MAX; triangles.len()];
-        let mut numbers: HashMap<u32, u32> = HashMap::new();
+        let mut numbers: HashMap<usize, u32> = HashMap::new();
         for (t, corners) in triangles.iter().enumerate() {
             if is_zero(normals[t]) {
                 continue;
             }
             let (low, high) = around(*corners);
-            let number = *(numbers.entry(root(&mut parents, t as u32))).or_insert_with(|| {
+            let number = *numbers.entry(joined.find(t)).or_insert_with(|| {
                 shells.push(Shell {
                     triangle: t,
                     bounds: (low, high),
@@ -415,7 +402,7 @@ impl Geometry {
         if faces.len() != self.triangle_count() {
             return Err(GeometryError::Faces);
         }
-        let size = length(sub(self.bounds.1, self.bounds.0));
+        let size = distance(self.bounds.1, self.bounds.0);
         let reach = WELD + size * WELD_SHARE;
         let triangles: Vec<[V3; 3]> = self.all_triangles().map(|(t, _)| t).collect();
         let numbers = weld(triangles.as_flattened(), reach);
@@ -557,7 +544,7 @@ impl Geometry {
     /// Sorts the triangles into surfaces, and finds how much each bends away from its neighbours.
     fn find_surfaces(&mut self, edges: &Edges, faces: Option<&[u64]>) {
         let count = self.triangle_count();
-        let mut parents: Vec<u32> = (0..count as u32).collect();
+        let mut joined = Sets::new(count);
         self.deviations = vec![0.0; count];
         self.bends = vec![0.0; count];
         for at_edge in edges.values() {
@@ -570,7 +557,7 @@ impl Geometry {
             if !one {
                 continue;
             }
-            join(&mut parents, a, b);
+            joined.join(s, t);
             // A face can have a sharp fold in it only when it is flat on both sides of a seam.
             if !(0.0..FLAT).contains(&turn) {
                 continue;
@@ -594,11 +581,11 @@ impl Geometry {
         self.surfaces = if let Some(faces) = faces {
             faces.iter().map(|f| Surface::Supplied(*f)).collect()
         } else {
-            let mut numbers: HashMap<u32, u32> = HashMap::new();
-            (0..count as u32)
+            let mut numbers: HashMap<usize, u32> = HashMap::new();
+            (0..count)
                 .map(|t| {
                     let next = numbers.len() as u32;
-                    Surface::Inferred(*numbers.entry(root(&mut parents, t)).or_insert(next))
+                    Surface::Inferred(*numbers.entry(joined.find(t)).or_insert(next))
                 })
                 .collect()
         };
@@ -622,7 +609,7 @@ impl Geometry {
         if self.shells.len() == 1 || !is_negative.contains(&true) {
             return is_negative;
         }
-        let reach = WELD + length(sub(self.bounds.1, o)) * WELD_SHARE;
+        let reach = WELD + distance(self.bounds.1, o) * WELD_SHARE;
         let outermost = |i: usize| {
             // A little within the shell, as another may lie on it from outside.
             let first = self.shells[i].triangle;
@@ -660,7 +647,7 @@ impl Geometry {
         mut through: impl FnMut(usize),
     ) -> bool {
         // A box edge that the ray only grazes may bound a triangle it meets.
-        let slack = 1e-9 * (1.0 + length(sub(self.bounds.1, self.bounds.0)));
+        let slack = 1e-9 * (1.0 + distance(self.bounds.1, self.bounds.0));
         let meets = |(low, high): &Box3| {
             let (mut near, mut far) = (0.0_f64, f64::INFINITY);
             for i in 0..3 {

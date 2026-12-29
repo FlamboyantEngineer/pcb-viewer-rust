@@ -2,11 +2,13 @@
 //! part of a contour lies on the real edge, and the area its plating takes.
 
 use ecad_model::board::{EdgeContour, NetId, PlatedEdge};
-use ecad_model::layer::{Layer, LayerSpan};
+use ecad_model::layer::LayerSpan;
 use ecad_model::outline::DEFAULT_TOLERANCE;
+use ecad_model::plane2d::distance;
 
 use crate::Builder;
 use crate::analysis::EdgeProblem;
+use crate::drills::{is_between, is_through};
 use crate::mesh::{Xy, circle};
 use crate::surface::{Region, clipped};
 
@@ -57,6 +59,12 @@ pub(crate) fn segments(ring: &[Xy]) -> impl Iterator<Item = [Xy; 2]> {
     (ring.iter().zip(ring.iter().cycle().skip(1))).map(|(a, b)| [*a, *b])
 }
 
+/// The length of all rings of a shape.
+pub(crate) fn perimeter(shape: &[Vec<Xy>]) -> f64 {
+    let sides = shape.iter().flat_map(|ring| segments(ring));
+    sides.map(|[a, b]| distance(a, b)).sum()
+}
+
 /// A place on a ring: the segment, the distance along it, and the distance to the ring.
 #[derive(Clone, Copy)]
 struct Place {
@@ -80,7 +88,7 @@ fn place_on(p: Xy, segment: usize, [a, b]: [Xy; 2]) -> Place {
         segment,
         along,
         point,
-        away: (p[0] - point[0]).hypot(p[1] - point[1]),
+        away: distance(p, point),
     }
 }
 
@@ -118,7 +126,7 @@ fn part_of(ring: &[Xy], ends: [Xy; 2], tolerance: f64) -> Result<Vec<Xy>, EdgePr
         locate(ring, ends[0], tolerance)?,
         locate(ring, ends[1], tolerance)?,
     ];
-    if (from.point[0] - to.point[0]).hypot(from.point[1] - to.point[1]) <= tolerance {
+    if distance(from.point, to.point) <= tolerance {
         return Err(EdgeProblem::Empty);
     }
     let n = ring.len();
@@ -135,7 +143,7 @@ fn part_of(ring: &[Xy], ends: [Xy; 2], tolerance: f64) -> Result<Vec<Xy>, EdgePr
     let mut path = vec![from.point];
     path.extend((1..=steps).map(|k| ring[(from.segment + k) % n]));
     path.push(to.point);
-    path.dedup_by(|a, b| (a[0] - b[0]).hypot(a[1] - b[1]) <= SAME_LINE);
+    path.dedup_by(|a, b| distance(*a, *b) <= SAME_LINE);
     Ok(path)
 }
 
@@ -144,7 +152,7 @@ fn on_edge(path: &[Xy], area: &Region) -> (Vec<Vec<Xy>>, f64) {
     let mut runs: Vec<Vec<Xy>> = Vec::new();
     let mut hidden = 0.0;
     for &[a, b] in path.array_windows::<2>() {
-        let len = (b[0] - a[0]).hypot(b[1] - a[1]);
+        let len = distance(a, b);
         let mut found: Vec<(f64, f64)> = area
             .iter()
             .flatten()
@@ -165,9 +173,7 @@ fn on_edge(path: &[Xy], area: &Region) -> (Vec<Vec<Xy>>, f64) {
             let (start, end) = (at(lo.max(reached)), at(hi));
             match runs.last_mut() {
                 Some(run)
-                    if run.last().is_some_and(|p| {
-                        (p[0] - start[0]).hypot(p[1] - start[1]) <= 2.0 * SAME_LINE
-                    }) =>
+                    if (run.last()).is_some_and(|p| distance(*p, start) <= 2.0 * SAME_LINE) =>
                 {
                     run.push(end);
                 }
@@ -186,7 +192,7 @@ fn along(path: &[Xy], t: f64) -> Region {
         && path
             .first()
             .zip(path.last())
-            .is_some_and(|(a, b)| (a[0] - b[0]).hypot(a[1] - b[1]) <= 2.0 * SAME_LINE);
+            .is_some_and(|(a, b)| distance(*a, *b) <= 2.0 * SAME_LINE);
     let normals: Vec<Xy> = path
         .array_windows::<2>()
         .map(|[a, b]| {
@@ -274,10 +280,7 @@ impl Builder<'_> {
             return Err(EdgeProblem::NoContour);
         }
         let layers = self.board.copper_layers();
-        let LayerSpan { from, to } = plated.span;
-        let is_through =
-            [from, to].contains(&Layer::TOP_COPPER) && [from, to].contains(&Layer::BOTTOM_COPPER);
-        if !is_through && (from == to || !layers.contains(&from) || !layers.contains(&to)) {
+        if !is_through(plated.span) && !is_between(plated.span, &layers) {
             return Err(EdgeProblem::Span);
         }
         let path = match plated.part {

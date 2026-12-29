@@ -2,6 +2,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use ecad_model::sets::Sets;
 use i_overlay::core::overlay_rule::OverlayRule;
 
 use super::{Conductor, Contact, Role, Solid, region_area};
@@ -200,28 +201,18 @@ fn one_side(ring: &[Xy], axis: usize, limit: f64, is_least: bool) -> Vec<Xy> {
     out
 }
 
-/// The first member of the group of `i`.
-fn find(leader: &mut [usize], mut i: usize) -> usize {
-    while leader[i] != i {
-        leader[i] = leader[leader[i]];
-        i = leader[i];
-    }
-    i
-}
-
 /// Groups the solids that conduct by their contacts.
 pub(super) fn conductors(solids: &[Solid], contacts: &[Contact]) -> Vec<Conductor> {
     let conducts = |i: usize| solids[i].role.conducts() == Some(true);
-    let mut leader: Vec<usize> = (0..solids.len()).collect();
+    let mut joined = Sets::new(solids.len());
     for Contact { solids: [a, b], .. } in contacts {
         if conducts(*a) && conducts(*b) {
-            let (a, b) = (find(&mut leader, *a), find(&mut leader, *b));
-            leader[a.max(b)] = a.min(b);
+            joined.join(*a, *b);
         }
     }
     let mut groups: BTreeMap<usize, Vec<usize>> = BTreeMap::new();
     for i in (0..solids.len()).filter(|&i| conducts(i)) {
-        groups.entry(find(&mut leader, i)).or_default().push(i);
+        groups.entry(joined.find(i)).or_default().push(i);
     }
     (groups.into_values())
         .map(|members| {

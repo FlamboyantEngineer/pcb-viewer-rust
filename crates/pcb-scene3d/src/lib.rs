@@ -88,7 +88,8 @@ use ecad_model::layer::{Layer, Side};
 use ecad_model::outline::{bezier_steps, flatten_bezier};
 
 use crate::math::{Mat4, mul, rigid_inverse, rotate_x, rotate_y, rotate_z, scale, translate};
-use crate::mesh::{Mesh, Xy, circle, stadium};
+use crate::mesh::{Mesh, Xy, circle, pen, rectangle};
+use crate::surface::Region;
 
 /// A surface material.
 #[derive(Debug, Clone, PartialEq)]
@@ -463,11 +464,7 @@ const ANALYSIS_SIDES: usize = 720;
 
 impl<'a> Builder<'a> {
     fn new(board: &'a Board, options: &'a SceneOptions, overlay: Option<Overlay<'a>>) -> Self {
-        let thickness = if board.thickness > 0 {
-            board.thickness
-        } else {
-            ecad_model::layer::DEFAULT_BOARD_THICKNESS
-        };
+        let thickness = board.thickness_or_default();
         let materials = surface::materials(board, options);
         let levels = levels::Levels::board(board, levels::DEFAULT_COPPER);
         let tol_nm = finite_or(options.tolerance, SceneOptions::default().tolerance) * 1e6;
@@ -556,13 +553,13 @@ impl<'a> Builder<'a> {
     }
 
     /// The area of a polygon (PV-SCN-3.8), see [`surface::filled_area`].
-    fn polygon_region(&self, p: &Polygon) -> surface::Region {
-        surface::filled_area(
-            std::iter::once(&p.outline)
-                .chain(&p.holes)
-                .map(|c| self.ring(c))
-                .collect(),
-        )
+    fn polygon_region(&self, p: &Polygon) -> Region {
+        self.area_of(p.rings())
+    }
+
+    /// The area of an outline, the first of the contours, less its holes, see [`surface::filled_area`].
+    fn area_of<'c>(&self, contours: impl Iterator<Item = &'c Contour>) -> Region {
+        surface::filled_area(contours.map(|c| self.ring(c)).collect())
     }
 
     fn circle_segments(&self, radius_mm: f64) -> usize {
@@ -600,7 +597,7 @@ impl<'a> Builder<'a> {
 
     /// The filled area a shape covers: its inside when filled and closed, plus a band of
     /// `width` along its path.
-    fn shape_polygons(&self, shape: &Shape, filled: bool, width: i64) -> Vec<Vec<Vec<Xy>>> {
+    fn shape_polygons(&self, shape: &Shape, filled: bool, width: i64) -> Region {
         let mut out = Vec::new();
         if self.beyond_limit(shape, width) {
             return out;
@@ -620,25 +617,14 @@ impl<'a> Builder<'a> {
             let w = width as f64 / 1e6;
             let half = self.end_segments(w);
             for path in &paths {
-                let n = path.len();
-                if n == 1 {
-                    out.push(vec![circle(path[0], w / 2.0, half * 2)]);
+                if let [only] = path[..] {
+                    out.push(vec![circle(only, w / 2.0, half * 2)]);
                 }
-                let segs = if closed { n } else { n.saturating_sub(1) };
-                for i in 0..segs {
-                    let (a, b) = (path[i], path[(i + 1) % n]);
-                    out.push(vec![stadium(a, b, w, half)]);
-                }
+                out.extend(pen(path, closed, w, half));
             }
         } else if width == 0 && !(filled && closed) && !self.for_analysis {
             // A hairline: give it a visible width of 0.05 mm. Below 0 there is no stroke.
-            for path in &paths {
-                let n = path.len();
-                let segs = if closed { n } else { n.saturating_sub(1) };
-                for i in 0..segs {
-                    out.push(vec![stadium(path[i], path[(i + 1) % n], 0.05, 3)]);
-                }
-            }
+            out.extend(paths.iter().flat_map(|path| pen(path, closed, 0.05, 3)));
         }
         out
     }
@@ -880,12 +866,10 @@ impl<'a> Builder<'a> {
         let h = height
             .filter(|h| *h > 0)
             .map_or_else(|| (w.min(d) * 0.5).clamp(0.3, 3.0), |h| h as f64 / 1e6);
-        let ring = vec![
+        let ring = rectangle(
             [c[0] - w / 2.0, c[1] - d / 2.0],
-            [c[0] + w / 2.0, c[1] - d / 2.0],
             [c[0] + w / 2.0, c[1] + d / 2.0],
-            [c[0] - w / 2.0, c[1] + d / 2.0],
-        ];
+        );
         let mut mesh = Mesh::new("placeholder", mat::BODY);
         mesh.prism(&[ring], 0.0, h);
         Some(mesh)
