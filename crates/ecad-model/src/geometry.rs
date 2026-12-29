@@ -1393,19 +1393,8 @@ impl Shape {
                         rotation: r,
                     }
                 } else {
-                    let steps = arc_steps((*radius_x).max(*radius_y) as f64, 360.0, tol).max(8);
-                    let (sin, cos) = rotation.to_radians().sin_cos();
-                    let pts: Vec<Point> = (0..steps)
-                        .map(|i| {
-                            let t = std::f64::consts::TAU * i as f64 / steps as f64;
-                            let (x, y) = (*radius_x as f64 * t.cos(), *radius_y as f64 * t.sin());
-                            sp(Point::from_f64(
-                                center.x as f64 + x * cos - y * sin,
-                                center.y as f64 + x * sin + y * cos,
-                            ))
-                        })
-                        .collect();
-                    Shape::Polygon(Polygon::simple(Contour::from_points(&pts)))
+                    let contour = ellipse_contour(*center, *radius_x, *radius_y, rotation, tol);
+                    Shape::Polygon(Polygon::simple(contour.scaled(sx, sy, tolerance)))
                 }
             }
             Shape::Rect {
@@ -2769,6 +2758,18 @@ mod round2_tests {
                 rotation: 90.0
             }
         );
+        // One of a few nanometres has no side without length.
+        let tiny = Shape::Ellipse {
+            center: Point::ZERO,
+            radius_x: 2,
+            radius_y: 1,
+            rotation: 45.0,
+        };
+        let Shape::Polygon(tiny) = tiny.scaled(1000.0, 2000.0, 1.0) else {
+            panic!("tilted ellipse becomes a polygon")
+        };
+        let corners = tiny.outline.flatten(1.0);
+        assert_eq!(tiny.outline.segments.len(), corners.len(), "{tiny:?}");
         let tilted = Shape::Ellipse {
             center: Point::ZERO,
             radius_x: mm(2.0),
