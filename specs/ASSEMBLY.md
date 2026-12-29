@@ -100,6 +100,7 @@ window, and `edit.rs`, `align.rs`, `hover.rs` and `gizmo.rs` in `crates/ecad-egu
   `AssemblyEvent::SelectionGone` tells. `Selected(None)` comes only from a click.
 - **3.10** With editing off, which is the default, the view takes no input and draws nothing for it.
   While it is on, components are still hovered and clicked as before, except in align mode.
+- **3.11** A box is drawn around the selected instance. An edge of it that goes past the eye is drawn as far as it is in front.
 
 ## PV-ASM-4 Faces and edges found in triangles
 
