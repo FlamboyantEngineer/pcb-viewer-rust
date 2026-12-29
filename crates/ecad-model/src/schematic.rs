@@ -9,6 +9,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 #[cfg(feature = "serde")]
 use serde::{Deserialize, Serialize};
 
+use crate::board::FlatRegion;
 use crate::geometry::{
     BBox, Color, Coord, Fill, Point, Polygon, Shape, Size, Stroke, Text, finite_angle,
 };
@@ -954,19 +955,11 @@ impl Sheet {
     /// by the even-odd rule. Points on the boundary may count either way. An object lies in
     /// the mask, and is left out of compilation, when all its connection points are masked.
     pub fn masked(&self, p: Point) -> bool {
-        let inside = |c: &crate::geometry::Contour| {
-            let b = c.bbox();
-            !b.is_empty()
-                && p.x >= b.min.x
-                && p.x <= b.max.x
-                && p.y >= b.min.y
-                && p.y <= b.max.y
-                && crate::outline::point_in_polygon(p, &c.flatten(250.0))
-        };
         self.areas
             .iter()
             .filter(|a| a.kind == SchAreaKind::CompileMask && !a.collapsed)
-            .any(|a| inside(&a.region.outline) && !a.region.holes.iter().any(inside))
+            .filter(|a| a.region.outline.bbox().contains(p))
+            .any(|a| FlatRegion::new(&a.region, 250.0).contains_point(p))
     }
 
     /// Bounding box of the drawing content, ignoring the paper. A text counts with its anchor.
@@ -1981,9 +1974,6 @@ impl SchImage {
         }
     }
 }
-
-/// The default wire width when a source leaves it at zero, 6 mil like KiCad.
-pub const DEFAULT_WIRE_WIDTH: Coord = 152_400;
 
 #[cfg(test)]
 mod tests {

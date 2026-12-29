@@ -4,11 +4,9 @@ use std::collections::{HashMap, HashSet};
 
 use ecad_model::Owner;
 use ecad_model::board::{Board, BoardText, Drill, EdgeContour, Graphic, NetId, Pad, Zone};
-use ecad_model::geometry::{
-    BBox, Contour, Coord, Point, Polygon, Shape, arc_steps, flatten_arc_into,
-};
+use ecad_model::geometry::{Contour, Coord, Point, Polygon, Shape};
 use ecad_model::layer::Layer;
-use ecad_model::plane2d::{Xy, along, cross, distance, less, nearest_on, ring_contains};
+use ecad_model::plane2d::{Xy, between, distance, ring_contains};
 #[cfg(feature = "serde")]
 use serde::{Deserialize, Serialize};
 
@@ -169,35 +167,6 @@ impl Bounds {
     }
 }
 
-/// Where the first line crosses the second.
-fn crossing(a: Xy, b: Xy, c: Xy, d: Xy) -> Option<Xy> {
-    let side = |o: Xy, p: Xy, q: Xy| cross(less(p, o), less(q, o));
-    let (s1, s2) = (side(a, b, c), side(a, b, d));
-    let (s3, s4) = (side(c, d, a), side(c, d, b));
-    let t = s3 / (s3 - s4);
-    (s1 * s2 < 0.0 && s3 * s4 < 0.0).then(|| along(a, less(b, a), t))
-}
-
-/// The distance between two lines, and the point of the first one that is nearest to the second.
-fn segment_distance(a: Xy, b: Xy, c: Xy, d: Xy) -> (f64, Xy) {
-    if let Some(at) = crossing(a, b, c, d) {
-        return (0.0, at);
-    }
-    let ends = [a, b].map(|q| (distance(q, nearest_on([c, d], q)), q));
-    let sides = [c, d].map(|q| nearest_on([a, b], q));
-    let sides = sides
-        .into_iter()
-        .zip([c, d])
-        .map(|(at, q)| (distance(at, q), at));
-    let mut nearest = ends[0];
-    for other in std::iter::once(ends[1]).chain(sides) {
-        if other.0 < nearest.0 {
-            nearest = other;
-        }
-    }
-    nearest
-}
-
 /// Lines, or an area, drawn with a round pen.
 struct Form {
     /// One line; or the outline of an area and its holes, each without its first point again at the end.
@@ -248,87 +217,28 @@ impl Form {
         self
     }
 
-    /// A shape drawn with a pen. Open lines are only filled when `filled` says so.
+    /// A shape drawn with a pen, as the lines that a picture of it has. Open lines are only filled when `filled` says
+    /// so.
     fn drawn(shape: &Shape, pen: Coord, filled: bool) -> Self {
-        let closed = |ring: Vec<Xy>| {
-            let area = Self::new(vec![ring], true, pen.max(0) as f64 / 2.0);
-            if filled { area } else { area.edges_of() }
-        };
-        match shape {
-            Shape::Line { start, end } => Self::line(vec![p(*start), p(*end)], pen),
-            Shape::Arc {
-                center,
-                radius,
-                start_angle,
-                sweep,
-            } => {
-                let (sin, cos) = start_angle.to_radians().sin_cos();
-                let r = *radius as f64;
-                let from = *center + Point::from_f64(r * cos, r * sin);
-                let mut out = vec![from];
-                flatten_arc_into(&mut out, *center, from, *sweep, TOLERANCE);
-                Self::line(out.into_iter().map(p).collect(), pen)
-            }
+        let has_area = match shape {
             Shape::Circle { center, radius } if filled => {
-                Self::circle(*center, 2 * radius + pen.max(0))
+                return Self::circle(*center, 2 * radius + pen.max(0));
             }
-            Shape::Circle { center, radius } => closed(ring(&Contour::circle(*center, *radius))),
-            Shape::Ellipse {
-                center,
-                radius_x,
-                radius_y,
-                rotation,
-            } => {
-                let (rx, ry) = (*radius_x as f64, *radius_y as f64);
-                let (sin, cos) = rotation.to_radians().sin_cos();
-                let steps = arc_steps(rx.max(ry), 360.0, TOLERANCE).max(8);
-                let points = (0..steps).map(|i| {
-                    let (s, c) = (i as f64 / steps as f64 * std::f64::consts::TAU).sin_cos();
-                    let (x, y) = (rx * c, ry * s);
-                    [
-                        center.x as f64 + x * cos - y * sin,
-                        center.y as f64 + x * sin + y * cos,
-                    ]
-                });
-                closed(points.collect())
+            Shape::Line { .. } | Shape::Arc { .. } | Shape::Bezier { .. } => false,
+            Shape::Circle { .. }
+            | Shape::Ellipse { .. }
+            | Shape::Rect { .. }
+            | Shape::Polyline { .. }
+            | Shape::Polygon(_) => filled,
+        };
+        let rings = shape.lines(TOLERANCE).into_iter().map(|line| {
+            let mut points: Vec<Xy> = line.into_iter().map(p).collect();
+            if has_area && points.len() > 1 && points.first() == points.last() {
+                points.pop();
             }
-            Shape::Rect {
-                min,
-                max,
-                corner_radius,
-            } => {
-                let corners = BBox::from_iter([*min, *max]);
-                let outline = Contour::rounded_rect(corners.min, corners.max, *corner_radius);
-                closed(ring(&outline))
-            }
-            Shape::Polyline { points } => {
-                let points = points.iter().copied().map(p).collect();
-                if filled {
-                    closed(points)
-                } else {
-                    Self::line(points, pen)
-                }
-            }
-            Shape::Polygon(polygon) => {
-                let area = Self::polygon(polygon, pen);
-                if filled { area } else { area.edges_of() }
-            }
-            Shape::Bezier { points } => {
-                let [a, b, c, d] = points.map(p);
-                let long = [(a, b), (b, c), (c, d)].map(|(a, b)| distance(a, b));
-                // A chord strays an eighth of the second derivative over the steps squared, and that is at most
-                // twelve times the length of the control lines.
-                let steps = (long.iter().sum::<f64>() * 1.5 / TOLERANCE).sqrt().ceil();
-                let steps = steps.clamp(8.0, 1000.0);
-                let at = |i: i32| {
-                    let t = f64::from(i) / steps;
-                    let u = 1.0 - t;
-                    let w = [u * u * u, 3.0 * u * u * t, 3.0 * u * t * t, t * t * t];
-                    [0, 1].map(|k| w[0] * a[k] + w[1] * b[k] + w[2] * c[k] + w[3] * d[k])
-                };
-                Self::line((0..=steps as i32).map(at).collect(), pen)
-            }
-        }
+            points
+        });
+        Self::new(rings.collect(), has_area, pen.max(0) as f64 / 2.0)
     }
 
     fn first(&self) -> Option<Xy> {
@@ -376,9 +286,10 @@ impl Form {
         let mut nearest = (f64::MAX, a);
         for (a, b) in near(self, &other.bounds) {
             for (c, d) in &others {
-                let here = segment_distance(a, b, *c, *d);
-                if here.0 < nearest.0 {
-                    nearest = here;
+                let [at, to] = between([a, b], [*c, *d]);
+                let apart = distance(at, to);
+                if apart < nearest.0 {
+                    nearest = (apart, at);
                 }
             }
         }

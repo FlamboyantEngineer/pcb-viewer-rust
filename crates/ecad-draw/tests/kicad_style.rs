@@ -3,7 +3,7 @@
 //! where an outline starts or which way it runs.
 
 use ecad_draw::font::{StrokeFont, StrokeStyle, layout, line_width};
-use ecad_draw::sheet::{SheetTheme, kicad_global_label, sheet_drawing, sheet_drawing_in};
+use ecad_draw::sheet::{SheetTheme, sheet_drawing, sheet_drawing_in};
 use ecad_draw::{Anchor, Prim, wrap_words};
 use ecad_model::geometry::{HAlign, Point, Size, Text, TextMetrics, TextStyle, VAlign, mm};
 use ecad_model::schematic::{LabelKind, LabelShape, NetLabel, Sheet};
@@ -99,12 +99,35 @@ fn global_label_flags_are_a_box_with_noses() {
                     30.0 + along[1] * a + up[1] * u,
                 ]
             };
-            let (outline, t) = kicad_global_label(&global(shape, spin));
-            let mm = |p: Point| [p.x as f32 / 1e6, p.y as f32 / 1e6];
+            let sheet = Sheet {
+                labels: vec![global(shape, spin)],
+                ..Sheet::default()
+            };
+            let drawing = sheet_drawing(&sheet, &SheetTheme::kicad());
+            let [flag, text] = &drawing.layers[0].items[..] else {
+                panic!("a flag and its text: {:?}", drawing.layers[0].items);
+            };
+            let Prim::Stroke {
+                points: outline,
+                closed: true,
+                ..
+            } = &flag.prim
+            else {
+                panic!("{flag:?}");
+            };
+            let Prim::Text {
+                position,
+                rotation,
+                anchor,
+                ..
+            } = &text.prim
+            else {
+                panic!("{text:?}");
+            };
             // A flat end may hold the point in its middle.
             let got: Vec<[f32; 2]> = outline
                 .iter()
-                .map(|p| mm(*p))
+                .copied()
                 .filter(|p| {
                     let flat = [(start, 0.0), (end, 0.0)].map(at);
                     !flat.iter().any(|f| near(*f, *p))
@@ -112,9 +135,9 @@ fn global_label_flags_are_a_box_with_noses() {
                 .collect();
             let want: Vec<[f32; 2]> = corners.iter().map(|c| at(*c)).collect();
             same_corners(&got, &want);
-            assert!(near(mm(t.position), at(text_at)), "{shape:?} {spin}: {t:?}");
+            assert!(near(*position, at(text_at)), "{shape:?} {spin}: {text:?}");
             assert_eq!(
-                (t.rotation, t.style.h_align, t.style.v_align),
+                (*rotation, anchor.h, anchor.v),
                 (angle, align, VAlign::Middle),
                 "{shape:?} {spin}"
             );

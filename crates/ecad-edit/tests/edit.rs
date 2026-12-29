@@ -895,6 +895,40 @@ fn copper_drawings_of_every_shape_are_seen() {
 }
 
 #[test]
+fn curves_are_checked_as_they_are_drawn() {
+    // PV-EDIT-4.10
+    let ellipse = |rotation| Shape::Ellipse {
+        center: at(10.0, 5.0),
+        radius_x: mm(4.0),
+        radius_y: mm(1.0),
+        rotation,
+    };
+    let curve = Shape::Bezier {
+        points: [at(6.0, 4.0), at(8.0, 7.0), at(12.0, 7.0), at(14.0, 4.0)],
+    };
+    // A track of 0.2 mm above the middle of the shape, 0.1 mm from its highest line and shorter than its chords.
+    let found = |shape: &Shape| {
+        let lines = shape.lines(500.0);
+        let top = lines.iter().flatten().map(|p| p.y).max().unwrap();
+        let place = |x| Point::new(mm(x), top + mm(0.2));
+        let mut base = bare();
+        base.board.graphics = vec![drawing(shape.clone(), 0.0, true, Some(1))];
+        base.rules.default.clearance = mm(0.15);
+        base.violations(&[add("A", place(6.0), place(14.0))])
+            .unwrap()
+            .iter()
+            .map(|v| (v.kind, v.gap))
+            .collect::<Vec<_>>()
+    };
+    let close = [(ViolationKind::Clearance, mm(0.1))];
+    assert_eq!(found(&ellipse(17.0)), close);
+    assert_eq!(found(&curve), close);
+    // An angle that is no number counts as 0, as in the picture.
+    assert_eq!(found(&ellipse(f64::NAN)), close);
+    assert_eq!(found(&ellipse(f64::INFINITY)), close);
+}
+
+#[test]
 fn copper_texts_are_in_the_way() {
     // PV-EDIT-4.6
     let base = board();

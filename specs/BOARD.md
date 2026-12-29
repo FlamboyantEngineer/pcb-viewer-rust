@@ -110,7 +110,7 @@ files and `crates/ecad-model/tests`.
 - **5.2** A circle uses the larger of width and height. An octagon cuts each corner by a quarter of the
   shorter side.
 - **5.3** Chamfered corners are listed top left, top right, bottom left, bottom right. Corners that
-  are not cut take `corner_radius`.
+  are not cut take `corner_radius`. A cut without length, or a side that two cuts leave none of, is not in the outline.
 - **5.4** A trapezoid with a positive `delta.width` has the longer side at −X; with a positive
   `delta.height`, at −Y. The longer side has size + delta, the shorter one size − delta.
 - **5.5** `layer_overrides` replaces shape, size and offset on single copper layers.
