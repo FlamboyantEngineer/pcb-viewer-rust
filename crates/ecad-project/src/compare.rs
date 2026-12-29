@@ -89,18 +89,43 @@ fn changed(left: &ComponentRow, right: &ComponentRow) -> Vec<ChangedField> {
 ///
 /// Places on the board and connections are not looked at: [`compare_designs`] does that.
 pub fn compare(left: &Project, right: &Project) -> Vec<PartChange> {
-    type Side<'a> = Vec<(usize, &'a ComponentRow)>;
-    let mut by_designator: BTreeMap<&str, (Side<'_>, Side<'_>)> = BTreeMap::new();
-    for part in left.components.iter().enumerate() {
-        let sides = by_designator.entry(&part.1.designator).or_default();
-        sides.0.push(part);
+    compare_matching(left, right, &|_| true)
+}
+
+/// Like [`compare`], restricted to designators accepted by `include`.
+/// The indices still refer to the full projects. Each spelling is paired separately.
+pub fn compare_matching(
+    left: &Project,
+    right: &Project,
+    include: &dyn Fn(&str) -> bool,
+) -> Vec<PartChange> {
+    type Part<'a> = (usize, &'a ComponentRow);
+    let mut by_designator: BTreeMap<&str, [Vec<Part<'_>>; 2]> = BTreeMap::new();
+    for (side, project) in [left, right].into_iter().enumerate() {
+        for (i, row) in project.components.iter().enumerate() {
+            if include(&row.designator) {
+                by_designator.entry(&row.designator).or_default()[side].push((i, row));
+            }
+        }
     }
-    for part in right.components.iter().enumerate() {
-        let sides = by_designator.entry(&part.1.designator).or_default();
-        sides.1.push(part);
-    }
-    let mut out = Vec::new();
-    for (designator, (lefts, rights)) in by_designator {
+    let mut out = Vec::with_capacity(by_designator.len());
+    for (designator, [lefts, rights]) in by_designator {
+        let mut push = |l: Option<Part<'_>>, r: Option<Part<'_>>| {
+            out.push(PartChange {
+                designator: designator.to_owned(),
+                left: l.map(|(i, _)| i),
+                right: r.map(|(i, _)| i),
+                fields: match (l, r) {
+                    (Some((_, l)), Some((_, r))) => changed(l, r),
+                    _ => Vec::new(),
+                },
+            });
+        };
+        // Only a repeated designator can have more than one possible pairing.
+        if lefts.len() <= 1 && rights.len() <= 1 {
+            push(lefts.first().copied(), rights.first().copied());
+            continue;
+        }
         // The places in `rights` of each kind of part, the first one last.
         let mut equal: BTreeMap<Fields<'_>, Vec<usize>> = BTreeMap::new();
         for (i, (_, row)) in rights.iter().enumerate().rev() {
@@ -115,21 +140,12 @@ pub fn compare(left: &Project, right: &Project) -> Vec<PartChange> {
             })
             .collect();
         let mut rest = free.into_iter().flatten();
-        let mut pairs: Vec<_> = lefts
-            .into_iter()
-            .zip(found)
-            .map(|(l, r)| (Some(l), r.or_else(|| rest.next())))
-            .collect();
-        pairs.extend(rest.map(|r| (None, Some(r))));
-        out.extend(pairs.into_iter().map(|(l, r)| PartChange {
-            designator: designator.to_owned(),
-            left: l.map(|(i, _)| i),
-            right: r.map(|(i, _)| i),
-            fields: match (l, r) {
-                (Some((_, l)), Some((_, r))) => changed(l, r),
-                _ => Vec::new(),
-            },
-        }));
+        for (l, r) in lefts.into_iter().zip(found) {
+            push(Some(l), r.or_else(|| rest.next()));
+        }
+        for r in rest {
+            push(None, Some(r));
+        }
     }
     out.sort_by(|a, b| natural_cmp(&a.designator, &b.designator));
     out

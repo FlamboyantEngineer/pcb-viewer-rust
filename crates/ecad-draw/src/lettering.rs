@@ -402,7 +402,12 @@ pub fn text_graphics(t: &BoardText) -> Vec<Graphic> {
 /// place and the height of each visible text in `FabricationData::drawn_texts`.
 #[must_use]
 pub fn with_drawn_text(board: &Board) -> Board {
-    let mut board = board.clone();
+    into_drawn_text(board.clone())
+}
+
+/// Like [`with_drawn_text`], reusing the board's storage when the caller owns it.
+#[must_use]
+pub fn into_drawn_text(mut board: Board) -> Board {
     let texts = std::mem::take(&mut board.texts);
     board.graphics.extend(texts.iter().flat_map(text_graphics));
     let is_drawn = |t: &&BoardText| t.text.visible && !t.text.text.trim().is_empty();

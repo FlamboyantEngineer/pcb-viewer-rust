@@ -187,6 +187,14 @@ fn each_signal_has_its_own_length() {
     let skipped = rows(&board, RowKind::Paths).last().unwrap();
     assert!(matches!(skipped, Row::Skipped(_)));
     assert!(skipped.touches(&board, |r| r == "U1") && !skipped.touches(&board, |r| r == "U3"));
+    for kind in [RowKind::Paths, RowKind::Pairs, RowKind::Signals] {
+        for row in rows(&board, kind) {
+            let ids = row.nets(&board);
+            for id in 0..=board.nets.len() {
+                assert_eq!(row.any_net(&board, |n| n == id), ids.contains(&id));
+            }
+        }
+    }
 }
 
 #[test]

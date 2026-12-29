@@ -549,6 +549,15 @@ impl Board {
         self.nets.len() - 1
     }
 
+    /// Bounds of the outlines alone. Empty when no outline has any segments.
+    pub fn outline_bbox(&self) -> BBox {
+        let mut bounds = BBox::EMPTY;
+        for outline in self.outlines.iter().filter(|o| !o.is_empty()) {
+            bounds.union(&outline.bbox());
+        }
+        bounds
+    }
+
     /// Bounding box of the board outlines, or, when there is no outline, of every primitive
     /// (pads, tracks, vias, graphics, zones, texts, holes and cut-outs). Empty only for a board
     /// without any geometry. An outline without segments does not count. Pads count with their
@@ -557,10 +566,7 @@ impl Board {
     /// an estimated box ([`text_bbox`]) and the plate of a framed knockout; hidden texts are not
     /// drawn and do not count.
     pub fn bbox(&self) -> BBox {
-        let mut b = BBox::EMPTY;
-        for o in self.outlines.iter().filter(|o| !o.is_empty()) {
-            b.union(&o.bbox());
-        }
+        let mut b = self.outline_bbox();
         if !b.is_empty() {
             return b;
         }
@@ -3287,6 +3293,7 @@ mod model_tests {
             },
             ..Hole::default()
         });
+        assert!(b.outline_bbox().is_empty());
         let bb = b.bbox();
         assert_eq!(
             (bb.min, bb.max),
