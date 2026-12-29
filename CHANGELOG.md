@@ -211,8 +211,9 @@ what an object is called, and `compare_footprints` compares a part with its libr
 | `Applied::notes`, `Report::notes`, sentences | `diagnostics`, a list of `Diagnostic` |
 
 New: `run_with`, which can be stopped before anything is written; `Report::written`, the board before the tool's own check;
-`Snapshot::violations`; `ecad_edit::fields`; `ecad_edit::file::replace`, which replaces a file of any kind safely. An id that is there
-twice on the current board is a conflict, not a panic.
+`Snapshot::violations`; `Snapshot::same_design`, which compares the contents of two readings only when the boards are not equal;
+`ecad_edit::fields`; `ecad_edit::file::replace`, which replaces a file of any kind safely. An id that is there twice on the current
+board is a conflict, not a panic.
 
 ### Drawings and SVG
 
