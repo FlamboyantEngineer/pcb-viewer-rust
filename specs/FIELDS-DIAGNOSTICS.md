@@ -103,7 +103,8 @@ Places are in the scene, in millimetres with Z up.
   exterior hits and the point in mm. A different field, stale cut or occluder gives no
   inspection hit. Where a side has several contacts, the host identifies the patch.
 - **50.5** The default shows neutral lines. Material and region colours come from the host's
-  palette. An unassigned material has the masked pattern. The size legend shows longest edge
+  palette. The material view exposes matching slots through `material_slots` and
+  `region_colors`. An unassigned material has the masked pattern. The size legend shows longest edge
   in mm and the aspect legend shows longest divided by shortest. Counts cover visible cells.
 - **50.6** A contact known only by its area and centroid has a point marker with the area in
   its label. A finding with a known point can use the same setup marker path. Neither changes

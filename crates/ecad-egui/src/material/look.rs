@@ -38,14 +38,14 @@ const ROUNDS: [(f32, f32); 7] = [
 ];
 
 /// The colour of a slot. After each round of the palette the next one is darker or lighter.
-fn slot_color(slot: usize) -> Color32 {
+fn slot_color(slot: usize) -> [u8; 3] {
     let [r, g, b] = PALETTE[slot % PALETTE.len()];
     let (toward, share) = ROUNDS[slot / PALETTE.len() % ROUNDS.len()];
     let shade = |v: u8| {
         let v = f32::from(v);
         (v + (toward - v) * share) as u8
     };
-    Color32::from_rgb(shade(r), shade(g), shade(b))
+    [shade(r), shade(g), shade(b)]
 }
 
 /// A number for an id that is the same in every run (FNV-1a).
@@ -56,27 +56,40 @@ fn hash(id: &str) -> usize {
     (folded ^ (folded >> 15)) as usize
 }
 
-/// The colour of each material. A material goes to the slot of its id, or to the next free one, so
-/// that one appended later moves none of those before it.
-pub(crate) fn colors(materials: &[Material], coloring: Coloring) -> Vec<Color32> {
+/// The 256 sRGB texels for categorical cell inspection. These are the same 84
+/// distinct colours as the material view, repeated to fill a field palette.
+pub fn region_colors() -> &'static [[u8; 3]] {
+    static SWATCHES: std::sync::LazyLock<[[u8; 3]; 256]> =
+        std::sync::LazyLock::new(|| std::array::from_fn(slot_color));
+    SWATCHES.as_slice()
+}
+
+/// Indices into the region palette in material order. Appending a material
+/// leaves the slots of earlier materials intact, including after a collision.
+pub fn material_slots(materials: &[Material]) -> impl Iterator<Item = usize> + '_ {
     let mut taken = BTreeSet::new();
-    let mut slot = |i: usize, id: &str| {
+    materials.iter().enumerate().map(move |(i, material)| {
         let round = i / PALETTE.len() * PALETTE.len();
         let free = (0..PALETTE.len())
-            .map(|k| round + (hash(id) + k) % PALETTE.len())
+            .map(|k| round + (hash(&material.id) + k) % PALETTE.len())
             .find(|s| !taken.contains(s));
         let slot = free.unwrap_or(round);
         taken.insert(slot);
-        slot
-    };
+        slot % (PALETTE.len() * ROUNDS.len())
+    })
+}
+
+pub(crate) fn colors(materials: &[Material], coloring: Coloring) -> Vec<Color32> {
+    let slots = material_slots(materials);
     let of = |(i, m): (usize, &Material)| {
-        let own = slot_color(slot(i, &m.id));
+        let [r, g, b] = slot_color(i);
+        let own = Color32::from_rgb(r, g, b);
         match coloring {
             Coloring::Distinct => own,
             Coloring::Given => m.color.map_or(own, |[r, g, b]| Color32::from_rgb(r, g, b)),
         }
     };
-    materials.iter().enumerate().map(of).collect()
+    slots.zip(materials).map(of).collect()
 }
 
 /// How a [`Link`] is drawn, beside its text.
@@ -330,6 +343,9 @@ mod tests {
         let all = colors(&materials(&ids), Coloring::Distinct);
         let different: BTreeSet<_> = all.iter().map(Color32::to_array).collect();
         assert_eq!(different.len(), 84);
+        for (i, slot) in material_slots(&materials(&ids)).enumerate() {
+            assert_eq!(region_colors()[slot], all[i].to_array()[..3]);
+        }
         for n in 0..84 {
             assert_eq!(colors(&materials(&ids[..n]), Coloring::Distinct), all[..n]);
         }
