@@ -1,4 +1,4 @@
-//! Points and vectors in a plane as `[f64; 2]`, in any unit: distances, nearest points, areas and tests with rings.
+//! Points and vectors in a plane as `[f64; 2]`, in any unit: distances, nearest points, boxes, areas and tests with rings.
 //!
 //! For the integer [`Point`](crate::Point) there are [`Point::distance`](crate::Point::distance),
 //! [`Point::distance_to_segment`](crate::Point::distance_to_segment),
@@ -47,6 +47,18 @@ pub fn length(a: Xy) -> f64 {
 /// How far two points are apart, with [`f64::hypot`].
 pub fn distance(a: Xy, b: Xy) -> f64 {
     (a[0] - b[0]).hypot(a[1] - b[1])
+}
+
+/// The lowest and the highest corner of the box around points. Without points it is the wrong way round, from infinity
+/// to minus infinity.
+pub fn bounds(points: impl IntoIterator<Item = Xy>) -> [Xy; 2] {
+    let none = [[f64::INFINITY; 2], [f64::NEG_INFINITY; 2]];
+    points.into_iter().fold(none, |[low, high], p| {
+        [
+            [low[0].min(p[0]), low[1].min(p[1])],
+            [high[0].max(p[0]), high[1].max(p[1])],
+        ]
+    })
 }
 
 /// The point of the segment that is nearest to `p`.
@@ -127,6 +139,14 @@ mod tests {
         );
         assert_eq!(distance([13.0, 4.0], [10.0, 0.0]), 5.0);
         assert_eq!(length([3.0, -4.0]), 5.0);
+    }
+
+    #[test]
+    fn a_box_holds_all_points_and_is_empty_without_one() {
+        let points = [[1.0, 5.0], [3.0, -2.0], [2.0, 9.0]];
+        assert_eq!(bounds(points), [[1.0, -2.0], [3.0, 9.0]]);
+        let [low, high] = bounds([]);
+        assert!(low[0] > high[0] && low[1] > high[1]);
     }
 
     #[test]

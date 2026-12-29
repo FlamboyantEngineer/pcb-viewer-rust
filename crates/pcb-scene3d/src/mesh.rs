@@ -1,7 +1,7 @@
 //! Triangle meshes and the few solids a board needs: flat faces, walls and prisms.
 
-use ecad_model::plane2d::crosses_right_of;
 pub use ecad_model::plane2d::ring_area;
+use ecad_model::plane2d::{bounds, crosses_right_of};
 use i_overlay::core::{fill_rule::FillRule, overlay_rule::OverlayRule};
 use i_overlay::float::single::SingleFloatOverlay;
 
@@ -262,24 +262,15 @@ impl Mesh {
 /// part that contains it, so a cut costs about linear time. `None` for an outline with no
 /// extent or non-finite coordinates.
 fn split(rings: &[&Vec<Xy>]) -> Option<Vec<Vec<Vec<Xy>>>> {
-    let mut lo = [f64::INFINITY; 2];
-    let mut hi = [f64::NEG_INFINITY; 2];
-    for p in rings[0] {
-        for k in 0..2 {
-            lo[k] = lo[k].min(p[k]);
-            hi[k] = hi[k].max(p[k]);
-        }
-    }
+    let [lo, hi] = bounds(rings[0].iter().copied());
     let size = [hi[0] - lo[0], hi[1] - lo[1]];
     if !(size[0].is_finite() && size[1].is_finite()) || size[0].max(size[1]) <= 0.0 {
         return None;
     }
     let axis = usize::from(size[1] > size[0]);
     let extent = |r: &Vec<Xy>| {
-        r.iter()
-            .fold((f64::INFINITY, f64::NEG_INFINITY), |(a, b), p| {
-                (a.min(p[axis]), b.max(p[axis]))
-            })
+        let [lo, hi] = bounds(r.iter().copied());
+        (lo[axis], hi[axis])
     };
     let holes: Vec<(&Vec<Xy>, (f64, f64))> = rings[1..].iter().map(|r| (*r, extent(r))).collect();
     let mut at: Vec<f64> = holes

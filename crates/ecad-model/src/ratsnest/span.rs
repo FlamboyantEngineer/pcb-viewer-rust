@@ -2,6 +2,7 @@
 
 use crate::Owner;
 use crate::geometry::Point;
+use crate::plane2d::bounds;
 use crate::sets::Sets;
 
 /// Where a line may end. The order is that of the point and then of the object, so that a result does not depend on how
@@ -64,13 +65,7 @@ impl Tree {
     }
 
     fn split(&mut self, places: std::ops::Range<usize>) -> usize {
-        let (mut min, mut max) = ([f64::INFINITY; 2], [f64::NEG_INFINITY; 2]);
-        for p in &self.places[places.clone()] {
-            for (axis, v) in at(p.at).into_iter().enumerate() {
-                min[axis] = min[axis].min(v);
-                max[axis] = max[axis].max(v);
-            }
-        }
+        let [min, max] = bounds(self.places[places.clone()].iter().map(|p| at(p.at)));
         let index = self.nodes.len();
         self.nodes.push(Node {
             places: places.clone(),

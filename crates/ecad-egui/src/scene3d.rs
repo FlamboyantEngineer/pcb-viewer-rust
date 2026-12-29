@@ -66,7 +66,7 @@ pub(crate) mod cut {
     };
 }
 mod instance {
-    pub(super) use ecad_scene::internal::{corners, join, joined};
+    pub(super) use ecad_scene::internal::{join, joined};
 }
 pub(crate) mod wire {
     pub(crate) use ecad_scene::internal::{edges, ink, outline, shared_edges};
