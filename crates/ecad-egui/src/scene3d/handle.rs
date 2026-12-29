@@ -165,10 +165,6 @@ fn is_same(a: &Plane, b: &Plane) -> bool {
 }
 
 impl Scene3dView {
-    pub(super) fn seen(&self, p: V3) -> Option<Pos2> {
-        self.project(p.map(|v| v as f32))
-    }
-
     /// A point of the screen where a handle of the plane can be taken hold of, as in the last frame.
     /// `None` when that handle is not there, such as while faces are chosen in align and Measure mode.
     pub fn plane_handle_position(&self, grip: PlaneGrip) -> Option<Pos2> {

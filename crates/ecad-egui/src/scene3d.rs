@@ -106,7 +106,7 @@ pub(crate) use draw::out_of_view;
 #[cfg(test)]
 use ecad_scene::internal::m32;
 use ecad_scene::internal::normal_matrix;
-pub(crate) use ecad_scene::internal::{BufferKey, EMPTY_BOX, Looks, grow};
+pub(crate) use ecad_scene::internal::{BufferKey, EMPTY_BOX, Looks, extent, grow};
 pub(crate) use store::{Orphan, abandon, free_orphans};
 pub(crate) use view::Remembered;
 

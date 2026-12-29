@@ -1,0 +1,82 @@
+//! A 3D view with a pointer and keys.
+#![allow(dead_code, reason = "each test file uses its own part")]
+
+use std::collections::BTreeSet;
+
+use ecad_egui::{Scene3dEvents, Scene3dView};
+use ecad_field::V3;
+use egui::{CursorIcon, Event, Key, Modifiers, PointerButton, Pos2};
+
+use crate::fixture::Harness;
+
+/// A view in a window of its own. Each test file adds the steps of its subject.
+pub struct Shown {
+    pub harness: Harness,
+    pub view: Scene3dView,
+    /// The pointer that the last frame asked for.
+    pub cursor: CursorIcon,
+}
+
+impl Shown {
+    /// Before its first frame.
+    pub fn showing(view: Scene3dView) -> Self {
+        Self {
+            harness: Harness::new(),
+            view,
+            cursor: CursorIcon::Default,
+        }
+    }
+
+    pub fn frame(&mut self) -> Scene3dEvents {
+        let mut events = Scene3dEvents::default();
+        let (view, cursor) = (&mut self.view, &mut self.cursor);
+        self.harness.frame_only(|ui| {
+            events = view.show(ui, &BTreeSet::new());
+            *cursor = ui.ctx().output(|o| o.cursor_icon);
+        });
+        events
+    }
+
+    /// Where a point of the scene is on the screen.
+    pub fn seen(&self, p: V3) -> Pos2 {
+        self.view.project(p.map(|v| v as f32)).unwrap()
+    }
+
+    pub fn move_to(&mut self, at: Pos2) -> Scene3dEvents {
+        self.harness.hover(at.x, at.y);
+        self.frame()
+    }
+
+    pub fn button(&mut self, pos: Pos2, button: PointerButton, pressed: bool) -> Scene3dEvents {
+        self.harness.event(Event::PointerButton {
+            pos,
+            button,
+            pressed,
+            modifiers: Modifiers::NONE,
+        });
+        self.frame()
+    }
+
+    /// Moves to a place and holds the primary button down there.
+    pub fn press(&mut self, at: Pos2) -> Scene3dEvents {
+        self.move_to(at);
+        self.button(at, PointerButton::Primary, true)
+    }
+
+    pub fn release(&mut self, at: Pos2) -> Scene3dEvents {
+        self.button(at, PointerButton::Primary, false)
+    }
+
+    pub fn key(&mut self, key: Key) -> Scene3dEvents {
+        for pressed in [true, false] {
+            self.harness.event(Event::Key {
+                key,
+                physical_key: None,
+                pressed,
+                repeat: false,
+                modifiers: Modifiers::NONE,
+            });
+        }
+        self.frame()
+    }
+}

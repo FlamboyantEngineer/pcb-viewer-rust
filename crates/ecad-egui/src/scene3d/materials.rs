@@ -12,6 +12,7 @@ use pcb_scene3d::math::clip_convex;
 use super::Filter;
 use super::flat::{contains, flat_polygon};
 use super::highlight::share;
+use super::view::is_same;
 use super::{
     BufferKey, CpuMesh, Hit, PickKey, Remembered, Scene3dData, Scene3dEvents, Scene3dLook,
     Scene3dView, SceneWord,
@@ -92,12 +93,28 @@ pub(super) struct MaterialFrame {
 }
 
 /// All that a [`MaterialFrame`] depends on.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone)]
 struct FrameKey {
     view: MaterialView,
     dim: f32,
     net: bool,
     parts: Arc<BTreeSet<usize>>,
+}
+
+impl FrameKey {
+    /// Whether it is that of a view as it is now, which is asked many times in a frame.
+    fn is_of(&self, now: &Scene3dView) -> bool {
+        let Self {
+            view,
+            dim,
+            net,
+            parts,
+        } = self;
+        *view == now.material_view
+            && dim.to_bits() == now.dim.to_bits()
+            && *net == now.given.net.is_some()
+            && *parts == now.picture.selected
+    }
 }
 
 /// The materials of a view.
@@ -315,30 +332,34 @@ impl MaterialFrame {
         }
     }
 
+    /// The look of each part of a mesh, with its triangles when they are not all of the mesh.
+    fn parts(&self, mesh: usize) -> impl Iterator<Item = (Look, Option<&Arc<[u32]>>)> {
+        let (whole, split) = match self.checked.covers().get(mesh) {
+            Some(Cover::Whole(region)) => (Some(region), &[][..]),
+            Some(Cover::Split(list)) => (None, &list[..]),
+            Some(Cover::Nothing) | None => (None, &[][..]),
+        };
+        let parts = split.iter().map(|(region, list)| (region, Some(list)));
+        let parts = whole.map(|region| (region, None)).into_iter().chain(parts);
+        parts.filter_map(|(region, list)| Some((*self.looks.get(*region)?, list)))
+    }
+
     /// The pieces to draw of a mesh of the scene.
     pub fn pieces(&self, mesh: usize) -> Vec<Piece> {
-        let piece = |region: usize, indices| {
-            let look = *self.looks.get(region)?;
-            Some(Piece { look, indices })
-        };
-        match self.checked.covers().get(mesh) {
-            Some(Cover::Whole(region)) => piece(*region, None).into_iter().collect(),
-            Some(Cover::Split(list)) => {
-                let slices = list.iter();
-                let pieces = slices.filter_map(|(r, list)| piece(*r, Some(Arc::clone(list))));
-                pieces.collect()
-            }
-            Some(Cover::Nothing) | None => Vec::new(),
-        }
+        let parts = self.parts(mesh).map(|(look, list)| Piece {
+            look,
+            indices: list.cloned(),
+        });
+        parts.collect()
     }
 
     /// The look of the cut face of a mesh. That of a mesh with several regions belongs to none of
     /// them: a face does not say how far below the surface its material goes.
     pub fn cut_face(&self, mesh: usize) -> Option<Look> {
-        let pieces = self.pieces(mesh);
-        let first = pieces.first()?.look;
-        let same = pieces.iter().all(|p| p.look == first);
-        let most = pieces.iter().map(|p| p.look.presence).fold(0.0, f32::max);
+        let looks = || self.parts(mesh).map(|(look, _)| look);
+        let first = looks().next()?;
+        let same = looks().all(|look| look == first);
+        let most = looks().map(|look| look.presence).fold(0.0, f32::max);
         Some(if same {
             first
         } else {
@@ -354,7 +375,7 @@ impl MaterialFrame {
 
     /// Whether any of a mesh hides what is behind it.
     pub fn is_solid(&self, mesh: usize) -> bool {
-        self.pieces(mesh).iter().any(|p| p.look.presence >= 1.0)
+        self.parts(mesh).any(|(look, _)| look.presence >= 1.0)
     }
 }
 
@@ -419,12 +440,7 @@ impl Scene3dView {
     /// says whether and how they are shown. Another map uploads no geometry of the scene, only the
     /// lists of triangles of a mesh that is divided in another way. `None` forgets the map.
     pub fn set_materials(&mut self, map: Option<Arc<MaterialMap>>) {
-        let same = match (&map, &self.values.materials.map) {
-            (Some(a), Some(b)) => Arc::ptr_eq(a, b),
-            (None, None) => true,
-            _ => false,
-        };
-        if !same {
+        if !is_same(map.as_ref(), self.values.materials.map.as_ref()) {
             self.values.materials.set_map(map);
         }
     }
@@ -456,17 +472,17 @@ impl Scene3dView {
             return None;
         }
         let checked = self.checked_materials()?;
+        if let Some((last, frame)) = &self.values.materials.frame
+            && last.is_of(self)
+        {
+            return Some(Arc::clone(frame));
+        }
         let key = FrameKey {
             view: self.material_view.clone(),
             dim: self.dim,
             net: self.given.net.is_some(),
             parts: Arc::clone(&self.picture.selected),
         };
-        if let Some((last, frame)) = &self.values.materials.frame
-            && *last == key
-        {
-            return Some(Arc::clone(frame));
-        }
         let map = self.values.materials.map.as_ref()?;
         let frame = Arc::new(MaterialFrame::new(&key, map, &checked, &self.data));
         self.values.materials.serial += 1;
@@ -487,10 +503,8 @@ impl Scene3dView {
     /// The region at a screen position of the last frame, also without the pointer there. What is
     /// see-through or hidden is passed. `None` too while materials are not shown.
     pub fn region_at(&mut self, at: Pos2) -> Option<RegionId> {
-        let (rect, _) = self.picture.last;
-        let shown = self.filter();
-        let hit = rect.contains(at).then(|| self.region(rect, &shown, at));
-        hit??.region
+        let (rect, shown) = self.last_at(at)?;
+        self.region(rect, &shown, at)?.region
     }
 
     /// The interface whose contact patch is at a screen position of the last frame. It is found
@@ -805,6 +819,7 @@ mod tests {
     use pcb_scene3d::math::translate;
     use pcb_scene3d::mesh::Mesh;
 
+    use super::super::fixture::frame;
     use super::super::{ViewPreset, m32};
     use super::*;
     use crate::canvas::fixture::Harness;
@@ -856,12 +871,6 @@ mod tests {
         let mut h = Harness::new();
         frame(&mut h, &mut view);
         (h, view)
-    }
-
-    fn frame(h: &mut Harness, view: &mut Scene3dView) -> Scene3dEvents {
-        let mut events = Scene3dEvents::default();
-        h.frame_only(|ui| events = view.show(ui, &BTreeSet::new()));
-        events
     }
 
     /// PV-MAT-5.8

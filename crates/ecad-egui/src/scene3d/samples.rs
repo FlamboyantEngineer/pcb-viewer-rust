@@ -86,9 +86,8 @@ impl Scene3dView {
 
     /// The mark at a screen position of the last frame, also without the pointer there.
     pub fn mark_at(&mut self, at: Pos2) -> Option<MarkProbe> {
-        let (rect, _) = self.picture.last;
-        let shown = self.filter();
-        rect.contains(at).then(|| self.mark(rect, &shown, at))?
+        let (rect, shown) = self.last_at(at)?;
+        self.mark(rect, &shown, at)
     }
 
     /// Whether marks belong to a field that the view has now.

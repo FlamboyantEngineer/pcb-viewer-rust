@@ -2,6 +2,8 @@
 //! PV-V3D-7).
 
 mod fixture;
+#[path = "fixture/shown.rs"]
+mod shown;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
@@ -19,11 +21,12 @@ use ecad_field::Plane;
 use ecad_model::Board;
 use ecad_model::board::Component;
 use ecad_model::geometry::Contour;
-use egui::{Event, Modifiers, PointerButton, Pos2};
-use fixture::{Harness, p};
+use egui::{PointerButton, Pos2};
+use fixture::p;
 use pcb_scene3d::loaders::NoModels;
 use pcb_scene3d::mesh::Mesh;
 use pcb_scene3d::{Material, SceneOptions};
+use shown::Shown;
 
 /// A block of 12 by 12 by 8 mm of a material with this name.
 fn block(material: &str) -> Scene3dData {
@@ -57,48 +60,17 @@ fn ghost() -> InstanceLook {
     }
 }
 
-struct Shown {
-    h: Harness,
-    view: Scene3dView,
-}
-
 impl Shown {
     fn new(scene: Scene3dData) -> Self {
-        let mut shown = Self {
-            h: Harness::new(),
-            view: Scene3dView::new(Arc::new(scene)),
-        };
+        let mut shown = Self::showing(Scene3dView::new(Arc::new(scene)));
         shown.view.set_assembly_editing(true);
         shown.frame();
         shown.frame();
         shown
     }
 
-    fn frame(&mut self) -> Scene3dEvents {
-        let mut events = Scene3dEvents::default();
-        let view = &mut self.view;
-        self.h
-            .frame_only(|ui| events = view.show(ui, &BTreeSet::new()));
-        events
-    }
-
     fn at(&self, place: [f32; 3]) -> Pos2 {
         self.view.project(place).unwrap()
-    }
-
-    fn move_to(&mut self, at: Pos2) -> Scene3dEvents {
-        self.h.hover(at.x, at.y);
-        self.frame()
-    }
-
-    fn button(&mut self, pos: Pos2, button: PointerButton, pressed: bool) -> Scene3dEvents {
-        self.h.event(Event::PointerButton {
-            pos,
-            button,
-            pressed,
-            modifiers: Modifiers::NONE,
-        });
-        self.frame()
     }
 
     fn click(&mut self, at: Pos2, button: PointerButton) -> Scene3dEvents {
@@ -354,7 +326,7 @@ fn a_hidden_part_has_no_cut_face_and_no_dimension() {
     shown.view.annotate(&query).unwrap();
     let shapes = |s: &mut Shown| {
         let view = &mut s.view;
-        s.h.frame_only(|ui| {
+        s.harness.frame_only(|ui| {
             view.show(ui, &BTreeSet::new());
         })
     };

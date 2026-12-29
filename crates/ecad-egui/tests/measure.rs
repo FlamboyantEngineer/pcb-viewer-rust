@@ -2,6 +2,8 @@
 //! and with the pointer.
 
 mod fixture;
+#[path = "fixture/shown.rs"]
+mod shown;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::f64::consts::PI;
@@ -19,12 +21,12 @@ use ecad_egui::{MeshId, Projection};
 use ecad_field::Transform;
 use ecad_field::geometry::{V3, cross, dot, length, sub};
 use ecad_model::Board;
-use egui::{Event, Key, Modifiers, Pos2, vec2};
-use fixture::Harness;
+use egui::{Key, vec2};
 use pcb_scene3d::loaders::NoModels;
 use pcb_scene3d::math::{mul, rotate_x, rotate_y, rotate_z, translate};
 use pcb_scene3d::mesh::{Mesh, circle};
 use pcb_scene3d::{Material, Scene};
+use shown::Shown;
 
 const LEFT: u32 = 1;
 const RIGHT: u32 = 2;
@@ -125,17 +127,9 @@ fn bench() -> Scene3dData {
     scene
 }
 
-struct Shown {
-    harness: Harness,
-    view: Scene3dView,
-}
-
 impl Shown {
     fn new(scene: Scene3dData) -> Self {
-        let mut shown = Self {
-            harness: Harness::new(),
-            view: Scene3dView::new(Arc::new(scene)),
-        };
+        let mut shown = Self::showing(Scene3dView::new(Arc::new(scene)));
         shown.frame();
         shown
     }
@@ -149,21 +143,8 @@ impl Shown {
         shown
     }
 
-    fn frame(&mut self) -> Scene3dEvents {
-        let mut events = Scene3dEvents::default();
-        let view = &mut self.view;
-        (self.harness).frame_only(|ui| events = view.show(ui, &BTreeSet::new()));
-        events
-    }
-
-    fn seen(&self, p: V3) -> Pos2 {
-        self.view.project(p.map(|v| v as f32)).unwrap()
-    }
-
     fn hover(&mut self, p: V3) -> Scene3dEvents {
-        let at = self.seen(p);
-        self.harness.hover(at.x, at.y);
-        self.frame()
+        self.move_to(self.seen(p))
     }
 
     fn click(&mut self, p: V3) -> Scene3dEvents {
@@ -173,23 +154,8 @@ impl Shown {
         for _ in 0..40 {
             self.frame();
         }
-        self.harness.primary(at.x, at.y, true);
-        self.frame();
-        self.harness.primary(at.x, at.y, false);
-        self.frame()
-    }
-
-    fn key(&mut self, key: Key) -> Scene3dEvents {
-        for pressed in [true, false] {
-            self.harness.event(Event::Key {
-                key,
-                physical_key: None,
-                pressed,
-                repeat: false,
-                modifiers: Modifiers::NONE,
-            });
-        }
-        self.frame()
+        self.press(at);
+        self.release(at)
     }
 
     /// The only feature of an instance that fits.

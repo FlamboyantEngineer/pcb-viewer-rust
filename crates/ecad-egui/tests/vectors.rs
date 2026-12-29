@@ -2,8 +2,9 @@
 //! when they are out of date.
 
 mod fixture;
+#[path = "fixture/shown.rs"]
+mod shown;
 
-use std::collections::BTreeSet;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
@@ -29,6 +30,7 @@ use ecad_model::layer::{Layer, LayerSpan, Side};
 use fixture::{Harness, p};
 use pcb_scene3d::loaders::NoModels;
 use pcb_scene3d::{SceneOptions, build_scene};
+use shown::Shown;
 
 /// 30 x 20 mm with the scene's origin in its middle, copper along X on both sides and a part on top
 /// in the middle.
@@ -121,37 +123,20 @@ fn lines(scene: &Scene3dData, made: StreamLines) -> VectorLayer {
     VectorLayer::lines(scene, info(), made, LineStyle::default(), colours()).unwrap()
 }
 
-struct Shown {
-    harness: Harness,
-    view: Scene3dView,
-}
-
 impl Shown {
     fn new(scene: &Arc<Scene3dData>, layers: Vec<VectorLayer>) -> Self {
         let mut view = Scene3dView::new(Arc::clone(scene));
         view.camera.preset(ViewPreset::Top);
         view.set_vectors(layers.into_iter().map(|l| (Arc::new(l), NOW)).collect());
-        let mut shown = Self {
-            harness: Harness::new(),
-            view,
-        };
+        let mut shown = Self::showing(view);
         shown.frame();
         shown
-    }
-
-    fn frame(&mut self) -> ecad_egui::Scene3dEvents {
-        let mut events = ecad_egui::Scene3dEvents::default();
-        let view = &mut self.view;
-        self.harness
-            .frame_only(|ui| events = view.show(ui, &BTreeSet::new()));
-        events
     }
 
     /// The probe where a scene point is on the screen.
     fn at(&mut self, p: V3) -> Option<VectorProbe> {
         self.frame();
-        let at = self.view.project(p.map(|v| v as f32)).unwrap();
-        self.view.vector_at(at)
+        self.view.vector_at(self.seen(p))
     }
 }
 

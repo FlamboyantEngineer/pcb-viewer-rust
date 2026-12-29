@@ -3,6 +3,7 @@
 use std::collections::BTreeSet;
 use std::sync::{Arc, Mutex};
 
+use ecad_field::V3;
 use ecad_model::Board;
 use ecad_model::board::NetId;
 use ecad_model::layer::Side;
@@ -155,6 +156,11 @@ impl<K: PartialEq, T: Clone> Remembered<K, T> {
     pub(crate) fn forget(&mut self) {
         self.0 = None;
     }
+}
+
+/// Whether what the host gives is what it gave before.
+pub(super) fn is_same<T>(a: Option<&Arc<T>>, b: Option<&Arc<T>>) -> bool {
+    a.map(Arc::as_ptr) == b.map(Arc::as_ptr)
 }
 
 /// What the host has given beside the scene, and how the parts of the scene look by it.
@@ -408,8 +414,11 @@ impl Scene3dView {
     /// board in [`Self::net_color`] while the rest fades by [`Self::dim`]. It follows
     /// [`Self::layers`] like the board. `None` ends the highlight.
     pub fn set_net_overlay(&mut self, overlay: Option<Arc<Scene3dData>>) {
-        self.given.net = overlay;
-        self.picture.cuts.scene_changed();
+        // Hosts give it in every frame, and the cut and the picks hold for the same one.
+        if !is_same(overlay.as_ref(), self.given.net.as_ref()) {
+            self.given.net = overlay;
+            self.picture.cuts.scene_changed();
+        }
     }
 
     /// Highlights these nets of `board` with the copper that `highlighter` builds for them, none for an empty set.
@@ -537,6 +546,16 @@ impl Scene3dView {
 
     /// Screen position of a scene point in the last frame, when in front of the camera.
     pub fn project(&self, p: [f32; 3]) -> Option<Pos2> {
+        self.projected(p).map(|(at, _)| at)
+    }
+
+    /// [`Self::project`] for a point in the numbers of geometry.
+    pub(super) fn seen(&self, p: V3) -> Option<Pos2> {
+        self.project(p.map(|v| v as f32))
+    }
+
+    /// The same with the depth of the point.
+    pub(super) fn projected(&self, p: [f32; 3]) -> Option<(Pos2, f32)> {
         let (rect, m) = self.picture.last;
         let x = m[0] * p[0] + m[4] * p[1] + m[8] * p[2] + m[12];
         let y = m[1] * p[0] + m[5] * p[1] + m[9] * p[2] + m[13];
@@ -544,10 +563,18 @@ impl Scene3dView {
         if w <= 1e-6 {
             return None;
         }
-        Some(pos2(
+        let at = pos2(
             rect.center().x + x / w * rect.width() / 2.0,
             rect.center().y - y / w * rect.height() / 2.0,
-        ))
+        );
+        Some((at, w))
+    }
+
+    /// The rectangle of the last frame and what is shown of the scene, for a question about a point of the
+    /// screen. `None` for a point outside of it.
+    pub(super) fn last_at(&self, at: Pos2) -> Option<(Rect, Filter)> {
+        let (rect, _) = self.picture.last;
+        rect.contains(at).then(|| (rect, self.filter()))
     }
 
     /// The matrix of the camera with depths that hold the scene.
@@ -673,7 +700,9 @@ impl Scene3dView {
             is_captured,
             filter: self.filter(),
         };
-        self.picture.selected = Arc::new(selected.clone());
+        if *self.picture.selected != *selected {
+            self.picture.selected = Arc::new(selected.clone());
+        }
         let mut markers = setup::Markers::default();
         let overlays = self.pointer(&pass, overlays, &mut ev, &mut markers);
         self.paint(&pass, &overlays, ev.overlay, &markers);
@@ -846,7 +875,7 @@ impl Scene3dView {
 mod tests {
     use super::*;
     use crate::canvas::fixture::Harness;
-    use crate::scene3d::fixture::{self, mesh};
+    use crate::scene3d::fixture::{self, frame, mesh};
     use crate::scene3d::{Shown, Surface, ViewPreset, m32};
     use pcb_scene3d::mesh::Mesh;
 
@@ -964,14 +993,15 @@ mod tests {
         Arc::new(data)
     }
 
-    fn part(hit: Option<Hit>) -> Option<usize> {
-        hit?.component
+    /// A cube of 2 mm around the origin.
+    fn block() -> Scene3dData {
+        let body = Mesh::block("block", [-1.0; 3], [1.0; 3]);
+        let paint = pcb_scene3d::Material::from_srgb_f32("ink", [0.8; 4], 0.4, 0.2);
+        Scene3dData::from_meshes([(body, paint)])
     }
 
-    fn frame(h: &mut Harness, view: &mut Scene3dView) -> Scene3dEvents {
-        let mut events = Scene3dEvents::default();
-        h.frame_only(|ui| events = view.show(ui, &BTreeSet::new()));
-        events
+    fn part(hit: Option<Hit>) -> Option<usize> {
+        hit?.component
     }
 
     /// A view from the top, and where the middles of parts 1 and 2 are on the screen.
@@ -1017,6 +1047,29 @@ mod tests {
             "the drag turns the view"
         );
         assert_eq!(view.picture.picks, before);
+    }
+
+    #[test]
+    fn a_net_that_is_given_in_every_frame_keeps_the_cut_and_the_picks() {
+        let mut h = Harness::new();
+        let mut view = Scene3dView::new(Arc::new(block()));
+        view.camera.preset(ViewPreset::Top);
+        let across = ecad_field::Plane::across([0.0; 3], [0.0, 0.0, 1.0]);
+        view.clip = Some(Clip::new(across.unwrap()));
+        frame(&mut h, &mut view);
+        assert_eq!(view.picture.cuts.frame.caps.len(), 1);
+        let at = view.project([0.5, 0.2, 0.0]).unwrap();
+        h.hover(at.x, at.y);
+        for net in [None, Some(Arc::new(block()))] {
+            view.set_net_overlay(net.clone());
+            frame(&mut h, &mut view);
+            let before = (view.picture.picks, view.picture.cuts.serial);
+            for _ in 0..3 {
+                view.set_net_overlay(net.clone());
+                assert!(frame(&mut h, &mut view).hovered.is_some());
+            }
+            assert_eq!((view.picture.picks, view.picture.cuts.serial), before);
+        }
     }
 
     #[test]

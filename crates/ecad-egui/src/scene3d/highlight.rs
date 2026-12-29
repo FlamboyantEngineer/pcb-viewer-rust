@@ -85,35 +85,33 @@ impl FieldFrame {
             && self.finds(drawn.id, self.surrounded(mesh) >= 1.0)
     }
 
-    /// The pieces to draw of a mesh of the scene, or of the cut face `drawn` in it: `None` is all of it
-    /// with its own surface. `dim` is how far the scene fades toward the background.
+    /// The pieces to draw of a mesh of the scene, or of the cut face `drawn` in it. `None` is all of it
+    /// with its own surface, and an empty list is nothing. `dim` is how far the scene fades toward the background.
     pub fn pieces(
         &self,
         mesh: usize,
         drawn: &CpuMesh,
         is_cut: bool,
         dim: f32,
-    ) -> Vec<Option<Piece>> {
+    ) -> Option<Vec<Piece>> {
         let highlight = self.highlight.as_ref();
         let named = highlight.and_then(|h| h.meshes.get(&drawn.id));
         if let Some(named) = named.filter(|_| drawn.has_pixels()) {
             let look = Look::plain(named.color, share(named.presence), dim);
-            return vec![Some(Piece {
-                look,
-                indices: None,
-            })];
+            return Some(vec![Piece::from(look)]);
         }
-        let mut pieces = match &self.materials {
-            None => return vec![None],
-            Some(all) if is_cut => all.cut_face(mesh).into_iter().map(Piece::from).collect(),
-            Some(all) => all.pieces(mesh),
+        let all = self.materials.as_ref()?;
+        let mut pieces = if is_cut {
+            all.cut_face(mesh).into_iter().map(Piece::from).collect()
+        } else {
+            all.pieces(mesh)
         };
         for piece in &mut pieces {
             let left = &mut piece.look.presence;
             *left *= self.looks.seen(drawn.id);
             *left = highlight.map_or(*left, |h| h.presence(drawn.id, *left));
         }
-        pieces.into_iter().map(Some).collect()
+        Some(pieces)
     }
 }
 
@@ -169,20 +167,20 @@ mod tests {
         for (i, mesh) in data.meshes[..3].iter().enumerate() {
             assert!((frame.presence(i, mesh.id) - 0.25).abs() < 1e-6);
             for is_cut in [false, true] {
-                assert!(matches!(frame.pieces(i, mesh, is_cut, 0.0)[..], [None]));
+                assert!(frame.pieces(i, mesh, is_cut, 0.0).is_none());
             }
             assert!(!frame.blocks(i, mesh));
         }
         assert!(frame.blocks(3, &data.meshes[3]));
         for is_cut in [false, true] {
             let pieces = frame.pieces(3, &data.meshes[3], is_cut, 0.5);
-            let [Some(piece)] = pieces.as_slice() else {
+            let Some([piece]) = pieces.as_deref() else {
                 panic!("{pieces:?}");
             };
             assert_eq!(piece.look, Look::plain(own.color, 0.6, 0.5));
         }
         data.meshes[3].color[3] = 0.0;
         let pieces = frame.pieces(3, &data.meshes[3], false, 0.0);
-        assert!(matches!(pieces[..], [None]), "it stays unseen");
+        assert!(pieces.is_none(), "it stays unseen");
     }
 }

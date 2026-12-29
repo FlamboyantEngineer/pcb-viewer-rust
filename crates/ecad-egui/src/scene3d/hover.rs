@@ -233,11 +233,9 @@ impl Scene3dView {
     /// # Errors
     /// Why the surface there has no feature.
     pub fn feature_at(&mut self, at: Pos2) -> Result<Option<Feature>, AssemblyError> {
-        let (rect, _) = self.picture.last;
-        if !rect.contains(at) {
+        let Some((rect, shown)) = self.last_at(at) else {
             return Ok(None);
-        }
-        let shown = self.filter();
+        };
         self.feature_under(rect, &shown, at, self.assembly.filter)
     }
 
@@ -480,9 +478,11 @@ impl Scene3dView {
             let angle = f32::from(i) * std::f32::consts::FRAC_PI_4;
             Vec2::angled(angle) * CLICK_REACH
         });
+        let (frame, data) = (self.solid_frame(), Arc::clone(&self.data));
+        let surfaces = frame.candidates(&data, shown);
         std::iter::once(Vec2::ZERO)
             .chain(aside)
-            .find_map(|by| Some(self.solid(rect, shown, at + by)?.mesh?.instance))
+            .find_map(|by| Some(self.first_of(&surfaces, rect, at + by)?.mesh?.instance))
     }
 
     fn picture(&mut self, id: FeatureId) -> &mut Picture {
