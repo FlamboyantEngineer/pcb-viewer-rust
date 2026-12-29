@@ -4,16 +4,14 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 
 use ecad_draw::board::zone_area;
 use ecad_draw::tess::fill_prims;
-use ecad_draw::{Prim, Pt, contour_pts, shape_prims, stroke_width};
+use ecad_draw::{Bounds, Prim, Pt, contour_pts, shape_prims, stroke_width};
 use ecad_model::board::{Graphic, KeepOut};
 use ecad_model::{Board, Layer, Side};
 
 use super::axes::Points;
-use super::{Canvas, NetRef, distinct};
-use crate::capture::{check_choice, check_net_choice};
-use crate::raster::{
-    ItemKind, board_mask_in, layer_mask_in, mask_items, net_map_in, new_pixmap, paint, shape,
-};
+use super::{Canvas, NetRef, distinct, most};
+use crate::capture::{check_choice, check_net_choice, copper_or};
+use crate::raster::{ItemKind, board_mask_in, ink_of, layer_mask_in, net_map_in};
 use crate::renderer::BoardRenderer;
 use crate::{Error, ErrorCode, Frame, FrameSpec, Image, Limits, Mask, NetMap, Result};
 
@@ -118,25 +116,26 @@ const MAX_OUTLINE_PIXELS: u64 = 4096 * 4096;
 /// million pixels at most, and an error under 1/4000 of the outline's size.
 const LARGE_OUTLINE_PX: u32 = 4096;
 
+/// The box around all of `prims`.
+fn bounds_of(prims: &[Prim]) -> Bounds {
+    let mut b = Bounds::EMPTY;
+    for p in prims {
+        b.union(&p.bounds());
+    }
+    b
+}
+
 /// The area enclosed by `prims` (outlines or filled), on `frame`: everything the outside
 /// cannot reach without crossing them. Works on the prims' bounding box only, and on a
 /// coarser picture if the full outline exceeds a side or area limit.
 fn enclosed(frame: &Frame, prims: &[Prim]) -> Vec<usize> {
-    let mut b = ecad_draw::Bounds::EMPTY;
-    for p in prims {
-        b.union(&ecad_draw::Item::new(p.clone()).bounds());
-    }
+    let b = bounds_of(prims);
     if b.is_empty() {
         return Vec::new();
     }
-    let c0 = frame.to_px(b.min);
-    let c1 = frame.to_px(b.max);
     // The whole outline, even where it reaches past the frame, so that the outside is
     // found from a border that really is outside.
-    let i0 = (c0[0].min(c1[0]).floor() as i64).saturating_sub(2);
-    let i1 = (c0[0].max(c1[0]).ceil() as i64).saturating_add(2);
-    let j0 = (c0[1].min(c1[1]).floor() as i64).saturating_sub(2);
-    let j1 = (c0[1].max(c1[1]).ceil() as i64).saturating_add(2);
+    let [[i0, j0], [i1, j1]] = frame.pixel_box(&b, 2);
     let (fw, fh) = (i64::from(frame.width), i64::from(frame.height));
     if i1 <= 0 || j1 <= 0 || i0 >= fw || j0 >= fh {
         return Vec::new();
@@ -178,14 +177,9 @@ fn enclosed(frame: &Frame, prims: &[Prim]) -> Vec<usize> {
 /// The pixels of `frame` that its border cannot reach without crossing `prims`.
 fn not_outside(frame: &Frame, prims: &[Prim]) -> Mask {
     let mut inside = Mask::new(frame);
-    let Some(mut pm) = new_pixmap(frame) else {
+    let Some(pm) = ink_of(frame, prims) else {
         return inside;
     };
-    for p in prims {
-        if let Some(s) = shape(p, frame) {
-            paint(&mut pm, &s, tiny_skia::Color::WHITE, false);
-        }
-    }
     let (w, h) = (frame.width as usize, frame.height as usize);
     // Mark outside pixels when queued, so a broad open area keeps just its frontier.
     inside.bits.fill(true);
@@ -225,32 +219,24 @@ fn not_outside(frame: &Frame, prims: &[Prim]) -> Mask {
 /// The pixels of `frame` that `prims` cover, as indices into the frame. Rasterises only
 /// the prims' bounding box, so the work follows the size of the prims, not of the frame.
 fn covered_pixels(frame: &Frame, prims: &[Prim]) -> Vec<usize> {
-    let items: Vec<ecad_draw::Item> = prims.iter().cloned().map(ecad_draw::Item::new).collect();
-    let mut b = ecad_draw::Bounds::EMPTY;
-    for it in &items {
-        b.union(&it.bounds());
-    }
+    let b = bounds_of(prims);
     if b.is_empty() {
         return Vec::new();
     }
-    let c0 = frame.to_px(b.min);
-    let c1 = frame.to_px(b.max);
     let (fw, fh) = (i64::from(frame.width), i64::from(frame.height));
     // One pixel of slack each side; the sub-frame shares the frame's pixel grid.
-    let i0 = (c0[0].min(c1[0]).floor() as i64).saturating_sub(1).max(0);
-    let i1 = (c0[0].max(c1[0]).ceil() as i64).saturating_add(1).min(fw);
-    let j0 = (c0[1].min(c1[1]).floor() as i64).saturating_sub(1).max(0);
-    let j1 = (c0[1].max(c1[1]).ceil() as i64).saturating_add(1).min(fh);
+    let [[i0, j0], [i1, j1]] = frame.pixel_box(&b, 1);
+    let (i0, j0, i1, j1) = (i0.max(0), j0.max(0), i1.min(fw), j1.min(fh));
     if i0 >= i1 || j0 >= j1 {
         return Vec::new();
     }
     let sub = frame.sub(i0, j0, (i1 - i0) as u32, (j1 - j0) as u32);
     let w = i64::from(sub.width);
-    mask_items(&sub, &items, |_| true)
-        .bits
-        .iter()
+    let pm = ink_of(&sub, prims);
+    pm.iter()
+        .flat_map(tiny_skia::Pixmap::pixels)
         .enumerate()
-        .filter(|(_, set)| **set)
+        .filter(|(_, p)| p.alpha() > 0)
         .map(|(k, _)| {
             let k = k as i64;
             ((j0 + k / w) * fw + i0 + k % w) as usize
@@ -327,12 +313,7 @@ pub(super) fn courtyards_in(
         .kinds
         .clone()
         .unwrap_or_else(|| vec![ItemKind::Track, ItemKind::Via]);
-    let layers = distinct(
-        request
-            .layers
-            .clone()
-            .unwrap_or_else(|| board.copper_layers()),
-    );
+    let layers = distinct(copper_or(board, request.layers.as_ref()));
     check_map_count(&on.limits, &frame, layers.len(), request.no_images)?;
     let d = on.layers();
     let maps: Vec<(Layer, NetMap)> = layers
@@ -402,11 +383,7 @@ pub(super) fn courtyards_in(
             .then_with(|| a.designator.cmp(&b.designator))
     });
     let total = hits.len();
-    hits.truncate(if request.limit == 0 {
-        50
-    } else {
-        request.limit
-    });
+    hits.truncate(most(request.limit));
     let mut images = Vec::new();
     if let Some((outlines, hit)) = picture {
         let mut c = Canvas::new(&frame, on.colors.background);
@@ -599,11 +576,7 @@ pub(super) fn keepouts_in(
         .collect();
     hits.sort_by(|a, b| b.area_mm2.total_cmp(&a.area_mm2));
     let total = hits.len();
-    hits.truncate(if request.limit == 0 {
-        50
-    } else {
-        request.limit
-    });
+    hits.truncate(most(request.limit));
     let mut images = Vec::new();
     if let Some((areas, hit)) = masks {
         let mut c = Canvas::new(&frame, on.colors.background);
@@ -665,7 +638,7 @@ mod tests {
     fn a_report_picture_uses_one_of_four_full_size_planes() {
         let limits = Limits::default();
         let frame = Frame::fit(
-            ecad_draw::Bounds {
+            Bounds {
                 min: [0.0, 0.0],
                 max: [16.0, 16.0],
             },
