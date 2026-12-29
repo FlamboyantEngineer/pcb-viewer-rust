@@ -2,7 +2,7 @@
 
 `Measurements::profile` gives the sizes, contours, corners, necks and centre of a finished board.
 
-Sources: `crates/ecad-model/src/statistics/profile.rs`. Tests: `crates/ecad-model/tests/statistics_profile.rs`.
+Sources: `crates/ecad-model/src/statistics/profile.rs`. Tests: `crates/ecad-model/tests/statistics/profile.rs`.
 
 ## PV-STAT-10 Board profile, cut-outs and dimensions
 

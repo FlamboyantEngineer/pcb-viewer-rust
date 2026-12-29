@@ -4,7 +4,7 @@
 and how far copper is from other copper, the edge of the board and holes.
 
 Sources: `crates/ecad-model/src/statistics/conductors.rs`, `edges.rs`, `pieces.rs` and `strokes.rs`. Tests:
-`crates/ecad-model/tests/statistics_conductors.rs` and those in `edges.rs` and `figures.rs`.
+`crates/ecad-model/tests/statistics/conductors.rs` and those in `edges.rs` and `figures.rs`.
 
 Each measurement is a `Spread`: a distribution (PV-STAT-7.1) in micrometres, the smallest value with its layer, both ends
 and the objects there, the values by interval (PV-STAT-7.2, `DetailOptions::width_intervals_um`), and the number of

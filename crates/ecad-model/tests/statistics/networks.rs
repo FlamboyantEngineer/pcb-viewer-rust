@@ -1,7 +1,4 @@
 //! Networks, nets and test access of boards small enough to work out by hand (`specs/STATISTICS-NETWORKS.md`).
-#![cfg(feature = "statistics")]
-
-use std::f64::consts::PI;
 
 use ecad_model::board::{
     Component, Drill, EdgeContour, Graphic, Hole, Net, Pad, PadKind, PadShape, PinRef, PlatedEdge,
@@ -10,29 +7,13 @@ use ecad_model::board::{
 use ecad_model::fabrication::{
     Evidence, Flash, HoleFunction, HoleRecord, LandFunction, LandRecord,
 };
-use ecad_model::geometry::{Contour, Point, Polygon, Shape, Size, Stroke, mm};
+use ecad_model::geometry::{Point, Polygon, Shape, Size, Stroke, mm};
 use ecad_model::layer::{Layer, LayerSpan, Side, StackEntry, StackMaterial};
 use ecad_model::statistics::networks::{NetStatistics, NetworkStatistics, TestAccess};
 use ecad_model::statistics::{DetailOptions, Measurements, MinimumState, StatisticsOptions};
 use ecad_model::{Board, Owner};
 
-const TOP: Layer = Layer::TOP_COPPER;
-const BOTTOM: Layer = Layer::BOTTOM_COPPER;
-
-fn at(x: f64, y: f64) -> Point {
-    Point::from_mm(x, y)
-}
-
-fn rect(x: f64, y: f64, w: f64, h: f64) -> Contour {
-    Contour::rect(at(x, y), at(x + w, y + h))
-}
-
-fn only(layer: Layer) -> LayerSpan {
-    LayerSpan {
-        from: layer,
-        to: layer,
-    }
-}
+use crate::common::{BOTTOM, TOP, at, disc, rect};
 
 /// A board of 40 mm by 20 mm with the nets A, B and C: 1 mm of laminate between foils of 0.1 mm.
 fn board() -> Board {
@@ -72,7 +53,7 @@ fn pad(b: &mut Board, designator: &str, number: &str, net: usize, place: Point, 
         position: place,
         shape: PadShape::Rect,
         size: Size::new(mm(1.0), mm(1.0)),
-        copper: Some(only(layer)),
+        copper: Some(LayerSpan::on(layer)),
         net: Some(net),
         ..Pad::default()
     });
@@ -113,10 +94,6 @@ fn close(value: impl Into<Option<f64>>, expected: f64) {
     let value = value.into().expect("a value");
     let is_near = (value - expected).abs() <= 1e-3 * expected.abs().max(0.1);
     assert!(is_near, "{value} is not {expected}");
-}
-
-fn disc(diameter: f64) -> f64 {
-    PI * diameter * diameter / 4.0
 }
 
 /// Net A runs from U1 on top through a via to U2 at the bottom. B has one pin. C has two that nothing joins.
@@ -1155,7 +1132,7 @@ fn a_missing_dielectric_leaves_the_stubs_unknown() {
 fn a_named_back_drill_is_a_certain_one() {
     let mut b = four_layers();
     b.holes.push(Hole {
-        span: Some(only(BOTTOM)),
+        span: Some(LayerSpan::on(BOTTOM)),
         ..hole_at(10.0, 0.6, false)
     });
     let record = HoleRecord {
@@ -1235,7 +1212,7 @@ fn what_no_doubtful_drill_reaches_is_joined() {
             plated: false,
             ..Drill::default()
         },
-        span: Some(only(BOTTOM)),
+        span: Some(LayerSpan::on(BOTTOM)),
         ..Hole::default()
     });
     b.fabrication.holes = vec![HoleRecord {
@@ -1260,7 +1237,7 @@ fn what_no_doubtful_drill_reaches_is_joined() {
     });
     assert_eq!((look(&b).0, look(&b).1), (2, 2));
     // Nor is anything certain when nobody knows its layers.
-    b.holes[0].span = Some(only(BOTTOM));
+    b.holes[0].span = Some(LayerSpan::on(BOTTOM));
     b.fabrication.holes[0].plating = Evidence::Stated;
     b.fabrication.holes[0].span = Evidence::Unknown;
     assert_eq!(look(&b), (2, 2, 1, Some(1)));

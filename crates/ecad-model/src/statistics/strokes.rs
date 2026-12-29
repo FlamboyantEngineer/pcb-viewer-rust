@@ -2,7 +2,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use super::measure::{Measurements, note};
+use super::measure::{self, Measurements, note};
 use crate::board::{Graphic, NetId, Track};
 use crate::geometry::{Contour, Coord, PathSegment, Point, Shape};
 use crate::layer::Layer;
@@ -99,21 +99,19 @@ impl Conductors {
                            conductors from text and hatching.";
             notes.push(note("conductors-guessed", message));
         }
-        let count = |strokes: &BTreeMap<Layer, usize>| {
-            u32::try_from(strokes.values().sum::<usize>()).unwrap_or(u32::MAX)
-        };
-        let unnamed = count(&self.unnamed);
-        if unnamed > 0 {
-            let message =
-                "A line without a net does not count as a conductor, because other lines have one.";
-            notes.push(note("line-without-net", message).times(unnamed));
-        }
-        let painting = count(&self.painting);
-        if painting > 0 {
-            let message =
-                "Lines that lie side by side paint an area and do not count as conductors.";
-            notes.push(note("painted-area", message).times(painting));
-        }
+        let found = [
+            (
+                self.unnamed.values().sum(),
+                "line-without-net",
+                "A line without a net does not count as a conductor, because other lines have one.",
+            ),
+            (
+                self.painting.values().sum(),
+                "painted-area",
+                "Lines that lie side by side paint an area and do not count as conductors.",
+            ),
+        ];
+        notes.extend(measure::notes(found));
         notes
     }
 }

@@ -4,12 +4,16 @@
 #[cfg(feature = "serde")]
 use serde::{Deserialize, Serialize};
 
+use std::sync::OnceLock;
+
 use super::area::{Region, Xy, point};
+use super::boxes::Boxes;
 use super::edges::{Edges, Gap, Grid, Width, Widths};
-use super::measure::outer_layer;
+use super::measure::{note, on_sides};
 use super::{
     Completeness, DetailOptions, Distribution, Interval, Located, Measurements, figures, intervals,
 };
+use crate::Diagnostic;
 use crate::geometry::Point;
 use crate::layer::{Layer, Side};
 
@@ -66,15 +70,32 @@ impl WidthSpread {
     }
 }
 
+/// What `measure` finds on each side, and all notes in the order of the sides. `without_outline` tells what is unknown of
+/// a board without an outline.
+pub(super) fn of_sides<T: Send>(
+    measured: &Measurements<'_>,
+    without_outline: &str,
+    measure: impl Fn(Side, &mut Vec<Diagnostic>) -> Option<T> + Sync,
+) -> ([Option<T>; 2], Vec<Diagnostic>) {
+    let found = on_sides(|side| {
+        let mut notes = Vec::new();
+        Some((measure(side, &mut notes), notes))
+    });
+    let mut notes = Vec::new();
+    let sides = found.map(|found| {
+        let (out, own) = found?;
+        notes.extend(own);
+        out
+    });
+    if measured.board.is_none() && sides.iter().any(Option::is_some) {
+        notes.push(note("no-outline", without_outline));
+    }
+    (sides, notes)
+}
+
 /// Where something was measured on a layer.
 pub(super) fn located(value: f64, layer: Layer, from: Xy, to: Xy) -> Located {
-    Located {
-        value,
-        layer: Some(layer),
-        from: point(from),
-        to: point(to),
-        owners: Vec::new(),
-    }
+    Located::new(value, Some(layer), [from, to].map(point), Vec::new())
 }
 
 /// A length of millimetres in micrometres, to the nanometre: corners are rounded to a fraction of one, and a width of
@@ -112,27 +133,25 @@ pub(super) fn place_in(area: &Region) -> Option<Xy> {
     ])
 }
 
-/// Areas filed by the left side of their boxes.
+/// Areas filed by place.
 pub(super) struct Pieces {
     pub all: Vec<Region>,
-    /// The boxes from left to right, with the numbers of their areas.
-    boxes: Vec<([f64; 4], usize)>,
-    /// The furthest right side of the boxes up to each.
-    reach: Vec<f64>,
+    /// The numbers of the areas from left to right.
+    order: Vec<usize>,
+    /// Their boxes, by place in `order`.
+    boxes: Boxes,
+    edges: OnceLock<Edges>,
 }
 
 impl Pieces {
     pub fn new(all: Vec<Region>) -> Self {
         let mut boxes: Vec<_> = all.iter().map(Region::bounds).zip(0..).collect();
-        boxes.sort_by(|a, b| a.0[0].total_cmp(&b.0[0]));
-        let mut right = f64::NEG_INFINITY;
-        let reach = boxes.iter().map(|(b, _)| {
-            right = right.max(b[2]);
-            right
-        });
+        boxes.sort_by(|(a, _), (b, _)| a[0].total_cmp(&b[0]));
+        let (boxes, order): (Vec<_>, _) = boxes.into_iter().unzip();
         Self {
-            reach: reach.collect(),
-            boxes,
+            boxes: Boxes::new(boxes.into_iter().enumerate()),
+            order,
+            edges: OnceLock::new(),
             all,
         }
     }
@@ -142,14 +161,11 @@ impl Pieces {
         Self::new(region.pieces().collect())
     }
 
-    /// The areas whose boxes touch `box_`, with their numbers.
+    /// The areas whose boxes touch `box_`, with their numbers, from left to right.
     pub fn near(&self, box_: [f64; 4]) -> impl Iterator<Item = (usize, &Region)> {
-        let from = self.reach.partition_point(|&r| r < box_[0]);
-        let to = self.boxes.partition_point(|(b, _)| b[0] <= box_[2]);
-        let row = self.boxes.get(from..to).unwrap_or_default().iter();
-        let touching =
-            row.filter(move |(b, _)| box_[0] <= b[2] && b[1] <= box_[3] && box_[1] <= b[3]);
-        touching.filter_map(|&(_, i)| Some((i, self.all.get(i)?)))
+        let near = self.boxes.near(box_, 0.0);
+        let near = near.filter_map(|place| self.order.get(place));
+        near.filter_map(|&i| Some((i, self.all.get(i)?)))
     }
 
     /// The areas whose boxes touch `box_`, together.
@@ -161,9 +177,10 @@ impl Pieces {
         out
     }
 
-    /// The boundaries of all areas, tagged with their numbers.
-    pub fn edges(&self) -> Edges {
-        Edges::new(self.all.iter().enumerate())
+    /// The boundaries of all areas, tagged with their numbers. They are filed when they are first asked for.
+    pub fn edges(&self) -> &Edges {
+        self.edges
+            .get_or_init(|| Edges::new(self.all.iter().enumerate()))
     }
 
     /// The shortest way from one of the areas to one of `others` that `accept`s the pair of numbers. It is found first
@@ -198,7 +215,7 @@ impl Pieces {
         if self.all.len() < 2 {
             return None;
         }
-        let (_, gap) = self.shortest(&self.edges(), options.reach(), |a, b| a != b)?;
+        let (_, gap) = self.shortest(self.edges(), options.reach(), |a, b| a != b)?;
         Some(distance(&gap, layer))
     }
 }
@@ -300,7 +317,7 @@ impl Measurements<'_> {
             && board.vias.is_empty()
             && board.tracks.is_empty()
             && board.zones.is_empty());
-        let copper = outer_layer(side);
+        let copper = Layer::outer_copper(side);
         let mut graphics = board.graphics.iter();
         has_objects
             || !self.lands(copper).is_empty()

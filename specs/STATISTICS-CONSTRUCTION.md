@@ -2,7 +2,7 @@
 
 `Measurements::construction` counts the layers of the stack-up and gives their thickness, symmetry and data.
 
-Sources: `crates/ecad-model/src/statistics/construction.rs`. Tests: `crates/ecad-model/tests/statistics_construction.rs`.
+Sources: `crates/ecad-model/src/statistics/construction.rs`. Tests: `crates/ecad-model/tests/statistics/construction.rs`.
 
 ## PV-STAT-19 Stack-up thickness and symmetry
 

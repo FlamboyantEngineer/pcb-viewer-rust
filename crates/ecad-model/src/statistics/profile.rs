@@ -5,11 +5,11 @@ use std::f64::consts::{FRAC_PI_2, PI};
 #[cfg(feature = "serde")]
 use serde::{Deserialize, Serialize};
 
-use super::area::{Region, Xy, point};
+use super::area::{Region, Xy, millimetres, point};
 use super::edges::{Edges, Gap, neck_at_corners};
 use super::figures::least;
 use super::holes::Bore;
-use super::measure::{millimetres, note};
+use super::measure::{counted, note};
 use super::{DetailOptions, Located, Measurements, percent};
 use crate::Diagnostic;
 use crate::geometry::{Contour, PathSegment, Point};
@@ -373,13 +373,7 @@ fn minimum_rectangle(places: Vec<Xy>, arcs: &[Round], margin: f64) -> Option<Tur
 }
 
 fn located(value: f64, from: Xy, to: Xy) -> Located {
-    Located {
-        value,
-        layer: None,
-        from: point(from),
-        to: point(to),
-        owners: Vec::new(),
-    }
+    Located::new(value, None, [from, to].map(point), Vec::new())
 }
 
 /// How many times wider than the way across the circle between two sides can be: those 30 degrees out of parallel.
@@ -499,14 +493,11 @@ impl ProfileStatistics {
         };
         let chorded = drawn[0].chorded + drawn[1].chorded;
         if chorded > 0 {
-            out.notes.push(
-                note(
-                    "chorded-curve",
-                    "A curve is drawn as short lines. They count as straight edges, and its radius is not among the \
-                     corners.",
-                )
-                .times(u32::try_from(chorded).unwrap_or(u32::MAX)),
-            );
+            out.notes.push(counted(
+                chorded,
+                "chorded-curve",
+                "A curve is drawn as short lines. They count as straight edges, and its radius is not among the corners.",
+            ));
         }
 
         let bounds = if is_as_drawn {

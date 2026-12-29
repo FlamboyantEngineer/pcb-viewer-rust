@@ -3,7 +3,7 @@
 `DetailedStatistics::protection`, or `Measurements::protection`, gives how vias are closed and which lie in pads.
 
 Sources: `crates/ecad-model/src/statistics/protection.rs` and `inside.rs`. Tests:
-`crates/ecad-model/tests/statistics_protection.rs`.
+`crates/ecad-model/tests/statistics/protection.rs`.
 
 ## PV-STAT-16 Via protection and vias in pads
 

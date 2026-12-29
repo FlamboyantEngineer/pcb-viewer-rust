@@ -4,7 +4,7 @@
 boundary is, how many pieces it has, which of them are islands, and how many conductors are drawn on it.
 
 Sources: `crates/ecad-model/src/statistics/copper.rs`, `pieces.rs` and `strokes.rs`. Tests:
-`crates/ecad-model/tests/statistics_copper.rs` and those in `edges.rs`.
+`crates/ecad-model/tests/statistics/copper.rs` and those in `edges.rs`.
 
 The copper is the finished one of PV-STAT-1: on the board, drilled, with overlaps counted once.
 

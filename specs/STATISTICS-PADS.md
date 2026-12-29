@@ -3,7 +3,7 @@
 `Measurements::pads` (feature `statistics`) counts the pads of each side by type, shape and size and measures how close they
 are.
 
-Sources: `crates/ecad-model/src/statistics/pads.rs`. Tests: `crates/ecad-model/tests/statistics_pads.rs`.
+Sources: `crates/ecad-model/src/statistics/pads.rs`. Tests: `crates/ecad-model/tests/statistics/pads.rs`.
 
 ## PV-STAT-23 Pads and pitch
 

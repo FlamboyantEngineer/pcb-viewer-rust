@@ -312,6 +312,23 @@ pub struct Located {
     pub owners: Vec<Owner>,
 }
 
+impl Located {
+    pub(super) fn new(
+        value: f64,
+        layer: Option<Layer>,
+        [from, to]: [Point; 2],
+        owners: Vec<Owner>,
+    ) -> Self {
+        Self {
+            value,
+            layer,
+            from,
+            to,
+            owners,
+        }
+    }
+}
+
 /// The largest amount for each unit of area that a square window of one size finds on a board.
 #[derive(Debug, Clone, Copy, PartialEq)]
 #[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]

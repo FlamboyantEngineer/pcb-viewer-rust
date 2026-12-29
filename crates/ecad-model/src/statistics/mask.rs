@@ -5,13 +5,13 @@ use std::collections::BTreeSet;
 #[cfg(feature = "serde")]
 use serde::{Deserialize, Serialize};
 
-use super::area::{Region, Xy, point};
+use super::area::{Region, Xy, millimetres, point};
 use super::artwork::{
-    Pieces, WidthSpread, WindowCoverage, Windows, distance, located, micrometres, overlap_pieces,
-    place_in,
+    Pieces, WidthSpread, WindowCoverage, Windows, distance, located, micrometres, of_sides,
+    overlap_pieces, place_in,
 };
 use super::edges::{Edges, Gap, Width, Widths, has_space};
-use super::measure::{Land, millimetres, note, outer_layer};
+use super::measure::{Land, counted, note};
 use super::{DetailOptions, Distribution, Located, Measurements, MinimumState};
 use crate::board::NetId;
 use crate::fabrication::{LandDefinition, LandFunction};
@@ -116,15 +116,10 @@ pub struct MaskExpansion {
 
 impl MaskStatistics {
     pub(super) fn of(measured: &Measurements<'_>, options: &DetailOptions) -> Self {
-        let mut notes = Vec::new();
-        let sides =
-            [Side::Top, Side::Bottom].map(|side| of_side(measured, side, options, &mut notes));
-        if measured.board.is_none() && sides.iter().any(Option::is_some) {
-            notes.push(note(
-                "no-outline",
-                "Without an outline the areas of mask and laminate, distances to the profile and shares are unknown.",
-            ));
-        }
+        let without_outline = "Without an outline the areas of mask and laminate, distances to the profile and shares are unknown.";
+        let (sides, notes) = of_sides(measured, without_outline, |side, notes| {
+            of_side(measured, side, options, notes)
+        });
         Self { sides, notes }
     }
 }
@@ -135,27 +130,24 @@ fn of_side(
     options: &DetailOptions,
     notes: &mut Vec<Diagnostic>,
 ) -> Option<MaskSide> {
-    let (layer, copper) = (Layer::SolderMask(side), outer_layer(side));
+    let (layer, copper) = (Layer::SolderMask(side), Layer::outer_copper(side));
     let name = measured.source.layer_name(layer);
     let of_artwork = measured.artwork_notes(layer);
+    let is_noted = !of_artwork.is_empty();
+    notes.extend(of_artwork);
     let Some(drawn) = measured.openings(side) else {
-        let missing = note(
-            "no-mask",
-            "The source has no solder mask on this side of the board.",
-        );
-        if of_artwork.is_empty() {
-            notes.push(missing.on_layer(name));
+        if !is_noted {
+            let missing = "The source has no solder mask on this side of the board.";
+            notes.push(note("no-mask", missing).on_layer(name));
         }
-        notes.extend(of_artwork);
         return None;
     };
-    notes.extend(of_artwork);
     let board = measured.board_on(copper);
     let openings = board
         .as_ref()
         .map_or_else(|| drawn.clone(), |b| drawn.within(b));
     let pieces = Pieces::of(&openings);
-    let widths = Edges::new([(0, &openings)]).widths(options.sample(), options.reach());
+    let widths = pieces.edges().widths(options.sample(), options.reach());
     let mut out = MaskSide {
         opening_count: pieces.all.len(),
         opening_area_mm2: openings.area(),
@@ -231,9 +223,8 @@ fn of_side(
     let (nearest, by_connection) = unrelated(measured, side, &pieces, lands, &shown, options);
     out.min_unrelated_copper_um = nearest;
     if by_connection > 0 {
-        let count = u32::try_from(by_connection).unwrap_or(u32::MAX);
         let message = "No land with a net is in these openings. Copper that is not connected to what they show counts as unrelated.";
-        notes.push(note("unknown-nets", message).on_layer(name).times(count));
+        notes.push(counted(by_connection, "unknown-nets", message).on_layer(name));
     }
     Some(out)
 }
@@ -273,7 +264,7 @@ fn webs(
 
 /// What the mask covers and what it shows. The five areas and the open holes make up the board.
 fn areas(measured: &Measurements<'_>, side: Side, out: &mut MaskSide) {
-    let copper = outer_layer(side);
+    let copper = Layer::outer_copper(side);
     let metal = measured.copper_area(copper).map(Region::area);
     let shown = measured.exposed(side).map(Region::area);
     out.exposed_copper_mm2 = shown.filter(|_| metal.is_some());
@@ -348,7 +339,7 @@ fn shown_lands(
     let show = |land: &Land| {
         let region = match clip {
             Some(board) => land.region.within(board),
-            None => land.region.merged(),
+            None => land.region.clone(),
         };
         let least = region.perimeter() * strip;
         let near = pieces.near(region.bounds());
@@ -466,7 +457,7 @@ fn expansion(
                 |p: Xy| defined == Defined::Copper || its_openings().any(|o| o.contains(p));
             for p in places.filter(|&p| is_open(p) && !is_cut(p)) {
                 let of_it = |tag| shown.openings.binary_search(&tag).is_ok();
-                let gap = nearest(&open_edges, p, &of_it);
+                let gap = nearest(open_edges, p, &of_it);
                 found.extend(gap.map(|g| (g.width, g.from, g.to)));
             }
         }
@@ -517,7 +508,7 @@ fn unrelated(
     shown: &[Shown],
     options: &DetailOptions,
 ) -> (Option<Located>, usize) {
-    let (layer, copper) = (Layer::SolderMask(side), outer_layer(side));
+    let (layer, copper) = (Layer::SolderMask(side), Layer::outer_copper(side));
     let nets = measured.net_copper(copper);
     let mut metal: Vec<(Option<NetId>, Region)> = Vec::new();
     for (&net, region) in nets {

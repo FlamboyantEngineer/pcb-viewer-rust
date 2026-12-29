@@ -3,7 +3,7 @@
 `Measurements::rings` (feature `statistics`) measures the copper around every hole on every copper layer that it passes:
 the annular ring in an identified land, the margin in other copper, and the clearance where there is no copper.
 
-Sources: `crates/ecad-model/src/statistics/rings.rs`. Tests: `crates/ecad-model/tests/statistics_rings.rs`.
+Sources: `crates/ecad-model/src/statistics/rings.rs`. Tests: `crates/ecad-model/tests/statistics/rings.rs`.
 
 Distances are in micrometres to 0.1 µm, and offsets too. Places are points of the board. Holes have the diameter that the
 model gives, drilled or finished as the source has it, except in the figures of 15.16. The plating of the wall does not

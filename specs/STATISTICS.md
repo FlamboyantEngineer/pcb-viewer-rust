@@ -3,7 +3,7 @@
 `ecad_model::statistics` (feature `statistics`) gives what a board house asks about a board: areas of copper, exposed
 copper, solder mask and silkscreen, the drill list, the holes to plug, the finished thickness and the layers of the build.
 
-Sources: `crates/ecad-model/src/statistics.rs` and `statistics/`. Tests: `crates/ecad-model/tests/statistics.rs`,
+Sources: `crates/ecad-model/src/statistics.rs` and `statistics/`. Tests: `crates/ecad-model/tests/statistics/summary.rs`,
 `statistics_consistency.rs` and `crates/ecad-draw/tests/text_graphics.rs`.
 
 A figure that the source does not give is `None`, never 0.
@@ -184,6 +184,9 @@ The detailed statistics use these. Their lengths are in millimetres or micrometr
   | Widths of ink (18.3) | `WidthSpread::completeness` | Samples |
   | Widths of paste apertures (24.3) | `WidthSpread::completeness` | Samples |
   | Clearance of a net (22.8) | `NetStatistics::clearance_completeness` | Layers |
+
+- **7.13** Copper layers and the two sides are measured on up to 8 threads, no more than `jobs::with_limit` allows around the
+  call, and on one in a browser. The figures, places and notes are the same for any number of threads.
 
 ## Detailed statistics
 

@@ -1,30 +1,12 @@
 //! Distances between areas, and how wide an area or a gap is at each place of its boundary.
 
+use std::cell::Cell;
 use std::collections::BTreeSet;
 
-use super::area::{Region, Xy};
-use crate::length::Sets;
-
-fn less(a: Xy, b: Xy) -> Xy {
-    [a[0] - b[0], a[1] - b[1]]
-}
-
-fn along(a: Xy, d: Xy, t: f64) -> Xy {
-    [a[0] + d[0] * t, a[1] + d[1] * t]
-}
-
-fn dot(a: Xy, b: Xy) -> f64 {
-    a[0] * b[0] + a[1] * b[1]
-}
-
-fn cross(a: Xy, b: Xy) -> f64 {
-    a[0] * b[1] - a[1] * b[0]
-}
-
-fn length(a: Xy) -> f64 {
-    // `hypot` guards against overflow, which no board needs, and is many times slower.
-    dot(a, a).sqrt()
-}
+use super::area::Region;
+use super::boxes::{bounds_of, box_gap};
+use crate::plane2d::{Xy, along, between, cross, dot, length, less, nearest_on};
+use crate::sets::Sets;
 
 /// Where a segment crosses the height `y`, or rather a hair above it: a corner at that height is in the edges that go up
 /// from it. They all get the exact place of the corner.
@@ -37,45 +19,6 @@ fn crossing([a, b]: [Xy; 2], y: f64) -> Option<f64> {
     Some(low[0] + (y - low[1]) * (high[0] - low[0]) / (high[1] - low[1]))
 }
 
-/// The place of the segment that is nearest to `p`.
-pub(super) fn nearest_on([a, b]: [Xy; 2], p: Xy) -> Xy {
-    let d = less(b, a);
-    let square = dot(d, d);
-    if square == 0.0 {
-        return a;
-    }
-    along(a, d, (dot(less(p, a), d) / square).clamp(0.0, 1.0))
-}
-
-/// The nearest places of two segments. They are the same place where the two cross.
-pub(super) fn between(s: [Xy; 2], t: [Xy; 2]) -> [Xy; 2] {
-    let (d, e) = (less(s[1], s[0]), less(t[1], t[0]));
-    let turn = cross(d, e);
-    if turn != 0.0 {
-        let gap = less(t[0], s[0]);
-        let (u, v) = (cross(gap, e) / turn, cross(gap, d) / turn);
-        if (0.0..=1.0).contains(&u) && (0.0..=1.0).contains(&v) {
-            let at = along(s[0], d, u);
-            return [at, at];
-        }
-    }
-    let ends = [
-        [s[0], nearest_on(t, s[0])],
-        [s[1], nearest_on(t, s[1])],
-        [nearest_on(s, t[0]), t[0]],
-        [nearest_on(s, t[1]), t[1]],
-    ];
-    let gap = |[a, b]: &[Xy; 2]| length(less(*b, *a));
-    let nearest = ends.into_iter().min_by(|a, b| gap(a).total_cmp(&gap(b)));
-    nearest.unwrap_or([s[0], t[0]])
-}
-
-/// How far two boxes `[min x, min y, max x, max y]` are apart.
-pub(super) fn box_gap(a: [f64; 4], b: [f64; 4]) -> f64 {
-    let apart = |k: usize| (b[k] - a[k + 2]).max(a[k] - b[k + 2]).max(0.0);
-    length([apart(0), apart(1)])
-}
-
 /// Most pairs of edges that [`gap_between`] compares one by one. Filing the edges by place is quicker for more.
 const MAX_PAIRS: usize = 50_000;
 
@@ -84,13 +27,6 @@ const MAX_PAIRS: usize = 50_000;
 pub(super) fn gap_between(a: &Region, b: &Region, limit: f64) -> Option<Gap> {
     let (from, to) = (a.bounds(), b.bounds());
     // Only edges that face the other area can be nearest.
-    let box_of = |[p, q]: [Xy; 2]| {
-        let (low, high) = (
-            [0, 1].map(|k| p[k].min(q[k])),
-            [0, 1].map(|k| p[k].max(q[k])),
-        );
-        [low[0], low[1], high[0], high[1]]
-    };
     let apart = |p: Xy, q: Xy| length(less(q, p));
     // Two corners that face each other are a first bound.
     let middle = [0, 1].map(|k| f64::midpoint(to[k], to[k + 2]));
@@ -103,7 +39,7 @@ pub(super) fn gap_between(a: &Region, b: &Region, limit: f64) -> Option<Gap> {
     let those = |r: &Region, other: [f64; 4]| -> Vec<[Xy; 2]> {
         let edges = r.edges();
         edges
-            .filter(|&e| box_gap(box_of(e), other) <= bound)
+            .filter(|&e| box_gap(bounds_of(e), other) <= bound)
             .collect()
     };
     let (ours, others) = (those(a, to), those(b, from));
@@ -266,6 +202,18 @@ pub(super) struct Edges {
     rows: usize,
 }
 
+/// The answer of `ask` for a tag, asked again only for another tag than the last one. The edges of a cell are in the order
+/// of their areas, and to compare the nets of two areas takes longer than to measure an edge.
+fn once_for_each(ask: impl Fn(usize) -> bool) -> impl Fn(usize) -> bool {
+    let last = Cell::new(None);
+    move |tag| {
+        let known = last.get().filter(|(of, _)| *of == tag);
+        let (_, answer) = known.unwrap_or_else(|| (tag, ask(tag)));
+        last.set(Some((tag, answer)));
+        answer
+    }
+}
+
 /// Most cells of the grid that files the edges.
 const MAX_CELLS: f64 = 1_000_000.0;
 
@@ -283,18 +231,11 @@ impl Edges {
                 ring_ends.push(edges.len());
             }
         }
-        let corners = edges.iter().flat_map(|e| e.ends);
-        let none = [f64::INFINITY; 2];
-        let (low, high) = corners.fold((none, none.map(|v| -v)), |(l, h), p| {
-            (
-                [l[0].min(p[0]), l[1].min(p[1])],
-                [h[0].max(p[0]), h[1].max(p[1])],
-            )
-        });
-        let size = if edges.is_empty() {
-            [0.0; 2]
+        let [origin, size] = if edges.is_empty() {
+            [[0.0; 2]; 2]
         } else {
-            less(high, low)
+            let [left, bottom, right, top] = bounds_of(edges.iter().flat_map(|e| e.ends));
+            [[left, bottom], less([right, top], [left, bottom])]
         };
         // About one cell for each edge, and never a side of more than all the cells.
         let wanted = (edges.len() as f64 * 2.0).clamp(1.0, MAX_CELLS);
@@ -306,7 +247,7 @@ impl Edges {
         let mut out = Self {
             starts: Vec::new(),
             filed: Vec::new(),
-            origin: if edges.is_empty() { [0.0; 2] } else { low },
+            origin,
             cell,
             columns: count(size[0]),
             rows: count(size[1]),
@@ -381,9 +322,27 @@ impl Edges {
         self.filed_in(cell).iter().map(|&i| &self.all[i as usize])
     }
 
+    /// The edges in the cells that the box around a segment meets with `margin` more on each side. One in several cells
+    /// comes several times.
+    fn beside(&self, ends: [Xy; 2], margin: f64) -> impl Iterator<Item = &Edge> {
+        let [left, bottom, right, top] = bounds_of(ends);
+        let rows = self.row(bottom - margin)..=self.row(top + margin);
+        let columns = self.column(left - margin)..=self.column(right + margin);
+        let cells = rows.flat_map(move |row| columns.clone().map(move |c| (row, c)));
+        cells.flat_map(|(row, column)| self.in_cell(row * self.columns + column))
+    }
+
     /// The nearest place to `p` that `accept`s, by its edge and itself, no further than `limit`, and the number of its
-    /// edge.
-    fn nearest(&self, p: Xy, limit: f64, accept: impl Fn(&Edge, Xy) -> bool) -> Option<(Gap, u32)> {
+    /// edge. Only areas whose tag `counts` are looked at, and nothing is measured of the others: beside a hole of a large
+    /// net there can be thousands of edges of its own copper.
+    fn nearest(
+        &self,
+        p: Xy,
+        limit: f64,
+        counts: impl Fn(usize) -> bool,
+        accept: impl Fn(&Edge, Xy) -> bool,
+    ) -> Option<(Gap, u32)> {
+        let counts = once_for_each(counts);
         let mut best: Option<(Gap, u32)> = None;
         let mut reach = limit;
         let (column, row) = (self.column(p[0]), self.row(p[1]));
@@ -409,6 +368,9 @@ impl Edges {
                 for c in columns.filter(|c| is_edge || c.abs_diff(column) == ring) {
                     for &i in self.filed_in(r * self.columns + c) {
                         let edge = &self.all[i as usize];
+                        if !counts(edge.tag) {
+                            continue;
+                        }
                         let to = nearest_on(edge.ends, p);
                         let width = length(less(to, p));
                         let is_nearer = width <= reach && best.is_none_or(|b| width < b.0.width);
@@ -438,7 +400,7 @@ impl Edges {
         reason = "it measures from the argument, and `to` would be no clearer"
     )]
     pub fn from_place(&self, p: Xy, limit: f64, accept: impl Fn(usize) -> bool) -> Option<Gap> {
-        self.nearest(p, limit, |e, _| accept(e.tag))
+        self.nearest(p, limit, accept, |_, _| true)
             .map(|(gap, _)| gap)
     }
 
@@ -522,7 +484,8 @@ impl Edges {
                 continue;
             };
             is_any = true;
-            let gap = self.near_segment(ends, start, reach, |e| accept(e.tag));
+            let counts = once_for_each(&accept);
+            let gap = self.near_segment(ends, start, reach, |e| counts(e.tag));
             if let Some(gap) = gap.filter(|g| best.is_none_or(|b| g.width < b.width)) {
                 reach = gap.width;
                 best = Some(gap);
@@ -535,19 +498,13 @@ impl Edges {
     pub fn touching(&self, area: &Region, margin: f64) -> Vec<usize> {
         let mut found = BTreeSet::new();
         for ends in area.edges() {
-            let low = [0, 1].map(|k| ends[0][k].min(ends[1][k]) - margin);
-            let high = [0, 1].map(|k| ends[0][k].max(ends[1][k]) + margin);
-            for row in self.row(low[1])..=self.row(high[1]) {
-                for column in self.column(low[0])..=self.column(high[0]) {
-                    for edge in self.in_cell(row * self.columns + column) {
-                        let is_near = || {
-                            let [from, to] = between(ends, edge.ends);
-                            length(less(to, from)) <= margin
-                        };
-                        if !found.contains(&edge.tag) && is_near() {
-                            found.insert(edge.tag);
-                        }
-                    }
+            for edge in self.beside(ends, margin) {
+                let is_near = || {
+                    let [from, to] = between(ends, edge.ends);
+                    length(less(to, from)) <= margin
+                };
+                if !found.contains(&edge.tag) && is_near() {
+                    found.insert(edge.tag);
                 }
             }
         }
@@ -575,11 +532,11 @@ impl Edges {
         let long = length(less(ends[1], ends[0]));
         if long == 0.0 {
             return self
-                .nearest(ends[0], limit, |e, _| accepted(e))
+                .nearest(ends[0], limit, |_| true, |e, _| accepted(e))
                 .map(|(g, _)| g);
         }
         // Nothing is nearer to the segment than to its start by more than its length, so most segments end here.
-        let (start, _) = self.nearest(ends[0], limit + long, |e, _| accepted(e))?;
+        let (start, _) = self.nearest(ends[0], limit + long, |_| true, |e, _| accepted(e))?;
         self.near_segment(ends, start, limit, accepted)
     }
 
@@ -597,23 +554,16 @@ impl Edges {
             return best;
         }
         let reach = start.width.min(limit);
-        let low = [0, 1].map(|k| ends[0][k].min(ends[1][k]) - reach);
-        let high = [0, 1].map(|k| ends[0][k].max(ends[1][k]) + reach);
-        for row in self.row(low[1])..=self.row(high[1]) {
-            for column in self.column(low[0])..=self.column(high[0]) {
-                let cell = self.in_cell(row * self.columns + column);
-                for edge in cell.filter(|e| accept(e)) {
-                    let [from, to] = between(ends, edge.ends);
-                    let width = length(less(to, from));
-                    if width <= limit && best.is_none_or(|b| width < b.width) {
-                        best = Some(Gap {
-                            width,
-                            from,
-                            to,
-                            tag: edge.tag,
-                        });
-                    }
-                }
+        for edge in self.beside(ends, reach).filter(|e| accept(e)) {
+            let [from, to] = between(ends, edge.ends);
+            let width = length(less(to, from));
+            if width <= limit && best.is_none_or(|b| width < b.width) {
+                best = Some(Gap {
+                    width,
+                    from,
+                    to,
+                    tag: edge.tag,
+                });
             }
         }
         best
@@ -832,7 +782,7 @@ impl Edges {
             let v = less(to, corner);
             dot(v, v) > 0.0 && dot(v, before) >= 0.0 && dot(v, after) <= 0.0
         };
-        let (gap, _) = self.nearest(corner, limit, is_ahead)?;
+        let (gap, _) = self.nearest(corner, limit, |_| true, is_ahead)?;
         Some(less(gap.to, corner).map(|v| v / gap.width))
     }
 
@@ -920,7 +870,7 @@ impl Edges {
             far <= radius * 1.01 && dot(way, normal) >= far * ACROSS
         };
         let pole = along(center, normal, radius);
-        let Some((found, i)) = self.nearest(pole, radius * 0.53, is_across) else {
+        let Some((found, i)) = self.nearest(pole, radius * 0.53, |_| true, is_across) else {
             return Opposite::Beside(radius * 2.0);
         };
         let to = nearest_on(self.all[i as usize].ends, center);
@@ -1656,7 +1606,7 @@ mod tests {
         }
         let plane = rect(0.0, 0.0, 26.0, 26.0).less(&holes).merged();
         let land = rect(13.0, 26.7, 1.0, 1.0);
-        let asked = std::cell::Cell::new(0_usize);
+        let asked = Cell::new(0_usize);
         let others = |tag: usize| {
             asked.set(asked.get() + 1);
             tag != 0

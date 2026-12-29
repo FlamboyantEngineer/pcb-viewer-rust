@@ -5,7 +5,7 @@ finished board, by layer, by material and as a whole, with its silkscreen and su
 areas are those of [STATISTICS.md](STATISTICS.md).
 
 Sources: `crates/ecad-model/src/statistics/mass.rs`, `inside.rs`, `plating.rs` and `solids.rs`, the moments in `area.rs`.
-Tests: `crates/ecad-model/tests/statistics_mass.rs` and those in `solids.rs`.
+Tests: `crates/ecad-model/tests/statistics/mass.rs` and those in `solids.rs`.
 
 ## PV-STAT-21 Material quantities and mass
 

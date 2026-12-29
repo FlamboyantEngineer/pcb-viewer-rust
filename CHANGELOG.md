@@ -24,7 +24,8 @@ negative planes are in `ecad_model::plane`; `ecad_draw::board` still has them. S
 
 `DetailedStatistics` has fifteen parts beyond these: the profile, copper pieces, local density, holes and vias, widths and clearances,
 annular rings, via protection, solder mask, legend, stack-up, via spans, mass, networks, pads and paste. `Measurements`
-measures one part alone. [STATISTICS.md](specs/STATISTICS.md) has the list.
+measures one part alone. [STATISTICS.md](specs/STATISTICS.md) has the list. Layers and sides are measured on up to eight threads;
+`jobs::with_limit` sets a lower bound.
 
 `Provenance` says whether a figure is stated, inferred, assumed or unavailable, and `Completeness` whether a least distance is
 exact, only a lower bound at the reach of the search, or without a pair. Networks, islands and chains count confirmed joins

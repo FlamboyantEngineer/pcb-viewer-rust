@@ -6,11 +6,12 @@ use std::collections::{BTreeMap, HashMap};
 use serde::{Deserialize, Serialize};
 
 use super::holes::{Bore, plating_of};
+use super::measure;
 use crate::board::{Drill, ViaProtection};
 use crate::fabrication::{DiameterBasis, Evidence, HoleFunction, HoleRecord};
 use crate::geometry::{Coord, PathSegment, Point};
 use crate::layer::LayerSpan;
-use crate::length::Sets;
+use crate::sets::Sets;
 use crate::{Diagnostic, Owner};
 
 /// What the records of one opening contradict each other in.
@@ -439,7 +440,7 @@ pub(super) fn basis_of(record: &HoleRecord, diameter: Coord) -> DiameterBasis {
 /// The notes on the holes whose records contradict each other.
 pub(super) fn notes(bores: &[Bore]) -> Vec<Diagnostic> {
     let count = |of: fn(&HoleConflicts) -> bool| bores.iter().filter(|b| of(&b.conflicts)).count();
-    super::holes::notes([
+    measure::notes([
         (
             count(|c| c.diameter),
             "conflicting-diameter",

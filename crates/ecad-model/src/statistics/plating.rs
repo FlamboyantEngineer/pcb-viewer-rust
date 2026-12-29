@@ -8,11 +8,11 @@ use super::Measurements;
 use super::area::{Moments, Region, Xy};
 use super::back_drills::Part;
 use super::boxes::Boxes;
-use super::edges::nearest_on;
 use super::holes::{Bore, row_of};
 use super::solids::{self, Solid};
 use crate::board::PlatedEdge;
 use crate::layer::{Layer, LayerSpan, StackMaterial};
+use crate::plane2d::nearest_on;
 
 /// Less wall than this beside the copper of a layer is rounding, square millimetres.
 const ROUNDING: f64 = 1e-6;
@@ -30,7 +30,7 @@ impl Section {
     pub fn clip(&self, region: &Region) -> Region {
         match &self.area {
             Some(area) => region.within(area),
-            None => region.merged(),
+            None => region.as_merged().into_owned(),
         }
     }
 }

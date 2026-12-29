@@ -4,8 +4,8 @@
 use serde::{Deserialize, Serialize};
 
 use super::area::Region;
-use super::artwork::{Pieces, WidthSpread, overlap_pieces};
-use super::measure::{Land, note, outer_layer};
+use super::artwork::{Pieces, WidthSpread, of_sides, overlap_pieces};
+use super::measure::{Land, SIDES, note};
 use super::{DetailOptions, Distribution, Located, Measurements, Surface, percent};
 use crate::board::PadKind;
 use crate::fabrication::LandFunction;
@@ -124,7 +124,7 @@ pub struct PadPaste {
 impl PasteSurfaces {
     pub(super) fn of(measured: &Measurements<'_>) -> Self {
         let mut notes = Vec::new();
-        let sides = [Side::Top, Side::Bottom].map(|side| {
+        let sides = SIDES.map(|side| {
             let surface = covered(measured, side, measured.stencil(side)?);
             notes.extend(measured.artwork_notes(Layer::SolderPaste(side)));
             Some(surface)
@@ -135,25 +135,20 @@ impl PasteSurfaces {
 
 /// The paste on the face of a side, and the rest of the face.
 fn covered(measured: &Measurements<'_>, side: Side, drawn: &Region) -> Surface {
-    if let Some(face) = measured.face(side).map(|f| f.merged()) {
+    if let Some(face) = measured.face(side).map(Region::merged) {
         Surface::new(drawn.within(&face).area(), Some(face.area()))
     } else {
-        let holes = measured.holes(|b| b.opens(outer_layer(side)));
+        let holes = measured.holes(|b| b.opens(Layer::outer_copper(side)));
         Surface::new(drawn.clone().less(&holes).area(), None)
     }
 }
 
 impl PasteStatistics {
     pub(super) fn of(measured: &Measurements<'_>, options: &DetailOptions) -> Self {
-        let mut notes = Vec::new();
-        let sides =
-            [Side::Top, Side::Bottom].map(|side| of_side(measured, side, options, &mut notes));
-        if measured.board.is_none() && sides.iter().any(Option::is_some) {
-            notes.push(note(
-                "no-outline",
-                "Without an outline the face beside the paste is unknown.",
-            ));
-        }
+        let without_outline = "Without an outline the face beside the paste is unknown.";
+        let (sides, notes) = of_sides(measured, without_outline, |side, notes| {
+            of_side(measured, side, options, notes)
+        });
         Self { sides, notes }
     }
 }
@@ -164,7 +159,7 @@ fn of_side(
     options: &DetailOptions,
     notes: &mut Vec<Diagnostic>,
 ) -> Option<PasteSide> {
-    let (layer, copper) = (Layer::SolderPaste(side), outer_layer(side));
+    let (layer, copper) = (Layer::SolderPaste(side), Layer::outer_copper(side));
     let board = measured.source;
     let Some(drawn) = measured.stencil(side) else {
         let missing =
@@ -244,27 +239,24 @@ fn takes_paste(measured: &Measurements<'_>, land: &Land) -> bool {
 }
 
 fn pads(measured: &Measurements<'_>, side: Side, apertures: &Pieces) -> PastePads {
-    let lands = measured.lands(outer_layer(side)).iter();
+    let lands = measured.lands(Layer::outer_copper(side)).iter();
     let is_via =
         |l: &&Land| matches!(l.owner, Owner::Via(_)) || l.function == Some(LandFunction::Via);
-    let lands: Vec<(&Land, Region)> = lands
-        .filter(|l| !is_via(l))
-        .map(|l| (l, l.region.merged()))
-        .collect();
+    let lands: Vec<&Land> = lands.filter(|l| !is_via(l)).collect();
     // The paste of each aperture on each land, and on all lands that it touches.
     let mut on_all = vec![0.0; apertures.all.len()];
     let mut on_each: Vec<Vec<(usize, f64)>> = Vec::with_capacity(lands.len());
     let mut metal = Region::default();
-    for (_, region) in &lands {
-        let near = apertures.near(region.bounds());
-        let shared = near.map(|(i, a)| (i, a.within(region).area()));
+    for land in &lands {
+        let near = apertures.near(land.region.bounds());
+        let shared = near.map(|(i, a)| (i, a.within(&land.region).area()));
         // Less is where two edges lie on each other.
         let shared: Vec<_> = shared.filter(|(_, area)| *area > 1e-6).collect();
         for (i, area) in &shared {
             on_all[*i] += area;
         }
         on_each.push(shared);
-        metal.add(region.clone());
+        metal.add(land.region.clone());
     }
     let mut out = PastePads {
         apertures_without_pad: on_all.iter().filter(|a| **a <= 0.0).count(),
@@ -274,11 +266,11 @@ fn pads(measured: &Measurements<'_>, side: Side, apertures: &Pieces) -> PastePad
     apertures.all.iter().for_each(|a| paste.add(a.clone()));
     out.outside_pads_mm2 =
         overlap_pieces(&paste.less(&metal).merged()).fold(0.0, |sum, (_, area)| sum + area);
-    for ((land, region), shared) in lands.iter().zip(&on_each) {
+    for (land, shared) in lands.iter().zip(&on_each) {
         let is_surface = takes_paste(measured, land);
         out.surface_pads += usize::from(is_surface);
         out.without_paste += usize::from(is_surface && shared.is_empty());
-        let copper = region.area();
+        let copper = land.region.area();
         if copper <= 0.0 || (!is_surface && shared.is_empty()) {
             continue;
         }

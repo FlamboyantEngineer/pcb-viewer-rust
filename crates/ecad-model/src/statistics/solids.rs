@@ -1,9 +1,8 @@
 //! Prisms over areas with their moments, the layers of a stack at their heights, and the copper in holes.
 
 use super::Measurements;
-use super::area::{Moments, Region};
+use super::area::{Moments, Region, millimetres};
 use super::holes::{Bore, Opening};
-use super::measure::millimetres;
 use crate::board::{Board, EdgeContour, PlatedEdge, StackRegion};
 use crate::geometry::{Coord, Point, Polygon, Shape};
 use crate::layer::{Layer, LayerSpan, StackEntry, StackMaterial};
@@ -305,7 +304,7 @@ impl Measurements<'_> {
     fn widened(&self, bore: &Bore, more: Coord) -> Region {
         let tolerance = self.options.tolerance;
         if more == 0 {
-            return self.hole(bore);
+            return self.hole(bore).clone();
         }
         if bore.drill.slot_length.is_none() {
             let diameter = bore.drill.diameter.saturating_add(more.saturating_mul(2));
@@ -313,7 +312,7 @@ impl Measurements<'_> {
         }
         let outline = Shape::Polygon(Polygon::simple(bore.contour.clone()));
         let band = Region::stroke(&outline, more.saturating_abs().saturating_mul(2), tolerance);
-        let mut hole = self.hole(bore);
+        let mut hole = self.hole(bore).clone();
         if more < 0 {
             return hole.less(&band);
         }
@@ -352,7 +351,7 @@ impl Measurements<'_> {
                 .is_some_and(|(d, f)| d.width > f.width),
         };
         Wall {
-            outer: drilled.map_or_else(|| self.hole(bore), |o| self.opened(bore, o)),
+            outer: drilled.map_or_else(|| self.hole(bore).clone(), |o| self.opened(bore, o)),
             inner: finished.map(|o| self.opened(bore, o)),
             is_known,
         }

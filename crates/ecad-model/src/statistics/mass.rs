@@ -9,7 +9,7 @@ use super::area::{Moments, Region};
 use super::back_drills::Part;
 use super::holes::Bore;
 use super::inside::Inside;
-use super::measure::{note, outer_layer};
+use super::measure::{SIDES, counted, note};
 use super::plating::{Plated, Section};
 use super::protection::{Cover, Openings};
 use super::solids::{self, Slab, Solid};
@@ -751,7 +751,7 @@ impl<'a, 'b> Work<'a, 'b> {
     }
 
     fn moments(&self, region: &Region) -> Moments {
-        region.merged().moments(self.plated.origin)
+        region.as_merged().moments(self.plated.origin)
     }
 
     /// The board of a section without the holes of these spans.
@@ -831,7 +831,7 @@ impl<'a, 'b> Work<'a, 'b> {
             Layer::SolderMask(side) => {
                 let is_outer = slabs
                     .iter()
-                    .any(|s| s.entry.layer == Some(outer_layer(side)));
+                    .any(|s| s.entry.layer == Some(Layer::outer_copper(side)));
                 if is_outer {
                     let mask = measured.mask_area(side)?;
                     if is_uniform {
@@ -957,11 +957,11 @@ impl<'a, 'b> Work<'a, 'b> {
     /// The finish on the exposed copper of each side, where the source names one.
     fn surface_finish(&mut self, slabs: &[Vec<Slab<'_>>]) {
         let board = self.measured.source;
-        for (side, finish) in [Side::Top, Side::Bottom].into_iter().zip(self.finishes()) {
+        for (side, finish) in SIDES.into_iter().zip(self.finishes()) {
             let Some(finish) = finish else {
                 continue;
             };
-            let layer = outer_layer(side);
+            let layer = Layer::outer_copper(side);
             let copper = self.measured.copper_area(layer);
             // Without copper there is nothing to finish, also where nothing is known of the mask.
             let bare = copper.filter(|c| c.is_empty());
@@ -1045,17 +1045,17 @@ impl<'a, 'b> Work<'a, 'b> {
             return [None; 2];
         };
         let record = measured.hole_record(bore.owner);
-        [Side::Top, Side::Bottom].map(|side| {
+        SIDES.map(|side| {
             let s = side as usize;
             if caps[s] || protection.covered[s] || protection.plugged[s] {
                 Some(false)
             } else if cut[s] {
                 Some(true)
-            } else if !part.layers.contains(outer_layer(side)) {
+            } else if !part.layers.contains(Layer::outer_copper(side)) {
                 Some(false)
             } else if let Some(mask) = &masks[s] {
                 let hole = measured.hole(bore);
-                Some(mask.iter().any(|m| m.cover(&hole) != Cover::Covered))
+                Some(mask.iter().any(|m| m.cover(hole) != Cover::Covered))
             } else {
                 record.and_then(|r| r.tented).map(|tented| !tented[s])
             }
@@ -1070,7 +1070,7 @@ impl<'a, 'b> Work<'a, 'b> {
         finishes: &[Option<SurfaceFinish>; 2],
     ) -> WallFinish {
         let properties = &self.measured.source.fabrication.finishes;
-        let sides = [Side::Top, Side::Bottom].into_iter();
+        let sides = SIDES.into_iter();
         let mut sides = sides.filter(|&s| ends[s as usize] != Some(false));
         let of = |side: Side| (&finishes[side as usize], &properties[side as usize]);
         let Some(first) = sides.next() else {
@@ -1123,7 +1123,7 @@ impl<'a, 'b> Work<'a, 'b> {
             }
         }
         for edge in &measured.source.plated_edges {
-            let ends = [Side::Top, Side::Bottom].map(|s| edge.span.contains(outer_layer(s)));
+            let ends = SIDES.map(|s| edge.span.contains(Layer::outer_copper(s)));
             // Inner copper on an edge has the finish of both sides.
             let ends = if ends == [false; 2] { [true; 2] } else { ends };
             match self.finish_between(ends.map(Some), &finishes) {
@@ -1172,7 +1172,7 @@ impl<'a, 'b> Work<'a, 'b> {
     /// The holes with finish on their walls. `unknown` counts those that may have some, and of which too little is known.
     fn films(&self, finishes: &[Option<SurfaceFinish>; 2], unknown: &mut usize) -> Vec<Film> {
         let measured = self.measured;
-        let sides = [Side::Top, Side::Bottom];
+        let sides = SIDES;
         let unmasked = sides.map(|s| Openings::new(&measured.unmasked(s)));
         let masks = sides.map(|s| Some([measured.filed_openings(s)?, &unmasked[s as usize]]));
         let mut films: Vec<Film> = Vec::new();
@@ -1263,7 +1263,7 @@ impl<'a, 'b> Work<'a, 'b> {
     /// Solder mask and silkscreen that the board has and the stack-up of a section does not list.
     fn unlisted_coatings(&mut self, section: &Section, slabs: &[Slab<'_>]) {
         let measured = self.measured;
-        for side in [Side::Top, Side::Bottom] {
+        for side in SIDES {
             for (layer, part) in [
                 (Layer::SolderMask(side), MassPart::SolderMask),
                 (Layer::Silkscreen(side), MassPart::Silkscreen),
@@ -1306,7 +1306,7 @@ impl<'a, 'b> Work<'a, 'b> {
     /// Texts of the silkscreen that have no area.
     fn unmeasured_ink(&mut self) {
         let board = self.measured.source;
-        for layer in [Side::Top, Side::Bottom].map(Layer::Silkscreen) {
+        for layer in SIDES.map(Layer::Silkscreen) {
             let notes = self.measured.artwork_notes(layer);
             if notes.iter().any(|n| n.code == "model.statistics.text") {
                 self.gaps.push(MissingFigures {
@@ -1571,8 +1571,7 @@ impl<'a, 'b> Work<'a, 'b> {
         let mut notes = self.notes(body.is_open(), body.is_cold());
         let open_coatings = missing.iter().filter(is_coating).count();
         if open_coatings > 0 {
-            let count = u32::try_from(open_coatings).unwrap_or(u32::MAX);
-            notes.push(note("coating", sentence("coating")).times(count));
+            notes.push(counted(open_coatings, "coating", sentence("coating")));
         }
         MassStatistics {
             copper,

@@ -5,7 +5,7 @@ use serde::{Deserialize, Serialize};
 
 use super::area::{Region, point};
 use super::fabric::Reach;
-use super::measure::note;
+use super::measure::{counted, note};
 use super::pieces::LayerPieces;
 use super::strokes::Conductors;
 use super::{DetailOptions, Located, Measurements, percent};
@@ -88,7 +88,7 @@ impl CopperStatistics {
     pub(super) fn of(measured: &Measurements<'_>, _options: &DetailOptions) -> Self {
         let conductors = Conductors::of(measured);
         let are_lands_known = are_lands_known(measured);
-        let layers = measured.copper_layers().into_iter().map(|layer| {
+        let layers = measured.on_layers(|layer| {
             let copper = measured.copper_area(layer);
             let area = copper.map(Region::area);
             let boundary = copper.map(Region::perimeter);
@@ -110,7 +110,7 @@ impl CopperStatistics {
                 free_percent: part.map(|p| 100.0 - p),
                 boundary_mm: boundary,
                 boundary_mm_per_mm2: boundary.zip(whole.filter(|&w| w > 0.0)).map(|(b, w)| b / w),
-                regions: pieces.map(|p| p.regions.len()),
+                regions: pieces.map(|p| p.copper.regions.len()),
                 undecided_regions: match &sorted {
                     Some(s) if are_lands_known => s.uncertain.len(),
                     Some(s) => s.uncertain.len() + s.apart.len(),
@@ -130,7 +130,6 @@ impl CopperStatistics {
                 painting_strokes: conductors.painting.get(&layer).copied().unwrap_or(0),
             }
         });
-        let layers: Vec<CopperLayer> = layers.collect();
         let mut notes = conductors.notes();
         if measured.board.is_none() {
             notes.push(note(
@@ -147,9 +146,8 @@ impl CopperStatistics {
             notes.push(note("lands-unknown", message));
         } else if layers.iter().any(|l| l.undecided_regions > 0) {
             let count: usize = layers.iter().map(|l| l.undecided_regions).sum();
-            let count = u32::try_from(count).unwrap_or(u32::MAX);
             let message = "A piece without a land has only holes of unknown plating or layers, so it may be an island.";
-            notes.push(note("island-unknown", message).times(count));
+            notes.push(counted(count, "island-unknown", message));
         }
         Self { layers, notes }
     }
@@ -178,7 +176,12 @@ struct Sorted<'a> {
 fn sort<'a>(measured: &Measurements<'_>, layer: Layer, pieces: &'a LayerPieces) -> Sorted<'a> {
     let mut out = Sorted::default();
     let reach = measured.fabric().reach(layer);
-    let pieces = pieces.regions.iter().zip(&pieces.has_land).zip(reach);
+    let pieces = pieces
+        .copper
+        .regions
+        .iter()
+        .zip(&pieces.has_land)
+        .zip(reach);
     for ((region, _), reach) in pieces.filter(|((_, has_land), _)| !**has_land) {
         match reach {
             Reach::No => out.apart.push(region),
@@ -196,13 +199,7 @@ impl CopperIslands {
         let located = |found: Option<&(f64, &Region)>| {
             let &(value, region) = found?;
             let place = point(region.places_inside(1).into_iter().next()?);
-            Some(Located {
-                value,
-                layer: Some(layer),
-                from: place,
-                to: place,
-                owners: Vec::new(),
-            })
+            Some(Located::new(value, Some(layer), [place; 2], Vec::new()))
         };
         Self {
             count: areas.len(),

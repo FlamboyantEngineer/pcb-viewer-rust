@@ -1,6 +1,4 @@
 //! Annular rings, margins and antipads of holes small enough to work out by hand (`specs/STATISTICS-RINGS.md`).
-#![cfg(feature = "statistics")]
-
 use ecad_model::board::{
     Drill, Graphic, Hole, Pad, PadCopper, PadKind, PadShape, StackRegion, Via, Zone,
 };
@@ -15,16 +13,7 @@ use ecad_model::statistics::{
 };
 use ecad_model::{Board, Owner};
 
-const TOP: Layer = Layer::TOP_COPPER;
-const BOTTOM: Layer = Layer::BOTTOM_COPPER;
-
-fn at(x: f64, y: f64) -> Point {
-    Point::from_mm(x, y)
-}
-
-fn rect(x: f64, y: f64, w: f64, h: f64) -> Contour {
-    Contour::rect(at(x, y), at(x + w, y + h))
-}
+use crate::common::{BOTTOM, TOP, at, near, rect};
 
 /// A board of 40 mm by 20 mm.
 fn board(copper: u8) -> Board {
@@ -90,9 +79,8 @@ fn with_pad(pad: Pad) -> HoleRing {
 
 #[track_caller]
 fn close(value: Option<f64>, expected: f64) {
-    let value = value.expect("a value");
     // Micrometres.
-    assert!((value - expected).abs() < 0.11, "{value} is not {expected}");
+    near(value, expected, 0.11);
 }
 
 fn codes(statistics: &RingStatistics) -> Vec<(&str, Option<u32>)> {
@@ -780,7 +768,7 @@ fn holes_of_unknown_layers_are_told() {
     }
     // A land of its own shows that it is there.
     b.pads.push(Pad {
-        copper: Some(LayerSpan { from: TOP, to: TOP }),
+        copper: Some(LayerSpan::on(TOP)),
         ..pad(PadShape::Circle, 1.0, 1.0, round(0.4))
     });
     b.pads[0].position = at(5.0, 5.0);
