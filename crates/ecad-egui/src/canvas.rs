@@ -22,6 +22,7 @@ use crate::camera::Camera2d;
 use crate::navigation::{self, Motion, ViewKind};
 pub use crate::navigation::{Gestures, NavigationScheme};
 use crate::route::Route;
+use crate::scene3d::Remembered;
 
 mod field;
 mod framing;
@@ -514,7 +515,7 @@ pub struct DrawingView {
     /// Owner bounds over the visible layers, keyed by the visibility they were built for.
     pick_owners: Option<(u64, HashMap<Owner, Bounds>)>,
     /// The last hover query (world point and tolerance bits, visibility key) and its answer.
-    last_hover: Option<(HoverKey, Option<Owner>)>,
+    last_hover: Remembered<HoverKey, Option<Owner>>,
     /// Pointer queries run over the whole drawing (for tests that count work).
     hit_scans: u64,
     /// Decoded embedded images, by index in [`Drawing::images`], decoded the first time
@@ -636,7 +637,7 @@ impl DrawingView {
             fonts_ready: false,
             item_bounds: ItemBounds::default(),
             pick_owners: None,
-            last_hover: None,
+            last_hover: Remembered::default(),
             hit_scans: 0,
             #[cfg(feature = "images")]
             pictures: Vec::new(),
@@ -699,7 +700,7 @@ impl DrawingView {
         self.hover_cache = None;
         self.item_bounds = item_bounds;
         self.pick_owners = None;
-        self.last_hover = None;
+        self.last_hover.forget();
         self.check_dimensions();
     }
 
@@ -925,9 +926,9 @@ impl DrawingView {
         let hovering = response.contains_pointer() && hover_pos.is_some_and(|p| rect.contains(p));
         let over = hover_pos.filter(|_| hovering);
         self.navigate(rect, &response, over);
-        ev.measured = self.measure_input(ui, rect, &response, over);
-        let is_measuring = self.is_measuring();
         let vis_key = self.prepare_picking();
+        ev.measured = self.measure_input(ui, rect, &response, over, vis_key);
+        let is_measuring = self.is_measuring();
         let tol = 3.0 / self.camera.scale;
         if let Some(p) = hover_pos.filter(|_| hovering) {
             let w = self.camera.to_world(rect, p);
@@ -943,14 +944,10 @@ impl DrawingView {
                     vis_key,
                     self.pickable,
                 );
-                ev.hovered = match self.last_hover {
-                    Some((k, hovered)) if k == key => hovered,
-                    _ => {
-                        let hovered = self.hit_at(w, tol).into_iter().next();
-                        self.last_hover = Some((key, hovered));
-                        hovered
-                    }
-                };
+                ev.hovered = self.last_hover.get(&key).unwrap_or_else(|| {
+                    let hovered = self.hit_at(w, tol).into_iter().next();
+                    self.last_hover.put(key, hovered)
+                });
             }
         }
         let additive = modifiers.command || modifiers.ctrl || modifiers.shift;

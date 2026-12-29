@@ -18,6 +18,8 @@ use crate::scene3d::{Remembered, Scene3dData};
 pub(super) struct CanvasVectors {
     scene: Arc<Scene3dData>,
     layers: Arc<Vec<vectors::Shown>>,
+    /// For each layer the drawing's layers of the meshes that it belongs to, as [`drawing_layer`] gives them.
+    on: Vec<Vec<Option<String>>>,
     /// How far from the faces of the board something is still shown.
     reach: f32,
     gpu: Arc<Mutex<VectorGpu>>,
@@ -47,13 +49,26 @@ impl DrawingView {
         if self.vectors.is_none() && layers.is_empty() {
             return;
         }
-        let old = self.vectors.take();
-        let same = old.as_ref().filter(|v| vectors::same(&v.layers, &layers));
+        if let Some(v) = &mut self.vectors
+            && Arc::ptr_eq(&v.scene, scene)
+            && vectors::same(&v.layers, &layers)
+        {
+            if v.reach.to_bits() != reach.to_bits() {
+                v.reach = reach;
+                v.last.forget();
+            }
+            return;
+        }
+        let on = |(layer, _): &vectors::Shown| {
+            let meshes = layer.meshes().iter().filter_map(|id| scene.mesh(*id));
+            meshes.map(drawing_layer).collect()
+        };
         self.vectors = Some(CanvasVectors {
             scene: Arc::clone(scene),
-            layers: same.map_or_else(|| Arc::new(layers), |v| Arc::clone(&v.layers)),
+            on: layers.iter().map(on).collect(),
+            layers: Arc::new(layers),
             reach,
-            gpu: old.map(|v| v.gpu).unwrap_or_default(),
+            gpu: self.vectors.take().map(|v| v.gpu).unwrap_or_default(),
             last: Remembered::default(),
         });
     }
@@ -80,17 +95,16 @@ impl DrawingView {
     }
 
     fn shown_vectors(&self, v: &CanvasVectors) -> Vec<usize> {
-        let on_shown_layer = |id: &crate::MeshId| {
-            let mesh = v.scene.mesh(*id);
-            mesh.is_some_and(|m| drawing_layer(m).is_none_or(|k| self.is_visible(&k)))
-        };
-        let shows = |(layer, now): &vectors::Shown| {
+        let is_shown = |key: &Option<String>| key.as_ref().is_none_or(|k| self.is_visible(k));
+        let shows = |(layer, now): &vectors::Shown, on: &[Option<String>]| {
             layer.visible
                 && layer.is_current(now, &v.scene)
-                && (layer.meshes().is_empty() || layer.meshes().iter().any(on_shown_layer))
+                && (layer.meshes().is_empty() || on.iter().any(is_shown))
         };
-        let all = v.layers.iter().enumerate();
-        all.filter(|(_, l)| shows(l)).map(|(i, _)| i).collect()
+        let all = v.layers.iter().zip(&v.on).enumerate();
+        all.filter(|(_, (l, on))| shows(l, on))
+            .map(|(i, _)| i)
+            .collect()
     }
 
     /// The arrow or line at a screen position of the last frame, also without the pointer there. The

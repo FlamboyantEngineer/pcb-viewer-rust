@@ -11,17 +11,52 @@ use crate::camera::Camera2d;
 use crate::field::gpu::{FieldGpu, paint_flat};
 use crate::field::pick::{Bound, Candidate, Picker, bind, probe};
 use crate::field::{FieldLayer, Probe, same_layers};
-use crate::scene3d::{CpuMesh, Scene3dData, SceneLayer};
+use crate::scene3d::{CpuMesh, Remembered, Scene3dData, SceneLayer};
 
 /// The fields of a 2D view.
 pub(super) struct CanvasFields {
     scene: Arc<Scene3dData>,
     layers: Vec<Arc<FieldLayer>>,
     bound: Arc<Vec<Bound>>,
+    parts: Vec<Part>,
+    /// The last answer of [`DrawingView::probe_at`].
+    last: Remembered<Asked, Option<Probe>>,
     gpu: Arc<Mutex<FieldGpu>>,
     picker: Picker,
     /// Whether the picker has none of the surfaces of layers or scenes that are gone.
     swept: bool,
+}
+
+/// What the answer depends on beside the fields given: the place, whether it is seen from below, and the
+/// parts shown in their order.
+type Asked = (Pt, bool, Vec<usize>);
+
+/// What of the fields a drawing can show.
+struct Part {
+    /// Its place in `bound`.
+    index: usize,
+    /// The drawing's layer that it is on.
+    layer: Option<String>,
+    /// The middle of its height.
+    z: f32,
+}
+
+/// All of `bound` that lie on the board itself: no components and no added bodies.
+fn parts(scene: &Scene3dData, bound: &[Bound]) -> Vec<Part> {
+    let part = |(index, b): (usize, &Bound)| {
+        let mesh = b.mesh.and_then(|m| scene.meshes.get(m));
+        let is_body = mesh.is_some_and(|m| {
+            m.id.component.is_some()
+                || m.layer_id() == Some("board") && !m.name.starts_with("board_")
+        });
+        let (low, high) = b.surface(scene).filter(|_| !is_body)?.bounds;
+        Some(Part {
+            index,
+            layer: mesh.and_then(drawing_layer),
+            z: f32::midpoint(low[2], high[2]),
+        })
+    };
+    bound.iter().enumerate().filter_map(part).collect()
 }
 
 impl CanvasFields {
@@ -51,9 +86,12 @@ impl DrawingView {
     /// what is on the GPU for as long as the host holds the samples.
     pub fn set_fields(&mut self, scene: &Arc<Scene3dData>, layers: Vec<Arc<FieldLayer>>) {
         let Some(f) = &mut self.fields else {
+            let bound = bind(scene, &layers);
             self.fields = (!layers.is_empty()).then(|| CanvasFields {
                 scene: Arc::clone(scene),
-                bound: Arc::new(bind(scene, &layers)),
+                parts: parts(scene, &bound),
+                bound: Arc::new(bound),
+                last: Remembered::default(),
                 layers,
                 gpu: Arc::default(),
                 picker: Picker::default(),
@@ -64,7 +102,10 @@ impl DrawingView {
         if Arc::ptr_eq(&f.scene, scene) && same_layers(&f.layers, &layers) {
             return;
         }
-        f.bound = Arc::new(bind(scene, &layers));
+        let bound = bind(scene, &layers);
+        f.parts = parts(scene, &bound);
+        f.bound = Arc::new(bound);
+        f.last.forget();
         f.scene = Arc::clone(scene);
         f.layers = layers;
         f.swept = false;
@@ -79,28 +120,11 @@ impl DrawingView {
     /// The parts shown, in drawing order: from the far side of the board to the near one, and the
     /// active layer last.
     fn field_order(&self, f: &CanvasFields) -> Vec<usize> {
-        let from_below = self.camera.mirrored;
-        let mut order: Vec<(bool, f32, usize)> = Vec::new();
-        for (i, b) in f.bound.iter().enumerate() {
-            let on = b.mesh.and_then(|m| f.scene.meshes.get(m));
-            let (key, body) = match on {
-                Some(m) => (
-                    drawing_layer(m),
-                    m.id.component.is_some()
-                        || m.layer_id() == Some("board") && !m.name.starts_with("board_"),
-                ),
-                None => (None, false),
-            };
-            if body || key.as_ref().is_some_and(|k| !self.is_visible(k)) {
-                continue;
-            }
-            let Some(surface) = b.surface(&f.scene) else {
-                continue;
-            };
-            let z = f32::midpoint(surface.bounds.0[2], surface.bounds.1[2]);
-            let active = key.is_some() && key == self.active_layer;
-            order.push((active, if from_below { -z } else { z }, i));
-        }
+        let is_shown = |p: &&Part| p.layer.as_ref().is_none_or(|k| self.is_visible(k));
+        let is_active = |p: &Part| p.layer.is_some() && p.layer == self.active_layer;
+        let height = |p: &Part| if self.camera.mirrored { -p.z } else { p.z };
+        let shown = f.parts.iter().filter(is_shown);
+        let mut order: Vec<_> = shown.map(|p| (is_active(p), height(p), p.index)).collect();
         order.sort_by(|a, b| a.0.cmp(&b.0).then(a.1.total_cmp(&b.1)));
         order.into_iter().map(|(_, _, i)| i).collect()
     }
@@ -108,15 +132,20 @@ impl DrawingView {
     /// What the topmost field with something to say says at a board point, millimetres. It asks the
     /// fields only: what the drawing has there does not matter.
     pub fn probe_at(&mut self, at: Pt) -> Option<Probe> {
+        let order = self.field_order(self.fields.as_ref()?);
+        let key = (at, self.camera.mirrored, order);
         let mut f = self.fields.take()?;
+        if let Some(known) = f.last.get(&key) {
+            self.fields = Some(f);
+            return known;
+        }
         f.picker();
         let [x, y] = [at[0] - f.scene.origin[0], at[1] - f.scene.origin[1]].map(f64::from);
         // Outside of any board, looking at it.
         let side = if self.camera.mirrored { -1.0 } else { 1.0 };
         let (origin, dir) = ([x, y, side * 1e3], [0.0, 0.0, -side]);
-        let order = self.field_order(&f);
         let mut found: Option<Probe> = None;
-        for i in order.into_iter().rev() {
+        for &i in key.2.iter().rev() {
             let b = &f.bound[i];
             let Some(mesh) = b.surface(&f.scene) else {
                 continue;
@@ -138,6 +167,7 @@ impl DrawingView {
                 found.get_or_insert(probe);
             }
         }
+        f.last.put(key, found.clone());
         self.fields = Some(f);
         found
     }
@@ -219,6 +249,51 @@ mod tests {
         ] {
             assert!(found.contains(key), "{key}: {found:?}");
         }
+    }
+
+    /// PV-FIELD-4.7: asked again at the same place, a probe follows the switches of the layers.
+    #[test]
+    fn a_probe_at_the_same_place_follows_the_layers() {
+        use crate::scene3d::MemoryModels;
+        let board = super::super::fixture::board(4, 3);
+        let drawing = board_drawing(&board, &BoardOptions::default());
+        let scene = pcb_scene3d::SceneOptions::default();
+        let scene = Scene3dData::build(&board, &scene, &mut MemoryModels::default());
+        let on = |key: &str| {
+            let mesh = |m: &&CpuMesh| drawing_layer(m).as_deref() == Some(key);
+            scene.meshes.iter().find(mesh).unwrap().id
+        };
+        let scale = ColorScale::linear(0.0, 10.0).unwrap();
+        let mut layer = FieldLayer::new(&scene, FieldInfo::default(), scale);
+        for (key, z, value) in [("top_copper", 1.0, 1.0), ("bottom_copper", -1.0, 2.0)] {
+            let surface = ResultSurface {
+                name: "result",
+                positions: &[[-99.0, -99.0, z], [99.0, -99.0, z], [0.0, 99.0, z]],
+                indices: &[0, 1, 2],
+                transform: Transform::default(),
+                on: Some(on(key)),
+            };
+            let samples = SurfaceSamples::Triangles(Samples::new(vec![value]));
+            layer.on_surface(&scene, &surface, samples).unwrap();
+        }
+        let mut view = DrawingView::new(Arc::new(drawing));
+        view.set_fields(&Arc::new(scene), vec![Arc::new(layer)]);
+        let mut value = |change: &dyn Fn(&mut DrawingView)| {
+            change(&mut view);
+            view.probe_at([1.0, 1.0]).and_then(|p| p.reading.value())
+        };
+        assert_eq!(value(&|_| ()), Some(1.0));
+        assert_eq!(value(&|_| ()), Some(1.0));
+        assert_eq!(value(&|v| v.camera.mirrored = true), Some(2.0));
+        let active = |v: &mut DrawingView| v.active_layer = Some("top_copper".into());
+        assert_eq!(value(&active), Some(1.0));
+        let hide = |key: &'static str| {
+            move |v: &mut DrawingView| {
+                v.visible.insert(key.into(), false);
+            }
+        };
+        assert_eq!(value(&hide("top_copper")), Some(2.0));
+        assert_eq!(value(&hide("bottom_copper")), None);
     }
 
     /// PV-FIELD-4.10
