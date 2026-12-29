@@ -25,6 +25,8 @@ in `crates/pcb-scene3d/examples/`.
 - **1.3** An orange tone, from copper over orange to light gold, is gold.
 - **1.4** Any other colour is the plastic that looks most alike, by the CIE94 difference.
 - **1.5** What can be seen through is plastic.
+- **1.6** `matte-tin` is electroplated tin that was not melted: light, slightly warm and the least shiny of the metals.
+  `suggest` never gives it, as a colour alone does not tell it from shiny metal.
 
 ## PV-REFINE-2 Colours
 

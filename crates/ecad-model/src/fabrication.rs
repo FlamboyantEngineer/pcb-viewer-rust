@@ -47,7 +47,8 @@ pub struct FabricationData {
     #[cfg_attr(feature = "serde", serde(skip_serializing_if = "Vec::is_empty"))]
     pub drawn_texts: Vec<DrawnText>,
     /// Figures of the surface finish on top and at the bottom, such as its density, for
-    /// [`Board::finish_layers`](crate::Board::finish_layers). Empty where the source has none.
+    /// [`Board::finish_layers`](crate::Board::finish_layers). Empty where the source has none; the mass
+    /// then takes the density of [`SurfaceFinish::known_material`](crate::stackup::SurfaceFinish::known_material).
     #[cfg_attr(feature = "serde", serde(skip_serializing_if = "no_figures"))]
     pub finishes: [MaterialProperties; 2],
 }

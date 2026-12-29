@@ -42,6 +42,8 @@ The fill of a capped via is what its caps leave of the room, in `protection` as 
 `DrillingStatistics::back_drilled` has what back drills leave of a plated hole, and the sums of room and walls take it.
 `MassStatistics::finished` has the totals of the board with silkscreen and surface finish, and `missing` what they lack. The
 totals beside it are without those two, as before. `FabricationData::finishes` takes the density of a finish.
+Without one the finish has the density of its kind, such as ENIG or lead-free HASL, from `known_finishes`, and the totals with it
+are marked as assumed. `DetailOptions::nominal_finish_thickness`, off by default, does the same for a finish without a thickness.
 
 All parts of the statistics take a hole for a via by the same facts, and `mass` counts the microvias of the records. On a board
 with areas that lack the outer copper, caps close the copper that is there, the border of such an area is no edge of the board for
@@ -326,6 +328,7 @@ and writes the model with the finishes and without the marks that were chosen ([
 For a model of one colour, `pieces` lists its bodies, volumes and faces, finds them by place, direction, size or
 neighbours, and `Choices::areas` gives them finishes; `picture::draw_pieces` shows them and says which one is at a pixel.
 Models show metallic materials as metal.
+`FINISHES` has `matte-tin`, the plating of parts that are soldered on, beside the shiny metals.
 
 ### Boards, solids and contacts
 
