@@ -393,118 +393,116 @@ pub(super) fn return_path_in(
     // The chains of each net on the signal layer at hand.
     let mut routed: Option<Routed> = None;
     for (sl, rl, refs) in plan {
-        {
-            if routed.as_ref().is_none_or(|r| r.layer != sl) {
-                let lands = Lands::of(&d.drawing, sl, &request.nets);
-                let none = Lands::default();
-                let chains = request
-                    .nets
-                    .iter()
-                    .filter_map(|&n| Some((n, tracks.get(&(sl, n))?)))
-                    .map(|(n, t)| (n, chains(board, t, lands.get(&n).unwrap_or(&none))))
-                    .collect();
-                routed = Some(Routed {
-                    layer: sl,
-                    nets: chains,
-                });
-            }
-            // Keep just this pair's plane in memory, even for a deep stack.
-            let surface = |f| Surface::new(d, board, f, sl, rl, &request.nets, &refs);
-            let near = surface(frame);
-            let far: OnceCell<Option<Surface>> = OnceCell::new();
-            let mut routes = Vec::new();
-            let mut painter = board_area.as_ref().map(|area| {
-                let mut c = Canvas::new(&frame, on.colors.background);
-                c.mask(area, on.colors.board);
-                c.mask(
-                    &layer_mask_in(d, &frame, rl, None, None),
-                    on.colors.other_copper,
-                );
-                for p in near.planes.iter().flatten() {
-                    c.mask(&p.mask(&frame), on.colors.plane);
-                }
-                c.mask(
-                    &layer_mask_in(
-                        d,
-                        &frame,
-                        sl,
-                        Some(&request.nets),
-                        Some(&[ItemKind::Pad, ItemKind::Via, ItemKind::Zone]),
-                    ),
-                    on.colors.own_copper,
-                );
-                c
-            });
-            for (net, chains) in routed.iter().flat_map(|r| &r.nets) {
-                let view = near.view(&refs, *net);
-                let wide = || {
-                    far.get_or_init(|| whole_board.map(surface))
-                        .as_ref()
-                        .map(|s| s.view(&refs, *net))
-                };
-                for chain in chains {
-                    routes.push(measure(
-                        board,
-                        &view,
-                        &wide,
-                        *net,
-                        chain,
-                        search,
-                        scale,
-                        painter.as_mut().map(|c| (c, on.colors.uncovered)),
-                    ));
-                }
-            }
-            let image = painter.map(|mut c| {
-                for r in &routes {
-                    for g in &r.gaps {
-                        let color = match g.kind {
-                            GapKind::Split => on.colors.split,
-                            GapKind::Void => on.colors.void,
-                            _ => continue,
-                        };
-                        let gap_px = g.length_mm * frame.px_per_mm;
-                        if gap_px < 16.0 {
-                            let mid = [
-                                f32::midpoint(g.start[0], g.end[0]),
-                                f32::midpoint(g.start[1], g.end[1]),
-                            ];
-                            c.ring(mid, gap_px / 2.0 + 6.0, color);
-                        } else {
-                            c.ring(g.start, 7.0, color);
-                            c.ring(g.end, 7.0, color);
-                        }
-                    }
-                }
-                for s in vias
-                    .iter()
-                    .filter(|s| s.layer_change && s.layers.contains(&sl))
-                {
-                    c.ring(s.position, 7.0, on.colors.stitch);
-                    if let Some(n) = &s.nearest_return {
-                        c.line(s.position, n.position, 1.5, on.colors.stitch);
-                        c.ring(n.position, 4.0, on.colors.stitch);
-                    }
-                }
-                images.push(c.finish());
-                images.len() - 1
-            });
-            pairs.push(LayerPair {
-                signal_layer: sl,
-                reference_layer: rl,
-                reference_nets: refs
-                    .used
-                    .iter()
-                    .flatten()
-                    .collect::<BTreeSet<_>>()
-                    .into_iter()
-                    .map(|&n| NetRef::of(board, n))
-                    .collect(),
-                nets: summaries(&routes),
-                routes,
-                image,
+        if routed.as_ref().is_none_or(|r| r.layer != sl) {
+            let lands = Lands::of(&d.drawing, sl, &request.nets);
+            let none = Lands::default();
+            let chains = request
+                .nets
+                .iter()
+                .filter_map(|&n| Some((n, tracks.get(&(sl, n))?)))
+                .map(|(n, t)| (n, chains(board, t, lands.get(&n).unwrap_or(&none))))
+                .collect();
+            routed = Some(Routed {
+                layer: sl,
+                nets: chains,
             });
         }
+        // Keep just this pair's plane in memory, even for a deep stack.
+        let surface = |f| Surface::new(d, board, f, sl, rl, &request.nets, &refs);
+        let near = surface(frame);
+        let far: OnceCell<Option<Surface>> = OnceCell::new();
+        let mut routes = Vec::new();
+        let mut painter = board_area.as_ref().map(|area| {
+            let mut c = Canvas::new(&frame, on.colors.background);
+            c.mask(area, on.colors.board);
+            c.mask(
+                &layer_mask_in(d, &frame, rl, None, None),
+                on.colors.other_copper,
+            );
+            for p in near.planes.iter().flatten() {
+                c.mask(&p.mask(&frame), on.colors.plane);
+            }
+            c.mask(
+                &layer_mask_in(
+                    d,
+                    &frame,
+                    sl,
+                    Some(&request.nets),
+                    Some(&[ItemKind::Pad, ItemKind::Via, ItemKind::Zone]),
+                ),
+                on.colors.own_copper,
+            );
+            c
+        });
+        for (net, chains) in routed.iter().flat_map(|r| &r.nets) {
+            let view = near.view(&refs, *net);
+            let wide = || {
+                far.get_or_init(|| whole_board.map(surface))
+                    .as_ref()
+                    .map(|s| s.view(&refs, *net))
+            };
+            for chain in chains {
+                routes.push(measure(
+                    board,
+                    &view,
+                    &wide,
+                    *net,
+                    chain,
+                    search,
+                    scale,
+                    painter.as_mut().map(|c| (c, on.colors.uncovered)),
+                ));
+            }
+        }
+        let image = painter.map(|mut c| {
+            for r in &routes {
+                for g in &r.gaps {
+                    let color = match g.kind {
+                        GapKind::Split => on.colors.split,
+                        GapKind::Void => on.colors.void,
+                        _ => continue,
+                    };
+                    let gap_px = g.length_mm * frame.px_per_mm;
+                    if gap_px < 16.0 {
+                        let mid = [
+                            f32::midpoint(g.start[0], g.end[0]),
+                            f32::midpoint(g.start[1], g.end[1]),
+                        ];
+                        c.ring(mid, gap_px / 2.0 + 6.0, color);
+                    } else {
+                        c.ring(g.start, 7.0, color);
+                        c.ring(g.end, 7.0, color);
+                    }
+                }
+            }
+            for s in vias
+                .iter()
+                .filter(|s| s.layer_change && s.layers.contains(&sl))
+            {
+                c.ring(s.position, 7.0, on.colors.stitch);
+                if let Some(n) = &s.nearest_return {
+                    c.line(s.position, n.position, 1.5, on.colors.stitch);
+                    c.ring(n.position, 4.0, on.colors.stitch);
+                }
+            }
+            images.push(c.finish());
+            images.len() - 1
+        });
+        pairs.push(LayerPair {
+            signal_layer: sl,
+            reference_layer: rl,
+            reference_nets: refs
+                .used
+                .iter()
+                .flatten()
+                .collect::<BTreeSet<_>>()
+                .into_iter()
+                .map(|&n| NetRef::of(board, n))
+                .collect(),
+            nets: summaries(&routes),
+            routes,
+            image,
+        });
     }
     let looked = pairs
         .iter()
