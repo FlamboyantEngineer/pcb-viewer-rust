@@ -147,7 +147,7 @@ fn of_side(
         .as_ref()
         .map_or_else(|| drawn.clone(), |b| drawn.within(b));
     let pieces = Pieces::of(&openings);
-    let widths = Edges::new([(0, &openings)]).widths(options.sample(), options.reach());
+    let widths = pieces.edges().widths(options.sample(), options.reach());
     let mut out = MaskSide {
         opening_count: pieces.all.len(),
         opening_area_mm2: openings.area(),

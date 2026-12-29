@@ -135,7 +135,7 @@ impl PasteSurfaces {
 
 /// The paste on the face of a side, and the rest of the face.
 fn covered(measured: &Measurements<'_>, side: Side, drawn: &Region) -> Surface {
-    if let Some(face) = measured.face(side).map(|f| f.merged()) {
+    if let Some(face) = measured.face(side).map(Region::merged) {
         Surface::new(drawn.within(&face).area(), Some(face.area()))
     } else {
         let holes = measured.holes(|b| b.opens(Layer::outer_copper(side)));

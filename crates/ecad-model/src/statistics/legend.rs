@@ -147,7 +147,7 @@ fn of_side(
     let holes = measured
         .all_holes(|b| b.opens(Layer::outer_copper(side)))
         .merged();
-    let widths = Edges::new([(0, &ink)]).widths(options.sample(), options.reach());
+    let widths = pieces.edges().widths(options.sample(), options.reach());
     let mut out = LegendSide {
         drawn_mm2,
         min_stroke_um: thinnest_pen(measured, layer, &pieces),
