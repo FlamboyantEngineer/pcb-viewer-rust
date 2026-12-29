@@ -77,7 +77,11 @@ pub const FINISHES: &[Finish] = &[
     metal("copper", "Copper", [0xc5, 0x76, 0x40], 0.32),
     metal("brass", "Brass", [0xcf, 0xb5, 0x5a], 0.30),
     metal("dark-metal", "Dark metal", [0x6b, 0x6e, 0x73], 0.34),
-    metal("matte-tin", "Matte tin", [0xc6, 0xc5, 0xc0], 0.62),
+    // Its fine crystals scatter much of the light.
+    Finish {
+        metallic: 0.7,
+        ..metal("matte-tin", "Matte tin", [0xc6, 0xc5, 0xc0], 0.85)
+    },
     plastic("plastic-natural", "Natural nylon", 0, [0xec, 0xe6, 0xd2]),
     plastic("plastic-beige", "Beige", 1001, [0xd0, 0xb0, 0x84]),
     plastic(
