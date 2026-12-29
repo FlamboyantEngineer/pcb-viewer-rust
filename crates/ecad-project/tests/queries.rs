@@ -10,7 +10,7 @@ use ecad_model::schematic::{
 use ecad_model::{Design, Owner, SourceFormat, Variant, VariantPart};
 use ecad_project::{
     ChangedField, DesignIndex, Hit, LabelRef, Mention, NetChange, PinRef, Project, bom_by, compare,
-    compare_designs, label_links, schematic_nets,
+    compare_designs, compare_matching, label_links, schematic_nets,
 };
 
 mod common;
@@ -373,6 +373,32 @@ fn a_schematic_net_and_a_board_net_of_one_name_without_common_pins_are_one_row()
 }
 
 #[test]
+fn a_split_pin_keeps_board_names_in_first_seen_order_and_appears_once() {
+    // PV-PRJ-4.1, 4.2
+    let mut project = Project::analyze(&linked(), None);
+    let pin = project
+        .pins
+        .iter()
+        .position(|p| p.designator == "R1" && p.number == "2")
+        .unwrap();
+    let mut split = project.pins[pin].clone();
+    split.board_net = Some("A".into());
+    project.pins.insert(pin + 1, split);
+    project
+        .board_nets
+        .extend(["A".to_owned(), "SHIELD".to_owned()]);
+    let rows = project.net_rows();
+    let row = rows.iter().find(|r| r.name == "Net-(R1-Pad2)").unwrap();
+    assert_eq!(row.board_names, ["Net-(R2-Pad1)", "A"]);
+    assert_eq!(row.designators, ["R1", "R2"]);
+    assert_eq!(
+        row.pins,
+        [("R1".into(), "2".into()), ("R2".into(), "1".into())]
+    );
+    assert_eq!(rows.iter().filter(|r| r.name == "SHIELD").count(), 1);
+}
+
+#[test]
 fn the_index_links_what_is_drawn_to_parts_and_nets() {
     // PV-PRJ-7.1, 7.2, 7.3
     let design = linked();
@@ -417,6 +443,38 @@ fn the_index_links_what_is_drawn_to_parts_and_nets() {
     assert_eq!(index.component_of_symbol(0, 1), index.component("R1"));
     assert_eq!(index.component_of_symbol(0, 0), None);
     assert_eq!(index.sheets_of(&project, "R2"), [0, 1]);
+}
+
+#[test]
+fn a_shared_designator_highlights_all_its_symbols_on_each_sheet() {
+    // PV-PRJ-7.1, 7.5
+    let mut design = linked();
+    let sheets = &mut design.schematic.as_mut().unwrap().sheets;
+    sheets[0]
+        .symbols
+        .extend(["R?", "r?", "R?"].map(|name| symbol(name, &[])));
+    sheets[1].symbols.push(symbol("R?", &[]));
+    let project = Project::analyze(&design, None);
+    let index = DesignIndex::new(&design, &project);
+    assert_eq!(index.component("R?"), index.component_of_symbol(0, 4));
+    assert_eq!(index.sheets_of(&project, "R?"), [0, 1]);
+    assert_eq!(index.sheets_of(&project, "r?"), [0]);
+    let selected = ["R?".to_owned()].into();
+    let empty = std::collections::BTreeSet::new();
+    assert_eq!(
+        index.sheet_owners(&project, 0, &selected, &empty),
+        [Owner::Symbol(4), Owner::Symbol(6)].into()
+    );
+    assert_eq!(
+        index.sheet_owners(&project, 1, &selected, &empty),
+        [Owner::Symbol(1)].into()
+    );
+    let nets = ["Net-(R1-Pad2)".to_owned()].into();
+    assert!(
+        index
+            .sheet_owners(&project, 0, &empty, &nets)
+            .contains(&Owner::Wire(0))
+    );
 }
 
 #[test]
@@ -662,6 +720,30 @@ fn parts_of_two_designs_are_compared_by_designator() {
         all.map(ChangedField::as_str),
         ["value", "footprint", "part-number", "fitted"]
     );
+}
+
+#[test]
+fn selected_designators_keep_their_indices_spelling_and_pairings() {
+    // PV-PRJ-8.1, PV-PRJ-8.2
+    let board = |parts: &[(&str, &str)]| {
+        analyze(Board {
+            components: parts
+                .iter()
+                .map(|&(name, value)| part(name, value, "", ""))
+                .collect(),
+            ..Board::default()
+        })
+    };
+    let left = board(&[("C1", ""), ("R2", "1k"), ("R2", "2k"), ("R10", "5k")]);
+    let right = board(&[("C2", ""), ("R2", "2k"), ("R02", "1k"), ("r2", "1k")]);
+    let include = |name: &str| name.starts_with(['R', 'r']);
+    let selected = compare_matching(&left, &right, &include);
+    let mut expected = compare(&left, &right);
+    expected.retain(|row| include(&row.designator));
+    assert_eq!(selected, expected);
+    let names: Vec<_> = selected.iter().map(|row| row.designator.as_str()).collect();
+    assert_eq!(names, ["R02", "R2", "R2", "r2", "R10"]);
+    assert_eq!(compare_matching(&left, &right, &|_| false), []);
 }
 
 /// A board of parts with their pads, each pad `(number, net)`.

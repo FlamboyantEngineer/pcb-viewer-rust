@@ -7,7 +7,7 @@ use std::sync::Arc;
 use ecad_model::board::NetId;
 use ecad_model::{Board, Design, Owner};
 
-use crate::{LabelRef, NetRow, PinRef, Project, annotated};
+use crate::{LabelRef, NetRow, PinRef, Project, SymbolRef, annotated};
 
 /// The parts and nets of a design and its analysis by name, and the net of everything drawn.
 ///
@@ -19,6 +19,8 @@ use crate::{LabelRef, NetRow, PinRef, Project, annotated};
 pub struct DesignIndex {
     rows: Arc<[NetRow]>,
     components: HashMap<String, usize>,
+    /// Other rows by the index of the first, only for a designator shared by several parts.
+    duplicates: HashMap<usize, Vec<usize>>,
     placements: HashMap<String, Vec<usize>>,
     of_symbol: HashMap<(usize, usize), usize>,
     of_placement: HashMap<usize, usize>,
@@ -71,7 +73,10 @@ impl DesignIndex {
             ..Self::default()
         };
         for (i, part) in project.components.iter().enumerate() {
-            out.components.entry(part.designator.clone()).or_insert(i);
+            let first = *out.components.entry(part.designator.clone()).or_insert(i);
+            if first != i {
+                out.duplicates.entry(first).or_default().push(i);
+            }
             for s in &part.symbols {
                 out.of_symbol.insert((s.instance, s.symbol), i);
             }
@@ -168,14 +173,25 @@ impl DesignIndex {
         self.placements.get(designator).map_or(&[], Vec::as_slice)
     }
 
+    fn symbols<'a>(
+        &'a self,
+        project: &'a Project,
+        designator: &str,
+    ) -> impl Iterator<Item = &'a SymbolRef> {
+        let first = self.component(designator);
+        let others = first.and_then(|i| self.duplicates.get(&i));
+        first
+            .into_iter()
+            .chain(others.into_iter().flatten().copied())
+            .filter_map(|i| project.components.get(i))
+            .flat_map(|part| &part.symbols)
+    }
+
     /// The sheet instances on which a part is drawn, in order. `project` is the analysis that the index is of.
     pub fn sheets_of(&self, project: &Project, designator: &str) -> Vec<usize> {
-        let parts = project
-            .components
-            .iter()
-            .filter(|c| c.designator == designator);
-        let mut sheets: Vec<usize> = parts
-            .flat_map(|c| c.symbols.iter().map(|s| s.instance))
+        let mut sheets: Vec<_> = self
+            .symbols(project, designator)
+            .map(|s| s.instance)
             .collect();
         sheets.sort_unstable();
         sheets.dedup();
@@ -313,12 +329,9 @@ impl DesignIndex {
         parts: &BTreeSet<String>,
         nets: &BTreeSet<String>,
     ) -> BTreeSet<Owner> {
-        let chosen = project
-            .components
+        let symbols = parts
             .iter()
-            .filter(|c| parts.contains(&c.designator));
-        let symbols = chosen
-            .flat_map(|c| &c.symbols)
+            .flat_map(|part| self.symbols(project, part))
             .filter(|s| s.instance == instance);
         let mut out: BTreeSet<Owner> = symbols.map(|s| Owner::Symbol(s.symbol)).collect();
         let nets = nets.iter().filter_map(|name| self.schematic_net(name));

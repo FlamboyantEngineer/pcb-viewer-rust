@@ -123,7 +123,8 @@ in `ecad_project::codes`.
 ## PV-PRJ-8 Comparing designs
 
 - **8.1** `compare` puts the parts of two designs side by side by designator and lists which of value,
-  footprint name, part number and fitted differ.
+  footprint name, part number and fitted differ. `compare_matching` limits that list to selected
+  designators, keeping the order and component indices of the full comparison.
 - **8.2** Of parts that share a designator, equal ones go together first and the rest in order.
 - **8.3** `compare_designs` also lists the nets that differ, with the pins that left and came. Nets that share the most pins
   are one net, then those of one name, so a new name is one change without pins. Another generated name is no change.
