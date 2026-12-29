@@ -180,15 +180,15 @@ impl Fabric {
     pub fn new(measured: &Measurements<'_>) -> Self {
         let mut sheets = Vec::new();
         let mut count = 0;
-        for layer in measured.copper_layers() {
-            if let Some(copper) = measured.split(layer) {
-                sheets.push(Sheet {
-                    layer,
-                    copper: Arc::clone(copper),
-                    first: count,
-                });
-                count += copper.regions.len();
-            }
+        let split = measured.on_layers(|layer| Some((layer, Arc::clone(measured.split(layer)?))));
+        for (layer, copper) in split.into_iter().flatten() {
+            let first = count;
+            count += copper.regions.len();
+            sheets.push(Sheet {
+                layer,
+                copper,
+                first,
+            });
         }
         let mut sets = Sets::new(count);
         let mut out = Self {

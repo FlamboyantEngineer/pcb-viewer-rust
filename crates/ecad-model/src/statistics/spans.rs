@@ -9,6 +9,7 @@ use super::area::{Region, Xy, millimetres};
 use super::boxes::Boxes;
 use super::figures::least;
 use super::holes::{Bore, weakest};
+use super::measure;
 use super::{DetailOptions, Distribution, Located, Measurements, Provenance};
 use crate::board::NetId;
 use crate::layer::{Layer, LayerSpan};
@@ -175,13 +176,9 @@ impl Pieces {
         {
             of.extend(inside(region, &whole).map(|via| (via, piece)));
         }
-        let source = measured.source;
-        let is_unfilled =
-            |z: &crate::board::Zone| z.layer == layer && z.keepout.is_none() && z.fill.is_empty();
         Some(Self {
             of,
-            is_incomplete: !crate::plane::is_negative_plane(source, layer)
-                && source.zones.iter().any(is_unfilled),
+            is_incomplete: measured.unfilled_zones(layer) > 0,
         })
     }
 
@@ -422,7 +419,7 @@ impl ViaSpanStatistics {
         out.join(measured, &vias, reach);
         let uncertain = out.uncertain_stacks.iter().chain(&out.uncertain_chains);
         let uncertain = uncertain.map(|c| c.count).sum();
-        out.notes = super::holes::notes([
+        out.notes = measure::notes([
             (
                 out.unidentified_holes,
                 "unidentified-hole",
@@ -530,13 +527,9 @@ impl ViaSpanStatistics {
         self.offset_um = Distribution::of(beside.iter().map(|l| l.offset * 1e3));
         let offset = |link: &&Link| {
             let [a, b] = [link.upper, link.lower].map(|i| &vias[i]);
-            Located {
-                value: link.offset * 1e3,
-                layer: Some(a.span.to),
-                from: a.bore.center,
-                to: b.bore.center,
-                owners: vec![a.bore.via(), b.bore.via()],
-            }
+            let owners = vec![a.bore.via(), b.bore.via()];
+            let ends = [a.bore.center, b.bore.center];
+            Located::new(link.offset * 1e3, Some(a.span.to), ends, owners)
         };
         self.least_offset_um = least(beside.iter().map(offset));
         // The links are sorted by offset.

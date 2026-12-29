@@ -13,7 +13,7 @@ pub use super::fabric::UncertainJoin;
 use super::fabric::{Barrel, Fabric, PieceNets, Union};
 use super::figures::{Completeness, Located, Share, least};
 use super::holes::Bore;
-use super::measure::{Land, note, outer_layer};
+use super::measure::{Land, SIDES, notes};
 use super::solids::missing_dielectrics;
 use super::{DetailOptions, Measurements};
 use crate::board::{Graphic, NetId, TestPoint, Track};
@@ -21,7 +21,7 @@ use crate::fabrication::LandFunction;
 use crate::geometry::{Point, Shape};
 use crate::layer::{Layer, Side};
 use crate::length::{stackup_copper_heights, track_length};
-use crate::{Diagnostic, Owner};
+use crate::{Diagnostic, Owner, jobs};
 
 /// The copper of a net on one layer.
 #[derive(Debug, Clone, PartialEq)]
@@ -198,6 +198,11 @@ pub struct NetworkStatistics {
 impl NetworkStatistics {
     pub(super) fn of(measured: &Measurements<'_>, options: &DetailOptions) -> Self {
         let board = measured.source;
+        // The copper of the nets takes longest, and each layer has its own.
+        measured.on_layers(|layer| {
+            measured.net_copper(layer);
+            measured.lands(layer);
+        });
         let fabric = measured.fabric();
         let mut work = Work {
             measured,
@@ -323,23 +328,13 @@ struct Work<'a, 'b> {
 
 /// The outer layers from which a place to test can be reached.
 fn layers_of(point: &TestPoint) -> Vec<Layer> {
-    let sides = [Side::Top, Side::Bottom].into_iter();
+    let sides = SIDES.into_iter();
     let sides = sides.filter(|&s| point.side.is_none_or(|own| own == s));
-    sides.map(outer_layer).collect()
+    sides.map(Layer::outer_copper).collect()
 }
 
 fn is_named(net: &NetStatistics) -> bool {
     !net.name.is_empty()
-}
-
-fn located(value: f64, layer: Option<Layer>, from: Point, to: Point, owner: Owner) -> Located {
-    Located {
-        value,
-        layer,
-        from,
-        to,
-        owners: vec![owner],
-    }
 }
 
 /// Keeps the smaller of two values, the first one of equal ones.
@@ -348,10 +343,10 @@ fn keep_least(kept: &mut Option<Located>, found: Located) {
 }
 
 /// The two ends of a line and its length, millimetres.
-fn line(measured: &Measurements<'_>, layer: Layer, shape: &Shape) -> Option<(f64, Point, Point)> {
+fn line(measured: &Measurements<'_>, layer: Layer, shape: &Shape) -> Option<(f64, [Point; 2])> {
     let lines = shape.lines(measured.options.tolerance);
     let points = lines.first()?;
-    let (&from, &to) = (points.first()?, points.last()?);
+    let ends = [*points.first()?, *points.last()?];
     let length = match shape {
         Shape::Line { .. } | Shape::Arc { .. } => {
             track_length(&Track::new(layer, 0, shape.clone()))
@@ -361,7 +356,69 @@ fn line(measured: &Measurements<'_>, layer: Layer, shape: &Shape) -> Option<(f64
         }
         _ => return None,
     };
-    Some((length / 1e6, from, to))
+    Some((length / 1e6, ends))
+}
+
+/// The copper of a net on one layer, and the side and the area of what the solder mask leaves open of it.
+struct NetCopper {
+    net: NetId,
+    copper: NetLayer,
+    open: Option<(Side, f64)>,
+}
+
+/// The copper of each net on a layer, and the area of that of none.
+fn copper_of_nets(measured: &Measurements<'_>, layer: Layer) -> (Vec<NetCopper>, f64) {
+    let thickness = measured.copper_thickness(layer);
+    let caps = Pieces::of(&measured.covered_holes(layer));
+    let sides = SIDES.into_iter();
+    let side = sides.into_iter().find(|s| Layer::outer_copper(*s) == layer);
+    let openings = side.and_then(|s| {
+        let open = measured.unmasked_face(s)?;
+        Some((s, Pieces::of(&open)))
+    });
+    let mut found = Vec::new();
+    let mut others = Region::default();
+    for (net, copper) in measured.net_copper(layer) {
+        let Some(net) = *net else {
+            others.add(copper.clone());
+            continue;
+        };
+        let area = merged_area(copper);
+        // What closes a hole is copper of the hole.
+        let covered = caps.gathered(copper.bounds());
+        let foil = if covered.is_empty() {
+            area
+        } else {
+            copper.clone().less(&covered).area()
+        };
+        let volume = thickness.map(|t| foil * t);
+        let open = openings.as_ref().and_then(|(side, openings)| {
+            let near = openings.gathered(copper.bounds());
+            (!near.is_empty()).then(|| (*side, merged_area(&copper.within(&near))))
+        });
+        found.push(NetCopper {
+            net,
+            copper: NetLayer {
+                layer,
+                area_mm2: area,
+                volume_mm3: volume,
+            },
+            open,
+        });
+    }
+    // What lies over copper of a net belongs to that, so the rest is not simply the area of the others.
+    if !others.is_empty() {
+        let mut known = Region::default();
+        for (_, copper) in measured
+            .net_copper(layer)
+            .iter()
+            .filter(|(n, _)| n.is_some())
+        {
+            known.add(copper.near(others.bounds(), 0.0));
+        }
+        others.erase(&known);
+    }
+    (found, others.area())
 }
 
 impl Work<'_, '_> {
@@ -589,66 +646,24 @@ impl Work<'_, '_> {
         let measured = self.measured;
         for row in &mut self.nets {
             row.layer_copper_mm3 = Some(0.0);
-            row.exposed_copper_mm2 =
-                [Side::Top, Side::Bottom].map(|s| measured.exposed(s).map(|_| 0.0));
+            row.exposed_copper_mm2 = SIDES.map(|s| measured.exposed(s).map(|_| 0.0));
         }
         let mut nameless = 0.0;
-        for layer in measured.copper_layers() {
-            let thickness = measured.copper_thickness(layer);
-            let caps = Pieces::of(&measured.covered_holes(layer));
-            let sides = [Side::Top, Side::Bottom].into_iter();
-            let side = sides.into_iter().find(|s| outer_layer(*s) == layer);
-            let openings = side.and_then(|s| {
-                let open = measured.unmasked_face(s)?;
-                Some((s, Pieces::of(&open)))
-            });
-            let mut others = Region::default();
-            for (net, copper) in measured.net_copper(layer) {
-                let Some(net) = *net else {
-                    others.add(copper.clone());
+        for (nets, others) in measured.on_layers(|layer| copper_of_nets(measured, layer)) {
+            for found in nets {
+                let Some(row) = self.nets.get_mut(found.net) else {
                     continue;
                 };
-                let Some(row) = self.nets.get_mut(net) else {
-                    continue;
-                };
-                let area = merged_area(copper);
-                // What closes a hole is copper of the hole.
-                let covered = caps.gathered(copper.bounds());
-                let foil = if covered.is_empty() {
-                    area
-                } else {
-                    copper.clone().less(&covered).area()
-                };
-                let volume = thickness.map(|t| foil * t);
-                row.layers.push(NetLayer {
-                    layer,
-                    area_mm2: area,
-                    volume_mm3: volume,
-                });
-                row.copper_mm2 += area;
+                row.copper_mm2 += found.copper.area_mm2;
+                let volume = found.copper.volume_mm3;
                 row.layer_copper_mm3 = row.layer_copper_mm3.zip(volume).map(|(a, b)| a + b);
-                if let Some((side, openings)) = &openings {
-                    let near = openings.gathered(copper.bounds());
-                    if !near.is_empty() {
-                        let open = merged_area(&copper.within(&near));
-                        let sum = &mut row.exposed_copper_mm2[*side as usize];
-                        *sum = sum.map(|s| s + open);
-                    }
+                if let Some((side, open)) = found.open {
+                    let sum = &mut row.exposed_copper_mm2[side as usize];
+                    *sum = sum.map(|s| s + open);
                 }
+                row.layers.push(found.copper);
             }
-            // What lies over copper of a net belongs to that, so the rest is not simply the area of the others.
-            if !others.is_empty() {
-                let mut known = Region::default();
-                for (_, copper) in measured
-                    .net_copper(layer)
-                    .iter()
-                    .filter(|(n, _)| n.is_some())
-                {
-                    known.add(copper.near(others.bounds(), 0.0));
-                }
-                others.erase(&known);
-            }
-            nameless += others.area();
+            nameless += others;
         }
         // A plane over the whole board has no object and so no net, but it is copper all the same.
         let planes = measured.copper_layers().into_iter().filter(|&l| {
@@ -754,7 +769,7 @@ impl Work<'_, '_> {
             let is_longer = |old: &Located| stub > old.value;
             if row.max_via_stub_mm.as_ref().is_none_or(is_longer) {
                 let at = barrel.center;
-                row.max_via_stub_mm = Some(located(stub, None, at, at, bore.owner));
+                row.max_via_stub_mm = Some(Located::new(stub, None, [at; 2], vec![bore.owner]));
             }
         }
         for row in &mut self.nets {
@@ -802,7 +817,7 @@ impl Work<'_, '_> {
             let Some((net, row)) = net.and_then(|n| Some((n, self.nets.get_mut(n)?))) else {
                 continue;
             };
-            let Some((length, from, to)) = line(measured, layer, shape) else {
+            let Some((length, ends)) = line(measured, layer, shape) else {
                 continue;
             };
             // A dot of the pen is no conductor.
@@ -811,11 +826,11 @@ impl Work<'_, '_> {
             }
             row.routed_length_mm += length;
             let width = width as f64;
-            let narrow = located(width / 1e3, Some(layer), from, to, owner);
+            let narrow = Located::new(width / 1e3, Some(layer), ends, vec![owner]);
             keep_least(&mut row.min_conductor_width_um, narrow);
             match thickness {
                 Some(t) => {
-                    let section = located(width / 1e6 * t, Some(layer), from, to, owner);
+                    let section = Located::new(width / 1e6 * t, Some(layer), ends, vec![owner]);
                     keep_least(&mut row.min_cross_section_mm2, section);
                 }
                 None => {
@@ -848,16 +863,21 @@ impl Work<'_, '_> {
             let has_other = known().nth(1).is_some();
             let shared = self.piece_nets.shared_nets(self.fabric, layer);
             let inside = overlaps(known().filter(|(net, _)| shared.contains(net)), &edges);
-            for (net, copper) in known() {
+            // The least clearance of each net on the layers above bounds the search on this one.
+            let of_net = |net: NetId| self.nets.get(net)?.min_clearance_um.as_ref();
+            let rows: Vec<(NetId, &Region)> = known().collect();
+            let gaps = jobs::run(rows.len(), |i| {
+                let (net, copper) = rows[i];
+                let old = of_net(net).map(|l| l.value / 1e3);
+                let reach = old.unwrap_or(options.reach()).min(options.reach());
+                let inside = inside.get(&net).copied();
+                inside.or_else(|| edges.from_area(copper, reach, |tag| tag != net))
+            });
+            for ((net, _), gap) in rows.into_iter().zip(gaps) {
                 let Some(row) = self.nets.get_mut(net) else {
                     continue;
                 };
                 let old = row.min_clearance_um.as_ref().map(|l| l.value / 1e3);
-                let reach = old.unwrap_or(options.reach()).min(options.reach());
-                let gap = match inside.get(&net) {
-                    Some(gap) => Some(*gap),
-                    None => edges.from_area(copper, reach, |tag| tag != net),
-                };
                 if has_other {
                     // Beyond a value that was found already nothing is looked for.
                     let is_measured = gap.is_some() || old.is_some();
@@ -869,13 +889,12 @@ impl Work<'_, '_> {
                     continue;
                 };
                 if old.is_none_or(|old| gap.width < old) {
-                    row.min_clearance_um = Some(Located {
-                        value: gap.width * 1e3,
-                        layer: Some(layer),
-                        from: point(gap.from),
-                        to: point(gap.to),
-                        owners: Vec::new(),
-                    });
+                    row.min_clearance_um = Some(Located::new(
+                        gap.width * 1e3,
+                        Some(layer),
+                        [gap.from, gap.to].map(point),
+                        Vec::new(),
+                    ));
                     row.clearance_to = Some(gap.tag);
                 }
             }
@@ -889,8 +908,8 @@ impl Work<'_, '_> {
         type Key = (Option<Owner>, Option<usize>, Point);
         let mut places: BTreeMap<Key, Place> = BTreeMap::new();
         let mut lands: Vec<(Key, Side, &Land)> = Vec::new();
-        for side in [Side::Top, Side::Bottom] {
-            let layer = outer_layer(side);
+        for side in SIDES {
+            let layer = Layer::outer_copper(side);
             for land in self.measured.lands(layer) {
                 if land.function != Some(LandFunction::Test) {
                     continue;
@@ -918,7 +937,7 @@ impl Work<'_, '_> {
             if !point.designator.is_empty() || !point.pin.is_empty() {
                 continue;
             }
-            let sides = [Side::Top, Side::Bottom].map(|s| point.side.is_none_or(|own| own == s));
+            let sides = SIDES.map(|s| point.side.is_none_or(|own| own == s));
             let on = || {
                 self.piece_nets
                     .net_of(self.pieces_at(point.position, &layers_of(point)))
@@ -1098,12 +1117,7 @@ impl Work<'_, '_> {
                 "The source designates no test points. Pins of a netlist are not counted as such.",
             ),
         ];
-        let found = found.into_iter().filter(|(count, _, _)| *count > 0);
-        found
-            .map(|(count, code, text)| {
-                note(code, text).times(u32::try_from(count).unwrap_or(u32::MAX))
-            })
-            .collect()
+        notes(found)
     }
 }
 

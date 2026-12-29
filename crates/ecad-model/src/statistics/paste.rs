@@ -4,8 +4,8 @@
 use serde::{Deserialize, Serialize};
 
 use super::area::Region;
-use super::artwork::{Pieces, WidthSpread, overlap_pieces};
-use super::measure::{Land, note, outer_layer};
+use super::artwork::{Pieces, WidthSpread, of_sides, overlap_pieces};
+use super::measure::{Land, SIDES, note};
 use super::{DetailOptions, Distribution, Located, Measurements, Surface, percent};
 use crate::board::PadKind;
 use crate::fabrication::LandFunction;
@@ -124,7 +124,7 @@ pub struct PadPaste {
 impl PasteSurfaces {
     pub(super) fn of(measured: &Measurements<'_>) -> Self {
         let mut notes = Vec::new();
-        let sides = [Side::Top, Side::Bottom].map(|side| {
+        let sides = SIDES.map(|side| {
             let surface = covered(measured, side, measured.stencil(side)?);
             notes.extend(measured.artwork_notes(Layer::SolderPaste(side)));
             Some(surface)
@@ -138,22 +138,17 @@ fn covered(measured: &Measurements<'_>, side: Side, drawn: &Region) -> Surface {
     if let Some(face) = measured.face(side).map(|f| f.merged()) {
         Surface::new(drawn.within(&face).area(), Some(face.area()))
     } else {
-        let holes = measured.holes(|b| b.opens(outer_layer(side)));
+        let holes = measured.holes(|b| b.opens(Layer::outer_copper(side)));
         Surface::new(drawn.clone().less(&holes).area(), None)
     }
 }
 
 impl PasteStatistics {
     pub(super) fn of(measured: &Measurements<'_>, options: &DetailOptions) -> Self {
-        let mut notes = Vec::new();
-        let sides =
-            [Side::Top, Side::Bottom].map(|side| of_side(measured, side, options, &mut notes));
-        if measured.board.is_none() && sides.iter().any(Option::is_some) {
-            notes.push(note(
-                "no-outline",
-                "Without an outline the face beside the paste is unknown.",
-            ));
-        }
+        let without_outline = "Without an outline the face beside the paste is unknown.";
+        let (sides, notes) = of_sides(measured, without_outline, |side, notes| {
+            of_side(measured, side, options, notes)
+        });
         Self { sides, notes }
     }
 }
@@ -164,7 +159,7 @@ fn of_side(
     options: &DetailOptions,
     notes: &mut Vec<Diagnostic>,
 ) -> Option<PasteSide> {
-    let (layer, copper) = (Layer::SolderPaste(side), outer_layer(side));
+    let (layer, copper) = (Layer::SolderPaste(side), Layer::outer_copper(side));
     let board = measured.source;
     let Some(drawn) = measured.stencil(side) else {
         let missing =
@@ -244,7 +239,7 @@ fn takes_paste(measured: &Measurements<'_>, land: &Land) -> bool {
 }
 
 fn pads(measured: &Measurements<'_>, side: Side, apertures: &Pieces) -> PastePads {
-    let lands = measured.lands(outer_layer(side)).iter();
+    let lands = measured.lands(Layer::outer_copper(side)).iter();
     let is_via =
         |l: &&Land| matches!(l.owner, Owner::Via(_)) || l.function == Some(LandFunction::Via);
     let lands: Vec<&Land> = lands.filter(|l| !is_via(l)).collect();

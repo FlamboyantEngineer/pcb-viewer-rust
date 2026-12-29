@@ -71,7 +71,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::board::{Board, ViaProtection};
 use crate::geometry::{Coord, Point};
-use crate::layer::{DEFAULT_BOARD_THICKNESS, Layer, LayerSpan, Side, StackEntry, StackMaterial};
+use crate::layer::{DEFAULT_BOARD_THICKNESS, Layer, LayerSpan, StackEntry, StackMaterial};
 use crate::stackup::DielectricKind;
 use crate::{Diagnostic, Owner};
 use area::Region;
@@ -379,7 +379,7 @@ impl Measurements<'_> {
     /// The areas, holes and layers of the board.
     pub fn summary(&self) -> BoardStatistics {
         let board = self.source;
-        let copper = self.copper_layers().into_iter().map(|layer| {
+        let copper = self.on_layers(|layer| {
             let face = self.drilled_board(layer).map(Region::area);
             CopperSurface {
                 layer,
@@ -389,11 +389,12 @@ impl Measurements<'_> {
                     .map(|m| Surface::new(m.area(), face)),
             }
         });
-        let [top, bottom] = [Side::Top, Side::Bottom].map(|s| self.side(s));
+        let [top, bottom] =
+            measure::on_sides(|s| Some(self.side(s))).map(Option::unwrap_or_default);
         let to_plug = holes::to_plug(self);
         let without_depth = to_plug.as_ref().map_or(0, |p| p.unknown_depth);
         let mut notes = self.notes();
-        notes.extend(holes::notes([(
+        notes.extend(measure::notes([(
             without_depth,
             "plug-depth",
             "The depth of a hole to plug is unknown, so its volume and that of all of them are too.",
@@ -401,7 +402,7 @@ impl Measurements<'_> {
         notes.extend(coincident::notes(&self.bores));
         BoardStatistics {
             board_mm2: self.board.as_ref().map(Region::area),
-            copper: copper.collect(),
+            copper,
             exposed_copper: [top.exposed, bottom.exposed],
             solder_mask: [top.mask, bottom.mask],
             silkscreen: [top.silkscreen, bottom.silkscreen],

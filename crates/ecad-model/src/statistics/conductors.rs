@@ -10,7 +10,7 @@ use super::edges::{Edges, Gap, Width, has_space, runs_by};
 use super::fabric::{Fabric, Union};
 use super::figures::least;
 use super::holes::Bore;
-use super::measure::{Feature, note};
+use super::measure::{self, Feature, note};
 use super::pieces::{LayerPieces, are_apart, filled};
 use super::strokes::Conductors;
 use super::{
@@ -182,11 +182,7 @@ impl ConductorStatistics {
                 .map(|b| edges_of(&b.enclosing(true))),
             holes: holes(measured),
         };
-        let layers: Vec<ConductorLayer> = measured
-            .copper_layers()
-            .into_iter()
-            .map(|layer| finder.layer(layer, &conductors))
-            .collect();
+        let layers = measured.on_layers(|layer| finder.layer(layer, &conductors));
         if measured.board.is_none() {
             let message = "The board has no outline, so copper has no distance to its edge.";
             notes.push(note("no-outline", message));
@@ -200,27 +196,28 @@ impl ConductorStatistics {
         }
         let nets = || measured.pieces().values().flat_map(|l| &l.nets);
         let unnamed = nets().filter(|n| n.is_empty()).count();
-        if unnamed > 0 {
-            let message =
-                "A piece of copper has no known net, so its clearance to other nets is unknown.";
-            let times = u32::try_from(unnamed).unwrap_or(u32::MAX);
-            notes.push(note("copper-without-net", message).times(times));
-        }
         let undecided: usize = layers.iter().map(|l| l.undecided_holes).sum();
-        if undecided > 0 {
-            let message = "A hole of unknown plating or layers, a plated one that touches no copper and has no net, or one \
-                           under a back drill of unknown layers is in no clearance. It counts once for each layer.";
-            let times = u32::try_from(undecided).unwrap_or(u32::MAX);
-            notes.push(note("hole-undecided", message).times(times));
-        }
         let uncertain = layers.iter().map(|l| &l.uncertain_to_plated_hole);
         let uncertain: usize = uncertain.map(|s| s.completeness.measured).sum();
-        if uncertain > 0 {
-            let message = "Only a hole of unknown plating or layers joins a plated hole to the copper beside it, so it is \
-                           not known whether the way between them is a clearance.";
-            let times = u32::try_from(uncertain).unwrap_or(u32::MAX);
-            notes.push(note("uncertain-clearance", message).times(times));
-        }
+        notes.extend(measure::notes([
+            (
+                unnamed,
+                "copper-without-net",
+                "A piece of copper has no known net, so its clearance to other nets is unknown.",
+            ),
+            (
+                undecided,
+                "hole-undecided",
+                "A hole of unknown plating or layers, a plated one that touches no copper and has no net, or one under a \
+                 back drill of unknown layers is in no clearance. It counts once for each layer.",
+            ),
+            (
+                uncertain,
+                "uncertain-clearance",
+                "Only a hole of unknown plating or layers joins a plated hole to the copper beside it, so it is not known \
+                 whether the way between them is a clearance.",
+            ),
+        ]));
         Self {
             limits: limits(&layers),
             limit_completeness: limit_completeness(measured, &layers),
@@ -381,13 +378,8 @@ impl Sheet<'_> {
                 owners.push(found.owner);
             }
         }
-        Located {
-            value: micrometres(gap.width),
-            layer: Some(self.layer),
-            from: point(gap.from),
-            to: point(gap.to),
-            owners,
-        }
+        let ends = [gap.from, gap.to].map(point);
+        Located::new(micrometres(gap.width), Some(self.layer), ends, owners)
     }
 }
 
@@ -548,12 +540,9 @@ impl Finder<'_> {
             .iter()
             .map(|c| (c.width as f64 / 1e6, c.length_mm))
             .collect();
-        let narrowest = own.iter().map(|c| Located {
-            value: c.width as f64 / 1e3,
-            layer: Some(layer),
-            from: c.ends[0],
-            to: c.ends[1],
-            owners: vec![c.owner],
+        let narrowest = own.iter().map(|c| {
+            let width = c.width as f64 / 1e3;
+            Located::new(width, Some(layer), c.ends, vec![c.owner])
         });
         Spread {
             spread_um: Distribution::weighted(widths.iter().map(|&(v, w)| (micrometres(v), w))),

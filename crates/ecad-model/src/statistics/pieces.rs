@@ -6,7 +6,7 @@ use std::sync::Arc;
 use super::area::{Region, Xy, millimetres};
 use super::boxes::bounds_of;
 use super::edges::Edges;
-use super::measure::{Measurements, outer_layer};
+use super::measure::{Measurements, SIDES};
 use crate::board::NetId;
 use crate::jobs;
 use crate::layer::{Layer, Side};
@@ -70,8 +70,9 @@ impl LayerPieces {
             }
         }
         for point in &measured.source.test_points {
-            let sides = [Side::Top, Side::Bottom].into_iter();
-            let is_reached = |s: Side| outer_layer(s) == layer && point.side.is_none_or(|p| p == s);
+            let sides = SIDES.into_iter();
+            let is_reached =
+                |s: Side| Layer::outer_copper(s) == layer && point.side.is_none_or(|p| p == s);
             if sides.into_iter().any(is_reached)
                 && let Some(piece) = edges.around(millimetres(point.position))
             {

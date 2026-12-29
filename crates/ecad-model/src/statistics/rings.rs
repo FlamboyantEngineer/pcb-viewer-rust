@@ -11,7 +11,7 @@ use super::drilling::BasisCounts;
 use super::edges::{Edges, Gap};
 use super::figures::least;
 use super::holes::Bore;
-use super::measure::{Land, note};
+use super::measure::{Land, notes};
 use super::{
     Completeness, DetailOptions, Distribution, Interval, Located, Measurements, intervals,
 };
@@ -606,14 +606,9 @@ fn figure(
     (Distribution::of(values()), filed, least(places))
 }
 
-fn located(row: &HoleRing, value: f64, [from, to]: [Point; 2]) -> Located {
-    Located {
-        value,
-        layer: Some(row.layer),
-        from,
-        to,
-        owners: [Some(row.hole), row.land].into_iter().flatten().collect(),
-    }
+fn located(row: &HoleRing, value: f64, ends: [Point; 2]) -> Located {
+    let owners = [Some(row.hole), row.land].into_iter().flatten().collect();
+    Located::new(value, Some(row.layer), ends, owners)
 }
 
 /// The figures of the holes of a layer at one of their boundaries.
@@ -696,85 +691,92 @@ fn layer_rings(layer: Layer, rows: &[HoleRing], options: &DetailOptions) -> Laye
     }
 }
 
+/// The rings of one layer, the rows of its holes, and how many of these lie in copper without an edge.
+fn on_layer(
+    measured: &Measurements<'_>,
+    options: &DetailOptions,
+    layer: Layer,
+) -> (LayerRings, Vec<HoleRing>, usize) {
+    let (mut removed, mut doubtful, mut passing) = (0, 0, Vec::new());
+    let bores = measured.bores.iter();
+    for bore in bores.filter(|b| measured.passes(b, layer) && !measured.is_back_drill(b)) {
+        match measured.back_drills.remove(bore, layer) {
+            Some(true) => removed += 1,
+            Some(false) => passing.push(bore),
+            None => doubtful += 1,
+        }
+    }
+    let mut holes = Vec::new();
+    let found = passing.len();
+    let mut has_edge = true;
+    if !passing.is_empty() {
+        let copper = measured.copper_area(layer);
+        has_edge = copper.is_some();
+        let survey = Survey {
+            source: measured.source,
+            layer,
+            lands: LandIndex::of(measured, layer),
+            copper: measured.split(layer).map(|s| &s.edges),
+            reach: options.reach(),
+            stated_reach: options.stated_reach(),
+            // A chord may be the tolerance beside its curve on both sides of a distance.
+            hair: measured.options.tolerance.max(0.0) * 2.0 / 1e6,
+        };
+        passing.retain(|b| {
+            let row = survey.hole(measured, b);
+            // Its own land shows that a hole of unknown layers is here.
+            let is_here = row.state == HoleLand::Identified || measured.hole_span(b).is_some();
+            if is_here {
+                holes.push(row);
+            }
+            is_here
+        });
+    }
+    let unplaced = found - passing.len();
+    let mut row = layer_rings(layer, &holes, options);
+    row.back_drilled = removed;
+    row.maybe_back_drilled = doubtful;
+    row.unknown_span = unplaced;
+    // A hole can have a known size and still no copper to measure to.
+    let unknown = |size: &dyn Fn(&Bore) -> bool| passing.iter().filter(|b| !size(b)).count();
+    row.finished.unknown = unknown(&|b| measured.finished(b).is_some());
+    row.drilled.unknown = unknown(&|b| measured.drilled(b).is_some());
+    if has_edge {
+        let measured = row.margin_um.as_ref().map_or(0, |d| d.count);
+        row.margins_beyond_reach = row.indeterminate - measured;
+    }
+    let unknown = if has_edge { 0 } else { row.indeterminate };
+    let copper = measured.copper_area(layer);
+    let has_copper = copper.is_some_and(|c| !c.is_empty());
+    // Where there is no copper such a hole lacks nothing.
+    let is_bare = copper.is_some() && !has_copper;
+    let left_out = if is_bare { 0 } else { doubtful + unplaced };
+    let completeness = |values: &Option<Distribution>, beyond: usize| {
+        let count = values.as_ref().map_or(0, |d| d.count);
+        let reach = Some(options.stated_reach());
+        let beyond = if has_copper { beyond } else { 0 };
+        let worth = Completeness::of(reach, count > 0, count, beyond);
+        worth.leaving_out(unknown + left_out)
+    };
+    row.margin_completeness = completeness(&row.margin_um, row.margins_beyond_reach);
+    row.antipad_completeness = completeness(&row.antipad_um, row.antipads_beyond_reach);
+    for boundary in [&mut row.finished, &mut row.drilled] {
+        let margins = &mut boundary.margin_completeness;
+        *margins = margins.leaving_out(left_out);
+        let antipads = &mut boundary.antipad_completeness;
+        *antipads = antipads.leaving_out(left_out);
+    }
+    (row, holes, unknown)
+}
+
 impl RingStatistics {
     pub(super) fn of(measured: &Measurements<'_>, options: &DetailOptions) -> Self {
         let mut out = Self::default();
         let mut unedged = 0;
-        for layer in measured.copper_layers() {
-            let (mut removed, mut doubtful, mut passing) = (0, 0, Vec::new());
-            let bores = measured.bores.iter();
-            for bore in bores.filter(|b| measured.passes(b, layer) && !measured.is_back_drill(b)) {
-                match measured.back_drills.remove(bore, layer) {
-                    Some(true) => removed += 1,
-                    Some(false) => passing.push(bore),
-                    None => doubtful += 1,
-                }
-            }
-            let first = out.holes.len();
-            let found = passing.len();
-            let mut has_edge = true;
-            if !passing.is_empty() {
-                let copper = measured.copper_area(layer);
-                has_edge = copper.is_some();
-                let survey = Survey {
-                    source: measured.source,
-                    layer,
-                    lands: LandIndex::of(measured, layer),
-                    copper: measured.split(layer).map(|s| &s.edges),
-                    reach: options.reach(),
-                    stated_reach: options.stated_reach(),
-                    // A chord may be the tolerance beside its curve on both sides of a distance.
-                    hair: measured.options.tolerance.max(0.0) * 2.0 / 1e6,
-                };
-                passing.retain(|b| {
-                    let row = survey.hole(measured, b);
-                    // Its own land shows that a hole of unknown layers is here.
-                    let is_here =
-                        row.state == HoleLand::Identified || measured.hole_span(b).is_some();
-                    if is_here {
-                        out.holes.push(row);
-                    }
-                    is_here
-                });
-            }
-            let unplaced = found - passing.len();
-            let rows = out.holes.get(first..).unwrap_or_default();
-            let mut row = layer_rings(layer, rows, options);
-            row.back_drilled = removed;
-            row.maybe_back_drilled = doubtful;
-            row.unknown_span = unplaced;
-            // A hole can have a known size and still no copper to measure to.
-            let unknown =
-                |size: &dyn Fn(&Bore) -> bool| passing.iter().filter(|b| !size(b)).count();
-            row.finished.unknown = unknown(&|b| measured.finished(b).is_some());
-            row.drilled.unknown = unknown(&|b| measured.drilled(b).is_some());
-            if has_edge {
-                let measured = row.margin_um.as_ref().map_or(0, |d| d.count);
-                row.margins_beyond_reach = row.indeterminate - measured;
-            }
-            let unknown = if has_edge { 0 } else { row.indeterminate };
+        for (layer, holes, unknown) in measured.on_layers(|l| on_layer(measured, options, l)) {
             unedged += unknown;
-            let copper = measured.copper_area(layer);
-            let has_copper = copper.is_some_and(|c| !c.is_empty());
-            // Where there is no copper such a hole lacks nothing.
-            let is_bare = copper.is_some() && !has_copper;
-            let left_out = if is_bare { 0 } else { doubtful + unplaced };
-            let completeness = |values: &Option<Distribution>, beyond: usize| {
-                let count = values.as_ref().map_or(0, |d| d.count);
-                let reach = Some(options.stated_reach());
-                let beyond = if has_copper { beyond } else { 0 };
-                let worth = Completeness::of(reach, count > 0, count, beyond);
-                worth.leaving_out(unknown + left_out)
-            };
-            row.margin_completeness = completeness(&row.margin_um, row.margins_beyond_reach);
-            row.antipad_completeness = completeness(&row.antipad_um, row.antipads_beyond_reach);
-            for boundary in [&mut row.finished, &mut row.drilled] {
-                let margins = &mut boundary.margin_completeness;
-                *margins = margins.leaving_out(left_out);
-                let antipads = &mut boundary.antipad_completeness;
-                *antipads = antipads.leaving_out(left_out);
-            }
-            out.layers.push(row);
+            out.layers.push(layer);
+            out.holes.extend(holes);
         }
         let broken = out.holes.iter().filter(|r| r.breakout.is_some());
         out.breakouts_um = broken
@@ -826,11 +828,6 @@ impl RingStatistics {
                  barrel.",
             ),
         ];
-        let found = found.into_iter().filter(|(count, _, _)| *count > 0);
-        found
-            .map(|(count, code, text)| {
-                note(code, text).times(u32::try_from(count).unwrap_or(u32::MAX))
-            })
-            .collect()
+        notes(found)
     }
 }

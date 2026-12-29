@@ -13,6 +13,7 @@ use super::edges::Edges;
 use super::holes::{
     Bore, LocalPeaks, Opening, SLOT_ROUNDING, known_sum, ordered, row_of, told_sum, weakest,
 };
+use super::measure;
 use super::{DetailOptions, Distribution, LocalPeak, Located, Measurements, Provenance};
 use crate::fabrication::{DiameterBasis, HoleFunction};
 use crate::geometry::{Coord, Point};
@@ -380,13 +381,7 @@ impl Known<'_> {
 
     /// Something of the whole hole at its centre.
     fn located(&self, value: f64) -> Located {
-        Located {
-            value,
-            layer: None,
-            from: self.bore.center,
-            to: self.bore.center,
-            owners: vec![self.bore.owner],
-        }
+        Located::new(value, None, [self.bore.center; 2], vec![self.bore.owner])
     }
 }
 
@@ -562,24 +557,15 @@ fn spacing(holes: &[Sized]) -> Spacing {
             let owners = vec![one.bore.owner, other.bore.owner];
             if gap < wall {
                 wall = gap;
-                out.walls = Some(Located {
-                    value: gap * 1e3,
-                    layer: None,
-                    from: point(along(from, to, one.radius)),
-                    to: point(along(to, from, other.radius)),
-                    owners: owners.clone(),
-                });
+                let ends = [along(from, to, one.radius), along(to, from, other.radius)];
+                let found = Located::new(gap * 1e3, None, ends.map(point), owners.clone());
+                out.walls = Some(found);
             }
             let distance = (b.center[0] - a.center[0]).hypot(b.center[1] - a.center[1]);
             if distance < center {
                 center = distance;
-                out.centers = Some(Located {
-                    value: distance * 1e3,
-                    layer: None,
-                    from: one.bore.center,
-                    to: other.bore.center,
-                    owners,
-                });
+                let ends = [one.bore.center, other.bore.center];
+                out.centers = Some(Located::new(distance * 1e3, None, ends, owners));
             }
         }
     }
@@ -606,13 +592,8 @@ fn to_edges(
             touching += 1;
         } else if gap < least && measured.board.as_ref().is_some_and(is_on_board) {
             least = gap;
-            best = Some(Located {
-                value: gap * 1e3,
-                layer: None,
-                from: point(along(found.from, found.to, radius)),
-                to: point(found.to),
-                owners: vec![hole.bore.owner],
-            });
+            let ends = [along(found.from, found.to, radius), found.to].map(point);
+            best = Some(Located::new(gap * 1e3, None, ends, vec![hole.bore.owner]));
         }
     }
     (touching, best)
@@ -886,7 +867,7 @@ impl DrillingStatistics {
             ),
             LocalPeaks::note(without_board),
         ];
-        self.notes = super::holes::notes(found);
+        self.notes = measure::notes(found);
         self.notes.extend(super::coincident::notes(&measured.bores));
         self.notes.extend(self.back_drilled.notes());
     }

@@ -18,7 +18,7 @@ use crate::board::{Board, BoardText, FlatRegion, Graphic, NetId, StackRegion, Zo
 use crate::fabrication::{Flash, HoleRecord, LandDefinition, LandFunction, LandRecord};
 use crate::geometry::{Coord, Dash, Point};
 use crate::layer::{DEFAULT_BOARD_THICKNESS, Layer, Side, StackEntry, StackMaterial};
-use crate::{Diagnostic, Owner, outline, plane};
+use crate::{Diagnostic, Owner, jobs, outline, plane};
 
 /// Copper of one object on one layer, as drawn: with its holes, and as far as it leaves the board.
 pub(super) struct Feature {
@@ -56,6 +56,7 @@ struct Kept {
 }
 
 /// The surfaces of one side.
+#[derive(Default)]
 pub(super) struct SideSurfaces {
     pub exposed: Option<Surface>,
     pub mask: Option<Surface>,
@@ -100,11 +101,13 @@ impl std::fmt::Debug for Measurements<'_> {
     }
 }
 
-pub(super) fn outer_layer(side: Side) -> Layer {
-    match side {
-        Side::Top => Layer::TOP_COPPER,
-        Side::Bottom => Layer::BOTTOM_COPPER,
-    }
+/// Both sides, in the order in which the figures of each are kept.
+pub(super) const SIDES: [Side; 2] = [Side::Top, Side::Bottom];
+
+/// What `make` finds on each side. The sides are shared between threads.
+pub(super) fn on_sides<T: Send>(make: impl Fn(Side) -> Option<T> + Sync) -> [Option<T>; 2] {
+    let mut found = jobs::run(SIDES.len(), |i| make(SIDES[i])).into_iter();
+    SIDES.map(|_| found.next().flatten())
 }
 
 impl<'a> Measurements<'a> {
@@ -115,7 +118,7 @@ impl<'a> Measurements<'a> {
             board.add(Region::polygon(&piece, options.tolerance));
         }
         let layers = source.copper_layers();
-        let outer = [Side::Top, Side::Bottom].map(outer_layer);
+        let outer = SIDES.map(Layer::outer_copper);
         let drilled = layers.iter().copied().chain(outer);
         let (mut bores, records) = holes::bores(source);
         let regions = solids::regional_stacks(source);
@@ -195,6 +198,12 @@ impl<'a> Measurements<'a> {
     /// The copper layers from top to bottom.
     pub(super) fn copper_layers(&self) -> Vec<Layer> {
         self.source.copper_layers()
+    }
+
+    /// What `make` finds on each copper layer, from top to bottom. The layers are shared between threads.
+    pub(super) fn on_layers<T: Send>(&self, make: impl Fn(Layer) -> T + Sync) -> Vec<T> {
+        let layers = self.copper_layers();
+        jobs::run(layers.len(), |i| make(layers[i]))
     }
 
     fn circle(&self, center: Point, diameter: i64) -> Region {
@@ -328,7 +337,7 @@ impl<'a> Measurements<'a> {
 
     /// The notes on what the areas of the board leave out: copper first, then mask and silkscreen of each side.
     pub(super) fn notes(&self) -> Vec<Diagnostic> {
-        let sides = [Side::Top, Side::Bottom].into_iter();
+        let sides = SIDES.into_iter();
         let coatings = sides.flat_map(|s| [Layer::SolderMask(s), Layer::Silkscreen(s)]);
         self.copper_layers()
             .into_iter()
@@ -342,12 +351,6 @@ impl<'a> Measurements<'a> {
         let board = self.source;
         let is_written =
             |t: &&BoardText| t.layer == layer && t.text.visible && !t.text.text.trim().is_empty();
-        let is_unfilled = |z: &&Zone| z.layer == layer && z.keepout.is_none() && z.fill.is_empty();
-        let zones = if plane::is_negative_plane(board, layer) {
-            0
-        } else {
-            board.zones.iter().filter(is_unfilled).count()
-        };
         let is_boundless = self.options.inverted.contains(&layer) && self.board.is_none();
         let drawn = || {
             let graphics = board.graphics.iter();
@@ -364,7 +367,7 @@ impl<'a> Measurements<'a> {
                 "Text is not in the areas. Turn it into graphics first.",
             ),
             (
-                zones,
+                self.unfilled_zones(layer),
                 "unfilled-zone",
                 "A zone without a stored fill has no copper in the areas.",
             ),
@@ -384,14 +387,20 @@ impl<'a> Measurements<'a> {
                 "A layer that is drawn the other way round covers the rest of the board, which has no outline.",
             ),
         ];
-        let found = found.into_iter().filter(|(count, _, _)| *count > 0);
-        found
-            .map(|(count, code, message)| {
-                note(code, message)
-                    .on_layer(board.layer_name(layer))
-                    .times(u32::try_from(count).unwrap_or(u32::MAX))
-            })
+        notes(found)
+            .into_iter()
+            .map(|note| note.on_layer(board.layer_name(layer)))
             .collect()
+    }
+
+    /// How many zones of a layer have no stored fill, so that their copper is unknown. The zones of a negative plane need
+    /// none.
+    pub(super) fn unfilled_zones(&self, layer: Layer) -> usize {
+        if plane::is_negative_plane(self.source, layer) {
+            return 0;
+        }
+        let is_unfilled = |z: &&Zone| z.layer == layer && z.keepout.is_none() && z.fill.is_empty();
+        self.source.zones.iter().filter(is_unfilled).count()
     }
 
     /// The plane of a negative layer before anything is taken from it, and what is.
@@ -660,13 +669,10 @@ impl<'a> Measurements<'a> {
     /// Everything drawn on the solder mask layer of a side, with the openings of pads and vias.
     fn mask_artwork(&self, side: Side) -> Region {
         let tolerance = self.options.tolerance;
-        let copper = outer_layer(side);
+        let copper = Layer::outer_copper(side);
         let mut drawn = self.artwork(Layer::SolderMask(side));
-        for pad in self.source.pads.iter().filter(|p| p.mask_open(side)) {
-            let margin = pad.mask_margin.unwrap_or(0);
-            for opening in pad.placed_polygons(&pad.mask_geometry(side), margin) {
-                drawn.add(Region::polygon(&opening, tolerance));
-            }
+        for opening in self.source.pads.iter().flat_map(|p| p.mask_polygons(side)) {
+            drawn.add(Region::polygon(&opening, tolerance));
         }
         for via in &self.source.vias {
             let is_open = via.span.contains(copper) && !via.protection.covered[side as usize];
@@ -747,13 +753,13 @@ impl<'a> Measurements<'a> {
 
     /// The board that a solder mask can lie on.
     pub(super) fn masked_board(&self, side: Side) -> Option<Region> {
-        let board = self.board_on(outer_layer(side))?;
+        let board = self.board_on(Layer::outer_copper(side))?;
         Some(board.less(&self.unmasked(side)))
     }
 
     /// The holes that the solder mask of a side cannot span, whatever its artwork shows.
     pub(super) fn unspanned_holes(&self, side: Side) -> Region {
-        let copper = outer_layer(side);
+        let copper = Layer::outer_copper(side);
         let bare = |b: &Bore| b.span.contains(copper) && !b.drill.plated;
         self.holes(|b| bare(b) && b.protection.is_none())
     }
@@ -762,7 +768,7 @@ impl<'a> Measurements<'a> {
     pub(super) fn exposed(&self, side: Side) -> Option<&Region> {
         let measure = || {
             let none = Region::default();
-            let metal = self.copper_area(outer_layer(side)).unwrap_or(&none);
+            let metal = self.copper_area(Layer::outer_copper(side)).unwrap_or(&none);
             self.unmasked_face(side).map(|open| metal.within(&open))
         };
         self.exposed[side as usize].get_or_init(measure).as_ref()
@@ -811,14 +817,14 @@ impl<'a> Measurements<'a> {
 
     /// The face of a side that artwork can lie on: the drilled board, and the mask over holes.
     pub(super) fn face(&self, side: Side) -> Option<Region> {
-        let mut face = self.drilled_board(outer_layer(side))?.clone();
+        let mut face = self.drilled_board(Layer::outer_copper(side))?.clone();
         face.add(self.mask_area(side).cloned().unwrap_or_default());
         Some(face)
     }
 
     /// The mask, the exposed copper and the silkscreen of a side.
     pub(super) fn side(&self, side: Side) -> SideSurfaces {
-        let copper = outer_layer(side);
+        let copper = Layer::outer_copper(side);
         let face = self.face(side);
         let whole = face.as_ref().map(Region::area);
         let silkscreen = self.legend_ink(side).map(|ink| {
@@ -921,6 +927,21 @@ fn land(
 /// A note on something that the statistics leave out or do not know.
 pub(super) fn note(code: &str, message: &str) -> Diagnostic {
     Diagnostic::warning(format!("model.statistics.{code}"), message)
+}
+
+/// A note on something that was found `count` times.
+pub(super) fn counted(count: usize, code: &str, message: &str) -> Diagnostic {
+    note(code, message).times(u32::try_from(count).unwrap_or(u32::MAX))
+}
+
+/// The notes on what was found to be missing: how many times, the code and the sentence. None for what was not found.
+pub(super) fn notes<'a>(
+    found: impl IntoIterator<Item = (usize, &'a str, &'a str)>,
+) -> Vec<Diagnostic> {
+    let found = found.into_iter().filter(|(count, _, _)| *count > 0);
+    found
+        .map(|(count, code, message)| counted(count, code, message))
+        .collect()
 }
 
 #[cfg(test)]

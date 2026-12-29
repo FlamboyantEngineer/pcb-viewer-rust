@@ -4,7 +4,7 @@
 use serde::{Deserialize, Serialize};
 
 use super::area::Region;
-use super::measure::note;
+use super::measure::{self, note};
 use super::solids::missing_dielectrics;
 use super::{DetailOptions, Measurements, Provenance, percent};
 use crate::Diagnostic;
@@ -514,7 +514,7 @@ impl ConstructionStatistics {
         let regions: Vec<RegionConstruction> = regions.collect();
 
         let stacks = || stack.iter().chain(regions.iter().map(|r| &r.stack));
-        let missing: [(usize, &str, &str); 4] = [
+        let missing = [
             (
                 stacks().map(|s| s.missing_dielectrics).sum(),
                 "missing-dielectric",
@@ -541,9 +541,7 @@ impl ConstructionStatistics {
                 "A dielectric layer does not name its material.",
             ),
         ];
-        for (count, code, message) in missing.into_iter().filter(|m| m.0 > 0) {
-            notes.push(note(code, message).times(u32::try_from(count).unwrap_or(u32::MAX)));
-        }
+        notes.extend(measure::notes(missing));
         Self {
             copper_layers,
             declared_mm: declared,

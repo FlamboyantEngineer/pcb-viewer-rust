@@ -5,7 +5,7 @@ use serde::{Deserialize, Serialize};
 
 use super::area::{Region, point};
 use super::fabric::Reach;
-use super::measure::note;
+use super::measure::{counted, note};
 use super::pieces::LayerPieces;
 use super::strokes::Conductors;
 use super::{DetailOptions, Located, Measurements, percent};
@@ -88,7 +88,7 @@ impl CopperStatistics {
     pub(super) fn of(measured: &Measurements<'_>, _options: &DetailOptions) -> Self {
         let conductors = Conductors::of(measured);
         let are_lands_known = are_lands_known(measured);
-        let layers = measured.copper_layers().into_iter().map(|layer| {
+        let layers = measured.on_layers(|layer| {
             let copper = measured.copper_area(layer);
             let area = copper.map(Region::area);
             let boundary = copper.map(Region::perimeter);
@@ -130,7 +130,6 @@ impl CopperStatistics {
                 painting_strokes: conductors.painting.get(&layer).copied().unwrap_or(0),
             }
         });
-        let layers: Vec<CopperLayer> = layers.collect();
         let mut notes = conductors.notes();
         if measured.board.is_none() {
             notes.push(note(
@@ -147,9 +146,8 @@ impl CopperStatistics {
             notes.push(note("lands-unknown", message));
         } else if layers.iter().any(|l| l.undecided_regions > 0) {
             let count: usize = layers.iter().map(|l| l.undecided_regions).sum();
-            let count = u32::try_from(count).unwrap_or(u32::MAX);
             let message = "A piece without a land has only holes of unknown plating or layers, so it may be an island.";
-            notes.push(note("island-unknown", message).times(count));
+            notes.push(counted(count, "island-unknown", message));
         }
         Self { layers, notes }
     }
@@ -201,13 +199,7 @@ impl CopperIslands {
         let located = |found: Option<&(f64, &Region)>| {
             let &(value, region) = found?;
             let place = point(region.places_inside(1).into_iter().next()?);
-            Some(Located {
-                value,
-                layer: Some(layer),
-                from: place,
-                to: place,
-                owners: Vec::new(),
-            })
+            Some(Located::new(value, Some(layer), [place; 2], Vec::new()))
         };
         Self {
             count: areas.len(),

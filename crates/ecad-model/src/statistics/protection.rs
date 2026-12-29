@@ -8,15 +8,13 @@ use serde::{Deserialize, Serialize};
 use super::area::{Region, millimetres};
 use super::boxes::Boxes;
 use super::holes::{Bore, LocalPeaks, known_sum, row_of, weakest};
-use super::measure::{Land, outer_layer};
+use super::measure::{self, Land, SIDES};
 use super::rings::LandIndex;
 use super::{DetailOptions, LocalPeak, Measurements, Provenance, Share};
 use crate::board::HoleFill;
 use crate::fabrication::LandFunction;
-use crate::layer::{LayerSpan, Side};
+use crate::layer::{Layer, LayerSpan, Side};
 use crate::{Diagnostic, Owner};
-
-const SIDES: [Side; 2] = [Side::Top, Side::Bottom];
 
 /// Vias with something at their top, at their bottom, and at both.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -309,7 +307,7 @@ enum Meets {
 
 impl<'a> Lands<'a> {
     fn new(measured: &'a Measurements<'a>, side: Side) -> Self {
-        let layer = outer_layer(side);
+        let layer = Layer::outer_copper(side);
         let lands = measured.lands(layer);
         let is_unclear = |l: &Land| l.function.is_none() && matches!(l.owner, Owner::Graphic(_));
         let index = lands.iter().any(is_unclear);
@@ -411,7 +409,7 @@ impl Measurements<'_> {
     /// via does not reach.
     fn stated_mask(&self, bore: &Bore) -> [Option<bool>; 2] {
         SIDES.map(|side| {
-            if !self.passes(bore, outer_layer(side)) {
+            if !self.passes(bore, Layer::outer_copper(side)) {
                 return None;
             }
             if let Owner::Via(i) = bore.via() {
@@ -447,7 +445,7 @@ impl ProtectionStatistics {
             };
             for side in SIDES {
                 let s = side as usize;
-                if !measured.passes(bore, outer_layer(side)) {
+                if !measured.passes(bore, Layer::outer_copper(side)) {
                     continue;
                 }
                 via.meets[s] = lands[s].meets(bore, hole);
@@ -628,7 +626,7 @@ impl ProtectionStatistics {
         let has_unknown_cap =
             self.protection.capped > 0 && (has_no_cap || vias.iter().any(is_too_thick));
         let has_unknown_fill = self.protection.filled > 0 && measured.source.plating.fill.is_none();
-        self.notes = super::holes::notes([
+        self.notes = measure::notes([
             (
                 self.unidentified_holes,
                 "unidentified-hole",

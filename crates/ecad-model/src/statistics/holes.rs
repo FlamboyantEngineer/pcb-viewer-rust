@@ -9,15 +9,14 @@ use super::coincident::{HoleConflicts, basis_of};
 use super::density::has_enough_board;
 use super::edges::{Edges, Grid};
 use super::figures::LocalPeak;
-use super::measure::note;
 use super::solids::missing_dielectrics;
 use super::{DetailOptions, DrillCount, HolesToPlug, Measurements, PlugHole, Provenance};
+use crate::Owner;
 use crate::board::{Board, Drill, NetId, StackRegion, ViaProtection};
 use crate::fabrication::{DiameterBasis, Evidence, HoleFunction, HoleRecord};
 use crate::geometry::{Contour, Coord, PathSegment, Point};
 use crate::layer::{Layer, LayerSpan, StackEntry, StackMaterial};
 use crate::stackup::ViaKind;
-use crate::{Diagnostic, Owner};
 
 /// One hole of a pad, a via or the board itself.
 pub(super) struct Bore {
@@ -767,18 +766,6 @@ const AT_EDGE: f64 = 2e-3;
 
 /// Most cells of the grid for local values.
 const MAX_CELLS: usize = 4_000_000;
-
-/// The notes on what was found to be missing: how many times, the code and the sentence. None for what was not found.
-pub(super) fn notes(
-    found: impl IntoIterator<Item = (usize, &'static str, &'static str)>,
-) -> Vec<Diagnostic> {
-    let found = found.into_iter().filter(|(count, _, _)| *count > 0);
-    found
-        .map(|(count, code, message)| {
-            note(code, message).times(u32::try_from(count).unwrap_or(u32::MAX))
-        })
-        .collect()
-}
 
 /// The row that is for something, made when it is not there yet.
 pub(super) fn row_of<T>(

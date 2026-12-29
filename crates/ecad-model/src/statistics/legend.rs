@@ -4,9 +4,9 @@
 use serde::{Deserialize, Serialize};
 
 use super::area::{Region, Xy, millimetres, point};
-use super::artwork::{Pieces, WidthSpread, distance, located, overlap_pieces, place_in};
+use super::artwork::{Pieces, WidthSpread, distance, located, of_sides, overlap_pieces, place_in};
 use super::edges::Edges;
-use super::measure::{note, outer_layer};
+use super::measure::note;
 use super::{DetailOptions, Located, Measurements, percent};
 use crate::board::Graphic;
 use crate::geometry::Point;
@@ -111,15 +111,10 @@ impl LegendOverlap {
 
 impl LegendStatistics {
     pub(super) fn of(measured: &Measurements<'_>, options: &DetailOptions) -> Self {
-        let mut notes = Vec::new();
-        let sides =
-            [Side::Top, Side::Bottom].map(|side| of_side(measured, side, options, &mut notes));
-        if measured.board.is_none() && sides.iter().any(Option::is_some) {
-            notes.push(note(
-                "no-outline",
-                "Without an outline nothing tells which ink lies off the board or how far it is from the profile.",
-            ));
-        }
+        let without_outline = "Without an outline nothing tells which ink lies off the board or how far it is from the profile.";
+        let (sides, notes) = of_sides(measured, without_outline, |side, notes| {
+            of_side(measured, side, options, notes)
+        });
         Self { sides, notes }
     }
 }
@@ -133,30 +128,29 @@ fn of_side(
     let layer = Layer::Silkscreen(side);
     let name = measured.source.layer_name(layer);
     let of_artwork = measured.artwork_notes(layer);
+    let is_noted = !of_artwork.is_empty();
+    notes.extend(of_artwork);
     let Some(drawn) = measured.legend_ink(side) else {
-        let missing = note(
-            "no-silkscreen",
-            "The source has no silkscreen on this side of the board.",
-        );
-        if of_artwork.is_empty() {
-            notes.push(missing.on_layer(name));
+        if !is_noted {
+            let missing = "The source has no silkscreen on this side of the board.";
+            notes.push(note("no-silkscreen", missing).on_layer(name));
         }
-        notes.extend(of_artwork);
         return None;
     };
-    notes.extend(of_artwork);
-    let board = measured.board_on(outer_layer(side));
+    let board = measured.board_on(Layer::outer_copper(side));
     let ink = match &board {
         Some(board) => drawn.within(board),
         None => drawn.clone(),
     };
     let pieces = Pieces::of(&ink);
     let drawn_mm2 = drawn.area();
-    let holes = measured.all_holes(|b| b.opens(outer_layer(side))).merged();
+    let holes = measured
+        .all_holes(|b| b.opens(Layer::outer_copper(side)))
+        .merged();
     let widths = Edges::new([(0, &ink)]).widths(options.sample(), options.reach());
     let mut out = LegendSide {
         drawn_mm2,
-        min_stroke_um: thinnest_pen(measured, layer, &ink),
+        min_stroke_um: thinnest_pen(measured, layer, &pieces),
         ink_widths: WidthSpread::of(widths, layer, options),
         min_spacing_um: pieces.spacing(layer, options),
         on_holes: LegendOverlap::of(&drawn.within(&holes), drawn_mm2),
@@ -193,7 +187,7 @@ fn of_side(
         };
         out.on_openings = Some(overlap);
         out.on_exposed_copper = measured
-            .copper_area(outer_layer(side))
+            .copper_area(Layer::outer_copper(side))
             .and(measured.exposed(side))
             .map(|copper| LegendOverlap::of(&drawn.within(copper), drawn_mm2));
         out.clear_mm2 = board.map(|_| ink.less(openings).less(&holes).area());
@@ -206,14 +200,13 @@ fn of_side(
 }
 
 /// The thinnest line that shows on the board. The pen that traces the edge of wider ink is not a line of the legend.
-fn thinnest_pen(measured: &Measurements<'_>, layer: Layer, ink: &Region) -> Option<Located> {
+fn thinnest_pen(measured: &Measurements<'_>, layer: Layer, ink: &Pieces) -> Option<Located> {
     // The lines of artwork that is drawn the other way round are the places without ink.
     if measured.options.inverted.contains(&layer) {
         return None;
     }
-    let pieces = Pieces::of(ink);
     let is_inked = |[x, y]: Xy| {
-        let mut near = pieces.near([x, y, x, y]);
+        let mut near = ink.near([x, y, x, y]);
         near.any(|(_, piece)| piece.contains([x, y]))
     };
     let shows = |graphic: &Graphic| {

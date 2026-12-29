@@ -14,6 +14,7 @@ use super::drilling::{TOUCH, along, share_depth};
 use super::edges::{Edges, Gap};
 use super::figures::least;
 use super::holes::{Bore, Opening, told_sum};
+use super::measure;
 use super::solids::Slab;
 use super::{Completeness, DetailOptions, Located, Measurements, Provenance};
 use crate::fabrication::{DiameterBasis, HoleFunction};
@@ -546,13 +547,12 @@ impl<'m> Survey<'m> {
     }
 
     fn located(gap: &Gap, layer: Option<Layer>, owners: Vec<Owner>) -> Located {
-        Located {
-            value: gap.width * 1e3,
+        Located::new(
+            gap.width * 1e3,
             layer,
-            from: point(gap.from),
-            to: point(gap.to),
+            [gap.from, gap.to].map(point),
             owners,
-        }
+        )
     }
 
     /// From the wall of a drill to copper. In artwork without holes the drill can lie in it.
@@ -742,7 +742,7 @@ impl BackDrillStatistics {
 
     /// What is unknown of them.
     pub(super) fn notes(&self) -> Vec<Diagnostic> {
-        super::holes::notes([
+        measure::notes([
             (
                 self.unknown,
                 "back-drill-depth",
