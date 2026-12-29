@@ -160,17 +160,11 @@ fn board() -> Board {
         (Layer::Copper(1), [-16.0, 0.0], [16.0, 0.0]),
         (Layer::Copper(2), [0.0, -12.0], [0.0, 12.0]),
     ] {
-        b.tracks.push(Track {
-            layer,
-            width: mm(0.8),
-            shape: Shape::Line {
-                start: point(from),
-                end: point(to),
-            },
-            net: None,
-            component: None,
-            id: None,
-        });
+        let line = Shape::Line {
+            start: point(from),
+            end: point(to),
+        };
+        b.tracks.push(Track::new(layer, mm(0.8), line));
     }
     debug_assert!(b.components.iter().all(|c| c.side == Side::Top));
     b

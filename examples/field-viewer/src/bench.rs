@@ -15,9 +15,9 @@ use ecad_field::{
     Reading, Samples, Spacing, TimeSign, V3, Validity, Volume,
 };
 use ecad_model::Board;
-use ecad_model::board::{Track, Via, ViaMask, ViaProtection};
+use ecad_model::board::{Track, Via};
 use ecad_model::geometry::{Contour, Point, Shape, mm};
-use ecad_model::layer::{Layer, LayerSpan};
+use ecad_model::layer::Layer;
 use eframe::egui::Ui;
 use pcb_scene3d::loaders::NoModels;
 use pcb_scene3d::{SceneOptions, build_scene};
@@ -57,27 +57,10 @@ fn board() -> Board {
                 (Layer::BOTTOM_COPPER, at(x + 4.0, y)),
             ] {
                 let start = at(x, y);
-                board.tracks.push(Track {
-                    layer,
-                    width: mm(1.2),
-                    shape: Shape::Line { start, end },
-                    net: None,
-                    component: None,
-                    id: None,
-                });
+                let line = Shape::Line { start, end };
+                board.tracks.push(Track::new(layer, mm(1.2), line));
             }
-            board.vias.push(Via {
-                position: at(x, y),
-                diameter: mm(1.6),
-                drill: mm(0.8),
-                span: LayerSpan::THROUGH,
-                net: None,
-                mask: [ViaMask::Covered; 2],
-                layer_diameters: Vec::new(),
-                protection: ViaProtection::default(),
-                component: None,
-                id: None,
-            });
+            board.vias.push(Via::new(at(x, y), mm(1.6), mm(0.8)));
         }
     }
     board

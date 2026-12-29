@@ -2,7 +2,7 @@
 
 use ecad_model::board::{
     Board, BoardText, Component, Drill, Graphic, Hole, Model3d, ModelFormat, ModelSource,
-    NetInterner, Pad, PadKind, PadShape, TextRole, Track, Via, ViaMask, ViaProtection, Zone,
+    NetInterner, Pad, PadKind, PadShape, TextRole, Track, Via, Zone,
 };
 use ecad_model::geometry::{
     Color, Contour, HAlign, Point, Polygon, Shape, Size, Stroke, Text, TextStyle, VAlign, mm,
@@ -390,20 +390,12 @@ pub fn board() -> Board {
     };
     // Readers keep the drawn edge as graphics too: it is what the outline layer shows.
     let edge = Shape::Polygon(Polygon::simple(board.outlines[0].clone()));
-    board.graphics.push(Graphic {
-        layer: Layer::BoardOutline,
-        shape: edge,
-        stroke: Stroke {
-            width: mm(0.1),
-            ..Stroke::default()
-        },
-        filled: false,
-        component: None,
-        net: None,
-        clear: false,
-        keepout: None,
-        id: None,
-    });
+    let stroke = Stroke {
+        width: mm(0.1),
+        ..Stroke::default()
+    };
+    let edge = Graphic::new(Layer::BoardOutline, edge, stroke);
+    board.graphics.push(edge);
     let mut nets = NetInterner::new(&board);
     for part in parts() {
         place(&mut board, &mut nets, part);
@@ -415,10 +407,7 @@ pub fn board() -> Board {
                 diameter: mm(3.2),
                 ..Drill::default()
             },
-            span: None,
-            protection: ViaProtection::default(),
-            component: None,
-            id: None,
+            ..Hole::default()
         });
     }
     silk_text(&mut board, "SENSOR NODE", [14.4, 3.0], 1.5, None);
@@ -429,33 +418,22 @@ pub fn board() -> Board {
     }
     for &(net, layer, width, points) in routes::TRACKS {
         let net = nets.get(net);
+        let layer = if layer == 0 {
+            Layer::TOP_COPPER
+        } else {
+            Layer::BOTTOM_COPPER
+        };
         for pair in points.windows(2) {
             board.tracks.push(Track {
-                layer: if layer == 0 {
-                    Layer::TOP_COPPER
-                } else {
-                    Layer::BOTTOM_COPPER
-                },
-                width: mm(width),
-                shape: line(pair[0], pair[1]),
                 net,
-                component: None,
-                id: None,
+                ..Track::new(layer, mm(width), line(pair[0], pair[1]))
             });
         }
     }
     for &(net, at) in routes::VIAS {
         board.vias.push(Via {
-            position: Point::from_mm(at[0], at[1]),
-            diameter: mm(0.7),
-            drill: mm(0.35),
             net: nets.get(net),
-            span: LayerSpan::THROUGH,
-            mask: [ViaMask::Covered; 2],
-            layer_diameters: Vec::new(),
-            protection: ViaProtection::default(),
-            component: None,
-            id: None,
+            ..Via::new(Point::from_mm(at[0], at[1]), mm(0.7), mm(0.35))
         });
     }
     for (layer, net) in [
@@ -471,17 +449,9 @@ pub fn board() -> Board {
         );
         let net = nets.get(net);
         board.zones.push(Zone {
-            layer,
             net,
             fill: pour::fill(&board, layer, net, &outline),
-            outline,
-            holes: Vec::new(),
-            priority: 0,
-            keepout: None,
-            component: None,
-            name: None,
-            id: None,
-            settings: None,
+            ..Zone::new(layer, outline)
         });
     }
     board.update_lengths();
@@ -537,10 +507,7 @@ fn place(board: &mut Board, nets: &mut NetInterner, part: Part) {
     } else {
         Layer::TOP_COPPER
     };
-    let outer = LayerSpan {
-        from: face,
-        to: face,
-    };
+    let outer = LayerSpan::on(face);
     let place = |p: Point| component.local_to_board(p);
     let models = footprint
         .bodies
@@ -609,19 +576,14 @@ fn place(board: &mut Board, nets: &mut NetInterner, part: Part) {
         .map(|s| (Layer::Silkscreen(side), s, 0.15))
         .chain([(Layer::Courtyard(side), courtyard, 0.05)]);
     for (layer, shape, width) in drawings {
+        let stroke = Stroke {
+            width: mm(width),
+            ..Stroke::default()
+        };
         board.graphics.push(Graphic {
-            layer,
             filled: matches!(shape, Shape::Circle { .. }),
-            shape: shape.mapped(place, rotation, bottom),
-            stroke: Stroke {
-                width: mm(width),
-                ..Stroke::default()
-            },
             component: Some(id),
-            net: None,
-            clear: false,
-            keepout: None,
-            id: None,
+            ..Graphic::new(layer, shape.mapped(place, rotation, bottom), stroke)
         });
     }
     // Designators read upright: the label is moved with the part, never turned.

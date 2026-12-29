@@ -135,25 +135,14 @@ fn small_board(mut b: Board) -> Board {
             (Layer::Silkscreen(Side::Top), false),
         ] {
             b.graphics.push(Graphic {
-                layer,
-                shape: shape.clone(),
-                stroke: stroke(),
                 filled,
-                component: None,
-                net: None,
-                clear: false,
-                keepout: None,
-                id: None,
+                ..Graphic::new(layer, shape.clone(), stroke())
             });
         }
         if let Shape::Arc { .. } = shape {
             b.tracks.push(Track {
-                layer: Layer::TOP_COPPER,
-                width: mm(0.2),
-                shape,
                 net: Some(0),
-                component: None,
-                id: None,
+                ..Track::new(Layer::TOP_COPPER, mm(0.2), shape)
             });
         }
     }
