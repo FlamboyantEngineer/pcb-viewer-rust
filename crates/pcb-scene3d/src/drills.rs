@@ -6,7 +6,7 @@ use ecad_model::board::{Board, Drill, Via, ViaProtection};
 use ecad_model::geometry::{BBox, Contour, Point};
 use ecad_model::layer::{Layer, LayerSpan, Side};
 use i_overlay::core::{fill_rule::FillRule, overlay_rule::OverlayRule};
-use i_overlay::float::{clip::FloatClip, single::SingleFloatOverlay};
+use i_overlay::float::clip::FloatClip;
 use i_overlay::string::clip::ClipRule;
 
 use crate::analysis::HoleRef;
@@ -14,7 +14,7 @@ use crate::copper::Foil;
 use crate::edges::Band;
 use crate::levels::Levels;
 use crate::mesh::{Mesh, Xy, circle, ring_area};
-use crate::surface::{Region, around, bounds, clipped, face, filled_area};
+use crate::surface::{Region, around, bounds, clipped, combine, face, filled_area};
 use crate::sweep::sweep;
 use crate::{Builder, SceneLayer, mat};
 
@@ -63,6 +63,18 @@ pub(super) fn is_through(span: LayerSpan) -> bool {
     span.contains(Layer::TOP_COPPER) && span.contains(Layer::BOTTOM_COPPER)
 }
 
+/// Whether a span goes from one of these layers to another. Anything else names no depth.
+pub(super) fn is_between(span: LayerSpan, layers: &[Layer]) -> bool {
+    span.from != span.to && layers.contains(&span.from) && layers.contains(&span.to)
+}
+
+/// The first and the last foil that a span crosses, the same one where there is no other.
+fn ends(span: LayerSpan, stack: &[Foil]) -> Option<(&Foil, &Foil)> {
+    let mut crossed = stack.iter().filter(|f| span.contains(f.layer));
+    let first = crossed.next()?;
+    Some((first, crossed.next_back().unwrap_or(first)))
+}
+
 /// The depths between the outermost foils a span crosses, or of the `whole` section. A span that
 /// goes through everything has the whole section too where that has a single foil. Of any other
 /// span with one foil here there is nothing between foils.
@@ -72,10 +84,7 @@ fn span_depths(
     levels: &Levels,
     whole: bool,
 ) -> Option<(f64, f64)> {
-    let mut crossed = stack.iter().filter(|f| span.contains(f.layer));
-    let top = crossed.next()?.z;
-    let last = crossed.next_back();
-    let bottom = last.map_or(top, |f| f.z);
+    let (top, bottom) = ends(span, stack).map(|(first, last)| (first.z, last.z))?;
     let (bottom, top) = if whole || (stack.len() == 1 && is_through(span)) {
         (
             levels.laminate(Side::Bottom).min(bottom),
@@ -167,12 +176,7 @@ impl Builder<'_> {
         let mut bores = Vec::new();
         // A span is drilled only between copper layers of the stack; anything else (a
         // drill file naming layers the board does not have) is drilled through.
-        let in_stack = |span: LayerSpan| {
-            span.from != span.to
-                && [span.from, span.to]
-                    .iter()
-                    .all(|&l| stack.iter().any(|f| f.layer == l))
-        };
+        let layers: Vec<Layer> = stack.iter().map(|f| f.layer).collect();
         let mut add = |hole: HoleRef,
                        drill: Drill,
                        position: Point,
@@ -240,8 +244,7 @@ impl Builder<'_> {
         // section lacks some of those layers: it is drilled where it crosses two of the
         // section's foils, or the only one (S4-3, S4-4).
         let crosses_section = |span: LayerSpan| {
-            let through = span.contains(Layer::TOP_COPPER) && span.contains(Layer::BOTTOM_COPPER);
-            (through && stack.len() == 1)
+            (is_through(span) && stack.len() == 1)
                 || stack
                     .iter()
                     .filter(|f| span.contains(f.layer))
@@ -254,14 +257,7 @@ impl Builder<'_> {
         for (i, h) in self.board.holes.iter().enumerate() {
             let span = h
                 .span
-                .filter(|s| {
-                    board_layers.as_ref().map_or_else(
-                        || in_stack(*s),
-                        |layers| {
-                            s.from != s.to && layers.contains(&s.from) && layers.contains(&s.to)
-                        },
-                    )
-                })
+                .filter(|s| is_between(*s, board_layers.as_ref().unwrap_or(&layers)))
                 .unwrap_or(LayerSpan::THROUGH);
             if self.region.is_none() || crosses_section(span) {
                 add(
@@ -281,7 +277,7 @@ impl Builder<'_> {
             let drilled = if self.region.is_some() {
                 crosses_section(v.span)
             } else {
-                in_stack(v.span)
+                is_between(v.span, &layers)
             };
             if v.drill > 0 && drilled && self.is_drilled(HoleRef::Via(i)) {
                 let ring = self.via_disc(v, v.drill);
@@ -302,11 +298,7 @@ impl Builder<'_> {
             }
         }
         for bore in bores.iter_mut().filter(|b| b.protection.capped) {
-            let mut crossed = stack.iter().filter(|f| bore.span.contains(f.layer));
-            bore.caps = crossed.next().map(|first| {
-                let last = crossed.next_back().unwrap_or(first);
-                [first.layer, last.layer]
-            });
+            bore.caps = ends(bore.span, stack).map(|(first, last)| [first.layer, last.layer]);
         }
         bores
     }
@@ -337,7 +329,7 @@ impl Builder<'_> {
     /// its panel frame) stays solid. Boolean subtraction also handles cut-outs that cross
     /// an edge or another cut-out; a cut-out that no outline contains is taken out of all. Without
     /// an outline that encloses anything it is the box around everything.
-    pub(super) fn board_area(&self) -> Vec<Vec<Vec<Xy>>> {
+    pub(super) fn board_area(&self) -> Region {
         let board = self.board;
         if self.limit.is_none() {
             let b = content_box(board);
@@ -345,8 +337,9 @@ impl Builder<'_> {
                 return Vec::new();
             }
             let outline = vec![vec![self.ring(&Contour::rect(b.min, b.max))]];
-            let cutouts: Vec<_> = board.cutouts.iter().map(|c| ccw(self.ring(c))).collect();
-            return outline.overlay(&cutouts, OverlayRule::Difference, FillRule::NonZero);
+            let cutouts = board.cutouts.iter();
+            let cutouts: Region = cutouts.map(|c| vec![ccw(self.ring(c))]).collect();
+            return combine(&outline, &cutouts, OverlayRule::Difference);
         }
         ecad_draw::board::board_area_with(board, |c| self.ring(c))
     }
@@ -388,18 +381,18 @@ impl Builder<'_> {
         levels.dedup();
         let mut sections = Vec::new();
         for &[lo, hi] in levels.array_windows::<2>() {
-            let holes: Vec<_> = cuts
+            let holes: Region = cuts
                 .iter()
                 .filter(|(a, b, _)| *a < hi && *b > lo)
-                .map(|(_, _, ring)| (*ring).clone())
+                .map(|(_, _, ring)| vec![(*ring).clone()])
                 .collect();
-            let mut current = area.overlay(&holes, OverlayRule::Difference, FillRule::NonZero);
+            let mut current = combine(area, &holes, OverlayRule::Difference);
             let plated: Region = (set_back.iter())
                 .filter(|(a, b, _)| *a < hi && *b > lo)
                 .flat_map(|(_, _, region)| (*region).clone())
                 .collect();
             if !plated.is_empty() {
-                current = current.overlay(&plated, OverlayRule::Difference, FillRule::NonZero);
+                current = combine(&current, &plated, OverlayRule::Difference);
             }
             sections.push((lo, hi, current));
         }
@@ -436,7 +429,7 @@ impl Builder<'_> {
         self.scene.meshes.push(plating);
     }
 
-    pub(super) fn barrels(&mut self, stack: &[Foil], bores: &[Bore], area: &[Vec<Vec<Xy>>]) {
+    pub(super) fn barrels(&mut self, stack: &[Foil], bores: &[Bore], area: &Region) {
         let mut plated = Mesh::new("hole_plating", mat::COPPER).on(SceneLayer::Vias);
         let mut barrels = Mesh::new("via_barrels", mat::COPPER).on(SceneLayer::Vias);
 
@@ -510,7 +503,7 @@ impl Builder<'_> {
 impl Builder<'_> {
     /// The faces of what fills or plugs holes. Its sides lie on the plated walls and are not
     /// drawn. A plug reaches a third of the way into its hole.
-    pub(super) fn fills(&mut self, stack: &[Foil], bores: &[Bore], area: &[Vec<Vec<Xy>>]) {
+    pub(super) fn fills(&mut self, stack: &[Foil], bores: &[Bore], area: &Region) {
         // Faces at one height, in one direction, are clipped together. Heights are finite, and
         // whole nanometres order them.
         let mut faces: BTreeMap<(i64, bool), (f64, Region)> = BTreeMap::new();
@@ -524,18 +517,16 @@ impl Builder<'_> {
             if !filled && plugged == [false; 2] {
                 continue;
             }
-            let Some((bottom, top)) = bore.depths(stack, &self.levels) else {
+            let depths = bore.depths(stack, &self.levels);
+            let Some(((bottom, top), (first, last))) = depths.zip(ends(bore.span, stack)) else {
                 continue;
             };
             let depth = top - bottom;
             let gap = FILL_GAP.min(depth / 10.0);
-            let mut crossed = stack.iter().filter(|f| bore.span.contains(f.layer));
-            let first = crossed.next();
-            let last = crossed.next_back().or(first);
             // At an open face of the board the fill is ground flush with the copper.
-            let inset = |foil: Option<&Foil>| {
-                let flush = !capped && foil.is_some_and(|f| f.face.is_some());
-                if flush { 0.0 } else { gap }
+            let inset = |foil: &Foil| {
+                let is_flush = !capped && foil.face.is_some();
+                if is_flush { 0.0 } else { gap }
             };
             let (upper, lower) = (top - inset(first), bottom + inset(last));
             let mut add = |z: f64, up: bool| {
@@ -559,9 +550,8 @@ impl Builder<'_> {
             }
         }
         let mut fill = Mesh::new("via_fill", mat::VIA_FILL).on(SceneLayer::Vias);
-        let area = area.to_vec();
         for ((_, up), (z, discs)) in faces {
-            face(&mut fill, &clipped(discs, &area, &Vec::new()), z, up);
+            face(&mut fill, &clipped(discs, area, &Region::new()), z, up);
         }
         self.scene.meshes.push(fill);
     }
@@ -597,8 +587,7 @@ pub(super) fn stacked(faces: &mut Mesh, edges: &mut Mesh, sections: &[(f64, f64,
             face(faces, region, top, true);
         }
         if let Some((_, below)) = below {
-            let less =
-                |a: &Region, b: &Region| a.overlay(b, OverlayRule::Difference, FillRule::NonZero);
+            let less = |a, b| combine(a, b, OverlayRule::Difference);
             face(faces, &less(below, current), *lo, true);
             face(faces, &less(current, below), *lo, false);
         } else {
@@ -624,7 +613,7 @@ fn closed(ring: &[Xy]) -> Vec<Xy> {
 /// Walls along the parts of `paths` inside `area`, with the hole on the left of each path.
 /// The paths are clipped, not filled discs: at a routed edge or cut-out each castellation
 /// stays open, without a chord across its mouth.
-fn shaft_walls(shaft: &mut Mesh, paths: &[Vec<Xy>], area: &[Vec<Vec<Xy>>], lo: f64, hi: f64) {
+fn shaft_walls(shaft: &mut Mesh, paths: &[Vec<Xy>], area: &Region, lo: f64, hi: f64) {
     if paths.is_empty() {
         return;
     }
@@ -632,7 +621,7 @@ fn shaft_walls(shaft: &mut Mesh, paths: &[Vec<Xy>], area: &[Vec<Vec<Xy>>], lo: f
         invert: false,
         boundary_included: false,
     };
-    for path in paths.clip_by(&area, FillRule::NonZero, rule) {
+    for path in paths.clip_by(area, FillRule::NonZero, rule) {
         // Clipping keeps the direction of a path; the material is on its right.
         for &[a, b] in path.array_windows::<2>() {
             shaft.wall_panel(b, a, lo, hi);

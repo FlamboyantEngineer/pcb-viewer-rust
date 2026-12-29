@@ -153,7 +153,7 @@ New:
 - `Point::distance_to_segment`, `BBox::contains`, `contains_box` and `meets`, `Polygon::rings`, `rings_mut` and `mapped`,
   `geometry::finite_angle` and `degrees_apart`, `HAlign::flipped` and `VAlign::flipped`.
 - `Layer::outer_copper`, `LayerSpan::on`, `Pad::own_copper`, `copper_bbox` and `mask_polygons`, `Model3d::embedded`,
-  `Board::thickness_or_default`, `nets::is_unconnected` and `schematic::UniqueNames`.
+  `Board::thickness_or_default`, `nets::is_unconnected`, `plane::lacks_fill` and `schematic::UniqueNames`.
 - `Shape::lines`, `Color` from text and `hex_alpha`, `fields::find`, `nets::is_ground`, `files::Folder`, and a `Tracked` that borrows
   its source.
 - `rules::{NetRule, Rules}`, which were in `ecad-edit`; the old path stays.

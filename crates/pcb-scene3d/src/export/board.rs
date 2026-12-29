@@ -13,6 +13,7 @@ use super::{BoardOptions, Copper, GroupId, LeftOut, StepAssembly};
 use crate::analysis::{self, AnalysisOptions, HoleRef, Role, Solid};
 use crate::copper::Foil;
 use crate::drills::is_through;
+use crate::edges::perimeter;
 use crate::loaders::{LoadedModel, MemoryModels, ModelKey, read_bytes};
 use crate::math::{IDENTITY, Mat4, is_mirrored, mul};
 use crate::mesh::{Xy, ring_area};
@@ -47,11 +48,7 @@ struct Bodies<'a> {
 
 fn is_wide(shape: &[Vec<Xy>]) -> bool {
     let area: f64 = shape.iter().map(|ring| ring_area(ring)).sum();
-    let around: f64 = (shape.iter())
-        .flat_map(|ring| ring.iter().zip(ring.iter().cycle().skip(1)))
-        .map(|(a, b)| (a[0] - b[0]).hypot(a[1] - b[1]))
-        .sum();
-    area > around * NARROWEST / 2.0
+    area > perimeter(shape) * NARROWEST / 2.0
 }
 
 /// An area without its parts that have no width. Edges that were meant to lie on each other leave such parts, and a

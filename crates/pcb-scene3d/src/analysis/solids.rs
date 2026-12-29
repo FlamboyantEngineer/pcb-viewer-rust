@@ -10,7 +10,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use ecad_model::board::{Board, NetId, ValueSource, ViaProtection, text_bbox};
 use ecad_model::geometry::{Contour, Point, Shape};
 use ecad_model::layer::{Layer, LayerSpan, Side, StackEntry, StackMaterial};
-use ecad_model::plane::lacks_fill;
+use ecad_model::plane::{lacks_fill, zone_area};
+use ecad_model::plane2d::distance;
 use i_overlay::core::{fill_rule::FillRule, overlay_rule::OverlayRule};
 use i_overlay::float::single::SingleFloatOverlay;
 
@@ -20,15 +21,15 @@ use super::{
     Analysis, AnalysisOptions, HoleRef, Origin, Part, Role, Solid, SolidId, holds, region_area,
 };
 use crate::copper::Foil;
-use crate::drills::{Bore, encloses, is_through};
-use crate::edges::{Band, SAME_LINE, segments};
+use crate::drills::{Bore, encloses, is_between, is_through};
+use crate::edges::{Band, SAME_LINE, perimeter, segments};
 use crate::feature::Revision;
 use crate::jobs::{self, Watch};
 use crate::levels::Levels;
 use crate::mesh::Xy;
 use crate::regions::{Section, is_built};
-use crate::surface::{Region, bounds, clipped, combine, overlaps, wind};
-use crate::sweep::{Flat, sweep};
+use crate::surface::{Reach, Region, bounds, clipped, combine, overlaps, wind};
+use crate::sweep::{Flat, hull, sweep};
 use crate::{Builder, Overlay, Plate, SceneOptions};
 
 /// Smallest piece that is kept, mm²: a square of 0.1 µm.
@@ -469,10 +470,7 @@ pub(crate) fn by_net(
 pub(crate) fn area_of(b: &Builder<'_>, foil: &Foil, origin: Origin) -> Region {
     let board = b.board;
     let mut area = match origin {
-        Origin::Zone(i) if foil.negative_plane => {
-            let rings = ecad_draw::board::zone_area(&board.zones[i]).map(|c| b.ring(c));
-            crate::surface::filled_area(rings.collect())
-        }
+        Origin::Zone(i) if foil.negative_plane => b.area_of(zone_area(&board.zones[i])),
         Origin::Zone(i) => {
             let fill = board.zones[i].fill.iter();
             fill.flat_map(|p| b.polygon_region(p)).collect()
@@ -505,7 +503,7 @@ pub(crate) fn area_of(b: &Builder<'_>, foil: &Foil, origin: Origin) -> Region {
 /// Points just inside an outline that runs counter-clockwise: along its longest edges, where a
 /// track is clear of the holes at its ends, and spread around it.
 fn samples(ring: &[Xy]) -> Vec<Xy> {
-    let length = |[a, b]: &[Xy; 2]| (b[0] - a[0]).hypot(b[1] - a[1]);
+    let length = |[a, b]: &[Xy; 2]| distance(*a, *b);
     let mut edges: Vec<[Xy; 2]> = segments(ring).filter(|e| length(e) > 0.0).collect();
     let step = edges.len().div_ceil(8).max(1);
     let spread: Vec<_> = edges.iter().copied().step_by(step).collect();
@@ -533,23 +531,47 @@ fn origins(
     islands: &Region,
 ) -> Vec<Vec<Origin>> {
     let mut found: Vec<BTreeSet<Origin>> = vec![BTreeSet::new(); islands.len()];
-    let boxes: Vec<_> = islands.iter().map(|shape| bounds(&shape[..1])).collect();
-    let rings: Vec<_> = islands.iter().map(Rings::of).collect();
-    for (origin, area) in objects {
+    let (places, mut boxes): (Vec<usize>, Vec<Flat>) = (islands.iter().enumerate())
+        .filter_map(|(i, island)| Some((i, bounds(&island[..1])?)))
+        .unzip();
+    let mut shapes = Vec::new();
+    for (object, (_, area)) in objects.iter().enumerate() {
         for shape in area {
-            let Some(own) = bounds(shape) else { continue };
-            let points = shape.first().map(|ring| samples(ring)).unwrap_or_default();
-            for i in 0..islands.len() {
-                if boxes[i].is_none_or(|b| !overlaps(&b, &own)) || found[i].contains(origin) {
-                    continue;
-                }
-                // Samples of an outline thinner than their depth lie beside it.
-                let [x0, y0, x1, y1] = own;
-                let d = SAMPLE_DEPTH;
-                let near = rings[i].near(&[x0 - d, y0 - d, x1 + d, y1 + d]);
-                if points.iter().any(|p| near.contain(*p)) {
-                    found[i].insert(*origin);
-                }
+            if let Some(own) = bounds(shape) {
+                boxes.push(own);
+                shapes.push((object, shape));
+            }
+        }
+    }
+    // The islands whose boxes each shape meets, and the objects that each island meets.
+    let mut islands_at: Vec<Vec<usize>> = vec![Vec::new(); shapes.len()];
+    let mut objects_at: Vec<BTreeSet<usize>> = vec![BTreeSet::new(); islands.len()];
+    sweep(&boxes, 0.0, |i, j| {
+        let shape = i.max(j).checked_sub(places.len());
+        if let Some((&island, shape)) = places.get(i.min(j)).zip(shape) {
+            islands_at[shape].push(island);
+            objects_at[island].insert(shapes[shape].0);
+        }
+    });
+    let rings: Vec<_> = islands.iter().map(Rings::of).collect();
+    let own_boxes = &boxes[places.len()..];
+    for (((object, shape), met), own) in shapes.iter().zip(&islands_at).zip(own_boxes) {
+        let Some(outline) = shape.first().filter(|_| !met.is_empty()) else {
+            continue;
+        };
+        let origin = objects[*object].0;
+        let points = samples(outline);
+        // Samples of an outline thinner than their depth lie beside it.
+        let [x0, y0, x1, y1] = *own;
+        let d = SAMPLE_DEPTH;
+        let around = [x0 - d, y0 - d, x1 + d, y1 + d];
+        for &i in met {
+            if found[i].contains(&origin) {
+                continue;
+            }
+            let near = rings[i].near(&around);
+            if points.iter().any(|p| near.contain(*p)) {
+                found[i].insert(origin);
             }
         }
     }
@@ -559,21 +581,19 @@ fn origins(
             continue;
         }
         let island = vec![island.clone()];
-        for (origin, area) in objects {
-            let mut own = area.iter().filter_map(|s| bounds(s));
-            if own.any(|a| boxes[i].is_some_and(|b| overlaps(&a, &b)))
-                && region_area(&combine(area, &island, OverlayRule::Intersect)) > LEAST_PIECE
-            {
+        for (origin, area) in objects_at[i].iter().map(|&object| &objects[object]) {
+            if region_area(&combine(area, &island, OverlayRule::Intersect)) > LEAST_PIECE {
                 found[i].insert(*origin);
             }
         }
         if found[i].is_empty() && net.is_none() {
             let texts = b.board.texts.iter().enumerate();
             let here = texts.filter(|(_, t)| t.layer == foil.layer && t.text.visible);
+            let own = bounds(&island[0][..1]);
             for (at, t) in here {
                 let limits = text_bbox(&t.text);
                 let ([x0, y0], [x1, y1]) = (b.xy(limits.min), b.xy(limits.max));
-                if boxes[i].is_some_and(|b| overlaps(&b, &[x0, y0, x1, y1])) {
+                if own.is_some_and(|b| overlaps(&b, &[x0, y0, x1, y1])) {
                     found[i].insert(Origin::Text(at));
                 }
             }
@@ -585,24 +605,12 @@ fn origins(
 /// The places that more than one of the regions covers, each of which winds once around its area.
 fn covered_twice(regions: &[(Option<NetId>, Region)]) -> Region {
     let mut all: Region = regions.iter().flat_map(|(_, r)| r.clone()).collect();
-    let Some([x0, y0, x1, y1]) = box_of(all.iter().filter_map(|shape| bounds(&shape[..1]))) else {
+    let Some([x0, y0, x1, y1]) = hull(all.iter().filter_map(|shape| bounds(&shape[..1]))) else {
         return all;
     };
     // A frame the other way around takes one from every winding.
     all.push(vec![vec![[x0, y0], [x0, y1], [x1, y1], [x1, y0]]]);
     all.overlay(&Region::new(), OverlayRule::Subject, FillRule::Positive)
-}
-
-/// The box around boxes.
-fn box_of(boxes: impl Iterator<Item = Flat>) -> Option<Flat> {
-    boxes.reduce(|a, b| {
-        [
-            a[0].min(b[0]),
-            a[1].min(b[1]),
-            a[2].max(b[2]),
-            a[3].max(b[3]),
-        ]
-    })
 }
 
 /// Takes the area that a net shares with an earlier one from it.
@@ -772,12 +780,9 @@ fn layout(
                 return None;
             }
             let metal = clipped(art.metal, area, &Region::new());
-            let boxes = || metal.iter().filter_map(|shape| bounds(&shape[..1]));
-            let Some(all) = box_of(boxes()) else { continue };
-            let boxes: Vec<_> = boxes().collect();
-            let meets = |t: &Flat| overlaps(&all, t) && boxes.iter().any(|b| overlaps(b, t));
+            let reach = Reach::of(&metal);
             let near: Region = (taken.iter().zip(&taken_boxes))
-                .filter(|(_, t)| t.as_ref().is_some_and(meets))
+                .filter(|(_, t)| t.as_ref().is_some_and(|t| reach.meets(t)))
                 .map(|(shape, _)| shape.clone())
                 .collect();
             let metal = less(&metal, &near);
@@ -816,10 +821,7 @@ fn layout(
 /// strip much narrower than two lines that count as one.
 fn is_piece(shape: &[Vec<Xy>]) -> bool {
     let area: f64 = shape.iter().map(|ring| crate::mesh::ring_area(ring)).sum();
-    let around: f64 = (shape.iter().flat_map(|ring| segments(ring)))
-        .map(|[a, b]| (b[0] - a[0]).hypot(b[1] - a[1]))
-        .sum();
-    area > LEAST_PIECE.max(around * SAME_LINE / 2.0)
+    area > LEAST_PIECE.max(perimeter(shape) * SAME_LINE / 2.0)
 }
 
 /// Joins sections that go on unchanged. Each shape of one that is left is a body: they touch where
@@ -1173,12 +1175,7 @@ impl Collector<'_> {
             }
         }
         let layers = board.copper_layers();
-        let is_known = |span: LayerSpan| {
-            is_through(span)
-                || (span.from != span.to
-                    && layers.contains(&span.from)
-                    && layers.contains(&span.to))
-        };
+        let is_known = |span: LayerSpan| is_through(span) || is_between(span, &layers);
         for (i, via) in board.vias.iter().enumerate() {
             if via.drill <= 0 {
                 self.note(Finding::ViaWithoutDrill { via: i });
@@ -1261,7 +1258,7 @@ impl Place {
             let [a, b] = [a, b].map(|p| [p[0] - from[0], p[1] - from[1]]);
             let twice = a[0] * b[1] - b[0] * a[1];
             area += twice / 2.0;
-            around += (b[0] - a[0]).hypot(b[1] - a[1]);
+            around += distance(a, b);
             sum = [0, 1].map(|k| sum[k] + (a[k] + b[k]) * twice / 6.0);
         }
         let [x, y] = sum.map(|v| v / area);
@@ -1390,7 +1387,7 @@ pub(super) fn bodies(
     let outline = board.outlines.first().map(|c| b.ring(c));
     let mut corners = outline.iter().flatten().copied();
     let first = corners.next().unwrap_or([0.0; 2]);
-    let second = corners.find(|p| (p[0] - first[0]).hypot(p[1] - first[1]) > SAME_LINE);
+    let second = corners.find(|p| distance(*p, first) > SAME_LINE);
     collector.number([first, second.unwrap_or([first[0] + 1.0, first[1]])]);
     Some(Bodies {
         solids: collector.solids,
