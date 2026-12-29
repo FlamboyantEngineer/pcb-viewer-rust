@@ -18,7 +18,7 @@ use super::pick::{ABOVE, Sight, head_length};
 use super::{DOT, Drawn, Glyphs, Part, Shape, VectorLayer, VectorPaint};
 use crate::field::gpu::{Coloured, Palettes};
 use crate::field::kept::{Kept, ROOM};
-use crate::glsl::{ContextId, Once, Program, filled, uniforms};
+use crate::glsl::{ContextId, Once, Program, adopt, filled, uniforms};
 use crate::scene3d::{Orphan, abandon};
 
 /// How many numbers each vertex attribute of an instance has.
@@ -253,13 +253,6 @@ fn keys(layers: &[&VectorLayer]) -> impl Iterator<Item = (u64, Part)> {
 }
 
 impl VectorGpu {
-    fn adopt(&mut self, context: ContextId) {
-        if self.context.as_ref() != Some(&context) {
-            *self = Self::default();
-            self.context = Some(context);
-        }
-    }
-
     /// Bytes of the arrows, lines and dots.
     pub fn size(&self) -> usize {
         self.instances.size() + self.palettes.size()
@@ -394,7 +387,7 @@ impl VectorGpu {
         if self.context.is_none() && layers.is_empty() {
             return;
         }
-        self.adopt(ContextId::of(gl));
+        adopt(self, &ContextId::of(gl), |g| &mut g.context);
         if layers.is_empty() || self.prepare(gl).is_some() {
             self.upload(gl, layers);
         }

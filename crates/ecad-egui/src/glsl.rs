@@ -1,4 +1,4 @@
-//! Building the shader programs of the 2D and 3D views.
+//! The shader programs of the 2D and 3D views, and what else all painters with OpenGL do alike.
 #![expect(
     unsafe_code,
     clippy::undocumented_unsafe_blocks,
@@ -6,7 +6,7 @@
 )]
 
 use std::any::Any;
-use std::sync::{Arc, Weak};
+use std::sync::{Arc, Mutex, Weak};
 
 use egui_glow::glow::{self, HasContext as _};
 
@@ -130,9 +130,67 @@ pub(crate) fn filled(gl: &glow::Context, target: u32, bytes: &[u8]) -> Option<gl
     }
 }
 
+/// A texture without a picture yet, whose texels are read as they are. It is bound to the first unit.
+pub(crate) fn texel_texture(gl: &glow::Context) -> Option<glow::Texture> {
+    unsafe {
+        let made = gl.create_texture().ok()?;
+        gl.active_texture(glow::TEXTURE0);
+        gl.bind_texture(glow::TEXTURE_2D, Some(made));
+        for (name, value) in [
+            (glow::TEXTURE_MIN_FILTER, glow::NEAREST),
+            (glow::TEXTURE_MAG_FILTER, glow::NEAREST),
+            (glow::TEXTURE_WRAP_S, glow::CLAMP_TO_EDGE),
+            (glow::TEXTURE_WRAP_T, glow::CLAMP_TO_EDGE),
+        ] {
+            gl.tex_parameter_i32(glow::TEXTURE_2D, name, value as i32);
+        }
+        Some(made)
+    }
+}
+
+/// Starts `objects` afresh on another context than the one at `place`: those made so far mean nothing there.
+/// They are left to their own context.
+pub(crate) fn adopt<T: Default>(
+    objects: &mut T,
+    context: &ContextId,
+    place: fn(&mut T) -> &mut Option<ContextId>,
+) {
+    if place(objects).as_ref() != Some(context) {
+        *objects = T::default();
+        *place(objects) = Some(context.clone());
+    }
+}
+
+/// Has `gpu`, which a view shares with its callbacks, paint over `rect` when egui comes to it. The host
+/// asked what `is_refused` tells before that, so another frame is asked for when it changes.
+pub(crate) fn paint_with<G: Send + 'static>(
+    painter: &egui::Painter,
+    rect: egui::Rect,
+    gpu: &Arc<Mutex<G>>,
+    is_refused: fn(&G) -> bool,
+    paint: impl Fn(&mut G, &Arc<glow::Context>) + Send + Sync + 'static,
+) {
+    let (gpu, ctx) = (Arc::clone(gpu), painter.ctx().clone());
+    let callback = egui_glow::CallbackFn::new(move |_, painter| {
+        let Ok(mut gpu) = gpu.lock() else {
+            return;
+        };
+        crate::scene3d::free_orphans(painter.gl());
+        let before = is_refused(&gpu);
+        paint(&mut gpu, painter.gl());
+        if is_refused(&gpu) != before {
+            ctx.request_repaint();
+        }
+    });
+    painter.add(egui::PaintCallback {
+        rect,
+        callback: Arc::new(callback),
+    });
+}
+
 /// Compiles and links a program for the GLSL version of `gl`, with `attributes` bound to
 /// locations 0, 1, 2… Logs what the driver says and frees everything when a step fails.
-pub(crate) fn compile(
+fn compile(
     gl: &glow::Context,
     name: &str,
     vertex: &str,
@@ -193,7 +251,7 @@ pub(crate) fn compile(
 
 #[cfg(test)]
 mod tests {
-    use super::{ContextId, Once};
+    use super::{ContextId, Once, adopt};
     use std::sync::Arc;
 
     #[test]
@@ -205,6 +263,18 @@ mod tests {
         assert!(made.is_refused() && made.take().is_none());
         assert_eq!(made.get_or(|| Some(2)), Some(&2));
         assert_eq!(made.get_or(|| None), Some(&2));
+    }
+
+    #[test]
+    fn what_was_made_on_another_context_is_not_used() {
+        let [first, second] = [Arc::new(1_u8), Arc::new(2_u8)];
+        let mut objects = (None, 0);
+        for (context, before) in [(&first, 0), (&first, 7), (&second, 0), (&first, 0)] {
+            let id = ContextId::of(context);
+            adopt(&mut objects, &id, |o| &mut o.0);
+            assert!(objects.0 == Some(id) && objects.1 == before);
+            objects.1 = 7;
+        }
     }
 
     #[test]

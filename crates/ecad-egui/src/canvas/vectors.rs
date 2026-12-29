@@ -11,6 +11,7 @@ use crate::camera::Camera2d;
 use crate::field::vectors::gpu::VectorGpu;
 use crate::field::vectors::pick::{Sight, pick};
 use crate::field::vectors::{self, Drawn, VectorLayer, VectorProbe};
+use crate::glsl::paint_with;
 use crate::scene3d::{Remembered, Scene3dData};
 
 /// The arrows and lines of a 2D view.
@@ -114,27 +115,20 @@ impl DrawingView {
         };
         let shown = self.shown_vectors(v);
         let sight = self.vector_sight(v, rect);
-        let (layers, gpu) = (Arc::clone(&v.layers), Arc::clone(&v.gpu));
-        let ctx = painter.ctx().clone();
-        let density = ctx.pixels_per_point();
-        let paint = egui_glow::CallbackFn::new(move |_, painter| {
-            let Ok(mut gpu) = gpu.lock() else {
-                return;
-            };
-            crate::scene3d::free_orphans(painter.gl());
-            let drawn: Vec<&VectorLayer> = shown.iter().map(|i| &*layers[*i].0).collect();
-            let before = gpu.is_unavailable();
-            gpu.begin(painter.gl(), &drawn);
-            let drawn: Vec<Drawn<'_>> = drawn.into_iter().map(Drawn::from).collect();
-            gpu.paint(painter.gl(), &drawn, &sight, density);
-            if gpu.is_unavailable() != before {
-                ctx.request_repaint();
-            }
-        });
-        painter.add(egui::PaintCallback {
+        let layers = Arc::clone(&v.layers);
+        let density = painter.ctx().pixels_per_point();
+        paint_with(
+            painter,
             rect,
-            callback: Arc::new(paint),
-        });
+            &v.gpu,
+            VectorGpu::is_unavailable,
+            move |gpu, gl| {
+                let drawn: Vec<&VectorLayer> = shown.iter().map(|i| &*layers[*i].0).collect();
+                gpu.begin(gl, &drawn);
+                let drawn: Vec<Drawn<'_>> = drawn.into_iter().map(Drawn::from).collect();
+                gpu.paint(gl, &drawn, &sight, density);
+            },
+        );
     }
 }
 
