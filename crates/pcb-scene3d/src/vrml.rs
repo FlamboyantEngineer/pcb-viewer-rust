@@ -10,7 +10,7 @@ use crate::Material;
 use crate::gzip::unpacked;
 use crate::loaders::{LoadedModel, ModelError, usable};
 use crate::math::{
-    IDENTITY, Mat4, apply, cross, dot, mul, normal_transform, normalize, scale, sub, translate,
+    IDENTITY, Mat4, add, apply, cross, dot, mul, normal_transform, normalize, scale, sub, translate,
 };
 use crate::mesh::Mesh;
 
@@ -30,29 +30,28 @@ const WORK_PER_BYTE: usize = 100;
 /// a face that would is drawn as a fan.
 const MAX_WORK: usize = 20_000_000;
 
-#[derive(Debug, Clone, PartialEq)]
-enum Tok {
-    Word(String),
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Tok<'a> {
+    Word(&'a str),
     Num(f64),
     Str,
     Open(char),
     Close(char),
 }
 
-fn tokenize(text: &str) -> Vec<Tok> {
+fn tokenize(text: &str) -> Vec<Tok<'_>> {
     let mut out = Vec::new();
-    let mut chars = text.chars().peekable();
-    while let Some(&c) = chars.peek() {
+    let mut chars = text.chars();
+    loop {
+        let rest = chars.as_str();
+        let Some(c) = chars.next() else {
+            return out;
+        };
         match c {
             '#' => {
-                for c in chars.by_ref() {
-                    if matches!(c, '\n' | '\r') {
-                        break;
-                    }
-                }
+                chars.find(|c| matches!(c, '\n' | '\r'));
             }
             '"' => {
-                chars.next();
                 let mut escaped = false;
                 for c in chars.by_ref() {
                     if escaped {
@@ -65,34 +64,22 @@ fn tokenize(text: &str) -> Vec<Tok> {
                 }
                 out.push(Tok::Str);
             }
-            '{' | '[' => {
-                chars.next();
-                out.push(Tok::Open(c));
-            }
-            '}' | ']' => {
-                chars.next();
-                out.push(Tok::Close(c));
-            }
-            c if c.is_whitespace() || c == ',' => {
-                chars.next();
-            }
+            '{' | '[' => out.push(Tok::Open(c)),
+            '}' | ']' => out.push(Tok::Close(c)),
+            c if c.is_whitespace() || c == ',' => {}
             _ => {
-                let mut w = String::new();
-                while let Some(&c) = chars.peek() {
-                    if c.is_whitespace() || matches!(c, ',' | '{' | '}' | '[' | ']' | '"' | '#') {
-                        break;
-                    }
-                    w.push(c);
-                    chars.next();
-                }
-                match w.parse::<f64>() {
-                    Ok(v) if !w.starts_with(|c: char| c.is_alphabetic()) => out.push(Tok::Num(v)),
-                    _ => out.push(Tok::Word(w)),
-                }
+                let is_end = |c: char| {
+                    c.is_whitespace() || matches!(c, ',' | '{' | '}' | '[' | ']' | '"' | '#')
+                };
+                let (word, behind) = rest.split_at(rest.find(is_end).unwrap_or(rest.len()));
+                chars = behind.chars();
+                out.push(match word.parse() {
+                    Ok(v) if !c.is_alphabetic() => Tok::Num(v),
+                    _ => Tok::Word(word),
+                });
             }
         }
     }
-    out
 }
 
 /// Nodes only refer to earlier entries. Dropping the arena never follows a
@@ -100,41 +87,41 @@ fn tokenize(text: &str) -> Vec<Tok> {
 type NodeId = usize;
 
 #[derive(Debug, Default)]
-struct Node {
-    kind: String,
+struct Node<'a> {
+    kind: &'a str,
     /// The name that `DEF` gives it.
-    name: String,
-    fields: HashMap<String, Value>,
+    name: &'a str,
+    fields: HashMap<&'a str, Value<'a>>,
 }
 
 #[derive(Debug)]
-enum Value {
+enum Value<'a> {
     Nums(Vec<f64>),
     /// Nodes; a `USE` shares its definition rather than copying it.
     Nodes(Vec<NodeId>),
     /// A single word, such as `TRUE` or `FALSE`.
-    Word(String),
+    Word(&'a str),
     Other,
 }
 
-struct Parser {
-    toks: Vec<Tok>,
+struct Parser<'a> {
+    toks: Vec<Tok<'a>>,
     pos: usize,
-    nodes: Vec<Node>,
-    defs: HashMap<String, NodeId>,
+    nodes: Vec<Node<'a>>,
+    defs: HashMap<&'a str, NodeId>,
     /// Nesting of [`Parser::node`] calls.
     depth: usize,
     /// Set when the nesting passed [`MAX_DEPTH`]: the model is not read.
     too_deep: bool,
 }
 
-impl Parser {
-    fn peek(&self) -> Option<&Tok> {
-        self.toks.get(self.pos)
+impl<'a> Parser<'a> {
+    fn peek(&self) -> Option<Tok<'a>> {
+        self.toks.get(self.pos).copied()
     }
 
-    fn next(&mut self) -> Option<Tok> {
-        let t = self.toks.get(self.pos).cloned();
+    fn next(&mut self) -> Option<Tok<'a>> {
+        let t = self.peek();
         self.pos += 1;
         t
     }
@@ -156,37 +143,37 @@ impl Parser {
         let Some(Tok::Word(w)) = self.next() else {
             return None;
         };
-        match w.as_str() {
+        match w {
             "USE" => {
                 let Some(Tok::Word(name)) = self.next() else {
                     return None;
                 };
-                self.defs.get(&name).copied()
+                self.defs.get(name).copied()
             }
             "DEF" => {
                 let Some(Tok::Word(name)) = self.next() else {
                     return None;
                 };
                 let n = self.node()?;
-                self.nodes[n].name.clone_from(&name);
+                self.nodes[n].name = name;
                 self.defs.insert(name, n);
                 Some(n)
             }
             _ => {
-                if self.peek() != Some(&Tok::Open('{')) {
+                if self.peek() != Some(Tok::Open('{')) {
                     return None;
                 }
                 self.pos += 1;
                 let mut node = Node {
                     kind: w,
-                    name: String::new(),
+                    name: "",
                     fields: HashMap::new(),
                 };
                 loop {
                     match self.next() {
                         None | Some(Tok::Close('}')) => break,
                         Some(Tok::Word(field)) => {
-                            if matches!(field.as_str(), "ROUTE" | "PROTO" | "EXTERNPROTO") {
+                            if matches!(field, "ROUTE" | "PROTO" | "EXTERNPROTO") {
                                 continue;
                             }
                             let v = self.value();
@@ -202,12 +189,12 @@ impl Parser {
         }
     }
 
-    fn value(&mut self) -> Value {
-        match self.peek().cloned() {
+    fn value(&mut self) -> Value<'a> {
+        match self.peek() {
             Some(Tok::Num(_)) => {
                 let mut v = Vec::new();
                 while let Some(Tok::Num(x)) = self.peek() {
-                    v.push(*x);
+                    v.push(x);
                     self.pos += 1;
                 }
                 Value::Nums(v)
@@ -217,7 +204,7 @@ impl Parser {
                 let mut nums = Vec::new();
                 let mut nodes = Vec::new();
                 loop {
-                    match self.peek().cloned() {
+                    match self.peek() {
                         None => break,
                         Some(Tok::Close(']')) => {
                             self.pos += 1;
@@ -257,7 +244,7 @@ impl Parser {
                 }
             }
             Some(Tok::Str) => {
-                while self.peek() == Some(&Tok::Str) {
+                while self.peek() == Some(Tok::Str) {
                     self.pos += 1;
                 }
                 Value::Other
@@ -270,7 +257,7 @@ impl Parser {
     }
 }
 
-impl Node {
+impl<'a> Node<'a> {
     fn nums(&self, name: &str) -> Option<&[f64]> {
         match self.fields.get(name) {
             Some(Value::Nums(v)) => Some(v),
@@ -281,8 +268,8 @@ impl Node {
     /// A boolean field (`TRUE` / `FALSE`), when present.
     fn flag(&self, name: &str) -> Option<bool> {
         match self.fields.get(name) {
-            Some(Value::Word(w)) if w == "TRUE" => Some(true),
-            Some(Value::Word(w)) if w == "FALSE" => Some(false),
+            Some(Value::Word("TRUE")) => Some(true),
+            Some(Value::Word("FALSE")) => Some(false),
             _ => None,
         }
     }
@@ -294,7 +281,7 @@ impl Node {
         }
     }
 
-    fn child<'a>(&self, nodes: &'a [Node], name: &str) -> Option<&'a Node> {
+    fn child<'n>(&self, nodes: &'n [Node<'a>], name: &str) -> Option<&'n Node<'a>> {
         self.nodes(name).first().map(|&id| &nodes[id])
     }
 }
@@ -352,9 +339,9 @@ pub fn read(bytes: &[u8], unit_mm: f64) -> Result<LoadedModel, ModelError> {
     // identifier can multiply the size of the original file.
     for (mesh, owner) in w.out.meshes.iter_mut().zip(w.owners) {
         if let Some(id) = owner {
-            let name = &p.nodes[id].name;
+            let name = p.nodes[id].name;
             if !name.is_empty() && name.len() <= 256 {
-                mesh.name.clone_from(name);
+                name.clone_into(&mut mesh.name);
             }
         }
     }
@@ -498,7 +485,7 @@ fn shape(nodes: &[Node], id: NodeId, m: &Mat4, w: &mut Walk) {
     // A name must be given once only, so that a second material of the finish has a number.
     let finish = material.and_then(|m| {
         let name = m.name.trim_end_matches(|c: char| c.is_ascii_digit());
-        crate::refine::finish(name.strip_suffix('_').unwrap_or(&m.name))
+        crate::refine::finish(name.strip_suffix('_').unwrap_or(m.name))
     });
     // The mesh of one colour; colours of a `Color` node replace the diffuse colour.
     let mesh_for =
@@ -518,9 +505,17 @@ fn shape(nodes: &[Node], id: NodeId, m: &Mat4, w: &mut Walk) {
                 out.meshes.len() - 1
             })
         };
-    let colors = Colors::of(nodes, geom);
+    let colors = Attribute::of(
+        nodes,
+        geom,
+        ["color", "color", "colorIndex", "colorPerVertex"],
+    );
     let (turn, mirrored) = normal_transform(m);
-    let given = Normals::of(nodes, geom, turn);
+    let given = Attribute::of(
+        nodes,
+        geom,
+        ["normal", "vector", "normalIndex", "normalPerVertex"],
+    );
     let world: Vec<[f64; 3]> = points
         .as_chunks::<3>()
         .0
@@ -585,7 +580,7 @@ fn shape(nodes: &[Node], id: NodeId, m: &Mat4, w: &mut Walk) {
         let cut = corners.len() <= 3 || w.afford(corners.len().saturating_pow(2) / 4);
         for t in triangulate(&corners, own, cut) {
             let [a, b, c] = t.map(|k| f.corners[k]);
-            let color = colors.triangle([a, b, c], f.ordinal).unwrap_or(diffuse);
+            let color = triangle_color(&colors, [a, b, c], f.ordinal).unwrap_or(diffuse);
             let mi = mesh_for(&mut w.out, &mut w.by_color, color);
             if mi == w.owners.len() {
                 w.owners.push(Some(id));
@@ -594,10 +589,12 @@ fn shape(nodes: &[Node], id: NodeId, m: &Mat4, w: &mut Walk) {
             }
             let mesh = &mut w.out.meshes[mi];
             let p = [a, b, c].map(|k| world[k.0]);
-            if given.any() || smoothed.is_some() {
+            if !given.values.is_empty() || smoothed.is_some() {
                 let normal = |k: usize| {
                     let given = given.get(f.corners[k], f.ordinal);
-                    given.or_else(|| smoothed.as_ref().and_then(|s| s[k]))
+                    given
+                        .and_then(|n| turned(&turn, n))
+                        .or_else(|| smoothed.as_ref().and_then(|s| s[k]))
                 };
                 mesh.triangle_with_normals(p, t.map(normal));
             } else {
@@ -652,91 +649,28 @@ fn has_three_points(corners: &[(usize, usize)]) -> bool {
     second.is_some_and(|second| others.any(|p| p != second))
 }
 
-/// The colours of an `IndexedFaceSet`'s `Color` node (VRML 97, 6.23): per vertex (the
-/// default) through `colorIndex` or else `coordIndex`, or per face through `colorIndex` or
-/// else the face's number.
-struct Colors<'a> {
-    rgb: &'a [[f64; 3]],
+/// What an `IndexedFaceSet` says of its corners or faces in a `Color` or `Normal` node (VRML 97, 6.23): per
+/// vertex (the default) through an index of its own or else `coordIndex`, or per face through that index
+/// or else the face's number.
+struct Attribute<'a> {
+    values: &'a [[f64; 3]],
     index: &'a [f64],
     per_vertex: bool,
 }
 
-impl<'a> Colors<'a> {
-    fn of(nodes: &'a [Node], geom: &'a Node) -> Self {
-        let rgb = geom
-            .child(nodes, "color")
-            .and_then(|c| c.nums("color"))
-            .map_or(&[][..], |v| v.as_chunks::<3>().0);
+impl<'a> Attribute<'a> {
+    /// `names` are those of the node, its list, the index and the flag.
+    fn of(nodes: &'a [Node], geom: &'a Node, names: [&str; 4]) -> Self {
+        let [node, list, index, per_vertex] = names;
+        let values = geom.child(nodes, node).and_then(|c| c.nums(list));
         Self {
-            rgb,
-            index: geom.nums("colorIndex").unwrap_or_default(),
-            per_vertex: geom.flag("colorPerVertex") != Some(false),
+            values: values.map_or(&[], |v| v.as_chunks::<3>().0),
+            index: geom.nums(index).unwrap_or_default(),
+            per_vertex: geom.flag(per_vertex) != Some(false),
         }
     }
 
-    fn get(&self, i: Option<f64>) -> Option<[f64; 3]> {
-        let i = i.filter(|i| *i >= 0.0)? as usize;
-        self.rgb.get(i).copied()
-    }
-
-    /// The colour of a triangle: its face's, or the mean of its corners' (a mesh has one
-    /// colour per material, so a per-vertex gradient becomes one colour per triangle).
-    fn triangle(&self, corners: [(usize, usize); 3], ordinal: usize) -> Option<[f64; 3]> {
-        if self.rgb.is_empty() {
-            return None;
-        }
-        if !self.per_vertex {
-            let i = if self.index.is_empty() {
-                Some(ordinal as f64)
-            } else {
-                self.index.get(ordinal).copied()
-            };
-            return self.get(i);
-        }
-        let mut sum = [0.0; 3];
-        for (point, j) in corners {
-            let i = if self.index.is_empty() {
-                Some(point as f64)
-            } else {
-                self.index.get(j).copied()
-            };
-            let c = self.get(i)?;
-            sum = [sum[0] + c[0], sum[1] + c[1], sum[2] + c[2]];
-        }
-        Some(sum.map(|v| v / 3.0))
-    }
-}
-
-/// The normals of an `IndexedFaceSet`'s `Normal` node (VRML 97, 6.23), which replace those of
-/// `creaseAngle`: per vertex (the default) through `normalIndex` or else `coordIndex`, or per
-/// face through `normalIndex` or else the face's number.
-struct Normals<'a> {
-    vectors: &'a [[f64; 3]],
-    index: &'a [f64],
-    per_vertex: bool,
-    /// Turns a normal of the file into one of the model, column-major.
-    turn: [f64; 9],
-}
-
-impl<'a> Normals<'a> {
-    fn of(nodes: &'a [Node], geom: &'a Node, turn: [f64; 9]) -> Self {
-        let vectors = geom
-            .child(nodes, "normal")
-            .and_then(|c| c.nums("vector"))
-            .map_or(&[][..], |v| v.as_chunks::<3>().0);
-        Self {
-            vectors,
-            index: geom.nums("normalIndex").unwrap_or_default(),
-            per_vertex: geom.flag("normalPerVertex") != Some(false),
-            turn,
-        }
-    }
-
-    fn any(&self) -> bool {
-        !self.vectors.is_empty()
-    }
-
-    /// The normal at a face's corner, given as (point index, position in `coordIndex`).
+    /// The value at a face's corner, given as (point index, position in `coordIndex`).
     fn get(&self, (point, j): (usize, usize), ordinal: usize) -> Option<[f64; 3]> {
         let (direct, through) = if self.per_vertex {
             (point, j)
@@ -748,13 +682,34 @@ impl<'a> Normals<'a> {
         } else {
             self.index.get(through).copied().filter(|i| *i >= 0.0)? as usize
         };
-        let n = self.vectors.get(i)?;
-        let m = &self.turn;
-        let turned = [0, 1, 2].map(|k| m[k] * n[0] + m[3 + k] * n[1] + m[6 + k] * n[2]);
-        // A vector too long to measure has no direction either.
-        let length2 = dot(turned, turned);
-        (length2 > 0.0 && length2.is_finite()).then_some(turned)
+        self.values.get(i).copied()
     }
+}
+
+/// The colour of a triangle: its face's, or the mean of its corners' (a mesh has one
+/// colour per material, so a per-vertex gradient becomes one colour per triangle).
+fn triangle_color(
+    colors: &Attribute,
+    corners: [(usize, usize); 3],
+    ordinal: usize,
+) -> Option<[f64; 3]> {
+    if !colors.per_vertex {
+        return colors.get(corners[0], ordinal);
+    }
+    let mut sum = [0.0; 3];
+    for corner in corners {
+        sum = add(sum, colors.get(corner, ordinal)?);
+    }
+    Some(sum.map(|v| v / 3.0))
+}
+
+/// A normal of the file in the model. `turn` is the column-major matrix of [`normal_transform`].
+fn turned(turn: &[f64; 9], n: [f64; 3]) -> Option<[f64; 3]> {
+    let m = turn;
+    let turned = [0, 1, 2].map(|k| m[k] * n[0] + m[3 + k] * n[1] + m[6 + k] * n[2]);
+    // A vector too long to measure has no direction either.
+    let length2 = dot(turned, turned);
+    (length2 > 0.0 && length2.is_finite()).then_some(turned)
 }
 
 /// The Newell normal of a polygon: its area times two along its unit normal.
