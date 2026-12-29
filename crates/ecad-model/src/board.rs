@@ -278,6 +278,15 @@ pub struct Board {
         serde(default, skip_serializing_if = "crate::length::Lengths::is_empty")
     )]
     pub lengths: crate::length::Lengths,
+    /// What the source says about lands and holes beside their geometry. Empty where the reader has none.
+    #[cfg_attr(
+        feature = "serde",
+        serde(
+            default,
+            skip_serializing_if = "crate::fabrication::FabricationData::is_empty"
+        )
+    )]
+    pub fabrication: crate::fabrication::FabricationData,
 }
 
 /// A contour of the board that an edge belongs to.

@@ -6,11 +6,16 @@ use i_overlay::float::single::SingleFloatOverlay;
 use crate::geometry::{Contour, Coord, PathSegment, Point, Polygon, Shape, arc_steps};
 
 /// A point in millimetres.
-type Xy = [f64; 2];
+pub(super) type Xy = [f64; 2];
 
 /// Shapes, each a counter-clockwise outline and its clockwise holes. They may overlap.
 #[derive(Debug, Clone, Default)]
-pub(super) struct Region(Vec<Vec<Vec<Xy>>>);
+pub(super) struct Region {
+    shapes: Vec<Vec<Vec<Xy>>>,
+    /// Whether no two shapes overlap or touch, so that [`Region::merged`] and [`Region::area`] have nothing to join. That
+    /// takes seconds for a plane with many holes.
+    is_merged: bool,
+}
 
 fn xy(p: Point) -> Xy {
     [p.x as f64 / 1e6, p.y as f64 / 1e6]
@@ -107,7 +112,22 @@ fn bounds<'a>(rings: impl IntoIterator<Item = &'a Vec<Xy>>) -> [f64; 4] {
 
 impl Region {
     pub fn is_empty(&self) -> bool {
-        self.0.is_empty()
+        self.shapes.is_empty()
+    }
+
+    fn one(ring: Vec<Xy>) -> Self {
+        Self {
+            shapes: vec![vec![ring]],
+            is_merged: true,
+        }
+    }
+
+    /// Some of the shapes of this one, which overlap no more than all of them.
+    fn some(&self, shapes: Vec<Vec<Vec<Xy>>>) -> Self {
+        Self {
+            shapes,
+            is_merged: self.is_merged,
+        }
     }
 
     /// What one ring encloses by the non-zero rule, whichever way it turns or crosses itself.
@@ -116,7 +136,10 @@ impl Region {
             return Self::default();
         }
         let none: Vec<Vec<Vec<Xy>>> = Vec::new();
-        Self(vec![vec![ring]].overlay(&none, OverlayRule::Subject, FillRule::NonZero))
+        Self {
+            shapes: vec![vec![ring]].overlay(&none, OverlayRule::Subject, FillRule::NonZero),
+            is_merged: true,
+        }
     }
 
     pub fn contour(contour: &Contour, tolerance: f64) -> Self {
@@ -127,7 +150,7 @@ impl Region {
         if diameter <= 0 {
             return Self::default();
         }
-        Self(vec![vec![disc(center, diameter as f64 / 2.0, tolerance)]])
+        Self::one(disc(center, diameter as f64 / 2.0, tolerance))
     }
 
     /// An outline, less every hole in it. Holes may overlap or leave the outline.
@@ -158,11 +181,12 @@ impl Region {
         }
         let mut out = Self::default();
         for line in shape.lines(tolerance) {
-            let before = out.0.len();
+            let before = out.shapes.len();
             let moves = line.array_windows::<2>().filter(|[a, b]| a != b);
-            out.0
-                .extend(moves.map(|&[a, b]| vec![stadium(a, b, width, tolerance)]));
-            if out.0.len() == before
+            for &[a, b] in moves {
+                out.add(Self::one(stadium(a, b, width, tolerance)));
+            }
+            if out.shapes.len() == before
                 && let Some(&dot) = line.first()
             {
                 out.add(Self::circle(dot, width, tolerance));
@@ -192,11 +216,19 @@ impl Region {
     }
 
     pub fn add(&mut self, mut other: Self) {
-        self.0.append(&mut other.0);
+        self.is_merged = match (self.is_empty(), other.is_empty()) {
+            (true, _) => other.is_merged,
+            (false, true) => self.is_merged,
+            (false, false) => false,
+        };
+        self.shapes.append(&mut other.shapes);
     }
 
     fn overlay(&self, other: &Self, rule: OverlayRule) -> Self {
-        Self(self.0.overlay(&other.0, rule, FillRule::NonZero))
+        Self {
+            shapes: self.shapes.overlay(&other.shapes, rule, FillRule::NonZero),
+            is_merged: true,
+        }
     }
 
     #[must_use]
@@ -215,20 +247,232 @@ impl Region {
     /// Takes `other` away. Shapes that no part of it comes near stay as they are, which keeps artwork with many
     /// clear objects quick.
     pub fn erase(&mut self, other: &Self) {
-        let b = bounds(other.0.iter().flatten());
-        let (near, far) = std::mem::take(&mut self.0).into_iter().partition(|shape| {
+        let b = bounds(other.shapes.iter().flatten());
+        let whole = std::mem::take(self);
+        let is_near = |shape: &Vec<Vec<Xy>>| {
             let a = bounds(shape);
             a[0] <= b[2] && b[0] <= a[2] && a[1] <= b[3] && b[1] <= a[3]
-        });
-        self.0 = far;
-        self.add(Self(near).less(other));
+        };
+        let is_merged = whole.is_merged;
+        let (shapes, far) = whole.shapes.into_iter().partition(is_near);
+        *self = Self {
+            shapes: far,
+            is_merged,
+        };
+        self.add(Self { shapes, is_merged }.less(other));
     }
 
     /// The area, with overlapping shapes counted once.
     pub fn area(&self) -> f64 {
-        let merged = self.overlay(&Self::default(), OverlayRule::Subject);
-        let rings = merged.0.iter().flatten();
+        if !self.is_merged {
+            return self.merged().area();
+        }
         // An empty sum of floats is -0.
-        rings.fold(0.0, |sum, r| sum + doubled_area(r)) / 2.0
+        self.rings().fold(0.0, |sum, r| sum + doubled_area(r)) / 2.0
+    }
+}
+
+/// The place of a corner on the board.
+pub(super) fn point([x, y]: Xy) -> Point {
+    Point::from_mm(x, y)
+}
+
+impl Region {
+    /// The same area without shapes that overlap or touch: each is one connected piece with its holes.
+    #[must_use]
+    pub fn merged(&self) -> Self {
+        if self.is_merged {
+            return self.clone();
+        }
+        self.overlay(&Self::default(), OverlayRule::Subject)
+    }
+
+    /// Every connected piece of a [merged](Region::merged) region.
+    pub fn pieces(&self) -> impl Iterator<Item = Self> + '_ {
+        let shapes = self.shapes.iter();
+        shapes.map(|shape| self.some(vec![shape.clone()]))
+    }
+
+    /// The holes of the shapes, each as an area of its own.
+    pub fn cavities(&self) -> Vec<Self> {
+        let holes = self.shapes.iter().flat_map(|shape| shape.iter().skip(1));
+        holes
+            .map(|ring| Self::one(ring.iter().rev().copied().collect()))
+            .collect()
+    }
+
+    /// The outlines, each shape's own first, then its holes, in millimetres. An outline turns counter-clockwise and a
+    /// hole clockwise, so the area is on the left of every edge.
+    pub fn rings(&self) -> impl Iterator<Item = &[Xy]> {
+        self.shapes.iter().flatten().map(Vec::as_slice)
+    }
+
+    /// The areas inside the outer outlines, or those of the holes in them.
+    #[must_use]
+    pub fn enclosing(&self, holes: bool) -> Self {
+        let rings = self.rings().filter(|r| (doubled_area(r) < 0.0) == holes);
+        Self {
+            shapes: rings.map(|r| vec![r.to_vec()]).collect(),
+            is_merged: false,
+        }
+    }
+
+    /// The same area with those holes filled that `is_filled` picks by their boundary.
+    #[must_use]
+    pub fn filled(&self, mut is_filled: impl FnMut(&[Xy]) -> bool) -> Self {
+        let shapes = self.shapes.iter().map(|shape| {
+            let holes = shape.iter().skip(1).filter(|hole| !is_filled(hole));
+            shape.iter().take(1).chain(holes).cloned().collect()
+        });
+        // A shape can lie in a hole of another one.
+        Self {
+            shapes: shapes.collect(),
+            is_merged: false,
+        }
+    }
+
+    /// Up to `most` places just inside the boundary, spread evenly over its edges.
+    pub fn places_inside(&self, most: usize) -> Vec<Xy> {
+        /// Far enough from the edge to be clear of rounding, millimetres.
+        const INSIDE: f64 = 2e-3;
+        let count = self.rings().map(<[Xy]>::len).sum::<usize>();
+        let every = count.div_ceil(most.max(1)).max(1);
+        let edges = self.edges().step_by(every);
+        edges
+            .filter_map(|[a, b]| {
+                let (dx, dy) = (b[0] - a[0], b[1] - a[1]);
+                let long = dx.hypot(dy);
+                let inward = INSIDE / long;
+                (long > 0.0).then(|| {
+                    [
+                        f64::midpoint(a[0], b[0]) - dy * inward,
+                        f64::midpoint(a[1], b[1]) + dx * inward,
+                    ]
+                })
+            })
+            .collect()
+    }
+
+    /// The edges of all rings. The area is on the left of each.
+    pub fn edges(&self) -> impl Iterator<Item = [Xy; 2]> + '_ {
+        self.rings()
+            .flat_map(|r| r.iter().copied().zip(r.iter().copied().cycle().skip(1)))
+            .map(|(a, b)| [a, b])
+    }
+
+    /// The length of the boundary of a [merged](Region::merged) region, millimetres.
+    pub fn perimeter(&self) -> f64 {
+        self.edges()
+            .map(|[a, b]| (b[0] - a[0]).hypot(b[1] - a[1]))
+            .sum()
+    }
+
+    /// `[min x, min y, max x, max y]`, millimetres. The minimum is above the maximum for an empty region.
+    pub fn bounds(&self) -> [f64; 4] {
+        bounds(self.shapes.iter().flatten())
+    }
+
+    /// The shapes whose box comes within `margin` millimetres of `box_`, for work on a part of a large region.
+    #[must_use]
+    pub fn near(&self, box_: [f64; 4], margin: f64) -> Self {
+        let is_near = |shape: &&Vec<Vec<Xy>>| {
+            let a = bounds(shape.iter());
+            a[0] <= box_[2] + margin
+                && box_[0] - margin <= a[2]
+                && a[1] <= box_[3] + margin
+                && box_[1] - margin <= a[3]
+        };
+        self.some(self.shapes.iter().filter(is_near).cloned().collect())
+    }
+
+    /// Whether a place in millimetres is inside a [merged](Region::merged) region.
+    pub fn contains(&self, [x, y]: Xy) -> bool {
+        self.edges().fold(false, |inside, [a, b]| {
+            let crosses = (a[1] > y) != (b[1] > y);
+            inside ^ (crosses && x < a[0] + (y - a[1]) * (b[0] - a[0]) / (b[1] - a[1]))
+        })
+    }
+
+    /// The centre of area of a [merged](Region::merged) region, millimetres. `None` without an area.
+    pub fn centroid(&self) -> Option<Xy> {
+        let &[ox, oy] = self.rings().next()?.first()?;
+        let sums = self.edges().fold([0.0; 3], |[area, mx, my], [a, b]| {
+            let ([ax, ay], [bx, by]) = ([a[0] - ox, a[1] - oy], [b[0] - ox, b[1] - oy]);
+            let cross = ax * by - bx * ay;
+            [area + cross, mx + (ax + bx) * cross, my + (ay + by) * cross]
+        });
+        let [doubled, mx, my] = sums;
+        (doubled > 0.0).then(|| [ox + mx / (3.0 * doubled), oy + my / (3.0 * doubled)])
+    }
+}
+
+/// The area of a region and its first and second moments about a place, in powers of a millimetre.
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub(super) struct Moments {
+    pub area: f64,
+    /// The integrals of x and y.
+    pub first: Xy,
+    /// The integrals of x², y² and xy.
+    pub second: [f64; 3],
+}
+
+impl Moments {
+    /// These with `factor` times the `other` ones, which have the same place.
+    #[must_use]
+    pub fn plus(self, other: Self, factor: f64) -> Self {
+        let sum = |a: f64, b: f64| b.mul_add(factor, a);
+        Self {
+            area: sum(self.area, other.area),
+            first: [0, 1].map(|k| sum(self.first[k], other.first[k])),
+            second: [0, 1, 2].map(|k| sum(self.second[k], other.second[k])),
+        }
+    }
+}
+
+impl Region {
+    /// The moments of a [merged](Region::merged) region about `place`. They are exact for its polygons.
+    pub fn moments(&self, place: Xy) -> Moments {
+        let mut sum = Moments::default();
+        for [a, b] in self.edges() {
+            let ([ax, ay], [bx, by]) = (
+                [a[0] - place[0], a[1] - place[1]],
+                [b[0] - place[0], b[1] - place[1]],
+            );
+            let cross = ax * by - bx * ay;
+            let triangle = Moments {
+                area: 0.5,
+                first: [(ax + bx) / 6.0, (ay + by) / 6.0],
+                second: [
+                    (ax * ax + ax * bx + bx * bx) / 12.0,
+                    (ay * ay + ay * by + by * by) / 12.0,
+                    (ax * by + 2.0 * (ax * ay + bx * by) + bx * ay) / 24.0,
+                ],
+            };
+            sum = sum.plus(triangle, cross);
+        }
+        sum
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// PV-STAT-10.1: a filled shape and its holes add up, and both turn as areas do.
+    #[test]
+    fn shapes_come_apart_into_what_they_enclose_and_their_holes() {
+        let rect = |x: f64, w: f64| {
+            let corners = [Point::from_mm(x, x), Point::from_mm(x + w, x + w)];
+            Region::contour(&Contour::rect(corners[0], corners[1]), 1000.0)
+        };
+        let mut plate = rect(0.0, 10.0).less(&rect(2.0, 5.0));
+        plate.add(rect(3.0, 1.0));
+        let plate = plate.merged();
+        let holes = plate.cavities();
+        assert_eq!(holes.len(), 1);
+        assert!((holes[0].area() - 25.0).abs() < 1e-6);
+        assert_eq!(plate.filled(|_| true).rings().count(), 2);
+        assert!((plate.filled(|_| true).area() - 100.0).abs() < 1e-6);
+        assert!((plate.area() - 76.0).abs() < 1e-6);
     }
 }

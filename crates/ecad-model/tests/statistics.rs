@@ -564,3 +564,25 @@ fn statistics_are_saved_as_json() {
     assert!(json.contains(r#""holes":["via-0"]"#), "{json}");
     assert_eq!(serde_json::from_str::<BoardStatistics>(&json).unwrap(), s);
 }
+
+/// PV-BOARD-13.1, 13.5: the records of a source are saved with the board, and a board without any is read.
+#[cfg(feature = "serde")]
+#[test]
+fn fabrication_records_are_saved() {
+    let mut board = Board::new(2);
+    let plain = serde_json::to_string(&board).unwrap();
+    assert!(!plain.contains("fabrication"));
+    assert_eq!(serde_json::from_str::<Board>(&plain).unwrap(), board);
+    board.fabrication.thickness = Some(1_600_000);
+    board
+        .fabrication
+        .holes
+        .push(ecad_model::fabrication::HoleRecord {
+            plating: ecad_model::fabrication::Evidence::Stated,
+            tented: Some([true, false]),
+            source: Some(0),
+            ..ecad_model::fabrication::HoleRecord::new(Owner::Hole(0))
+        });
+    let saved = serde_json::to_string(&board).unwrap();
+    assert_eq!(serde_json::from_str::<Board>(&saved).unwrap(), board);
+}
