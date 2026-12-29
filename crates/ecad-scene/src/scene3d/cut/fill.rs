@@ -3,7 +3,7 @@
 use std::collections::HashMap;
 
 use ecad_field::cut::ON_PLANE;
-use ecad_field::geometry::{V3, dot, sub};
+use ecad_field::geometry::{V3, dot};
 use ecad_field::{CutLine, Level, Plane, Transform, cut_faces, cut_lines, join_lines};
 use ecad_model::plane2d::{self, along, cross, distance, less, ring_contains};
 use pcb_scene3d::math::{IDENTITY, bounds};
