@@ -14,7 +14,7 @@ use super::{BufferKey, CpuMesh};
 use crate::field::Surroundings;
 use crate::field::gpu::FieldGpu;
 use crate::field::vectors::gpu::VectorGpu;
-use crate::glsl::{ContextId, Once, Program, filled, uniforms};
+use crate::glsl::{ContextId, Once, Program, adopt, filled, texel_texture, uniforms};
 
 /// What a GPU upload of a scene does, decided without a GL context.
 #[derive(Debug, Default, PartialEq)]
@@ -110,21 +110,13 @@ impl RowTexture {
     /// when the driver has no texture.
     fn fill(&mut self, gl: &glow::Context, mut rows: Vec<Row>) -> Option<()> {
         let target = glow::TEXTURE_2D;
-        unsafe { gl.active_texture(glow::TEXTURE0) };
         if self.texture.is_none() {
-            let made = unsafe { gl.create_texture().ok()? };
-            self.texture = Some(made);
-            unsafe { gl.bind_texture(target, Some(made)) };
-            for (name, value) in [
-                (glow::TEXTURE_MIN_FILTER, glow::NEAREST),
-                (glow::TEXTURE_MAG_FILTER, glow::NEAREST),
-                (glow::TEXTURE_WRAP_S, glow::CLAMP_TO_EDGE),
-                (glow::TEXTURE_WRAP_T, glow::CLAMP_TO_EDGE),
-            ] {
-                unsafe { gl.tex_parameter_i32(target, name, value as i32) };
-            }
+            self.texture = Some(texel_texture(gl)?);
         } else {
-            unsafe { gl.bind_texture(target, self.texture) };
+            unsafe {
+                gl.active_texture(glow::TEXTURE0);
+                gl.bind_texture(target, self.texture);
+            }
         }
         rows.resize(rows.len().next_multiple_of(ROWS_IN_LINE), [0.0; 32]);
         if self.rows == rows {
@@ -381,13 +373,9 @@ impl Gpu {
         });
     }
 
-    /// Starts afresh on another context: the objects made so far mean nothing there. They
-    /// are left to their own context.
+    /// Starts afresh on another context.
     fn adopt(&mut self, context: &ContextId) {
-        if self.context.as_ref() != Some(context) {
-            *self = Self::default();
-            self.context = Some(context.clone());
-        }
+        adopt(self, context, |g| &mut g.context);
     }
 
     /// Brings the buffers up to what a frame shows, as far as [`BUDGET`] allows.
