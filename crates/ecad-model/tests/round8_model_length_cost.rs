@@ -29,7 +29,7 @@ fn row(pieces: Coord, step: Coord, width: Coord) -> Board {
                 width: mm(1.0),
                 height: mm(1.0),
             },
-            copper: Some(LayerSpan { from: TOP, to: TOP }),
+            copper: Some(LayerSpan::on(TOP)),
             net: Some(0),
             ..Default::default()
         });

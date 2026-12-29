@@ -13,7 +13,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::geometry::{
     BBox, Color, Contour, Coord, FontFamily, HAlign, PathSegment, Point, Point3, Polygon, Shape,
-    Size, Stroke, Text, VAlign, inset_points, normalize_degrees, signed_area, span,
+    Size, Stroke, Text, VAlign, finite_angle, inset_points, normalize_degrees, signed_area, span,
 };
 use crate::layer::{Layer, LayerInfo, LayerSpan, Side, StackEntry};
 
@@ -74,10 +74,7 @@ impl FlatRegion {
     pub(crate) fn new(polygon: &Polygon, tolerance: f64) -> Self {
         let ring = |c: &Contour| {
             let points = c.flatten(tolerance);
-            let mut bbox = BBox::EMPTY;
-            for p in &points {
-                bbox.include(*p);
-            }
+            let bbox = points.iter().copied().collect();
             (points, bbox)
         };
         Self {
@@ -96,11 +93,7 @@ impl FlatRegion {
     /// Whether a board point lies inside the outline and outside every hole.
     pub fn contains_point(&self, point: Point) -> bool {
         let inside = |(points, bounds): &(Vec<Point>, BBox)| {
-            if point.x < bounds.min.x
-                || point.x > bounds.max.x
-                || point.y < bounds.min.y
-                || point.y > bounds.max.y
-            {
+            if !bounds.contains(point) {
                 return false;
             }
             points
@@ -583,7 +576,7 @@ impl Board {
             if let Some(drill) = p.drill {
                 drill.include_bounds(&mut b, p.position, p.rotation);
             }
-            p.include_copper(&mut b);
+            b.union(&p.copper_bbox());
         }
         for t in &self.tracks {
             t.include_bounds(&mut b);
@@ -592,7 +585,7 @@ impl Board {
             v.include_bounds(&mut b);
         }
         for g in &self.graphics {
-            b.union(&grown(g.shape.bbox(), g.stroke.width.max(0) / 2));
+            g.include_bounds(&mut b);
         }
         for z in &self.zones {
             z.include_bounds(&mut b);
@@ -618,7 +611,7 @@ impl Board {
         }
         for p in &self.pads {
             if p.copper.is_some() && selected(p.component, p.net) {
-                p.include_copper(&mut b);
+                b.union(&p.copper_bbox());
             }
         }
         for t in &self.tracks {
@@ -633,7 +626,7 @@ impl Board {
         }
         for g in &self.graphics {
             if selected(g.component, g.net) && g.adds_copper(self) {
-                b.union(&grown(g.shape.bbox(), g.stroke.width.max(0) / 2));
+                g.include_bounds(&mut b);
             }
         }
         for z in &self.zones {
@@ -652,6 +645,15 @@ impl Board {
             thickness: crate::layer::DEFAULT_BOARD_THICKNESS,
             copper_layer_count: copper_layers,
             ..Self::default()
+        }
+    }
+
+    /// [`Board::thickness`], or [`DEFAULT_BOARD_THICKNESS`](crate::layer::DEFAULT_BOARD_THICKNESS) when it is not known.
+    pub fn thickness_or_default(&self) -> Coord {
+        if self.thickness > 0 {
+            self.thickness
+        } else {
+            crate::layer::DEFAULT_BOARD_THICKNESS
         }
     }
 
@@ -967,12 +969,12 @@ impl Component {
             Side::Top => local,
             Side::Bottom => Point::new(local.x, local.y.saturating_neg()),
         };
-        self.position + p.rotated(Point::ZERO, finite(self.rotation))
+        self.position + p.rotated(Point::ZERO, finite_angle(self.rotation))
     }
 
     /// The inverse of [`Component::local_to_board`]: a board point in the footprint's own frame.
     pub fn board_to_local(&self, board: Point) -> Point {
-        let p = (board - self.position).rotated(Point::ZERO, -finite(self.rotation));
+        let p = (board - self.position).rotated(Point::ZERO, -finite_angle(self.rotation));
         match self.side {
             Side::Top => p,
             Side::Bottom => Point::new(p.x, p.y.saturating_neg()),
@@ -1111,11 +1113,20 @@ pub struct Model3d {
 impl Model3d {
     /// A model from a path with an identity transform.
     pub fn from_path(path: &str) -> Self {
+        let path = path.to_owned();
+        Self::new(ModelFormat::from_path(&path), ModelSource::Path { path })
+    }
+
+    /// A model from the bytes of its file with an identity transform.
+    pub fn embedded(name: impl Into<String>, format: ModelFormat, data: Arc<[u8]>) -> Self {
+        let name = name.into();
+        Self::new(format, ModelSource::Embedded { name, data })
+    }
+
+    fn new(format: ModelFormat, source: ModelSource) -> Self {
         Self {
-            source: ModelSource::Path {
-                path: path.to_owned(),
-            },
-            format: ModelFormat::from_path(path),
+            source,
+            format,
             offset: Point3::default(),
             rotation: [0.0; 3],
             scale: [1.0; 3],
@@ -1241,11 +1252,6 @@ fn round_chamfered_rect(
     Contour { start, segments }
 }
 
-/// `degrees`, or 0 when it is not finite.
-fn finite(degrees: f64) -> f64 {
-    if degrees.is_finite() { degrees } else { 0.0 }
-}
-
 /// The corners of a `w` by `h` box centred on `o`. They stop at the ends of the [`Coord`] range.
 fn box_around(o: Point, w: Coord, h: Coord) -> (Point, Point) {
     let half = Point::new(w / 2, h / 2);
@@ -1336,18 +1342,8 @@ fn split_slits(outline: &[Point]) -> Option<Vec<Polygon>> {
 
 /// Whether the loop `inner` lies inside `outer`, given that the two do not cross.
 fn ring_inside(inner: &[Point], outer: &[Point]) -> bool {
-    let bounds = |ring: &[Point]| {
-        let mut b = BBox::EMPTY;
-        for p in ring {
-            b.include(*p);
-        }
-        b
-    };
-    let (i, o) = (bounds(inner), bounds(outer));
-    o.min.x <= i.min.x
-        && o.min.y <= i.min.y
-        && o.max.x >= i.max.x
-        && o.max.y >= i.max.y
+    let bounds = |ring: &[Point]| ring.iter().copied().collect::<BBox>();
+    bounds(outer).contains_box(&bounds(inner))
         && inner.iter().all(|p| {
             // A vertex on the edge of `outer` does not decide.
             crate::outline::point_in_polygon(*p, outer)
@@ -1537,10 +1533,7 @@ impl PadCopper {
                 let mut placed = polygons.clone();
                 if o != Point::ZERO {
                     for poly in &mut placed {
-                        poly.outline.translate(o);
-                        for hole in &mut poly.holes {
-                            hole.translate(o);
-                        }
+                        poly.move_points(&|p| p + o, false);
                     }
                 }
                 if margin == 0 {
@@ -1607,27 +1600,15 @@ fn offset_custom(poly: &Polygon, margin: Coord, tolerance: f64) -> Vec<Polygon> 
         .collect()
 }
 
-impl Pad {
-    /// Adds the placed copper of every layer.
-    fn include_copper(&self, bounds: &mut BBox) {
-        // A top override can be smaller than the default used on the other layers.
-        let base = PadCopper {
-            shape: self.shape.clone(),
-            size: self.size,
-            offset: Point::ZERO,
-        };
-        let others = self.layer_overrides.iter().map(|(_, c)| c);
-        for copper in std::iter::once(&base).chain(others) {
-            for poly in self.placed_polygons(copper, 0) {
-                bounds.union(&poly.outline.bbox());
-            }
-        }
-    }
-}
-
 impl Track {
     fn include_bounds(&self, bounds: &mut BBox) {
         bounds.union(&grown(self.shape.bbox(), self.width / 2));
+    }
+}
+
+impl Graphic {
+    fn include_bounds(&self, bounds: &mut BBox) {
+        bounds.union(&grown(self.shape.bbox(), self.stroke.width.max(0) / 2));
     }
 }
 
@@ -1662,13 +1643,13 @@ impl Zone {
 impl Drill {
     /// Centre of the drilled aperture in board coordinates, including its rotated offset.
     pub fn center(&self, position: Point, rotation: f64) -> Point {
-        position + self.offset.rotated(Point::ZERO, finite(rotation))
+        position + self.offset.rotated(Point::ZERO, finite_angle(rotation))
     }
 
     fn axis(&self, center: Point, rotation: f64) -> Option<(Point, Point, f64)> {
         let len = self.slot_length.filter(|&l| l > self.diameter)?;
         let half = len.saturating_sub(self.diameter) / 2;
-        let angle = finite(finite(rotation) + finite(self.slot_rotation));
+        let angle = finite_angle(finite_angle(rotation) + finite_angle(self.slot_rotation));
         let a = (center - Point::new(half, 0)).rotated(center, angle);
         let b = (center + Point::new(half, 0)).rotated(center, angle);
         Some((a, b, angle))
@@ -1907,6 +1888,29 @@ impl Default for Pad {
 }
 
 impl Pad {
+    /// The copper on every layer without an override of its own, in the pad's own frame.
+    pub fn own_copper(&self) -> PadCopper {
+        PadCopper {
+            shape: self.shape.clone(),
+            size: self.size,
+            offset: Point::ZERO,
+        }
+    }
+
+    /// The box around the placed copper of every layer, without the hole. Empty for a pad without a size.
+    pub fn copper_bbox(&self) -> BBox {
+        let mut bounds = BBox::EMPTY;
+        // A top override can be smaller than the default used on the other layers.
+        let base = self.own_copper();
+        let others = self.layer_overrides.iter().map(|(_, c)| c);
+        for copper in std::iter::once(&base).chain(others) {
+            for poly in self.placed_polygons(copper, 0) {
+                bounds.union(&poly.outline.bbox());
+            }
+        }
+        bounds
+    }
+
     /// Whether a plated barrel can carry current between this pad's copper layers.
     pub fn has_plated_hole(&self) -> bool {
         self.kind != PadKind::NonPlated && self.drill.is_some_and(|d| d.plated && d.diameter > 0)
@@ -1923,11 +1927,7 @@ impl Pad {
         }
         let copper = match self.layer_overrides.iter().find(|(l, _)| *l == layer) {
             Some((_, c)) => c.clone(),
-            None => PadCopper {
-                shape: self.shape.clone(),
-                size: self.size,
-                offset: Point::ZERO,
-            },
+            None => self.own_copper(),
         };
         if let Some(drill) = &self.drill
             && !self.has_plated_hole()
@@ -1941,15 +1941,8 @@ impl Pad {
     /// Shape for the solder mask and stencil on this side, including layer overrides.
     /// A stencil-only pad can have geometry even when there is no copper on that side.
     pub fn surface_geometry(&self, side: Side) -> PadCopper {
-        let layer = match side {
-            Side::Top => Layer::TOP_COPPER,
-            Side::Bottom => Layer::BOTTOM_COPPER,
-        };
-        self.copper_on(layer).unwrap_or_else(|| PadCopper {
-            shape: self.shape.clone(),
-            size: self.size,
-            offset: Point::ZERO,
-        })
+        self.copper_on(Layer::outer_copper(side))
+            .unwrap_or_else(|| self.own_copper())
     }
 
     /// Shape of the solder mask opening on this side, before the mask margin. A plated hole
@@ -1961,11 +1954,9 @@ impl Pad {
     pub fn mask_geometry(&self, side: Side) -> PadCopper {
         let geometry = self.surface_geometry(side);
         match &self.drill {
-            Some(drill) if self.has_plated_hole() && geometry.within_hole(drill) => PadCopper {
-                shape: self.shape.clone(),
-                size: self.size,
-                offset: Point::ZERO,
-            },
+            Some(drill) if self.has_plated_hole() && geometry.within_hole(drill) => {
+                self.own_copper()
+            }
             _ => geometry,
         }
     }
@@ -1988,24 +1979,13 @@ impl Pad {
         margin_y: Coord,
     ) -> Vec<Polygon> {
         let mut polygons = copper.polygons_with_margins(margin_x, margin_y);
-        let (sin, cos) = finite(self.rotation).to_radians().sin_cos();
-        let place = |p: &mut Point| {
+        let (sin, cos) = finite_angle(self.rotation).to_radians().sin_cos();
+        let place = |p: Point| {
             let (x, y) = (p.x as f64, p.y as f64);
-            *p = self.position + Point::from_f64(x * cos - y * sin, x * sin + y * cos);
+            self.position + Point::from_f64(x * cos - y * sin, x * sin + y * cos)
         };
         for poly in &mut polygons {
-            for contour in std::iter::once(&mut poly.outline).chain(&mut poly.holes) {
-                place(&mut contour.start);
-                for segment in &mut contour.segments {
-                    match segment {
-                        PathSegment::Line { to } => place(to),
-                        PathSegment::Arc { center, to, .. } => {
-                            place(center);
-                            place(to);
-                        }
-                    }
-                }
-            }
+            poly.move_points(&place, false);
         }
         polygons
     }
@@ -2037,6 +2017,15 @@ impl Pad {
         self.paste[side as usize]
     }
 
+    /// The opening of the solder mask on `side` in board coordinates: empty where the mask covers the pad, otherwise
+    /// [`Pad::mask_geometry`] grown by [`Pad::mask_margin`], which counts as 0 when missing.
+    pub fn mask_polygons(&self, side: Side) -> Vec<Polygon> {
+        if !self.mask_open(side) {
+            return Vec::new();
+        }
+        self.placed_polygons(&self.mask_geometry(side), self.mask_margin.unwrap_or(0))
+    }
+
     /// The stencil aperture on `side` in board coordinates: empty without paste there,
     /// otherwise [`Pad::surface_geometry`] grown per axis by [`Pad::paste_margins`]. The one
     /// rule the 2D paste layer and the 3D paste share.
@@ -2065,7 +2054,8 @@ impl BoardText {
             } else {
                 x
             };
-            self.text.position + Point::new(x, y).rotated(Point::ZERO, finite(self.text.rotation))
+            self.text.position
+                + Point::new(x, y).rotated(Point::ZERO, finite_angle(self.text.rotation))
         };
         let mut text = self.text.clone();
         text.style.h_align = frame.horizontal;
@@ -2178,7 +2168,7 @@ impl PadCopper {
         let half =
             (drill.slot_length.unwrap_or(0).max(drill.diameter) - drill.diameter) as f64 / 2.0;
         let (sin, cos) = if half > 0.0 {
-            finite(drill.slot_rotation).to_radians().sin_cos()
+            finite_angle(drill.slot_rotation).to_radians().sin_cos()
         } else {
             (0.0, 1.0)
         };
@@ -2362,13 +2352,8 @@ impl Via {
     /// `None` for an open via and for a mix the standard has no type for.
     pub fn ipc4761(&self) -> Option<Ipc4761> {
         // A side the via does not reach is `Covered` too, but nothing tents it there.
-        let tented = [Side::Top, Side::Bottom].map(|side| {
-            let outer = match side {
-                Side::Top => Layer::TOP_COPPER,
-                Side::Bottom => Layer::BOTTOM_COPPER,
-            };
-            self.span.contains(outer) && self.tented(side)
-        });
+        let tented = [Side::Top, Side::Bottom]
+            .map(|side| self.span.contains(Layer::outer_copper(side)) && self.tented(side));
         self.protection.ipc4761(tented)
     }
 }
@@ -3001,7 +2986,7 @@ impl Hole {
         Some(Pad {
             kind: PadKind::NonPlated,
             position: self.drill.center(self.position, 0.0),
-            rotation: normalize_degrees(finite(rotation)),
+            rotation: normalize_degrees(finite_angle(rotation)),
             shape: slot_length.map_or(PadShape::Circle, |_| PadShape::Oval),
             size: Size::new(slot_length.unwrap_or(width), width),
             copper: Some(LayerSpan::THROUGH),
@@ -3060,10 +3045,7 @@ mod model_tests {
         assert!(change(|h| h.drill.plated = true).is_none());
         assert!(change(|h| h.drill.diameter = 0).is_none());
         let blind = |h: &mut Hole| {
-            h.span = Some(LayerSpan {
-                from: Layer::TOP_COPPER,
-                to: Layer::TOP_COPPER,
-            });
+            h.span = Some(LayerSpan::on(Layer::TOP_COPPER));
         };
         assert!(change(blind).is_none());
     }
@@ -3428,6 +3410,41 @@ mod model_tests {
         );
     }
 
+    #[test]
+    fn a_mask_opening_grows_by_the_margin_and_a_closed_mask_has_none() {
+        let mut pad = Pad {
+            position: Point::from_mm(5.0, 5.0),
+            shape: PadShape::Rect,
+            size: Size::new(mm(2.0), mm(1.0)),
+            mask: [true, false],
+            ..Pad::default()
+        };
+        assert_eq!(pad.own_copper(), pad.surface_geometry(Side::Top));
+        let around = |w: f64, h: f64| {
+            let half = Point::from_mm(w / 2.0, h / 2.0);
+            BBox::from_iter([pad.position - half, pad.position + half])
+        };
+        let (own, open) = (around(2.0, 1.0), around(2.2, 1.2));
+        assert_eq!(pad.copper_bbox(), own);
+        assert_eq!(pad.mask_polygons(Side::Top)[0].outline.bbox(), own);
+        pad.mask_margin = Some(mm(0.1));
+        assert_eq!(pad.mask_polygons(Side::Top)[0].outline.bbox(), open);
+        assert_eq!(pad.mask_polygons(Side::Bottom), []);
+        assert_eq!(pad.copper_bbox(), own);
+    }
+
+    #[test]
+    fn an_embedded_model_is_placed_like_one_from_a_file() {
+        let data: Arc<[u8]> = b"ISO-10303-21;"[..].into();
+        let model = Model3d::embedded("a.step", ModelFormat::Step, data.clone());
+        let name = "a.step".to_owned();
+        let of_file = Model3d {
+            source: ModelSource::Embedded { name, data },
+            ..Model3d::from_path("a.step")
+        };
+        assert_eq!(model, of_file);
+    }
+
     /// KP6-2: a plated pad whose outer land was removed keeps its full mask opening, while
     /// its copper there is the bare hole. A real land override still shapes the opening.
     #[test]
@@ -3495,10 +3512,7 @@ mod model_tests {
         let pad = Pad {
             shape: PadShape::Rect,
             size: Size::new(mm(2.0), mm(1.0)),
-            copper: Some(LayerSpan {
-                from: Layer::TOP_COPPER,
-                to: Layer::TOP_COPPER,
-            }),
+            copper: Some(LayerSpan::on(Layer::TOP_COPPER)),
             paste: [true, false],
             paste_margin: Some(-mm(0.05)),
             paste_margin_ratio: Some(-0.1),
@@ -4006,10 +4020,7 @@ mod tests {
         pad["copper"] = serde_json::json!({"from":{"kind":"copper","index":0},"to":{"kind":"copper","index":0}});
         assert_eq!(
             serde_json::from_value::<Pad>(pad).unwrap().copper,
-            Some(LayerSpan {
-                from: Layer::TOP_COPPER,
-                to: Layer::TOP_COPPER
-            })
+            Some(LayerSpan::on(Layer::TOP_COPPER))
         );
 
         let zone = Zone {

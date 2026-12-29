@@ -187,10 +187,7 @@ impl Way<'_> {
     }
 
     fn polygon(&self, polygon: &Polygon) -> Polygon {
-        Polygon {
-            outline: self.contour(&polygon.outline),
-            holes: polygon.holes.iter().map(|h| self.contour(h)).collect(),
-        }
+        polygon.mapped(|p| self.point(p), self.is_over())
     }
 
     fn shape(&self, shape: &Shape) -> Shape {
@@ -365,10 +362,7 @@ fn turn_over(shape: &mut PadShape) {
         PadShape::Custom { polygons } => {
             let over = |p: Point| Point::new(p.x, p.y.saturating_neg());
             for polygon in polygons {
-                polygon.outline = polygon.outline.mapped(over, true);
-                for hole in &mut polygon.holes {
-                    *hole = hole.mapped(over, true);
-                }
+                polygon.move_points(&over, true);
             }
         }
         PadShape::Circle

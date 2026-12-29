@@ -40,7 +40,7 @@ fn pad(b: &mut Board, part: usize, at: Point) -> usize {
             width: mm(1.0),
             height: mm(1.0),
         },
-        copper: Some(LayerSpan { from: TOP, to: TOP }),
+        copper: Some(LayerSpan::on(TOP)),
         net: Some(0),
         ..Default::default()
     });

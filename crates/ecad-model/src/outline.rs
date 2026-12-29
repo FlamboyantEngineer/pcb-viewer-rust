@@ -24,9 +24,11 @@ use std::cell::OnceCell;
 use std::collections::{HashMap, HashSet};
 
 use crate::geometry::{
-    BBox, Contour, Coord, MAX_ARC_STEPS, PathSegment, Point, Polygon, Shape, bezier_point,
-    finite_angle, flatten_arc_into, span,
+    BBox, Contour, Coord, MAX_ARC_STEPS, PathSegment, Point, Polygon, Shape, arc_point,
+    bezier_point, finite_angle, flatten_arc_into, span,
 };
+use crate::plane2d;
+use crate::sets::Sets;
 
 /// The chaining tolerance readers use for board-edge drawings: 10 µm, measured as a Euclidean
 /// distance between end points (KiCad's own default epsilon).
@@ -122,17 +124,6 @@ impl Edge {
 
 /// Lower end, upper end, and the centre and sweep bits of an arc.
 type EdgeKey = (Point, Point, Option<(Point, u64)>);
-
-fn arc_end_points(center: Point, radius: Coord, start_angle: f64, sweep: f64) -> (Point, Point) {
-    let at = |deg: f64| {
-        let (s, c) = deg.to_radians().sin_cos();
-        Point::from_f64(
-            center.x as f64 + radius as f64 * c,
-            center.y as f64 + radius as f64 * s,
-        )
-    };
-    (at(start_angle), at(start_angle + sweep))
-}
 
 /// The edges that still have to be chained, by end point. Equal end points form one node and the
 /// nodes are bucketed on a grid of the tolerance, so a lookup only visits the 3 × 3 cells around
@@ -485,19 +476,18 @@ fn shared_loops(edges: &[Edge], twice: &[bool], uses: &mut [u8], tolerance: Coor
     };
     let mut nodes: HashMap<Point, usize> = HashMap::new();
     let mut leaving: Vec<Vec<usize>> = Vec::new();
-    let mut group: Vec<usize> = Vec::new();
+    let mut groups = Sets::default();
     for (i, e) in edges.iter().enumerate().filter(|(_, e)| e.start != e.end) {
         let [a, b] = [(e.start, 2 * i), (e.end, 2 * i + 1)].map(|(at, h)| {
             let id = *nodes.entry(at).or_insert(leaving.len());
             if id == leaving.len() {
                 leaving.push(Vec::new());
-                group.push(id);
+                groups.add();
             }
             leaving[id].push(h);
             id
         });
-        let (a, b) = (root(&mut group, a), root(&mut group, b));
-        group[a] = b;
+        groups.join(a, b);
     }
     // The next edge of a face turns as far left as it can: at a node, the one clockwise of the
     // edge the face arrives by.
@@ -557,17 +547,17 @@ fn shared_loops(edges: &[Edge], twice: &[bool], uses: &mut [u8], tolerance: Coor
         })
         .collect();
     let takes = |h: usize| wanted.get(face_of[h]).copied().unwrap_or(false);
-    let mut refused = vec![false; group.len()];
+    let mut refused = vec![false; leaving.len()];
     for (i, e) in edges.iter().enumerate() {
         if !twice[i] && takes(2 * i) && takes(2 * i + 1) {
-            refused[root(&mut group, nodes[&e.start])] = true;
+            refused[groups.find(nodes[&e.start])] = true;
         }
     }
     let mut out = Vec::new();
     for (face, wanted) in faces.into_iter().zip(&wanted) {
         if let Some((around, contour)) = face
             && *wanted
-            && !refused[root(&mut group, nodes[&contour.start])]
+            && !refused[groups.find(nodes[&contour.start])]
         {
             for h in around {
                 uses[h / 2] += 1;
@@ -576,15 +566,6 @@ fn shared_loops(edges: &[Edge], twice: &[bool], uses: &mut [u8], tolerance: Coor
         }
     }
     out
-}
-
-/// The representative of `i` in a union-find forest, shortening the path to it.
-fn root(parent: &mut [usize], mut i: usize) -> usize {
-    while parent[i] != i {
-        parent[i] = parent[parent[i]];
-        i = parent[i];
-    }
-    i
 }
 
 /// How far the chords of a curve on a board edge may be from it: 1 µm, as in the area tests.
@@ -655,10 +636,9 @@ pub fn assemble_counted(shapes: &[Shape], tolerance: Coord) -> (Outlines, usize)
                 if sweep.abs() >= 359.999 {
                     closed.push(Contour::circle(*center, *radius));
                 } else if *radius > 0 && sweep != 0.0 {
-                    let (s, e) = arc_end_points(*center, *radius, start_angle, sweep);
                     edges.push(Edge {
-                        start: s,
-                        end: e,
+                        start: arc_point(*center, *radius, start_angle),
+                        end: arc_point(*center, *radius, start_angle + sweep),
                         arc: Some((*center, sweep)),
                     });
                 }
@@ -669,14 +649,10 @@ pub fn assemble_counted(shapes: &[Shape], tolerance: Coord) -> (Outlines, usize)
                 max,
                 corner_radius,
             } => {
-                let lo = Point::new(min.x.min(max.x), min.y.min(max.y));
-                let hi = Point::new(min.x.max(max.x), min.y.max(max.y));
-                closed.push(Contour::rounded_rect(lo, hi, *corner_radius));
+                let b = BBox::from_iter([*min, *max]);
+                closed.push(Contour::rounded_rect(b.min, b.max, *corner_radius));
             }
-            Shape::Polygon(p) => {
-                closed.push(p.outline.clone());
-                closed.extend(p.holes.iter().cloned());
-            }
+            Shape::Polygon(p) => closed.extend(p.rings().cloned()),
             Shape::Polyline { points } => {
                 for w in points.windows(2) {
                     push_line(&mut edges, w[0], w[1]);
@@ -851,14 +827,10 @@ const BANDS: usize = 64;
 impl Loop {
     fn new(contour: &Contour) -> Loop {
         let points = contour.flatten(CURVE_TOLERANCE);
-        let mut bbox = BBox::EMPTY;
-        for p in &points {
-            bbox.include(*p);
-        }
         let area = crate::geometry::signed_area(&points).abs();
         Loop {
+            bbox: points.iter().copied().collect(),
             points,
-            bbox,
             area,
             bands: OnceCell::new(),
         }
@@ -894,26 +866,14 @@ impl Loop {
 
     /// Whether `p` is within `distance` of an edge.
     fn near_edge(&self, p: Point, distance: f64) -> bool {
-        self.edges_at(p.y, distance).any(|(a, b)| {
-            let (dx, dy) = (span(a.x, b.x), span(a.y, b.y));
-            let (px, py) = (span(a.x, p.x), span(a.y, p.y));
-            let len = dx * dx + dy * dy;
-            let t = if len > 0.0 {
-                ((px * dx + py * dy) / len).clamp(0.0, 1.0)
-            } else {
-                0.0
-            };
-            (px - t * dx).hypot(py - t * dy) <= distance
-        })
+        self.edges_at(p.y, distance)
+            .any(|(a, b)| p.distance_to_segment(a, b) <= distance)
     }
 
     /// Whether `p` is inside, by the even-odd rule.
     fn encloses(&self, p: Point) -> bool {
         self.points.len() >= 3
-            && p.x >= self.bbox.min.x
-            && p.x <= self.bbox.max.x
-            && p.y >= self.bbox.min.y
-            && p.y <= self.bbox.max.y
+            && self.bbox.contains(p)
             && self
                 .edges_at(p.y, 0.0)
                 .filter(|&(a, b)| crosses_right_of(p, a, b))
@@ -925,7 +885,7 @@ impl Loop {
     /// Whether this contour contains the smaller `other`: any vertex of `other` is inside, or
     /// all of them are on the edge and so is a point inside `other`.
     fn contains(&self, other: &Loop) -> bool {
-        if self.area <= other.area || !boxes_meet(&self.bbox, &other.bbox) {
+        if self.area <= other.area || !self.bbox.meets(&other.bbox) {
             return false;
         }
         let margin = DEFAULT_TOLERANCE as f64;
@@ -976,10 +936,6 @@ impl Loop {
             .max_by(|a, b| (a[1] - a[0]).total_cmp(&(b[1] - b[0])))
             .map(|w| Point::from_f64(f64::midpoint(w[0], w[1]), y as f64))
     }
-}
-
-fn boxes_meet(a: &BBox, b: &BBox) -> bool {
-    a.min.x <= b.max.x && b.min.x <= a.max.x && a.min.y <= b.max.y && b.min.y <= a.max.y
 }
 
 /// Where a contour lies among others.
@@ -1083,7 +1039,7 @@ pub fn board_regions(outlines: &[Contour], cutouts: &[Contour]) -> Vec<BoardRegi
         }
         for r in &mut regions {
             let outline = &loops[r.outline];
-            if boxes_meet(&outline.bbox, &loops[k].bbox) && !loops[k].surrounds(outline) {
+            if outline.bbox.meets(&loops[k].bbox) && !loops[k].surrounds(outline) {
                 r.notches.push(k - n);
             }
         }
@@ -1125,10 +1081,8 @@ pub fn point_in_polygon(p: Point, poly: &[Point]) -> bool {
 
 /// Whether the edge from `a` to `b` crosses the ray that runs east from `p`.
 fn crosses_right_of(p: Point, a: Point, b: Point) -> bool {
-    let (px, py) = (p.x as f64, p.y as f64);
-    let (ax, ay) = (a.x as f64, a.y as f64);
-    let (bx, by) = (b.x as f64, b.y as f64);
-    (ay > py) != (by > py) && px < (bx - ax) * (py - ay) / (by - ay) + ax
+    let [p, a, b] = [p, a, b].map(|p| [p.x as f64, p.y as f64]);
+    plane2d::crosses_right_of([a, b], p)
 }
 
 /// Samples a cubic Bézier into `steps + 1` points.
@@ -1167,7 +1121,7 @@ pub fn arc_points(
     if !start_angle.is_finite() || !sweep.is_finite() {
         return vec![center];
     }
-    let (from, _) = arc_end_points(center, radius, start_angle, sweep);
+    let from = arc_point(center, radius, start_angle);
     let mut pts = vec![from];
     flatten_arc_into(&mut pts, center, from, sweep, tolerance);
     pts

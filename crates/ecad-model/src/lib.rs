@@ -75,9 +75,11 @@ pub mod nets;
 pub mod outline;
 pub mod owner;
 pub mod plane;
+pub mod plane2d;
 pub mod ratsnest;
 pub mod rules;
 pub mod schematic;
+pub mod sets;
 pub mod stackup;
 #[cfg(feature = "statistics")]
 pub mod statistics;

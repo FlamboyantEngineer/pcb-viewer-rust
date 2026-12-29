@@ -36,7 +36,7 @@ use std::collections::{BTreeMap, BinaryHeap, HashMap, HashSet};
 
 use crate::board::{Board, DiffPair, NetId, PinRef, ValueSource};
 use crate::geometry::Coord;
-use crate::layer::{DEFAULT_BOARD_THICKNESS, Layer};
+use crate::layer::Layer;
 
 pub mod delay;
 mod graph;
@@ -45,11 +45,13 @@ mod power;
 mod rows;
 
 pub use delay::{DelayModel, LayerDelay, TraceStructure};
+pub(crate) use graph::endpoints;
 pub use graph::track_length;
-pub(crate) use graph::{Sets, endpoints};
 pub(crate) use near::half;
 pub use power::is_power_net;
 pub use rows::{Row, RowKind, rows};
+
+pub(crate) use crate::sets::Sets;
 
 /// Nets with more pads than this are not measured (`skipped`), see [`LengthOptions`]. Every
 /// pad pair is stored, so the output grows with the square of this (64 pads: 2,016 pairs).
@@ -494,11 +496,7 @@ pub fn copper_heights(board: &Board) -> Vec<(Layer, f64)> {
         return heights;
     }
     let layers = board.copper_layers();
-    let thickness = if board.thickness > 0 {
-        board.thickness
-    } else {
-        DEFAULT_BOARD_THICKNESS
-    } as f64;
+    let thickness = board.thickness_or_default() as f64;
     let step = thickness / (layers.len().max(2) - 1) as f64;
     layers
         .into_iter()

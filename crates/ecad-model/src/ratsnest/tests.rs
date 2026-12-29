@@ -18,10 +18,7 @@ fn pad(layer: Layer, x: f64, y: f64) -> Pad {
         kind: PadKind::Smd,
         position: at(x, y),
         size: Size::new(mm(1.0), mm(1.0)),
-        copper: Some(LayerSpan {
-            from: layer,
-            to: layer,
-        }),
+        copper: Some(LayerSpan::on(layer)),
         net: Some(0),
         ..Pad::default()
     }

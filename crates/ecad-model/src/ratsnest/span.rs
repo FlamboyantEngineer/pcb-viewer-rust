@@ -2,7 +2,7 @@
 
 use crate::Owner;
 use crate::geometry::Point;
-use crate::length::Sets;
+use crate::sets::Sets;
 
 /// Where a line may end. The order is that of the point and then of the object, so that a result does not depend on how
 /// pieces are numbered.

@@ -47,7 +47,7 @@ fn random_net(r: &mut Random) -> Board {
                 width: mm(0.3) + r.below(4) * GRID,
                 height: mm(0.3) + r.below(4) * GRID,
             },
-            copper: Some(LayerSpan { from: l, to: l }),
+            copper: Some(LayerSpan::on(l)),
             net: Some(0),
             ..Default::default()
         };
@@ -91,10 +91,7 @@ fn random_net(r: &mut Random) -> Board {
             position: r.point(),
             diameter: mm(0.4),
             drill: mm(0.2),
-            span: LayerSpan {
-                from: layer(r),
-                to: layer(r),
-            },
+            span: LayerSpan::on(layer(r)),
             net: Some(0),
             mask: [ViaMask::Covered; 2],
             layer_diameters: Vec::new(),
