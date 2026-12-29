@@ -16,7 +16,6 @@ use crate::drills::is_through;
 use crate::loaders::{LoadedModel, MemoryModels, ModelKey, read_bytes};
 use crate::math::{IDENTITY, Mat4, is_mirrored, mul};
 use crate::mesh::{Xy, ring_area};
-use crate::regions::run_jobs;
 use crate::surface::{Region, bounds, clipped, combine, overlaps};
 use crate::{Builder, SceneOptions, build_scene, linear_to_srgb, mat};
 
@@ -244,7 +243,7 @@ impl Bodies<'_> {
                 }
             }
             let solids = by_region.remove(&section.index).unwrap_or_default();
-            let made = run_jobs(solids.len(), |i| self.solid(&solids[i], &masks));
+            let made = crate::jobs::run(solids.len(), |i| self.solid(&solids[i], &masks));
             self.add(made.into_iter().flatten());
         }
     }
