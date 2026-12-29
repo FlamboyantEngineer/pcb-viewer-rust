@@ -391,6 +391,92 @@ pub fn known_materials() -> Vec<KnownMaterial> {
     ]
 }
 
+/// The surface finishes this crate has a density for: the densities of the layers, together by volume where there are
+/// several. They hold for nominal thicknesses, and a shop's own can differ. See PV-BOARD-11.14.
+pub fn known_finishes() -> Vec<KnownMaterial> {
+    let finish = |name, density, source| KnownMaterial {
+        name: Cow::Borrowed(name),
+        source: Cow::Borrowed(source),
+        properties: MaterialProperties {
+            density_g_cm3: Some(density),
+            ..MaterialProperties::default()
+        },
+        ..KnownMaterial::default()
+    };
+    vec![
+        finish(
+            "ENIG",
+            8.1,
+            "4.5 µm nickel with 8 % phosphorus (7.9 g/cm³) and 0.07 µm gold (19.3 g/cm³)",
+        ),
+        finish(
+            "ENEPIG",
+            8.2,
+            "4.5 µm nickel with 8 % phosphorus (7.9 g/cm³), 0.15 µm palladium (12.0 g/cm³) and 0.05 µm gold (19.3 g/cm³)",
+        ),
+        finish(
+            "Hard gold",
+            11.0,
+            "2.5 µm nickel (8.9 g/cm³) and 0.8 µm hard gold (17.5 g/cm³, ASTM B488)",
+        ),
+        finish("Immersion silver", 10.5, "Silver"),
+        finish("Immersion tin", 7.3, "Tin"),
+        finish("HASL", 8.4, "Solder of 63 % tin and 37 % lead"),
+        finish(
+            "Lead-free HASL",
+            7.3,
+            "Solder of tin with 0.7 % copper; other alloys differ by about 1 %",
+        ),
+        finish(
+            "OSP",
+            1.3,
+            "Crystals of benzimidazole, which the film is based on; the film itself has no published density",
+        ),
+    ]
+}
+
+/// The name in [`known_finishes`] that a text stands for. A text that names several finishes names none.
+fn finish_name(text: &str) -> Option<&'static str> {
+    let text = text.to_lowercase();
+    let words: Vec<&str> = text.split(|c: char| !c.is_alphanumeric()).collect();
+    let joined = plain(&text);
+    let has = |known: &[&str]| words.iter().any(|w| known.contains(w));
+    let is_part = |known: &[&str]| known.iter().any(|k| joined.contains(k));
+
+    let palladium = is_part(&["enepig"]) || (is_part(&["palladium"]) && has(&["nickel", "ni"]));
+    let immersion_gold = has(&["enig"]) || (is_part(&["immersiongold"]) && !has(&["direct"]));
+    let no_lead = [
+        "leadfree",
+        "pbfree",
+        "nolead",
+        "unleaded",
+        "nonleaded",
+        "withoutlead",
+    ];
+    let is_lead_free = is_part(&no_lead) || has(&["lf", "rohs", "sac", "sac305", "sncu", "sn100c"]);
+    let has_lead = !is_lead_free && has(&["lead", "leaded", "pb", "snpb", "pbsn"]);
+    let has_tin = has(&["tin", "sn"]);
+    let is_levelled = is_part(&["hasl", "hotair"]) || has(&["hal"]);
+    let is_solder = is_levelled || is_lead_free || has_lead;
+    let found = [
+        (palladium, "ENEPIG"),
+        (immersion_gold && !palladium, "ENIG"),
+        (is_part(&["hardgold", "hardau"]), "Hard gold"),
+        (has(&["silver", "imag"]), "Immersion silver"),
+        (has_tin && !is_solder, "Immersion tin"),
+        (
+            is_solder && (is_lead_free || has_tin && !has_lead),
+            "Lead-free HASL",
+        ),
+        (is_solder && !is_lead_free && (has_lead || !has_tin), "HASL"),
+        (has(&["osp"]) || is_part(&["organicsolderability"]), "OSP"),
+    ];
+    let mut named = found
+        .into_iter()
+        .filter_map(|(is_it, name)| is_it.then_some(name));
+    named.next().filter(|_| named.next().is_none())
+}
+
 /// The letters and digits of a name, by which materials are told apart.
 fn plain(name: &str) -> String {
     let kept = name.chars().filter(|c| c.is_alphanumeric());
@@ -543,6 +629,34 @@ impl SurfaceFinish {
     /// What it looks like, by its name. [`Self::color`] says more where the source has it.
     pub fn kind(&self) -> FinishKind {
         FinishKind::of(&self.name)
+    }
+
+    /// The density of [`known_finishes`] for this finish, found by its name, or by its material where the name says
+    /// nothing. These are figures of the kind of finish and not of the design: show them as such.
+    pub fn known_material(&self) -> Option<KnownMaterial> {
+        let name = finish_name(&self.name).map(|name| match name {
+            // The process alone does not say which solder.
+            "HASL" => finish_name(&format!("{} {}", self.name, self.material)).unwrap_or(name),
+            _ => name,
+        });
+        let name = name.or_else(|| finish_name(&self.material))?;
+        known_finishes().into_iter().find(|m| m.name == name)
+    }
+
+    /// The usual thickness of this kind of finish, for the kinds of [`known_finishes`]. It is a rough figure: solder of
+    /// [`HASL`](Self::known_material) is anything from 1 to 40 µm. See PV-BOARD-11.15.
+    pub fn nominal_thickness(&self) -> Option<Coord> {
+        let nanometres = match self.known_material()?.name.as_ref() {
+            "ENIG" => 4_570,
+            "ENEPIG" => 4_700,
+            "Hard gold" => 3_300,
+            "Immersion silver" => 250,
+            "Immersion tin" => 1_200,
+            "HASL" | "Lead-free HASL" => 10_000,
+            "OSP" => 400,
+            _ => return None,
+        };
+        Some(nanometres)
     }
 }
 
@@ -1022,6 +1136,77 @@ mod tests {
                 ..SurfaceFinish::default()
             };
             assert_eq!(finish.kind(), kind, "{name}");
+        }
+    }
+
+    /// PV-BOARD-11.15
+    #[test]
+    fn every_known_finish_has_a_nominal_thickness() {
+        for known in known_finishes() {
+            let finish = SurfaceFinish {
+                name: known.name.to_string(),
+                ..SurfaceFinish::default()
+            };
+            assert_eq!(finish.known_material().as_ref(), Some(&known));
+            let thickness = finish.nominal_thickness();
+            assert!(
+                thickness.is_some_and(|t| (250..=10_000).contains(&t)),
+                "{}",
+                known.name
+            );
+        }
+        assert_eq!(SurfaceFinish::default().nominal_thickness(), None);
+    }
+
+    /// PV-BOARD-11.14
+    #[test]
+    fn a_finish_has_the_density_of_its_kind() {
+        for (name, material, density) in [
+            ("ENIG", "", Some(8.1)),
+            ("Immersion gold", "", Some(8.1)),
+            ("Electroless nickel / immersion gold", "", Some(8.1)),
+            ("ENEPIG", "", Some(8.2)),
+            (
+                "Electroless nickel, electroless palladium, immersion gold",
+                "",
+                Some(8.2),
+            ),
+            ("Hard gold", "", Some(11.0)),
+            ("Immersion silver", "", Some(10.5)),
+            ("Immersion tin", "", Some(7.3)),
+            ("HASL", "", Some(8.4)),
+            ("HAL SnPb", "", Some(8.4)),
+            ("Hot air levelled, tin-lead", "", Some(8.4)),
+            ("HASL", "PbSn", Some(8.4)),
+            ("HASL", "Sn", Some(7.3)),
+            ("HASL", "Lead-free solder", Some(7.3)),
+            ("HAL lead-free", "", Some(7.3)),
+            ("LF HASL", "", Some(7.3)),
+            ("Pb-free HASL", "PbSn", Some(7.3)),
+            ("HT_OSP", "", Some(1.3)),
+            ("", "PbSn", Some(8.4)),
+            ("Surface finish", "ENIG", Some(8.1)),
+            // Several finishes, one that has no figure, and words that only look like a finish.
+            ("ENIG and hard gold", "", None),
+            ("ENIG + OSP", "", None),
+            ("Direct immersion gold", "", None),
+            ("Gold", "", None),
+            ("Immersion nickel", "", None),
+            ("Nickel phosphorus", "", None),
+            ("Settings", "", None),
+            ("Bare copper", "", None),
+            ("None", "", None),
+            ("User defined", "", None),
+            ("", "", None),
+        ] {
+            let finish = SurfaceFinish {
+                name: name.to_owned(),
+                material: material.to_owned(),
+                ..SurfaceFinish::default()
+            };
+            let known = finish.known_material();
+            let found = known.and_then(|m| m.properties.density_g_cm3);
+            assert_eq!(found, density, "{name} {material}");
         }
     }
 }
