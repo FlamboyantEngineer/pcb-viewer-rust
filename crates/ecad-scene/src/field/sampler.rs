@@ -6,6 +6,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use ecad_field::{FieldError, Grid2, Plane, Reading, Samples, V3};
 
 use super::{FieldLayer, SurfaceMesh, SurfaceSamples};
+use crate::scene3d::instance::joined;
 use crate::scene3d::{CpuMesh, MeshId, Scene3dData};
 
 /// How far a surface may lie from the grid it shares: copper and its coating are within it.
@@ -120,11 +121,7 @@ impl Sampler {
             return Err(FieldError::Range);
         }
         let board = scene.meshes.iter().filter(|m| m.id.component.is_none());
-        let mut bounds = crate::scene3d::EMPTY_BOX;
-        for mesh in board {
-            crate::scene3d::grow(&mut bounds, mesh.bounds.0);
-            crate::scene3d::grow(&mut bounds, mesh.bounds.1);
-        }
+        let bounds = joined(board.map(|m| &m.bounds));
         let from = [0, 1].map(|k| f64::from(bounds.0[k]));
         let size = [0, 1].map(|k| f64::from(bounds.1[k] - bounds.0[k]));
         let step = size[0].max(size[1]) / (self.along - 1) as f64;

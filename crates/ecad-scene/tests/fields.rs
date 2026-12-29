@@ -4,9 +4,12 @@
 use std::sync::Arc;
 
 use ecad_field::{
-    ColorScale, Extreme, FieldInfo, FrameMatch, Grid2, Plane, Reading, Spacing, Stated, Validity,
+    ColorScale, Extreme, FieldInfo, FrameMatch, Grid2, Plane, Reading, Samples, Spacing, Stated,
+    Validity,
 };
-use ecad_scene::field::{Difference, FieldLayer, FieldPlane, LayerPlaces, MarkChoice, SampleId};
+use ecad_scene::field::{
+    Difference, FieldLayer, FieldPlane, LayerPlaces, MarkChoice, SampleId, Sampler,
+};
 use ecad_scene::{MeshId, Scene3dData};
 use pcb_scene3d::Scene;
 use pcb_scene3d::mesh::Mesh;
@@ -137,5 +140,30 @@ fn a_plane_is_read_without_a_view() -> Result<(), Failure> {
     let hottest = plane.hotspots(&scene, Extreme::Highest, 1, 0.0)?;
     let readings: Vec<_> = hottest.iter().map(|p| (p.mesh, p.reading)).collect();
     assert_eq!(readings, [(None, Reading::Value(30.0))]);
+    Ok(())
+}
+
+/// PV-FIELD-3.8: a mesh of the board that has no points does not count for the size of the grid.
+#[test]
+fn a_grid_covers_the_board_whatever_mesh_has_no_points() -> Result<(), Failure> {
+    let (mut scene, mesh) = strip()?;
+    let sampled = |scene: &Scene3dData| {
+        let info = FieldInfo::default();
+        let mut layer = FieldLayer::new(scene, info, ColorScale::linear(0.0, 10.0)?);
+        let mut places = Vec::new();
+        Sampler::new(11, 1.0).put(&mut layer, scene, [mesh], |points| {
+            places.extend(points);
+            Samples::new(places.iter().map(|p| p[0] as f32).collect::<Vec<_>>())
+        })?;
+        Ok::<_, Failure>(places)
+    };
+    let before = sampled(&scene)?;
+    assert_eq!(before.len(), 11 * 5);
+    let mut bare = scene.meshes.first().ok_or("no mesh")?.clone();
+    bare.id.index += 1;
+    bare.bounds = ([f32::INFINITY; 3], [f32::NEG_INFINITY; 3]);
+    (bare.vertices, bare.indices) = (Arc::default(), Arc::default());
+    scene.meshes.push(bare);
+    assert_eq!(sampled(&scene)?, before);
     Ok(())
 }
