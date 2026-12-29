@@ -51,7 +51,7 @@ Every group of the statistics asks one function for each question, so these resu
 - `net_clearance` leaves out copper that plated holes or plated edges join to the copper that is measured, also where the two
   have different nets.
 - The conductors of a net are those of `copper`, so strokes that paint an area add nothing to its length, width and
-  cross-section.
+  cross-section, and closed shapes drawn with a pen do count.
 - `WindowCoverage` has values for the windows that `window_board_percent` lets count, as `WindowMap` has. `percent` is `None`
   for the others. A size that is asked for twice is there once.
 - A plated edge without a place on the board, or whose end the contour passes twice, joins nothing, and `networks` and
