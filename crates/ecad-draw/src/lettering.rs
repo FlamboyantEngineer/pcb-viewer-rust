@@ -6,7 +6,7 @@ pub static SANS: &[u8] = include_bytes!("../fonts/LiberationSans-Regular.ttf");
 #[cfg(feature = "liberation-fonts")]
 pub static SERIF: &[u8] = include_bytes!("../fonts/LiberationSerif-Regular.ttf");
 
-use crate::board::{board_text_prim, knockout_plate, text_frame_ring};
+use crate::board::{board_text_prim, text_plate};
 use crate::truetype::{Face, Outline};
 use crate::{Prim, Pt, TextFont, font, len, pt, turned};
 use ecad_model::{
@@ -384,14 +384,7 @@ pub fn text_graphics(t: &BoardText) -> Vec<Graphic> {
     let Some(laid) = prim.stroke_text() else {
         return Vec::new();
     };
-    let plate = t.knockout.then(|| match text_frame_ring(t) {
-        Some(ring) => Some(Prim::Fill { rings: vec![ring] }),
-        None => knockout_plate(&prim),
-    });
-    let plate = match plate.flatten() {
-        Some(Prim::Fill { rings }) => Some(area(&rings)),
-        _ => None,
-    };
+    let plate = text_plate(t, &prim).map(|rings| area(&rings));
     let clear = plate.is_some();
     let pen = Point::from_mm(f64::from(laid.pen), 0.0).x;
     let letters = laid.strokes.iter().map(|stroke| {

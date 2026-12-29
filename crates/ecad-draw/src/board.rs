@@ -894,17 +894,10 @@ fn fill_layer(
             continue;
         }
         let prim = board_text_prim(t);
-        let plate = if t.knockout {
-            text_frame_ring(t)
-                .map(|ring| Prim::Fill { rings: vec![ring] })
-                .or_else(|| knockout_plate(&prim))
-        } else {
-            None
-        };
-        if let Some(plate) = plate {
+        if let Some(rings) = text_plate(t, &prim) {
             // The plate, then the glyphs as clear items: they erase only the plate and what
             // the layer drew before it (CONTRACT D7).
-            let mut plate = Item::new(plate).owner(owner).color(color);
+            let mut plate = Item::new(Prim::Fill { rings }).owner(owner).color(color);
             plate.lettering = true;
             dl.items.push(plate);
             let mut glyphs = Item::new(prim).owner(owner).color(color);
@@ -944,6 +937,22 @@ pub fn knockout_plate(prim: &Prim) -> Option<Prim> {
     let turn_corner = |[x, y]: Pt| turned(*position, [x - ox, y - oy], turn);
     let ring = b.corners().map(turn_corner).to_vec();
     Some(Prim::Fill { rings: vec![ring] })
+}
+
+/// What stands behind the letters of a knockout text, `prim` being the text as drawn: its frame
+/// ([`text_frame_ring`]), or without one its [`knockout_plate`]. `None` for other text, and for
+/// outline-font text without a frame.
+pub fn text_plate(t: &BoardText, prim: &Prim) -> Option<Vec<Vec<Pt>>> {
+    if !t.knockout {
+        return None;
+    }
+    if let Some(ring) = text_frame_ring(t) {
+        return Some(vec![ring]);
+    }
+    match knockout_plate(prim)? {
+        Prim::Fill { rings } => Some(rings),
+        _ => None,
+    }
 }
 
 /// The text primitive for a piece of board text, drawn as the model stores it: at
