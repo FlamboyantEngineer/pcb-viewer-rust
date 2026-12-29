@@ -13,6 +13,7 @@ use crate::Owner;
 use crate::board::{PadShape, PinRef};
 use crate::geometry::{Coord, Point, Size};
 use crate::layer::Layer;
+use crate::stackup::MaterialProperties;
 
 /// The records of a board, [`Board::fabrication`](crate::Board::fabrication). Empty where the reader has none.
 #[derive(Debug, Clone, PartialEq, Default)]
@@ -45,6 +46,14 @@ pub struct FabricationData {
     /// [`BoardText`](crate::board::BoardText) for them.
     #[cfg_attr(feature = "serde", serde(skip_serializing_if = "Vec::is_empty"))]
     pub drawn_texts: Vec<DrawnText>,
+    /// Figures of the surface finish on top and at the bottom, such as its density, for
+    /// [`Board::finish_layers`](crate::Board::finish_layers). Empty where the source has none.
+    #[cfg_attr(feature = "serde", serde(skip_serializing_if = "no_figures"))]
+    pub finishes: [MaterialProperties; 2],
+}
+
+fn no_figures(finishes: &[MaterialProperties; 2]) -> bool {
+    finishes.iter().all(MaterialProperties::is_empty)
 }
 
 /// What is known of a text that became graphics.
@@ -69,6 +78,7 @@ impl FabricationData {
             && self.thickness.is_none()
             && self.assumed_layers.is_empty()
             && self.drawn_texts.is_empty()
+            && no_figures(&self.finishes)
     }
 }
 

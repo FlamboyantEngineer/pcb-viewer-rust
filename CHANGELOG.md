@@ -26,8 +26,29 @@ negative planes are in `ecad_model::plane`; `ecad_draw::board` still has them. S
 annular rings, via protection, solder mask, legend, stack-up, via spans, mass, networks, pads and paste. `Measurements`
 measures one part alone. [STATISTICS.md](specs/STATISTICS.md) has the list.
 
+`Provenance` says whether a figure is stated, inferred, assumed or unavailable, and `Completeness` whether a least distance is
+exact, only a lower bound at the reach of the search, or without a pair. Networks, islands and chains count confirmed joins
+apart from those of holes whose plating or layers are unknown (`uncertain_joins`). Several objects that describe one opening
+are one hole with all its owners and `HoleConflicts`. Distances of holes say which size they are for, and are given for the
+finished opening and for the hole before plating too.
+
+The fill of a capped via is what its caps leave of the room, in `protection` as in `mass`.
+`DrillingStatistics::back_drilled` has what back drills leave of a plated hole, and the sums of room and walls take it.
+`MassStatistics::finished` has the totals of the board with silkscreen and surface finish, and `missing` what they lack. The
+totals beside it are without those two, as before. `FabricationData::finishes` takes the density of a finish.
+
+All parts of the statistics take a hole for a via by the same facts, and `mass` counts the microvias of the records. On a board
+with areas that lack the outer copper, caps close the copper that is there, the border of such an area is no edge of the board for
+mask and silkscreen, and the windows of the mask are those of the density. STATISTICS.md has how the parts agree.
+
+The usual 1.6 mm in `Board::thickness` counts as declared beside a complete stack-up only when they agree within 10 %. Usual
+thicknesses of the solder masks leave a stack-up complete. `depth_provenance` says how depths, fill and heights of stacks are
+known.
+
 `Board` has the new field `fabrication`, for what a source states of its lands and holes. A program that lists all fields
-of a `Board` has to add it; `..Board::default()` does.
+of a `Board` has to add it; `..Board::default()` does. `FabricationData`, `DrillCount`, `PlugHole`, `HolesToPlug`,
+`FinishedThickness`, `BuildLayer` and `LayerThickness` have new public fields too, which a program that lists all of their
+fields has to add.
 
 ### STEP export
 

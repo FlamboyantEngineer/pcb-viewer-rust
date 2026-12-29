@@ -4,7 +4,7 @@
 copper, solder mask and silkscreen, the drill list, the holes to plug, the finished thickness and the layers of the build.
 
 Sources: `crates/ecad-model/src/statistics.rs` and `statistics/`. Tests: `crates/ecad-model/tests/statistics.rs`,
-`crates/ecad-draw/tests/text_graphics.rs`.
+`statistics_consistency.rs` and `crates/ecad-draw/tests/text_graphics.rs`.
 
 A figure that the source does not give is `None`, never 0.
 
@@ -15,9 +15,9 @@ A figure that the source does not give is `None`, never 0.
 - **1.2** The copper of a layer is the union of its tracks, arcs, zone fills, pads, via lands and graphics, so copper that
   overlaps counts once. What lies off the board does not count. Without an outline everything counts.
 - **1.3** Graphics apply in their order: a clear one takes away what was drawn before it, and nothing later.
-- **1.4** Drilled holes are taken out of every area at their drill size, on the layers that they pass. The thickness of
-  the plating does not count. A cap keeps the copper of the two end layers whole. With
-  `StatisticsOptions::subtract_holes` off the areas are those of the artwork.
+- **1.4** Drilled holes are taken out of every area at their drill size, on the layers that they pass. The thickness of the
+  plating does not count. A cap keeps the copper of the two end layers whole: the outermost ones of the span that the board
+  has at the hole. With `StatisticsOptions::subtract_holes` off the areas are those of the artwork.
 - **1.5** A negative plane is the board, or its zones, less what is drawn on it, its antipads (PV-CONV-7.4) and the holes.
   Without an outline and without zones it has no edge and its surface is `None`.
 - **1.6** What is not measured as it is drawn is in `BoardStatistics::notes`, one entry for each layer and code, with the
@@ -61,34 +61,66 @@ A figure that the source does not give is `None`, never 0.
 - **3.1** `drills` counts the holes of pads, vias and the board by diameter, slot length, plating and layer span, with the
   objects they belong to. Plated holes come first, then through holes before others, then by size. A slot no longer than it
   is wide is a round hole.
-- **3.2** Two equal holes at one place count once. A span from the bottom up is the same as the one from the top down,
+- **3.2** The records of one opening count once (3.4). A span from the bottom up is the same as the one from the top down,
   which is the one that is given.
 - **3.3** Slots of one width whose lengths differ by 2 µm or less are one row, because drill files round the ends of a
-  turned slot.
+  turned slot. The row has the middle one of their lengths.
+- **3.4** A pad, a via and a hole of the board describe one opening when both ends of its axis are within 3 µm along X and Y,
+  in either order, both are round or both slots, and their spans are equal. So a slot from its other end is the same one, and
+  slots that cross in one box are two. Spans that differ are different holes. A hole of unknown span is the only other one at
+  its place, and a hole of its own beside several. On a board of two copper layers every span is known. An unplated hole with
+  the span of a plated one is the same opening, however much wider it is, and the two contradict each other. Two holes are no
+  part of that one: a back drill that a record names, and an unplated hole that is more than 4 µm wider where the span of
+  either is unknown, because it may be a back drill. `holes` names the first object of each hole, a pad before a via before a
+  hole of the board, and `others` the rest. What they contradict each other in is that of PV-STAT-13.13, and in the notes.
+  A hole of contradictory plating is in a plated row.
 
 ## PV-STAT-4 Holes to plug
 
 - **4.1** `to_plug` lists the holes that the source says are filled or plugged, on one side or both (PV-BOARD, via
-  protection). Tented, covered and capped holes are not among them.
-- **4.2** The depth of a hole goes from the outer face of its first copper layer to that of its last, from the stack-up. A
-  through hole on a board without one has the board thickness; a blind or buried one has none. In an area with a stack of its
-  own it is that of PV-STAT-13.6.
-- **4.3** The volume is the drilled area times the depth, without the plating. The total is `None` when one depth is unknown.
+  protection). Tented, covered and capped holes are not among them. `owners` has every
+  object that describes the hole.
+- **4.2** The depth of a hole goes from the outer face of its first copper layer to that of its last, from the stack-up.
+  It is that of PV-STAT-13.6 where the source gives one. Else it is an estimate: the sum with the usual thicknesses that
+  the reader put, or for a through hole the estimate of 5.4. A sum that lacks a layer (5.5) is no depth. A blind or
+  buried hole on a board without a stack-up has none.
+- **4.3** The volume is the room in the hole: the drilled area times the depth, without the plating, the caps and back
+  drills. What fills a finished hole is in PV-STAT-16.6. The total is `None` when one depth is unknown.
 - **4.4** `to_plug` is `None` when the source says of no hole how it is closed. That is not the same as nothing to plug.
+- **4.5** `PlugHole::provenance` says how the depth is known: assumed when it is an estimate or when the reader only
+  took the span of the hole for granted. `HolesToPlug::volume_mm3` has estimates in it, and its provenance is that of
+  the weakest hole. `known_volume_mm3` adds up the holes whose depth is stated or inferred, `estimated_volume_mm3` the
+  others with a depth, and `unknown_depth` counts those without (`model.statistics.plug-depth`).
 
 ## PV-STAT-5 Thickness and build
 
-- **5.1** The finished thickness is that of the stack-up over copper and mask when all its layers have a thickness, else
-  `Board::thickness`, else 1.6 mm. `ThicknessSource` says which. `BoardStatistics` shows the build as the model has it, so
-  here and in 4.2 and 5.2 the thicknesses in `FabricationData::assumed_layers` count as they are. In the detailed statistics
-  they are unknown.
+- **5.1** The finished thickness, over copper and mask, is that of the stack-up when the source gives all its structural
+  layers, else the declared one (19.7), else an estimate (5.4). `ThicknessSource` says which: `Stackup`, `Board` or
+  `Assumed`. An estimate and a sum that lacks a layer are `Assumed`, also where the reader put them in
+  `Board::thickness`. A solder mask without a thickness is left out and counted in `layers_without_thickness`, and so is
+  one whose thickness the reader put. That puts no doubt on the structural layers.
 - **5.2** `build` lists the layers from top to bottom with thickness, material and figures. Copper beside a core is
-  `CladCopper`; other copper is `Foil`. A dielectric is a `Core` or a `Prepreg` when the source says so, else `Dielectric`.
+  `CladCopper`; other copper is `Foil`. A dielectric is a `Core` or a `Prepreg` when the source says so, else
+  `Dielectric`. The build is shown as the model has it, and `BuildLayer::thickness_provenance` tells the thicknesses
+  that the reader put.
 - **5.3** `Build::assumed` tells a stack that was made up from the thickness and the number of copper layers.
+- **5.4** `FinishedThickness` has beside its value, each by itself: `declared`, the thickness that the source declares;
+  `stackup`, the sum of a complete stack-up; and `estimate`. The estimate is the sum with the thicknesses in
+  `FabricationData::assumed_layers`, solder masks included, or on a board that declares none `Board::thickness`, or 1.6
+  mm. There is none with a complete stack-up. `provenance` and `declared_provenance` say how the value and the declared
+  one are known.
+- **5.5** `partial` is the sum of the layers that the source gives when others lack a thickness. When a layer has none
+  at all and `Board::thickness` is the sum of the others, within 1 µm, it is neither declared nor an estimate: it is the
+  value, assumed, and `estimate` is `None`.
+- **5.6** Two copper layers that follow each other in the stack-up with no dielectric, film or cover between them show that
+  the source leaves one out. `missing_dielectrics` counts these places. The stack-up is then not complete, so its sum is
+  `partial` and not `stackup`. Two rows of one copper layer, such as a foil and its plating, lack nothing.
 
 ## PV-STAT-6 Saved
 
 - **6.1** With the feature `serde` the statistics are saved and read back as JSON.
+- **6.2** A file from before a field was there is read. Its provenances are then `Unavailable`, also beside a value, and its
+  counts of what is unknown are 0, such as `HolesToPlug::unknown_depth` beside a hole without a depth.
 
 ## PV-STAT-7 Shared measures
 
@@ -107,7 +139,7 @@ The detailed statistics use these. Their lengths are in millimetres or micrometr
   boundary there; the width of a gap is the same on the other side. There is a sample every `DetailOptions::sample_mm`, in the
   middle of every edge and at every corner that stands out into what is measured, and the narrowest place of a stretch is found
   between samples. A corner that turns by 15 to 30 degrees can read up to 4 % wide. A place where the
-  boundary turns towards itself, as at the end of a track, has no width. Nothing is measured from `reach_mm` on.
+  boundary turns towards itself, as at the end of a track, has no width. Nothing above `reach_mm` is measured (7.11).
   The boundary across a place is where it stops the circle, up to 30 degrees from the place opposite. So two sides up to 30
   degrees out of parallel face each other, and the sides of a wider corner do not. A taper is measured down to its narrow
   end, where the circle touches both sides and the end: it is wider there than the end is long, by 9 % for sides 10 degrees
@@ -118,6 +150,40 @@ The detailed statistics use these. Their lengths are in millimetres or micrometr
   most 1 m.
 - **7.8** `Board::fabrication` (PV-BOARD-13) has what the source states of lands, holes and the thickness. What it does not state
   is unknown in the statistics, and the notes of the part say so.
+- **7.9** `Provenance` says how a figure is known: `Stated` by the source or worked out from what it states, `Inferred` by the
+  reader, `Assumed` where the usual value stands in, so that the figure is an estimate, or `Unavailable`, without a value. The
+  weakest input decides.
+- **7.10** `Completeness` stands beside each minimum and distribution of a search that ends at `reach_mm`. `state` is:
+  - `Exact`: the minimum was found within the reach, whatever else is beyond it
+  - `LowerBound`: nothing is within the reach, so the minimum is above it. A value beside it was found further away, and a
+    smaller one can lie between the reach and it
+  - `NoPair`: there is nothing to measure between, such as one piece of copper or a board without cut-outs
+  - `MissingGeometry`: what the measurement needs is unknown, such as an outline, a net or the edge of a plane
+  - `Unrecorded`: statistics that were saved before this was
+
+  `reach_mm` is the reach that was used, and `measured`, `beyond_reach` and `unknown` count what has a value, what has
+  nothing within the reach and what is left out as unknown. `is_complete` holds when the last two are 0; else the
+  distribution lacks values. One that has nothing to measure to is beyond reach when others have something. The state is
+  about what is known, so an `Exact` minimum with `unknown` above 0 is that of the known part.
+- **7.11** The reach is inclusive everywhere: a value of exactly `reach_mm` is measured. Rounding of corners does not
+  decide it, so a value up to 0.25 µm, or a millionth of the reach, above it is measured too.
+- **7.12** These have a `Completeness`. All other distances are looked for as far as needed, so no reach cuts them: the
+  profile (10.7, 10.8), spacing and clearances of openings, ink and apertures (17.5, 17.9, 18.4, 18.6, 24.3), rings (15.5)
+  and pads.
+
+  | Figure | Field | Counts |
+  | --- | --- | --- |
+  | Each `Spread` of a copper layer (14.15) | `completeness` | Samples, conductors, necks, pieces or holes |
+  | The smallest of all layers (14.15) | `ConductorStatistics::limit_completeness` | The same, and unknown layers |
+  | Margins (15.8) | `LayerRings::margin_completeness` | Holes |
+  | Antipad clearances (15.9) | `LayerRings::antipad_completeness` | Holes |
+  | Both from another boundary (15.17) | `BoundaryRings::margin_completeness`, `antipad_completeness` | Holes |
+  | The same of one hole (15.17) | `RingDistances::completeness` | The hole |
+  | Clearances of back drills (13.22) | `copper_completeness`, `hole_completeness`, `edge_completeness` | Back drills |
+  | Widths of openings and mask webs (17.3, 17.4) | `WidthSpread::completeness` | Samples |
+  | Widths of ink (18.3) | `WidthSpread::completeness` | Samples |
+  | Widths of paste apertures (24.3) | `WidthSpread::completeness` | Samples |
+  | Clearance of a net (22.8) | `NetStatistics::clearance_completeness` | Layers |
 
 ## Detailed statistics
 
@@ -147,3 +213,40 @@ for all of them.
 13 KiCad demo boards of two and four layers (KiCad 7.0.11) were compared with their own Gerber and drill files as
 `gerber-tools` reads them: every area of a layer agreed within 0.3 %, and all drill lists were the same. Four of the boards and an
 Altium one were also compared with a count of pixels, which agreed within 0.5 %.
+
+## PV-STAT-8 How the groups agree
+
+The groups describe one board, so these hold on every board, up to rounding. `statistics_consistency.rs` tests them on a
+rigid board, a rigid-flex one, one with unknown holes and thicknesses, and one without outline and stack-up.
+
+- **8.1** The copper of a layer is the same in the summary, `copper`, `density` and `mass`. In `mass` the row of a layer
+  lacks what lies in capped holes at the size of the source: the cap, and any wall there, is in `interconnects`. The copper
+  of all nets and `anonymous_copper_mm2` are the copper of all layers. Copper that lies on two nets counts for both.
+- **8.2** The values of the windows of one size, each times the drilled board in its window (12.1), add up to the copper
+  of the layer and to its boundary. This needs `window_board_percent` at 0, because else some windows have no value. The
+  windows of the mask count by the board before drilling (17.10). A mean without weights differs from the whole.
+- **8.3** Exposed copper is the same in the summary, `mask`, the nets with copper of no net, and the row of the surface
+  finish. With `subtract_holes` off that row alone lacks the open holes (21.10). It is a part of the outer copper, and the
+  copper under the mask is the rest. The face of a side is the same for
+  mask, exposed copper, ink and paste. Ink as drawn is on the face, on open holes, over cut-outs, beyond the board, or on
+  an area that lacks the outer copper layer.
+- **8.4** A hole counts once in the drill list, `drilling`, `spans`, `protection`, `rings`, `networks` and `mass`. The drill
+  list and `rows` have the back drills too, `round` and `slots` do not. `via_reach`, `spans` and `protection` have the same
+  vias in the same spans. A hole that a pad and a via share is among them, and in `mass` and `networks` it is that of the
+  pad. A hole without a stated use that ends inside the board is `unidentified` in the former and a via in the latter two.
+- **8.5** Depths, sizes and ratios of `rows`, each as often as the row has holes, make the distributions. They are those
+  before back drilling. The sums of room and walls have the back drilled holes after it: they are the rows of the other
+  holes with the totals of `back_drilled`.
+- **8.6** Fill, caps and residual void are the capacity of the closed vias whose three parts are all known. A cap can be
+  known where the room is not, because the depth is missing. `mass` has the same fill and caps, and also those of holes that
+  are no vias, such as filled back drills. A total there is `None` when one part is unknown, while `protection` has the
+  known sum. The caps and fill of vias that share a copper layer on one axis both count its thickness.
+- **8.7** Layers with `interconnects`, fill and `plated_finish`, `materials`, and the subtotal with silkscreen and all finish
+  each have the volume and mass of `finished`. The solid parts without coatings and the open room are the area of the board times its
+  thickness, area by area, where the outer copper is whole; beside outer copper there is air.
+- **8.8** The thickness, how it is known and the layers without one are the same in the summary, `construction` and `mass`.
+  `FinishedThickness::stackup` is `structural_mm` with the solder masks whose thickness the source gives. A through hole is
+  as deep as `structural_mm`, or as the declared thickness where that is unknown. What a group does not know has a note with
+  the number of objects.
+- **8.9** The order of the objects changes only indices, lists in the order of the board, and which of equal places is
+  named. JSON keeps every value, unknown and note.

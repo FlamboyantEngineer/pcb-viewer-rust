@@ -7,11 +7,13 @@ use ecad_model::board::{
     Component, Drill, EdgeContour, Graphic, Hole, Net, Pad, PadKind, PadShape, PinRef, PlatedEdge,
     TestPoint, Track, Via, Zone,
 };
-use ecad_model::fabrication::{Flash, HoleFunction, HoleRecord, LandFunction, LandRecord};
+use ecad_model::fabrication::{
+    Evidence, Flash, HoleFunction, HoleRecord, LandFunction, LandRecord,
+};
 use ecad_model::geometry::{Contour, Point, Polygon, Shape, Size, Stroke, mm};
 use ecad_model::layer::{Layer, LayerSpan, Side, StackEntry, StackMaterial};
 use ecad_model::statistics::networks::{NetStatistics, NetworkStatistics, TestAccess};
-use ecad_model::statistics::{DetailOptions, Measurements, StatisticsOptions};
+use ecad_model::statistics::{DetailOptions, Measurements, MinimumState, StatisticsOptions};
 use ecad_model::{Board, Owner};
 
 const TOP: Layer = Layer::TOP_COPPER;
@@ -904,6 +906,172 @@ fn each_of_many_lands_belongs_to_its_own_hole() {
     assert!(n.nets.iter().all(|n| counts(n) == (Some(1), 1, 1)));
 }
 
+/// A pin on top and one at the bottom, with only a hole between them.
+fn two_sides(nets: [Option<usize>; 2], plated: bool, plating: Evidence) -> Board {
+    let mut b = board();
+    for (i, (layer, part)) in [(TOP, "U1"), (BOTTOM, "U2")].into_iter().enumerate() {
+        pad(&mut b, part, "1", 0, at(10.0, 5.0), layer);
+        b.pads[i].net = nets[i];
+    }
+    b.holes.push(hole_at(10.0, 0.4, plated));
+    b.fabrication.holes.push(HoleRecord {
+        plating,
+        ..HoleRecord::new(Owner::Hole(0))
+    });
+    b
+}
+
+fn hole_at(x: f64, diameter: f64, plated: bool) -> Hole {
+    Hole {
+        position: at(x, 5.0),
+        drill: Drill {
+            diameter: mm(diameter),
+            plated,
+            ..Drill::default()
+        },
+        ..Hole::default()
+    }
+}
+
+const NO_NET: [Option<usize>; 2] = [None; 2];
+const ONE_NET: [Option<usize>; 2] = [Some(0); 2];
+const TWO_NETS: [Option<usize>; 2] = [Some(0), Some(1)];
+
+/// PV-STAT-22.13, 22.14, 22.15: a hole of unknown plating is an uncertain join, whatever the nets are and whatever the
+/// model holds as the usual value.
+#[test]
+fn a_hole_of_unknown_plating_is_an_uncertain_join() {
+    for usual in [true, false] {
+        for (nets, known, is_conflicting) in [
+            (NO_NET, vec![], false),
+            (ONE_NET, vec![0], false),
+            (TWO_NETS, vec![0, 1], true),
+        ] {
+            let n = networks(&two_sides(nets, usual, Evidence::Unknown));
+            let (counts, possible) = if nets == NO_NET {
+                (n.anonymous, n.possible_anonymous)
+            } else {
+                (n.named, n.possible_named)
+            };
+            assert_eq!((counts.networks, possible.networks), (2, 1));
+            assert_eq!((counts.single_pin, counts.isolated), (Some(2), Some(0)));
+            assert_eq!((possible.single_pin, possible.isolated), (Some(0), Some(0)));
+            // Only the net on both sides may be divided, and it is not known to be.
+            let is_open = usize::from(nets == ONE_NET);
+            assert_eq!(
+                (n.divided_nets, n.possibly_divided_nets),
+                (Some(0), Some(is_open))
+            );
+            let [join] = n.uncertain_joins.as_slice() else {
+                panic!("one join: {:?}", n.uncertain_joins);
+            };
+            assert_eq!((join.hole, join.position), (Owner::Hole(0), at(10.0, 5.0)));
+            assert!(join.is_plating_unknown && !join.is_span_unknown);
+            assert_eq!((join.networks, &join.nets), (2, &known));
+            assert_eq!(join.is_conflicting, is_conflicting);
+            assert!(has(&n, "uncertain-joins"));
+            if nets == ONE_NET {
+                assert_eq!((n.nets[0].islands, n.nets[0].confirmed_islands), (1, 2));
+                assert_eq!(n.nets[0].holes_of_unknown_plating, 1);
+            }
+        }
+    }
+}
+
+/// PV-STAT-22.13, 22.14: a hole of known plating leaves nothing uncertain.
+#[test]
+fn known_plating_joins_or_divides() {
+    for evidence in [Evidence::Stated, Evidence::Inferred] {
+        for nets in [NO_NET, ONE_NET, TWO_NETS] {
+            for (plated, count) in [(true, 1), (false, 2)] {
+                let n = networks(&two_sides(nets, plated, evidence));
+                let counts = [n.named, n.anonymous];
+                assert_eq!(counts, [n.possible_named, n.possible_anonymous]);
+                assert_eq!(counts[usize::from(nets == NO_NET)].networks, count);
+                let divided = usize::from(nets == ONE_NET && !plated);
+                assert_eq!(
+                    (n.divided_nets, n.possibly_divided_nets),
+                    (Some(divided), Some(0))
+                );
+                assert!(n.uncertain_joins.is_empty() && !has(&n, "uncertain-joins"));
+                let islands = |n: &NetStatistics| n.islands == n.confirmed_islands;
+                assert!(n.nets.iter().all(islands));
+            }
+        }
+    }
+}
+
+/// PV-STAT-22.13: a hole joins nothing for sure when its layers are unknown, or how far a back drill over it goes.
+#[test]
+fn unknown_layers_are_an_uncertain_join() {
+    let mut b = two_sides(ONE_NET, true, Evidence::Stated);
+    let layers = four_layers();
+    (b.copper_layer_count, b.stackup) = (layers.copper_layer_count, layers.stackup);
+    let n = networks(&b);
+    assert_eq!((n.named.networks, n.possible_named.networks), (2, 1));
+    assert_eq!(
+        (n.divided_nets, n.possibly_divided_nets),
+        (Some(0), Some(1))
+    );
+    let join = &n.uncertain_joins[0];
+    assert!(join.is_span_unknown && !join.is_plating_unknown);
+    let a = &n.nets[0];
+    assert_eq!((a.plated_holes, a.holes_of_unknown_plating), (1, 0));
+    assert!(a.vertical_length_mm.is_none() && a.hole_copper_mm3.is_none());
+    assert!(has(&n, "unknown-span") && !has(&n, "unknown-plating"));
+
+    b.fabrication.holes[0].span = Evidence::Stated;
+    let n = networks(&b);
+    assert_eq!((n.named.networks, n.uncertain_joins.len()), (1, 0));
+    close(n.nets[0].vertical_length_mm, 3.3);
+
+    b.holes.push(hole_at(10.0, 0.6, false));
+    b.fabrication.holes.push(HoleRecord {
+        plating: Evidence::Stated,
+        ..HoleRecord::new(Owner::Hole(1))
+    });
+    let n = networks(&b);
+    assert_eq!((n.named.networks, n.possible_named.networks), (2, 1));
+    assert!(n.uncertain_joins[0].is_span_unknown);
+    // Of the same layers it is the same hole, and one of the two is wrong on the plating.
+    b.fabrication.holes[1].span = Evidence::Stated;
+    let n = networks(&b);
+    assert_eq!((n.named.networks, n.possible_named.networks), (2, 1));
+    assert!(n.uncertain_joins[0].is_plating_unknown);
+    b.fabrication.holes[1].function = Some(HoleFunction::BackDrill);
+    let n = networks(&b);
+    assert_eq!((n.named.networks, n.possible_named.networks), (2, 2));
+    assert_eq!((n.divided_nets, n.uncertain_joins.len()), (Some(1), 0));
+}
+
+/// PV-STAT-22.15: an uncertain hole beside a plated one changes no count, and the nets of a whole network conflict.
+#[test]
+fn an_uncertain_join_tells_its_effect() {
+    let mut b = two_sides(ONE_NET, true, Evidence::Unknown);
+    b.holes[0].drill.diameter = mm(0.2);
+    b.vias.push(Via {
+        net: Some(0),
+        ..Via::new(at(10.35, 5.0), mm(0.2), mm(0.1))
+    });
+    let n = networks(&b);
+    assert_eq!(n.uncertain_joins[0].networks, 1);
+    assert_eq!((n.named.networks, n.possibly_divided_nets), (1, Some(0)));
+    assert!(!has(&n, "uncertain-joins"));
+
+    // The copper at the bottom has no net, but a via joins it to net B on top.
+    let mut b = two_sides([Some(0), None], true, Evidence::Unknown);
+    b.tracks.push(Track {
+        net: None,
+        ..track(BOTTOM, 0.3, at(10.0, 5.0), at(15.0, 5.0), 0)
+    });
+    pad(&mut b, "U3", "1", 1, at(15.0, 5.0), TOP);
+    b.holes.push(hole_at(15.0, 0.2, true));
+    let n = networks(&b);
+    let join = &n.uncertain_joins[0];
+    assert_eq!((join.networks, join.nets.as_slice()), (2, &[0, 1][..]));
+    assert!(join.is_conflicting);
+}
+
 /// PV-STAT-6.1: the statistics are saved and read back.
 #[cfg(feature = "serde")]
 #[test]
@@ -913,4 +1081,187 @@ fn networks_are_saved_as_json() {
     let again: NetworkStatistics = serde_json::from_str(&text).expect("the same");
     assert_eq!((again.named, again.nets.len()), (n.named, n.nets.len()));
     assert_eq!(again.nets[0].layers.len(), 2);
+    let uncertain = networks(&two_sides(TWO_NETS, true, Evidence::Unknown));
+    let text = serde_json::to_string(&uncertain).expect("JSON");
+    let again: NetworkStatistics = serde_json::from_str(&text).expect("the same");
+    assert_eq!(again.uncertain_joins, uncertain.uncertain_joins);
+}
+
+/// PV-STAT-7.10, 22.16: a net knows whether another one is beyond the reach or is not there at all.
+#[test]
+fn a_clearance_says_what_it_is_worth() {
+    let mut b = routed();
+    let of = |b: &Board, reach: f64| {
+        let mut options = DetailOptions::default();
+        options.reach_mm = reach;
+        let measured = Measurements::new(b, &StatisticsOptions::default());
+        measured.networks(&options).nets
+    };
+    // 4 mm from the others.
+    for (reach, state) in [
+        (2.0, MinimumState::LowerBound),
+        (3.999, MinimumState::LowerBound),
+        (4.0, MinimumState::Exact),
+    ] {
+        let net = of(&b, reach).remove(2);
+        assert_eq!(net.clearance_completeness.state, state, "{reach}");
+        assert_eq!(net.clearance_completeness.reach_mm, Some(reach));
+        let is_exact = state == MinimumState::Exact;
+        assert_eq!(net.min_clearance_um.is_some(), is_exact);
+    }
+    b.intern_net("NOWHERE");
+    let nets = of(&b, 5.0);
+    let nowhere = nets.last().expect("a net").clearance_completeness;
+    assert_eq!(nowhere.state, MinimumState::NoPair);
+}
+
+/// PV-STAT-22.17: a hole of several objects has the net of any of them, and counts for no net when they contradict each
+/// other, whichever comes first.
+#[test]
+fn a_hole_has_the_net_of_all_its_objects() {
+    let of = |nets: [Option<usize>; 2]| {
+        let mut b = board();
+        b.vias = nets
+            .map(|net| Via {
+                net,
+                diameter: 0,
+                ..via(at(10.0, 5.0), 0)
+            })
+            .to_vec();
+        let n = networks(&b);
+        let vias = [0, 1].map(|i| n.nets[i].vias);
+        (vias, has(&n, "conflicting-net"))
+    };
+    for nets in [[None, Some(1)], [Some(1), None], [Some(1), Some(1)]] {
+        assert_eq!(of(nets), ([Some(0), Some(1)], false));
+    }
+    for nets in [[Some(0), Some(1)], [Some(1), Some(0)]] {
+        assert_eq!(of(nets), ([Some(0), Some(0)], true));
+    }
+}
+
+/// PV-STAT-22.9: without the dielectric between two copper layers no height is known, so no stub is.
+#[test]
+fn a_missing_dielectric_leaves_the_stubs_unknown() {
+    let mut b = four_layers();
+    assert!(networks(&b).nets[0].max_via_stub_mm.is_some());
+    b.stackup.remove(1);
+    let n = networks(&b);
+    assert!(n.nets[0].max_via_stub_mm.is_none() && n.nets[0].vertical_length_mm.is_none());
+}
+
+/// PV-STAT-22.13, 13.21: a hole that is named a back drill is unplated, also where nothing else says so.
+#[test]
+fn a_named_back_drill_is_a_certain_one() {
+    let mut b = four_layers();
+    b.holes.push(Hole {
+        span: Some(only(BOTTOM)),
+        ..hole_at(10.0, 0.6, false)
+    });
+    let record = HoleRecord {
+        plating: Evidence::Unknown,
+        span: Evidence::Stated,
+        ..HoleRecord::new(Owner::Hole(0))
+    };
+    b.fabrication.holes = vec![record];
+    assert_eq!(networks(&b).uncertain_joins.len(), 1);
+    b.fabrication.holes[0].function = Some(HoleFunction::BackDrill);
+    let n = networks(&b);
+    assert_eq!(n.uncertain_joins.len(), 0);
+    // The bottom track is off the via.
+    assert_eq!(n.nets[0].islands, 2);
+}
+
+/// PV-STAT-22.13: a wider hole of unknown plating may divide a net, whatever the reader took for it.
+#[test]
+fn the_usual_plating_of_a_wider_hole_divides_nothing() {
+    for usual in [true, false] {
+        let mut b = two_sides(ONE_NET, true, Evidence::Stated);
+        b.copper_layer_count = 4;
+        for pad in &mut b.pads {
+            pad.size = Size::new(mm(2.0), mm(2.0));
+        }
+        b.fabrication.holes.clear();
+        b.holes = vec![Hole {
+            span: Some(LayerSpan {
+                from: Layer::Copper(2),
+                to: BOTTOM,
+            }),
+            ..hole_at(10.0, 0.6, usual)
+        }];
+        b.vias.push(via(at(10.0, 5.0), 0));
+        b.fabrication.holes.push(HoleRecord {
+            plating: Evidence::Unknown,
+            span: Evidence::Stated,
+            ..HoleRecord::new(Owner::Hole(0))
+        });
+        let n = networks(&b);
+        let a = &n.nets[0];
+        // The via joins the two layers above the wider hole for sure, and no other.
+        assert_eq!((a.islands, a.confirmed_islands), (1, 3));
+        assert_eq!(
+            (n.divided_nets, n.possibly_divided_nets),
+            (Some(0), Some(1))
+        );
+    }
+}
+
+/// PV-STAT-22.18: a drill of unknown plating that can only reach the bottom leaves the layers above it joined.
+#[test]
+fn what_no_doubtful_drill_reaches_is_joined() {
+    let mut b = Board {
+        outlines: board().outlines,
+        nets: vec![Net::new("A")],
+        ..Board::new(4)
+    };
+    let land = |layer, w| Graphic {
+        filled: true,
+        net: Some(0),
+        ..Graphic::new(
+            layer,
+            Shape::Polygon(Polygon::simple(rect(4.0, 4.0, w, 2.0))),
+            Stroke::default(),
+        )
+    };
+    b.graphics = vec![land(TOP, 2.0), land(Layer::Copper(1), 5.0)];
+    b.vias.push(Via {
+        net: Some(0),
+        ..Via::new(at(5.0, 5.0), 0, mm(0.3))
+    });
+    b.holes.push(Hole {
+        position: at(5.0, 5.0),
+        drill: Drill {
+            diameter: mm(0.6),
+            plated: false,
+            ..Drill::default()
+        },
+        span: Some(only(BOTTOM)),
+        ..Hole::default()
+    });
+    b.fabrication.holes = vec![HoleRecord {
+        plating: Evidence::Unknown,
+        span: Evidence::Stated,
+        ..HoleRecord::new(Owner::Hole(0))
+    }];
+    let look = |b: &Board| {
+        let measured = Measurements::new(b, &StatisticsOptions::default());
+        let options = DetailOptions::default();
+        let n = measured.networks(&options);
+        let copper = measured.copper(&options).layers.remove(1);
+        let uncertain = copper.uncertain_islands.map(|i| i.count);
+        let confirmed = n.nets[0].confirmed_islands;
+        (n.named.networks, confirmed, n.nets[0].islands, uncertain)
+    };
+    assert_eq!(look(&b), (1, 1, 1, Some(0)));
+    // One that may go up to the second layer parts it from the first.
+    b.holes[0].span = Some(LayerSpan {
+        from: Layer::Copper(1),
+        to: BOTTOM,
+    });
+    assert_eq!((look(&b).0, look(&b).1), (2, 2));
+    // Nor is anything certain when nobody knows its layers.
+    b.holes[0].span = Some(only(BOTTOM));
+    b.fabrication.holes[0].plating = Evidence::Stated;
+    b.fabrication.holes[0].span = Evidence::Unknown;
+    assert_eq!(look(&b), (2, 2, 1, Some(1)));
 }

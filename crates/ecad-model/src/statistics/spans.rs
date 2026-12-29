@@ -9,9 +9,9 @@ use super::area::{Region, Xy};
 use super::boxes::Boxes;
 use super::edges::Edges;
 use super::figures::least;
-use super::holes::Bore;
+use super::holes::{Bore, weakest};
 use super::measure::millimetres;
-use super::{DetailOptions, Distribution, Located, Measurements};
+use super::{DetailOptions, Distribution, Located, Measurements, Provenance};
 use crate::board::NetId;
 use crate::layer::{Layer, LayerSpan};
 use crate::stackup::ViaKind;
@@ -56,6 +56,10 @@ pub struct ViaStack {
     pub range: LayerSpan,
     /// From the outer face of its first copper layer to that of its last, millimetres. `None` when it is unknown.
     pub height_mm: Option<f64>,
+    /// How the height is known, by the stack-up or the thickness of the board and by the spans of the vias. `Unavailable`
+    /// without one, and in a file from before this was told.
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub depth_provenance: Provenance,
     /// The vias from top to bottom.
     pub vias: Vec<Owner>,
 }
@@ -90,10 +94,18 @@ pub struct ViaSpanStatistics {
     pub least_offset_um: Option<Located>,
     /// The place of the largest offset, micrometres.
     pub largest_offset_um: Option<Located>,
+    /// Stacks with at least one via of which the source does not say whether it is plated, or what a back drill leaves of
+    /// it, with the vias that surely join it. They are not in `stacks`, which has the part of them that is certain when
+    /// that is a stack too.
+    pub uncertain_stacks: Vec<ChainCount>,
+    /// Chains with at least one such via, as in `uncertain_stacks`. In both, one that takes a via from a certain stack or
+    /// chain and leaves another via of it out is not counted: only one of the two exists, and the certain one is counted.
+    pub uncertain_chains: Vec<ChainCount>,
     /// Vias of which the source does not say what layers they join. They are in no span, stack or chain.
     pub indeterminate_span: usize,
     /// Vias in no stack or chain that may be part of one: a nearer via took the place next to the only ones that copper
-    /// joins them with, or the copper between two vias is unknown.
+    /// joins them with, or the copper between two vias is unknown. So is one of unknown plating that would take the place
+    /// of a via in a certain stack or chain.
     pub indeterminate_chain: usize,
     /// Holes that may be vias: the source does not say what they are for. They are in no other count.
     pub unidentified_holes: usize,
@@ -101,11 +113,15 @@ pub struct ViaSpanStatistics {
     pub notes: Vec<Diagnostic>,
 }
 
+#[derive(Clone, Copy)]
 struct Via<'a> {
     bore: &'a Bore,
+    /// The layers that its wall joins, after back drilling.
     span: LayerSpan,
     center: Xy,
     net: Option<NetId>,
+    /// Whether it is certain that it joins them, or it only can.
+    is_known: bool,
 }
 
 /// A via and the one that goes on from its lower end.
@@ -203,6 +219,11 @@ struct Links {
 
 /// The vias that go on from the lower end of each via. Every via gets one at most, the nearest first.
 fn links(measured: &Measurements<'_>, vias: &[Via], reach: f64) -> Links {
+    let reach = if reach.is_finite() {
+        reach.max(COAXIAL)
+    } else {
+        COAXIAL
+    };
     let mut starts: BTreeMap<Layer, Vec<usize>> = BTreeMap::new();
     for (i, via) in vias.iter().enumerate() {
         starts.entry(via.span.from).or_default().push(i);
@@ -289,6 +310,32 @@ fn runs(vias: usize, links: impl Iterator<Item = (usize, usize)>) -> Vec<Vec<usi
         .collect()
 }
 
+/// The vias that follow each other on one axis.
+fn stacks(vias: usize, links: &[Link]) -> Vec<Vec<usize>> {
+    let coaxial = links.iter().filter(|l| l.offset <= COAXIAL);
+    runs(vias, coaxial.map(|l| (l.upper, l.lower)))
+}
+
+/// The vias that follow each other, with at least two beside each other.
+fn chains(vias: usize, links: &[Link]) -> Vec<Vec<usize>> {
+    let mut chains = runs(vias, links.iter().map(|l| (l.upper, l.lower)));
+    let mut is_beside = vec![false; vias];
+    for link in links.iter().filter(|l| l.offset > COAXIAL) {
+        is_beside[link.upper] = true;
+    }
+    chains.retain(|run| run.iter().any(|&i| is_beside[i]));
+    chains
+}
+
+/// Whether an uncertain run takes a via from a certain one and leaves another of it out. Then only one of the two exists,
+/// and the certain one stands for both.
+fn is_other_way(run: &[usize], certain: &[Vec<usize>]) -> bool {
+    certain.iter().any(|own| {
+        let shared = own.iter().filter(|i| run.contains(i)).count();
+        (1..own.len()).contains(&shared)
+    })
+}
+
 fn counts(vias: &[Via], runs: &[Vec<usize>]) -> Vec<ChainCount> {
     let mut counts: BTreeMap<(usize, Layer, Layer), usize> = BTreeMap::new();
     for run in runs {
@@ -331,15 +378,25 @@ impl ViaSpanStatistics {
             let counts = spans.entry([span.from, span.to]).or_default();
             counts[0] += 1;
             counts[1] += usize::from(measured.is_microvia(bore));
-            let net = match bore.via() {
-                Owner::Via(i) => measured.source.vias.get(i).and_then(|v| v.net),
-                _ => None,
+            // Without copper on its wall it joins nothing.
+            let plating = measured.hole_plating(bore);
+            if plating == Some(false) {
+                continue;
+            }
+            // A back drill shortens it. When nobody knows by how much, it may still join all of its layers.
+            let widened = measured.back_drilled().hole(bore);
+            let left = widened.filter(|w| w.cut.is_some());
+            let Some(span) = left.map_or(Some(span), |w| w.figures.barrel) else {
+                continue;
             };
             vias.push(Via {
                 bore,
                 span,
                 center: millimetres(bore.center),
-                net,
+                net: measured.hole_net(bore),
+                is_known: plating == Some(true)
+                    && !measured.back_drills.are_doubtful(bore)
+                    && widened.is_none_or(|w| w.cut.is_some()),
             });
         }
         for ([from, to], [count, microvias]) in spans {
@@ -357,7 +414,12 @@ impl ViaSpanStatistics {
                 microvias,
             });
         }
-        out.join(measured, &vias, options.stagger_reach_mm);
+        let reach = options.stagger_reach_mm;
+        out.join_uncertain(measured, &vias, reach);
+        vias.retain(|v| v.is_known);
+        out.join(measured, &vias, reach);
+        let uncertain = out.uncertain_stacks.iter().chain(&out.uncertain_chains);
+        let uncertain = uncertain.map(|c| c.count).sum();
         out.notes = super::holes::notes([
             (
                 out.unidentified_holes,
@@ -370,6 +432,12 @@ impl ViaSpanStatistics {
                 "The source does not say what layers a via joins.",
             ),
             (
+                uncertain,
+                "uncertain-chain",
+                "The source does not say whether a via is plated, or what a back drill leaves of it, so the stack or \
+                 chain that it is part of is uncertain.",
+            ),
+            (
                 out.indeterminate_chain,
                 "via-chain",
                 "A via may be part of a chain: another one was nearer, or the copper between two vias is unknown.",
@@ -378,28 +446,66 @@ impl ViaSpanStatistics {
         out
     }
 
-    fn join(&mut self, measured: &Measurements<'_>, vias: &[Via], reach: f64) {
-        let reach = if reach.is_finite() {
-            reach.max(COAXIAL)
-        } else {
-            COAXIAL
+    /// Counts the stacks and chains with a via that may not be plated.
+    fn join_uncertain(&mut self, measured: &Measurements<'_>, vias: &[Via], reach: f64) {
+        if vias.iter().all(|v| v.is_known) {
+            return;
+        }
+        // The certain vias by themselves, with their numbers among all.
+        let known: Vec<usize> = (0..vias.len()).filter(|&i| vias[i].is_known).collect();
+        let certain: Vec<Via> = known.iter().map(|&i| vias[i]).collect();
+        let certain = links(measured, &certain, reach);
+        let certain: Vec<Link> = certain
+            .found
+            .into_iter()
+            .map(|l| Link {
+                upper: known[l.upper],
+                lower: known[l.lower],
+                ..l
+            })
+            .collect();
+        let links = links(measured, vias, reach);
+        let mut is_maybe = links.is_unclear;
+        let mut uncertain = |of: fn(usize, &[Link]) -> Vec<Vec<usize>>| {
+            let certain = of(vias.len(), &certain);
+            let (others, kept): (Vec<_>, Vec<_>) = of(vias.len(), &links.found)
+                .into_iter()
+                .filter(|run| run.iter().any(|&i| !vias[i].is_known))
+                .partition(|run| is_other_way(run, &certain));
+            for via in others.into_iter().flatten() {
+                is_maybe[via] = true;
+            }
+            kept
         };
+        let (stacks, chains) = (uncertain(stacks), uncertain(chains));
+        for &via in stacks.iter().chain(&chains).flatten() {
+            is_maybe[via] = false;
+        }
+        let maybe = is_maybe.iter().zip(vias);
+        self.indeterminate_chain = maybe.filter(|(m, v)| **m && !v.is_known).count();
+        self.uncertain_stacks = counts(vias, &stacks);
+        self.uncertain_chains = counts(vias, &chains);
+    }
+
+    fn join(&mut self, measured: &Measurements<'_>, vias: &[Via], reach: f64) {
         let Links {
             found: links,
             is_unclear,
         } = links(measured, vias, reach);
-        self.indeterminate_chain = is_unclear.iter().filter(|u| **u).count();
-        let ends = |l: &Link| (l.upper, l.lower);
-        let coaxial = links.iter().filter(|l| l.offset <= COAXIAL).map(ends);
-        let stacks = runs(vias.len(), coaxial);
+        self.indeterminate_chain += is_unclear.iter().filter(|u| **u).count();
+        let stacks = stacks(vias.len(), &links);
         self.stacks = counts(vias, &stacks);
         let stack = |run: &Vec<usize>| {
             let range = range(vias, run)?;
             let position = vias.get(*run.first()?)?.bore.center;
+            let height = measured.sourced_depth(position, range);
+            let spans = run.iter().filter_map(|&i| vias.get(i));
+            let spans = weakest(spans.map(|v| measured.span_provenance(v.bore)));
             Some(ViaStack {
                 position,
                 range,
-                height_mm: measured.known_depth(position, Some(range)),
+                height_mm: height.map(|(h, _)| h as f64 / 1e6),
+                depth_provenance: height.map_or(Provenance::Unavailable, |h| h.1.and(spans)),
                 vias: run.iter().map(|&i| vias[i].bore.via()).collect(),
             })
         };
@@ -418,13 +524,7 @@ impl ViaSpanStatistics {
             }
         }
         let beside: Vec<&Link> = links.iter().filter(|l| l.offset > COAXIAL).collect();
-        let mut chains = runs(vias.len(), links.iter().map(ends));
-        let mut is_beside = vec![false; vias.len()];
-        for link in &beside {
-            is_beside[link.upper] = true;
-        }
-        chains.retain(|run| run.iter().any(|&i| is_beside[i]));
-        self.chains = counts(vias, &chains);
+        self.chains = counts(vias, &chains(vias.len(), &links));
         self.offset_um = Distribution::of(beside.iter().map(|l| l.offset * 1e3));
         let offset = |link: &&Link| {
             let [a, b] = [link.upper, link.lower].map(|i| &vias[i]);

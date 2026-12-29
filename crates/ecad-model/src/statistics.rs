@@ -28,7 +28,9 @@
 
 mod area;
 mod artwork;
+pub mod back_drills;
 mod boxes;
+mod coincident;
 pub mod conductors;
 pub mod construction;
 pub mod copper;
@@ -39,6 +41,7 @@ mod edges;
 mod fabric;
 mod figures;
 mod holes;
+mod inside;
 pub mod legend;
 pub mod mask;
 pub mod mass;
@@ -57,7 +60,10 @@ mod strokes;
 
 pub use artwork::{WidthSpread, WindowCoverage};
 pub use details::{DetailOptions, DetailedStatistics};
-pub use figures::{Distribution, Interval, LocalPeak, Located, Share, intervals, percent};
+pub use figures::{
+    Completeness, Distribution, Interval, LocalPeak, Located, MinimumState, Provenance, Share,
+    intervals, percent,
+};
 pub use measure::Measurements;
 
 #[cfg(feature = "serde")]
@@ -151,8 +157,14 @@ pub struct DrillCount {
     pub span: LayerSpan,
     /// How many there are.
     pub count: usize,
-    /// The pads, vias and holes of the board that they belong to.
+    /// The pads, vias and holes of the board that they belong to, one for each hole.
     pub holes: Vec<Owner>,
+    /// The other pads, vias and holes of the board that describe these same holes. Empty without any.
+    #[cfg_attr(
+        feature = "serde",
+        serde(default, skip_serializing_if = "Vec::is_empty")
+    )]
+    pub others: Vec<Owner>,
 }
 
 /// A hole to fill or plug.
@@ -161,6 +173,9 @@ pub struct DrillCount {
 pub struct PlugHole {
     /// The via or hole of the board.
     pub owner: Owner,
+    /// Every pad, via and hole of the board that describes it. Empty only in statistics that were saved without it.
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub owners: Vec<Owner>,
     /// Its centre.
     pub position: Point,
     /// Diameter, or the width of a slot.
@@ -174,8 +189,13 @@ pub struct PlugHole {
     /// From the outer face of its first copper layer to that of its last. `None` for a blind or buried hole on a board
     /// without a stack-up.
     pub depth: Option<Coord>,
-    /// The room in it over its whole depth, cubic millimetres.
+    /// The room in it over its whole depth, cubic millimetres: what the hole can hold before caps and back drills take their
+    /// part. What fills it is in [`protection::ProtectionStatistics::fill_mm3`].
     pub volume_mm3: Option<f64>,
+    /// How the depth is known, and with it the volume: `Assumed` where a thickness or the span of the hole is the usual
+    /// one. `Unavailable` without a depth, and in a file from before this was told.
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub provenance: Provenance,
 }
 
 /// The holes to plug and the room in them.
@@ -184,8 +204,23 @@ pub struct PlugHole {
 pub struct HolesToPlug {
     /// The holes, in the order of the board.
     pub holes: Vec<PlugHole>,
-    /// All of them together, cubic millimetres. `None` when the depth of one is unknown.
+    /// The room in all of them together, cubic millimetres, as in [`PlugHole::volume_mm3`], estimates included. `None`
+    /// when the depth of one is unknown.
     pub volume_mm3: Option<f64>,
+    /// How [`Self::volume_mm3`] is known. `Unavailable` without one, and in a file from before this was told.
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub provenance: Provenance,
+    /// The holes whose depth is stated or inferred, together, cubic millimetres. A part of the whole when others are
+    /// estimated or unknown. `None` when there are holes and none has such a depth.
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub known_volume_mm3: Option<f64>,
+    /// The holes whose depth is an estimate, together, cubic millimetres. `None` when there are none.
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub estimated_volume_mm3: Option<f64>,
+    /// Holes without a depth, which are in no sum. A file from before this was told has 0 here, also when the depth of a
+    /// hole in [`Self::holes`] is `None`.
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub unknown_depth: usize,
 }
 
 /// Where the thickness of a board comes from.
@@ -195,9 +230,9 @@ pub struct HolesToPlug {
 pub enum ThicknessSource {
     /// The sum of the layers of the stack-up.
     Stackup,
-    /// [`Board::thickness`], without a stack-up to check it. A reader puts the usual 1.6 mm there when its source has none.
+    /// The thickness that the source declares, without a complete stack-up to check it.
     Board,
-    /// Nothing says it: this is the usual 1.6 mm.
+    /// Nothing says it. This is the usual 1.6 mm, or a sum of layers that lacks one or has a usual thickness in it.
     Assumed,
 }
 
@@ -209,6 +244,38 @@ pub struct FinishedThickness {
     pub value: Coord,
     /// Where it comes from.
     pub source: ThicknessSource,
+    /// How it is known. `Unavailable` only in a file from before this was told.
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub provenance: Provenance,
+    /// The thickness that the source declares for the finished board, nanometres. `None` when it declares none, or one
+    /// that cannot be told from what a reader puts in its place.
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub declared: Option<Coord>,
+    /// How [`Self::declared`] is known: `Stated` in the records of the reader, or `Inferred` from [`Board::thickness`],
+    /// which can also be the sum of the layers. `Unavailable` without one.
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub declared_provenance: Provenance,
+    /// The sum of a stack-up whose source gives every copper, dielectric, adhesive and stiffener, with the solder masks
+    /// that have a thickness, nanometres. `None` without such a stack-up.
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub stackup: Option<Coord>,
+    /// The sum of the layers that the source does give when the stack-up is not complete, nanometres. It is less than the
+    /// thickness of the board. `None` with a complete stack-up, or without a known layer.
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub partial: Option<Coord>,
+    /// Layers of the stack-up, solder masks included, whose thickness the source does not give. A file from before this
+    /// was told has 0 here, also with such layers.
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub layers_without_thickness: usize,
+    /// Places where two copper layers of the stack-up follow each other without a dielectric between them. The source
+    /// leaves one out there, so the stack-up is not complete. 0 also in a file from before this was told.
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub missing_dielectrics: usize,
+    /// An estimate where the source gives no complete stack-up, nanometres: the sum with the usual thicknesses that the
+    /// reader put, or else the usual thickness of a board that declares none. `None` when there is no need for one, or
+    /// when [`Self::value`] is a sum that lacks a layer.
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub estimate: Option<Coord>,
 }
 
 /// What a layer of the build is to the one who makes the board.
@@ -249,6 +316,10 @@ pub struct BuildLayer {
     pub part: BuildPart,
     /// Weight of copper, ounces per square foot.
     pub copper_ounces: Option<f64>,
+    /// How the thickness in [`Self::entry`] is known, and with it the weight. `Unavailable` where it is 0, and in a file
+    /// from before this was told.
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub thickness_provenance: Provenance,
     /// Its thickness, material and figures as the source has them.
     pub entry: StackEntry,
 }
@@ -288,7 +359,7 @@ pub struct BoardStatistics {
     pub thickness: FinishedThickness,
     /// The foils, cores, prepregs and coatings.
     pub build: Build,
-    /// What the areas leave out.
+    /// What the areas leave out, what is unknown of the holes to plug, and holes whose records contradict each other.
     pub notes: Vec<Diagnostic>,
 }
 
@@ -319,6 +390,15 @@ impl Measurements<'_> {
             }
         });
         let [top, bottom] = [Side::Top, Side::Bottom].map(|s| self.side(s));
+        let to_plug = holes::to_plug(self);
+        let without_depth = to_plug.as_ref().map_or(0, |p| p.unknown_depth);
+        let mut notes = self.notes();
+        notes.extend(holes::notes([(
+            without_depth,
+            "plug-depth",
+            "The depth of a hole to plug is unknown, so its volume and that of all of them are too.",
+        )]));
+        notes.extend(coincident::notes(&self.bores));
         BoardStatistics {
             board_mm2: self.board.as_ref().map(Region::area),
             copper: copper.collect(),
@@ -326,39 +406,131 @@ impl Measurements<'_> {
             solder_mask: [top.mask, bottom.mask],
             silkscreen: [top.silkscreen, bottom.silkscreen],
             drills: holes::drill_list(&self.bores),
-            to_plug: holes::to_plug(self),
-            thickness: thickness(board),
-            build: build(board),
-            notes: self.notes(),
+            to_plug,
+            thickness: self.finished_thickness(),
+            build: build(self),
+            notes,
         }
     }
-}
 
-/// The finished thickness of a board and where it comes from.
-fn thickness(board: &Board) -> FinishedThickness {
-    let is_known = |e: &StackEntry| e.thickness > 0 || !e.material.structural();
-    let is_foil = |e: &StackEntry| e.material == StackMaterial::Copper;
-    if board.stackup.iter().any(is_foil) && board.stackup.iter().all(is_known) {
-        return FinishedThickness {
-            value: board.stack().thickness(),
-            source: ThicknessSource::Stackup,
+    /// The finished thickness of the board, and what the source and the reader give for it.
+    fn finished_thickness(&self) -> FinishedThickness {
+        let of_board = self.source.thickness;
+        let declared = self.declared_thickness();
+        let stack = StackSums::of(self);
+        let stackup = stack.is_complete().then_some(stack.known);
+        let usual = || match of_board {
+            t if stack.is_partial(t) => None,
+            t if t > 0 => Some(t),
+            _ => Some(DEFAULT_BOARD_THICKNESS),
         };
-    }
-    if board.thickness > 0 {
+        let estimate = match stackup {
+            Some(_) => None,
+            None if stack.is_filled() => Some(stack.filled),
+            None if declared.is_some() => None,
+            None => usual(),
+        };
+        let (value, source, provenance) = match (stackup, declared) {
+            (Some(sum), _) => (sum, ThicknessSource::Stackup, Provenance::Stated),
+            (None, Some((declared, how))) => (declared, ThicknessSource::Board, how),
+            (None, None) => (
+                estimate.unwrap_or(of_board),
+                ThicknessSource::Assumed,
+                Provenance::Assumed,
+            ),
+        };
         FinishedThickness {
-            value: board.thickness,
-            source: ThicknessSource::Board,
-        }
-    } else {
-        FinishedThickness {
-            value: DEFAULT_BOARD_THICKNESS,
-            source: ThicknessSource::Assumed,
+            value,
+            source,
+            provenance,
+            declared: declared.map(|d| d.0),
+            declared_provenance: declared.map_or(Provenance::Unavailable, |d| d.1),
+            stackup,
+            partial: Some(stack.known).filter(|&t| t > 0 && stackup.is_none()),
+            layers_without_thickness: stack.unknown,
+            missing_dielectrics: stack.gaps,
+            estimate,
         }
     }
 }
 
-fn build(board: &Board) -> Build {
-    let stack = board.stack();
+/// What the layers of the stack-up add up to that count for the finished thickness: the structural ones and solder masks.
+struct StackSums {
+    has_copper: bool,
+    /// The sum of those that the source gives.
+    known: Coord,
+    /// The sum with the usual thicknesses that the reader put.
+    filled: Coord,
+    /// Layers whose thickness the source does not give.
+    unknown: usize,
+    /// The part of `known` that is not solder mask.
+    structural: Coord,
+    /// Structural layers for which the reader put the usual thickness.
+    assumed: usize,
+    /// Structural layers without any thickness.
+    missing: usize,
+    /// Dielectrics that the stack-up does not list.
+    gaps: usize,
+}
+
+impl StackSums {
+    fn of(measured: &Measurements<'_>) -> Self {
+        let stack = &measured.source.stackup;
+        let mut sums = Self {
+            has_copper: solids::has_stack(stack),
+            known: 0,
+            filled: 0,
+            unknown: 0,
+            structural: 0,
+            assumed: 0,
+            missing: 0,
+            gaps: solids::missing_dielectrics(stack),
+        };
+        let is_counted =
+            |e: &StackEntry| e.material.structural() || e.material == StackMaterial::SolderMask;
+        for (i, entry) in stack.iter().enumerate().filter(|(_, e)| is_counted(e)) {
+            let put = entry.thickness.max(0);
+            let is_structural = entry.material.structural();
+            sums.filled += put;
+            if let Some(known) = measured.thickness_of(i) {
+                sums.known += known;
+                sums.structural += if is_structural { known } else { 0 };
+                continue;
+            }
+            sums.unknown += 1;
+            sums.assumed += usize::from(put > 0 && is_structural);
+            sums.missing += usize::from(put == 0 && is_structural);
+        }
+        sums
+    }
+
+    /// Whether every structural layer is there and has a thickness.
+    fn is_filled(&self) -> bool {
+        self.has_copper && self.missing == 0 && self.gaps == 0
+    }
+
+    /// Whether the source gives every structural layer.
+    fn is_complete(&self) -> bool {
+        self.is_filled() && self.assumed == 0
+    }
+
+    /// Whether a board of this nominal thickness can have this complete stack-up, with or without its solder masks: they
+    /// differ by at most the 10 % that board houses take as the tolerance of the finished thickness.
+    fn is_about(&self, nominal: Coord) -> bool {
+        let is_near = |sum: Coord| nominal.abs_diff(sum) <= nominal.unsigned_abs() / 10;
+        self.is_complete() && (is_near(self.structural) || is_near(self.known))
+    }
+
+    /// Whether a thickness of the board is the sum of a stack-up that lacks that of a layer. Files in mil and in
+    /// millimetres round differently.
+    fn is_partial(&self, thickness: Coord) -> bool {
+        self.missing + self.gaps > 0 && thickness > 0 && thickness.abs_diff(self.filled) <= 1_000
+    }
+}
+
+fn build(measured: &Measurements<'_>) -> Build {
+    let stack = measured.source.stack();
+    let assumed = stack.assumed;
     let entries: Vec<StackEntry> = stack.layers.into_iter().map(|l| l.entry).collect();
     let is_core = |at: Option<usize>| {
         at.and_then(|i| entries.get(i))
@@ -382,15 +554,21 @@ fn build(board: &Board) -> Build {
         StackMaterial::SolderPaste => BuildPart::SolderPaste,
     };
     let parts: Vec<BuildPart> = entries.iter().enumerate().map(part).collect();
-    let layers = parts.into_iter().zip(entries);
+    let provenance = |i: usize, entry: &StackEntry| match measured.thickness_of(i) {
+        Some(_) if !assumed => Provenance::Stated,
+        _ if entry.thickness > 0 => Provenance::Assumed,
+        _ => Provenance::Unavailable,
+    };
+    let layers = parts.into_iter().zip(entries).enumerate();
     Build {
         layers: layers
-            .map(|(part, entry)| BuildLayer {
+            .map(|(i, (part, entry))| BuildLayer {
                 part,
                 copper_ounces: entry.copper_ounces(),
+                thickness_provenance: provenance(i, &entry),
                 entry,
             })
             .collect(),
-        assumed: stack.assumed,
+        assumed,
     }
 }

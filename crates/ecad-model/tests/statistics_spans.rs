@@ -7,7 +7,7 @@ use ecad_model::geometry::{Contour, Point, Polygon, Shape, Stroke, mm};
 use ecad_model::layer::{Layer, LayerSpan, StackEntry, StackMaterial};
 use ecad_model::stackup::{ViaKind, ViaSpan};
 use ecad_model::statistics::spans::{ChainCount, ViaSpanStatistics};
-use ecad_model::statistics::{DetailOptions, Measurements, StatisticsOptions};
+use ecad_model::statistics::{DetailOptions, Measurements, Provenance, StatisticsOptions};
 use ecad_model::{Board, Owner};
 
 /// The copper layers of a board of six, from the top.
@@ -127,6 +127,7 @@ fn vias_on_one_axis_are_a_stack() {
         (most.vias, most.height_mm),
         ([0, 1, 2].map(Owner::Via).to_vec(), None)
     );
+    assert_eq!(most.depth_provenance, Provenance::Unavailable);
     assert_eq!((s.highest_stack, s.chains.len()), (None, 0));
 
     let entry = |layer, material, thickness| StackEntry {
@@ -308,6 +309,63 @@ fn holes_of_fabrication_files_make_chains_too() {
     close(s.offset_um.unwrap().median, 400.0);
 }
 
+/// PV-STAT-20.9: a stack or chain with a via of unknown plating is reported apart, and an unplated hole is in none.
+#[test]
+fn uncertain_vias_make_uncertain_chains() {
+    let hole = |x, from, to| Hole {
+        position: at(x, 5.0),
+        drill: Drill {
+            diameter: mm(0.1),
+            plated: true,
+            ..Drill::default()
+        },
+        span: Some(span(from, to)),
+        ..Hole::default()
+    };
+    // Tenting tells that the last hole is a via, and its record nothing of its plating.
+    let record = |plating| HoleRecord {
+        plating,
+        span: Evidence::Stated,
+        tented: Some([true; 2]),
+        ..HoleRecord::new(Owner::Hole(0))
+    };
+    for net in [None, Some(0), Some(1)] {
+        for (x, is_stack) in [(2.0, true), (2.4, false)] {
+            let mut b = board();
+            b.vias = vec![via(2.0, 0, 1), via(2.0, 1, 2)];
+            b.holes = vec![hole(x, 2, 3)];
+            b.tracks.push(Track {
+                net,
+                ..track(2, 2.0, 2.4)
+            });
+            let look = |b: &Board| {
+                let s = spans(b);
+                assert_eq!((s.vias, s.indeterminate_chain), (3, 0));
+                let [known, uncertain] = if is_stack {
+                    [&s.stacks, &s.uncertain_stacks]
+                } else {
+                    [&s.chains, &s.uncertain_chains]
+                };
+                (rows(known), rows(uncertain), s.notes.len())
+            };
+            b.fabrication.holes = vec![record(Evidence::Unknown)];
+            let whole = vec![(3, span(0, 3), 1)];
+            let part = if is_stack {
+                vec![(2, span(0, 2), 1)]
+            } else {
+                vec![]
+            };
+            assert_eq!(look(&b), (part.clone(), whole.clone(), 1));
+            assert_eq!(rows(&spans(&b).stacks), [(2, span(0, 2), 1)]);
+            assert!(spans(&b).offset_um.is_none());
+            b.fabrication.holes = vec![record(Evidence::Stated)];
+            assert_eq!(look(&b), (whole, vec![], 0));
+            b.holes[0].drill.plated = false;
+            assert_eq!(look(&b), (part, vec![], 0));
+        }
+    }
+}
+
 /// PV-STAT-20.8: an empty board has no spans, odd ones do not panic, and the statistics are saved as JSON.
 #[test]
 fn empty_and_odd_boards_do_not_panic() {
@@ -329,4 +387,114 @@ fn empty_and_odd_boards_do_not_panic() {
         let read: ViaSpanStatistics = serde_json::from_str(&json).unwrap();
         assert_eq!(read, s);
     }
+}
+
+/// PV-STAT-20.10: a stack goes as far as back drills leave its vias, and is uncertain where nothing tells how far.
+#[test]
+fn a_back_drill_shortens_a_stack() {
+    let mut b = board();
+    b.vias = vec![via(2.0, 0, 3), via(2.0, 3, 5)];
+    assert_eq!(rows(&spans(&b).stacks), [(2, span(0, 5), 1)]);
+    b.holes.push(Hole {
+        position: at(2.0, 5.0),
+        drill: Drill {
+            diameter: mm(0.2),
+            ..Drill::default()
+        },
+        span: Some(span(5, 5)),
+        ..Hole::default()
+    });
+    let s = spans(&b);
+    assert_eq!(rows(&s.stacks), [(2, span(0, 4), 1)]);
+    // The spans are those that were drilled first.
+    assert_eq!((s.vias, s.spans.len()), (2, 2));
+    // It takes the lower via away whole.
+    b.holes[0].span = Some(span(3, 5));
+    assert_eq!(rows(&spans(&b).stacks), []);
+    b.fabrication.holes = vec![HoleRecord {
+        plating: Evidence::Stated,
+        ..HoleRecord::new(Owner::Hole(0))
+    }];
+    let s = spans(&b);
+    assert_eq!(rows(&s.stacks), []);
+    assert_eq!(rows(&s.uncertain_stacks), [(2, span(0, 5), 1)]);
+}
+
+/// PV-STAT-20.5: a via has the net of any object of its hole.
+#[test]
+fn a_via_of_a_chain_has_the_net_of_all_its_objects() {
+    for nets in [[None, Some(1)], [Some(1), None]] {
+        let mut b = board();
+        b.vias = vec![via(2.0, 0, 1), via(2.25, 1, 2), via(2.25, 1, 2)];
+        for (via, net) in b.vias.iter_mut().skip(1).zip(nets) {
+            via.net = net;
+        }
+        // The two nets touch, which is no chain.
+        assert_eq!(rows(&spans(&b).chains), []);
+    }
+}
+
+/// PV-STAT-20.11: the height of a stack is as well known as the thickness and the spans behind it.
+#[test]
+fn a_height_says_how_it_is_known() {
+    let mut b = board();
+    b.thickness = mm(1.2);
+    b.vias = vec![via(2.0, 0, 1), via(2.0, 1, 5)];
+    let known = |b: &Board| {
+        let stack = spans(b).highest_stack.expect("a stack");
+        close(stack.height_mm.unwrap(), 1.2);
+        stack.depth_provenance
+    };
+    assert_eq!(known(&b), Provenance::Inferred);
+    b.fabrication.thickness = Some(mm(1.2));
+    assert_eq!(known(&b), Provenance::Stated);
+    b.vias.pop();
+    b.holes.push(Hole {
+        position: at(2.0, 5.0),
+        drill: Drill {
+            diameter: mm(0.1),
+            plated: true,
+            ..Drill::default()
+        },
+        span: Some(span(1, 5)),
+        ..Hole::default()
+    });
+    b.fabrication.holes = vec![HoleRecord {
+        plating: Evidence::Stated,
+        span: Evidence::Inferred,
+        function: Some(HoleFunction::Via),
+        ..HoleRecord::new(Owner::Hole(0))
+    }];
+    assert_eq!(known(&b), Provenance::Inferred);
+}
+
+/// PV-STAT-20.12: where a via of unknown plating would take the place of a known one there is one chain, not two.
+#[test]
+fn one_chain_counts_once() {
+    let mut b = board();
+    b.tracks.push(Track {
+        width: mm(1.0),
+        ..track(1, 2.0, 3.0)
+    });
+    b.vias = vec![via(2.0, 0, 1), via(2.6, 1, 2)];
+    b.holes = vec![Hole {
+        position: at(2.3, 5.0),
+        drill: Drill {
+            diameter: mm(0.1),
+            plated: true,
+            ..Drill::default()
+        },
+        span: Some(span(1, 2)),
+        ..Hole::default()
+    }];
+    b.fabrication.holes = vec![HoleRecord {
+        plating: Evidence::Unknown,
+        span: Evidence::Stated,
+        tented: Some([true; 2]),
+        ..HoleRecord::new(Owner::Hole(0))
+    }];
+    let s = spans(&b);
+    assert_eq!(rows(&s.chains), [(2, span(0, 2), 1)]);
+    assert_eq!(rows(&s.uncertain_chains), []);
+    assert_eq!(s.indeterminate_chain, 1);
 }

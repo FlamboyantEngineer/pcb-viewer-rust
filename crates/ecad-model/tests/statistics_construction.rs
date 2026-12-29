@@ -7,7 +7,7 @@ use ecad_model::geometry::{Contour, Point, Polygon, mm};
 use ecad_model::layer::{Layer, Side, StackEntry, StackMaterial};
 use ecad_model::stackup::{DielectricKind, MaterialProperties};
 use ecad_model::statistics::construction::{ConstructionStatistics, DataCount};
-use ecad_model::statistics::{DetailOptions, Measurements, StatisticsOptions};
+use ecad_model::statistics::{DetailOptions, Measurements, Provenance, StatisticsOptions};
 
 const CORE: Option<DielectricKind> = Some(DielectricKind::Core);
 const PREPREG: Option<DielectricKind> = Some(DielectricKind::Prepreg);
@@ -172,6 +172,8 @@ fn missing_figures_are_counted() {
     assert_eq!(
         codes(&found),
         [
+            // Without the core nothing tells 1.6 mm from the usual thickness.
+            "model.statistics.declared-thickness",
             "model.statistics.layer-thickness",
             "model.statistics.plies",
             "model.statistics.dielectric-material"
@@ -209,6 +211,81 @@ fn a_thickness_that_the_reader_put_is_assumed() {
     assert!(codes.contains(&"model.statistics.declared-thickness"));
     b.fabrication.thickness = Some(mm(1.62));
     close(construction(&b).declared_mm, 1.62);
+}
+
+/// PV-STAT-19.12: a partial sum and an estimate are given beside the unknown total, each by its name.
+#[test]
+fn partial_sums_and_estimates_are_apart_from_the_total() {
+    let mut b = four_layers();
+    let s = construction(&b).stack.unwrap();
+    assert_eq!(s.known_structural_mm, s.structural_mm);
+    assert_eq!(s.structural_without_thickness, 0);
+    assert_eq!(s.estimated_structural_mm, None);
+    assert_eq!(s.dielectric.known_um, s.dielectric.total_um);
+    // The reader put 1 mm for the core.
+    b.fabrication.assumed_layers = vec![6];
+    let s = construction(&b).stack.unwrap();
+    assert_eq!((s.structural_mm, s.structural_without_thickness), (None, 1));
+    close(s.known_structural_mm, 0.5754);
+    close(s.estimated_structural_mm, 1.5754);
+    assert_eq!((s.dielectric.total_um, s.dielectric.unknown), (None, 1));
+    close(s.dielectric.known_um, 410.0);
+    // One more layer has no thickness at all, so there is no estimate either.
+    b.stackup[2].thickness = 0;
+    let s = construction(&b).stack.unwrap();
+    assert_eq!(s.structural_without_thickness, 2);
+    close(s.known_structural_mm, 0.5254);
+    assert_eq!(s.estimated_structural_mm, None);
+}
+
+/// PV-STAT-19.7: the declared thickness says how it is known, and a sum that lacks a layer is none.
+#[test]
+fn the_declared_thickness_says_how_it_is_known() {
+    let mut b = four_layers();
+    let declared = |b: &Board| {
+        let found = construction(b);
+        (found.declared_mm, found.declared_provenance)
+    };
+    assert_eq!(declared(&b), (Some(1.6), Provenance::Inferred));
+    b.fabrication.thickness = Some(mm(1.6));
+    assert_eq!(declared(&b), (Some(1.6), Provenance::Stated));
+    b.fabrication.thickness = None;
+    b.stackup[6].thickness = 0;
+    let unknown = (None, Provenance::Unavailable);
+    assert_eq!(declared(&b), unknown);
+    // A reader that adds up the other layers, with the masks, gets 0.6204 mm.
+    b.thickness = mm(0.6204);
+    assert_eq!(declared(&b), unknown);
+    b.thickness = mm(1.5);
+    assert_eq!(declared(&b), (Some(1.5), Provenance::Inferred));
+}
+
+/// PV-STAT-6.2: a file from before partial sums, estimates and provenance is read.
+#[cfg(feature = "serde")]
+#[test]
+fn an_older_file_is_read() {
+    let found = construction(&four_layers());
+    let mut old = serde_json::to_value(&found).unwrap();
+    assert_eq!(old["declared_provenance"], "inferred");
+    let mut drop = |at: &str, key: &str| {
+        let part = old.pointer_mut(at).unwrap().as_object_mut().unwrap();
+        assert!(part.remove(key).is_some(), "{at} {key}");
+    };
+    drop("", "declared_provenance");
+    drop("/stack", "known_structural_mm");
+    drop("/stack", "structural_without_thickness");
+    drop("/stack", "estimated_structural_mm");
+    drop("/stack/copper", "known_um");
+    drop("/stack/dielectric", "known_um");
+    let read: ConstructionStatistics = serde_json::from_value(old).unwrap();
+    assert_eq!(read.declared_mm, found.declared_mm);
+    assert_eq!(read.declared_provenance, Provenance::Unavailable);
+    let stack = read.stack.unwrap();
+    assert_eq!(stack.structural_mm, found.stack.unwrap().structural_mm);
+    assert_eq!(
+        (stack.known_structural_mm, stack.copper.known_um),
+        (None, None)
+    );
 }
 
 /// PV-STAT-19.2, 19.9: the usual build of a board without a stack-up is assumed and never given as a figure.
@@ -290,4 +367,63 @@ fn a_stackup_that_does_not_fit_is_noted_without_a_panic() {
     assert_eq!((s.copper_layers, s.copper_thicknesses), (0, None));
     assert_eq!((s.copper.total_um, s.opposing.len()), (None, 0));
     assert_eq!(construction(&Board::default()).stack, None);
+}
+
+/// PV-STAT-19.13: two copper layers with nothing between them are a stack-up that lacks a dielectric.
+#[test]
+fn a_missing_dielectric_leaves_the_sums_open() {
+    let mut b = four_layers();
+    b.stackup.remove(6);
+    let found = construction(&b);
+    let s = found.stack.as_ref().unwrap();
+    assert_eq!(s.missing_dielectrics, 1);
+    assert_eq!((s.structural_mm, s.coated_mm), (None, None));
+    assert_eq!(s.dielectric.total_um, None);
+    close(s.dielectric.maximum_um, 200.0);
+    close(s.copper.total_um, 165.4);
+    assert!(found.declared_to_structural.is_none());
+    let codes = codes(&found);
+    assert!(codes.contains(&"model.statistics.missing-dielectric"));
+    assert!(!codes.contains(&"model.statistics.layer-thickness"));
+    // What is plated on a foil is a row of the same layer, and lacks nothing.
+    let mut b = four_layers();
+    b.stackup.insert(2, copper(Layer::TOP_COPPER, 20.0));
+    let s = construction(&b).stack.unwrap();
+    assert_eq!(s.missing_dielectrics, 0);
+    close(s.structural_mm, 1.5954);
+}
+
+/// PV-STAT-19.7: the usual 1.6 mm beside a complete stack-up is declared only when a board of that thickness can have it.
+#[test]
+fn the_default_beside_another_stack_is_not_declared() {
+    let declared = |core: f64, masks: f64| {
+        let b = Board {
+            stackup: vec![
+                mask(Side::Top, masks),
+                copper(Layer::TOP_COPPER, 100.0),
+                dielectric(CORE, core, "FR-4", ""),
+                copper(Layer::BOTTOM_COPPER, 100.0),
+                mask(Side::Bottom, masks),
+            ],
+            ..Board::new(2)
+        };
+        assert_eq!(b.thickness, mm(1.6));
+        construction(&b)
+    };
+    let found = declared(1000.0, 20.0);
+    assert_eq!(found.declared_mm, None);
+    assert_eq!(found.declared_provenance, Provenance::Unavailable);
+    assert_eq!(found.declared_to_structural, None);
+    assert!(codes(&found).contains(&"model.statistics.declared-thickness"));
+    // 10 % is the tolerance, with or without the masks.
+    for (core, masks, is_near) in [
+        (1240.0, 0.0, true),
+        (1239.0, 0.0, false),
+        (1200.0, 20.0, true),
+        (1560.0, 20.0, true),
+        (1561.0, 20.0, false),
+    ] {
+        let found = declared(core, masks).declared_mm;
+        assert_eq!(found, is_near.then_some(1.6), "{core} {masks}");
+    }
 }

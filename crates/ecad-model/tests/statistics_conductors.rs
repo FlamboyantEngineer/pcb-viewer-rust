@@ -2,13 +2,15 @@
 #![cfg(feature = "statistics")]
 
 use ecad_model::board::{Drill, Graphic, Hole, NetId, Pad, PadShape, Track, Via, Zone};
-use ecad_model::fabrication::{Evidence, HoleRecord};
+use ecad_model::fabrication::{Evidence, HoleFunction, HoleRecord};
 use ecad_model::geometry::{Contour, Point, Polygon, Shape, Size, Stroke, mm};
-use ecad_model::layer::Layer;
+use ecad_model::layer::{Layer, LayerSpan};
 use ecad_model::statistics::conductors::{
     ConductorLayer, ConductorLimits, ConductorStatistics, Spread,
 };
-use ecad_model::statistics::{DetailOptions, Located, Measurements, StatisticsOptions};
+use ecad_model::statistics::{
+    Completeness, DetailOptions, Located, Measurements, MinimumState, StatisticsOptions,
+};
 use ecad_model::{Board, Owner};
 
 const TOP: Layer = Layer::TOP_COPPER;
@@ -471,4 +473,448 @@ fn conductor_statistics_are_saved_as_json() {
     let widths = |s: &ConductorStatistics| s.layers.iter().map(|l| count(&l.width)).sum::<usize>();
     assert_eq!((read.layers.len(), widths(&read)), (2, widths(&s)));
     assert_eq!(read.notes, s.notes);
+}
+
+fn reaching(board: &Board, reach_mm: f64) -> ConductorStatistics {
+    let mut options = DetailOptions::default();
+    options.reach_mm = reach_mm;
+    Measurements::new(board, &StatisticsOptions::default()).conductors(&options)
+}
+
+fn squares(places: &[(f64, NetId)]) -> Board {
+    let mut b = board();
+    for &(x, net) in places {
+        let square = rect(x, 9.0, 1.0, 1.0);
+        b.graphics.push(area(TOP, square, Some(net)));
+    }
+    b
+}
+
+/// The state, and how many things are measured, beyond reach and unknown.
+fn tally(c: &Completeness) -> (MinimumState, usize, usize, usize) {
+    (c.state, c.measured, c.beyond_reach, c.unknown)
+}
+
+/// PV-STAT-7.10, 7.11: a gap of 8 mm is above a reach of 5 mm, and exact within 10 mm.
+#[test]
+fn a_gap_beyond_the_reach_is_a_lower_bound() {
+    let b = squares(&[(2.0, 0), (11.0, 1)]);
+    let near = reaching(&b, 5.0);
+    let layer = &near.layers[0];
+    let clearance = layer.net_clearance.as_ref().expect("known nets");
+    for spread in [&layer.gap, &layer.piece_gap, clearance] {
+        assert_eq!((&spread.least_um, &spread.spread_um), (&None, &None));
+        let found = spread.completeness;
+        assert_eq!(found.state, MinimumState::LowerBound);
+        assert_eq!((found.reach_mm, found.measured), (Some(5.0), 0));
+        assert!(!found.is_complete() && found.beyond_reach > 0);
+    }
+    assert_eq!(layer.piece_gap.completeness.beyond_reach, 2);
+    assert_eq!(clearance.completeness.beyond_reach, clearance.beyond_reach);
+    // The bottom has no copper, which takes nothing from what is known of the top.
+    let limits = &near.limit_completeness;
+    assert_eq!(limits.net_clearance, clearance.completeness);
+
+    let far = reaching(&b, 10.0);
+    let layer = &far.layers[0];
+    let clearance = layer.net_clearance.as_ref().expect("known nets");
+    for spread in [&layer.gap, &layer.piece_gap, clearance] {
+        assert_eq!(least(spread).value, 8000.0);
+        assert_eq!(spread.completeness.state, MinimumState::Exact);
+        assert_eq!(spread.completeness.reach_mm, Some(10.0));
+    }
+    assert!(layer.piece_gap.completeness.is_complete());
+    assert_eq!(far.limit_completeness.gap.state, MinimumState::Exact);
+}
+
+/// PV-STAT-7.11: every measurement has a value of exactly the reach, and none of 1 µm more.
+#[test]
+fn a_value_of_exactly_the_reach_is_measured() {
+    // Sums like 8.1 + 5 are not exact in binary.
+    for x in [2.0, 2.1, 7.3] {
+        let mut b = squares(&[(x, 0), (x + 6.0, 1)]);
+        b.graphics
+            .push(area(TOP, rect(1.0, 0.0, 28.0, 4.0), Some(0)));
+        let mut unplated = hole(x + 0.5, 15.5, 1.0, false);
+        unplated.drill.diameter = mm(1.0);
+        b.holes.push(unplated);
+        let s = reaching(&b, 5.0);
+        let layer = &s.layers[0];
+        let clearance = layer.net_clearance.as_ref().expect("known nets");
+        for spread in [
+            &layer.gap,
+            &layer.piece_gap,
+            clearance,
+            &layer.to_unplated_hole,
+        ] {
+            assert_eq!(least(spread).value, 5000.0, "{x}");
+            assert_eq!(spread.completeness.state, MinimumState::Exact);
+        }
+        let s = reaching(&b, 4.999);
+        let layer = &s.layers[0];
+        let clearance = layer.net_clearance.as_ref().expect("known nets");
+        for spread in [
+            &layer.gap,
+            &layer.piece_gap,
+            clearance,
+            &layer.to_unplated_hole,
+        ] {
+            assert_eq!(spread.least_um, None, "{x}");
+            assert_eq!(spread.completeness.state, MinimumState::LowerBound);
+        }
+    }
+    // Corners are rounded more on a large board, and a wide reach needs no more luck.
+    let mut b = squares(&[(2.1, 0), (33.4, 1)]);
+    b.outlines = vec![rect(0.0, 0.0, 500.0, 400.0)];
+    let s = reaching(&b, 30.3);
+    let layer = &s.layers[0];
+    let clearance = layer.net_clearance.as_ref().expect("known nets");
+    let found = [&layer.gap, &layer.piece_gap, clearance];
+    assert!(
+        found
+            .iter()
+            .all(|s| s.completeness.state == MinimumState::Exact)
+    );
+    // A width too.
+    let mut b = board();
+    b.graphics
+        .push(area(TOP, rect(1.1, 1.3, 20.0, 5.0), Some(0)));
+    let wide = |reach| reaching(&b, reach).layers.remove(0);
+    let layer = wide(5.0);
+    assert_eq!(least(&layer.width).value, 5000.0);
+    assert!(
+        layer.width.completeness.is_complete(),
+        "{:?}",
+        layer.width.completeness
+    );
+    let layer = wide(4.999);
+    assert_eq!(layer.width.completeness.state, MinimumState::LowerBound);
+    let state = (MinimumState::LowerBound, 0, 1, 0);
+    assert_eq!(tally(&layer.piece_width.completeness), state);
+}
+
+/// PV-STAT-7.10: a gap that is found is exact, also when other pieces have none within the reach.
+#[test]
+fn mixed_distances_have_an_exact_minimum_and_an_incomplete_spread() {
+    let b = squares(&[(2.0, 0), (4.0, 1), (13.0, 2)]);
+    let s = reaching(&b, 5.0);
+    let layer = &s.layers[0];
+    assert_eq!(least(&layer.piece_gap).value, 1000.0);
+    let state = (MinimumState::Exact, 2, 1, 0);
+    assert_eq!(tally(&layer.piece_gap.completeness), state);
+    assert!(!layer.piece_gap.completeness.is_complete());
+    let clearance = layer.net_clearance.as_ref().expect("known nets");
+    assert_eq!(clearance.completeness.state, MinimumState::Exact);
+    assert_eq!(clearance.completeness.measured, count(clearance));
+    assert!(clearance.completeness.beyond_reach >= 40);
+}
+
+/// PV-STAT-7.10: without two things to measure between there is no pair, and that is not beyond reach.
+#[test]
+fn nothing_to_measure_to_is_no_pair() {
+    let no_pair = (MinimumState::NoPair, 0, 0, 0);
+    let mut b = squares(&[(2.0, 0)]);
+    b.vias.push(Via {
+        net: Some(0),
+        ..Via::new(at(12.0, 9.5), mm(0.8), mm(0.4))
+    });
+    let s = reaching(&b, 5.0);
+    let top = &s.layers[0];
+    let clearance = top.net_clearance.as_ref().expect("known nets");
+    let cutout = top.to_cutout.as_ref().expect("an outline");
+    for spread in [
+        clearance,
+        cutout,
+        &top.to_plated_hole,
+        &top.to_unplated_hole,
+    ] {
+        assert_eq!(tally(&spread.completeness), no_pair);
+        assert!(spread.completeness.is_complete());
+    }
+    // Both are copper of one net, but two pieces.
+    let gap = top.piece_gap.completeness;
+    assert_eq!(gap.state, MinimumState::LowerBound);
+    // One piece has a gap only where it turns back towards itself.
+    let mut b = squares(&[(2.0, 0)]);
+    assert_eq!(
+        tally(&reaching(&b, 5.0).layers[0].gap.completeness),
+        no_pair
+    );
+    assert_eq!(tally(&reaching(&b, 5.0).limit_completeness.gap), no_pair);
+    let bracket = [(10.0, 1.0), (22.0, 1.0), (22.0, 11.0), (20.0, 11.0)];
+    let bracket = bracket
+        .into_iter()
+        .chain([(20.0, 2.0), (12.0, 2.0), (12.0, 11.0), (10.0, 11.0)]);
+    let points: Vec<Point> = bracket.map(|(x, y)| at(x, y)).collect();
+    b.graphics[0] = area(TOP, Contour::from_points(&points), Some(0));
+    let gap = |reach| reaching(&b, reach).layers.remove(0).gap;
+    assert_eq!(gap(5.0).completeness.state, MinimumState::LowerBound);
+    assert_eq!(least(&gap(10.0)).value, 8000.0);
+}
+
+/// PV-STAT-7.10: what the source does not tell is missing, not beyond reach.
+#[test]
+fn unknown_geometry_is_told_apart() {
+    let mut b = Board::new(3);
+    b.negative_planes.push(Layer::Copper(1));
+    b.graphics.push(area(TOP, rect(1.0, 1.0, 9.0, 0.2), None));
+    let s = reaching(&b, 5.0);
+    let missing = (MinimumState::MissingGeometry, 0, 0, 1);
+    assert_eq!(tally(&s.layers[1].width.completeness), missing);
+    assert_eq!(tally(&s.layers[1].piece_gap.completeness), missing);
+    let limits = &s.limit_completeness;
+    assert_eq!(limits.to_edge.state, MinimumState::MissingGeometry);
+    assert_eq!(limits.net_clearance.state, MinimumState::MissingGeometry);
+    // The width of the top is known, and that of the plane is not.
+    assert_eq!(
+        (limits.width.state, limits.width.unknown),
+        (MinimumState::Exact, 1)
+    );
+    assert!(!limits.width.is_complete());
+
+    // A hole of unknown plating, and copper without a net.
+    let mut b = squares(&[(2.0, 0)]);
+    b.graphics.push(area(TOP, rect(5.0, 9.0, 1.0, 1.0), None));
+    b.holes.push(hole(12.0, 9.5, 0.4, true));
+    let layer = top(&b);
+    assert_eq!(tally(&layer.to_plated_hole.completeness), missing);
+    let clearance = layer.net_clearance.expect("known nets");
+    assert_eq!(tally(&clearance.completeness), missing);
+}
+
+/// PV-STAT-7.10: statistics without the completeness still read, and do not claim any.
+#[cfg(feature = "serde")]
+#[test]
+fn older_statistics_have_no_recorded_completeness() {
+    let s = reaching(&squares(&[(2.0, 0), (4.0, 1)]), 5.0);
+    let mut json = serde_json::to_value(&s).expect("JSON");
+    let gap = &mut json["layers"][0]["piece_gap"];
+    assert_eq!(gap["completeness"]["state"], "exact");
+    gap.as_object_mut()
+        .expect("a spread")
+        .remove("completeness");
+    json.as_object_mut()
+        .expect("statistics")
+        .remove("limit_completeness");
+    let read: ConductorStatistics = serde_json::from_value(json).expect("statistics");
+    let found = read.layers[0].piece_gap.completeness;
+    assert_eq!(found.state, MinimumState::Unrecorded);
+    assert!(!found.is_complete());
+    assert_eq!(read.limits, s.limits);
+}
+
+/// Two bars that a strip on the bottom can join: a plated hole joins it to the left one, and a hole of this plating to the
+/// right one, 2 mm further.
+fn joined_by(usual: bool, plating: Evidence) -> ConductorStatistics {
+    let mut b = board();
+    b.graphics.push(area(TOP, rect(1.0, 1.0, 1.0, 1.0), None));
+    b.graphics.push(area(TOP, rect(4.0, 1.0, 1.0, 1.0), None));
+    b.graphics
+        .push(area(BOTTOM, rect(1.0, 1.0, 4.0, 1.0), None));
+    b.holes.push(hole(1.5, 1.5, 0.4, true));
+    b.holes.push(hole(4.5, 1.5, 0.4, usual));
+    b.fabrication.holes.push(HoleRecord {
+        plating,
+        ..HoleRecord::new(Owner::Hole(1))
+    });
+    statistics(&b)
+}
+
+/// PV-STAT-14.16, 22.14: the way to copper that only an uncertain join connects is no clearance, and is not left out.
+#[test]
+fn an_uncertain_join_leaves_a_clearance_uncertain() {
+    for usual in [true, false] {
+        let s = joined_by(usual, Evidence::Unknown);
+        let layer = &s.layers[0];
+        let uncertain = least(&layer.uncertain_to_plated_hole);
+        close(uncertain.value, 2300.0);
+        assert_eq!(uncertain.owners[0], Owner::Hole(0));
+        assert_eq!(count(&layer.to_plated_hole), 0);
+        assert_eq!(layer.to_plated_hole.completeness.unknown, 2);
+        assert!(codes(&s).contains(&("uncertain-clearance", Some(1))));
+    }
+    // Known plating decides it.
+    let s = joined_by(true, Evidence::Stated);
+    let layer = &s.layers[0];
+    assert_eq!(count(&layer.uncertain_to_plated_hole), 0);
+    assert_eq!(
+        tally(&layer.to_plated_hole.completeness).0,
+        MinimumState::NoPair
+    );
+    let s = joined_by(false, Evidence::Stated);
+    let layer = &s.layers[0];
+    close(least(&layer.to_plated_hole).value, 2300.0);
+    assert_eq!(count(&layer.uncertain_to_plated_hole), 0);
+    assert_eq!(layer.to_plated_hole.completeness.unknown, 0);
+}
+
+/// PV-STAT-14.17: a plated hole has no clearance where a back drill took its wall, and an undecided one where nothing tells.
+#[test]
+fn a_back_drilled_hole_has_no_clearance_there() {
+    let mut b = Board::new(4);
+    b.outlines = board().outlines;
+    let copper = [TOP, Layer::Copper(1), Layer::Copper(2), BOTTOM];
+    for layer in copper {
+        b.graphics
+            .push(area(layer, rect(6.0, 4.0, 1.0, 2.0), Some(1)));
+    }
+    b.vias.push(Via {
+        net: Some(0),
+        ..Via::new(at(5.0, 5.0), 0, mm(0.4))
+    });
+    b.holes.push(Hole {
+        span: Some(LayerSpan {
+            from: Layer::Copper(2),
+            to: BOTTOM,
+        }),
+        ..hole(5.0, 5.0, 0.8, false)
+    });
+    let of = |b: &Board| {
+        let layers = statistics(b).layers;
+        let row = |l: &ConductorLayer| (count(&l.to_plated_hole), l.undecided_holes);
+        layers.iter().map(row).collect::<Vec<_>>()
+    };
+    assert_eq!(of(&b), [(1, 0), (1, 0), (0, 0), (0, 0)]);
+    b.fabrication.holes.push(HoleRecord {
+        plating: Evidence::Stated,
+        ..HoleRecord::new(Owner::Hole(0))
+    });
+    let undecided = of(&b);
+    assert!(
+        undecided
+            .iter()
+            .all(|(plated, open)| *plated == 0 && *open > 0)
+    );
+}
+
+/// PV-STAT-14.12: a hole has the net of any of its objects, and none when they contradict each other.
+#[test]
+fn a_hole_has_the_net_of_all_its_objects() {
+    let via = |net| Via {
+        net,
+        ..Via::new(at(5.0, 5.0), 0, mm(0.4))
+    };
+    let of = |nets: [Option<NetId>; 2]| {
+        let mut b = board();
+        for (y, net) in [(6.0, 0), (8.0, 1)] {
+            b.graphics
+                .push(area(TOP, rect(4.0, y, 2.0, 1.0), Some(net)));
+        }
+        b.vias = nets.map(via).to_vec();
+        let layer = top(&b);
+        let found = layer.to_plated_hole.least_um.map(|l| l.value.round());
+        (found, layer.undecided_holes)
+    };
+    for nets in [[None, Some(0)], [Some(0), None], [Some(0), Some(0)]] {
+        assert_eq!(of(nets), (Some(2800.0), 0));
+    }
+    for nets in [[Some(1), Some(0)], [Some(0), Some(1)]] {
+        assert_eq!(of(nets), (None, 1));
+    }
+}
+
+fn within(b: &Board, reach: f64) -> ConductorStatistics {
+    let mut options = DetailOptions::default();
+    options.reach_mm = reach;
+    Measurements::new(b, &StatisticsOptions::default()).conductors(&options)
+}
+
+/// PV-STAT-14.4, 7.10: a neck up to the reach is found also where its ends are wider than the reach.
+#[test]
+fn a_neck_near_the_reach_is_found() {
+    let mut b = board();
+    b.graphics = [
+        (2.0, 2.0, 9.0, 9.0),
+        (20.0, 2.0, 9.0, 9.0),
+        (10.0, 4.0, 11.0, 4.0),
+    ]
+    .map(|(x, y, w, h)| area(TOP, rect(x, y, w, h), Some(0)))
+    .to_vec();
+    let of = |reach| {
+        let s = within(&b, reach);
+        let state = s.limit_completeness.neck.state;
+        (s.limits.neck_um.map(|l| l.value), state)
+    };
+    for reach in [10.0, 5.0, 4.0] {
+        assert_eq!(of(reach), (Some(4000.0), MinimumState::Exact), "{reach}");
+    }
+    assert_eq!(of(3.9), (None, MinimumState::LowerBound));
+}
+
+/// PV-STAT-14.15: a T turns by 90 degrees at two places apart and never back towards itself, so it has no gap.
+#[test]
+fn a_t_has_no_gap() {
+    let mut b = board();
+    let parts = [rect(5.0, 10.0, 12.0, 1.0), rect(10.5, 2.0, 1.0, 8.5)];
+    b.graphics = parts.map(|r| area(TOP, r, None)).to_vec();
+    let state = |b: &Board, reach| within(b, reach).layers[0].gap.completeness.state;
+    assert_eq!(state(&b, 5.0), MinimumState::NoPair);
+    assert_eq!(state(&b, 1000.0), MinimumState::NoPair);
+    // With another foot it is a U, whose gap of 11 mm is beyond the reach.
+    b.graphics[1] = area(TOP, rect(5.0, 2.0, 1.0, 8.5), None);
+    b.graphics.push(area(TOP, rect(16.0, 2.0, 1.0, 8.5), None));
+    assert_eq!(state(&b, 5.0), MinimumState::LowerBound);
+}
+
+/// PV-STAT-14.18: nobody knows how far a hole of unknown layers is from the copper of a layer.
+#[test]
+fn a_hole_of_unknown_layers_has_no_clearance() {
+    let drill = Some(HoleFunction::BackDrill);
+    for (plated, function, plating) in [
+        (true, None, Evidence::Stated),
+        (false, None, Evidence::Stated),
+        (false, drill, Evidence::Stated),
+        (false, drill, Evidence::Unknown),
+    ] {
+        let mut b = Board::new(4);
+        b.outlines = board().outlines;
+        b.graphics = vec![
+            area(TOP, rect(4.0, 4.0, 2.0, 2.0), Some(0)),
+            area(Layer::Copper(2), rect(5.3, 4.0, 2.0, 2.0), Some(1)),
+        ];
+        b.holes.push(hole(5.0, 5.0, 0.4, plated));
+        b.fabrication.holes.push(HoleRecord {
+            plating,
+            span: Evidence::Unknown,
+            function,
+            ..HoleRecord::new(Owner::Hole(0))
+        });
+        let s = statistics(&b);
+        assert!(codes(&s).contains(&("hole-undecided", Some(4))));
+        let layer = &s.layers[2];
+        let [own, other] = if plated {
+            [&layer.to_plated_hole, &layer.to_unplated_hole]
+        } else {
+            [&layer.to_unplated_hole, &layer.to_plated_hole]
+        };
+        assert_eq!((count(own), count(other)), (0, 0));
+        assert_eq!(own.completeness.state, MinimumState::MissingGeometry);
+        assert_eq!(
+            (own.completeness.unknown, other.completeness.unknown),
+            (1, 0)
+        );
+        assert_eq!(layer.undecided_holes, 1);
+    }
+}
+
+/// PV-STAT-14.15: a hole that is known to be plated is not missing among the unplated ones.
+#[test]
+fn a_plated_hole_is_no_unknown_unplated_one() {
+    let mut b = board();
+    b.graphics
+        .push(area(TOP, rect(4.0, 4.0, 2.0, 2.0), Some(0)));
+    b.holes.push(hole(9.0, 5.0, 0.4, true));
+    let of = |b: &Board| {
+        let layer = top(b);
+        let [a, b] = [layer.to_unplated_hole, layer.to_plated_hole].map(|s| s.completeness);
+        ((a.state, a.unknown), (b.state, b.unknown))
+    };
+    let missing = (MinimumState::MissingGeometry, 1);
+    assert_eq!(of(&b), ((MinimumState::NoPair, 0), missing));
+    // Of unknown plating it can be either.
+    b.fabrication.holes.push(HoleRecord {
+        plating: Evidence::Unknown,
+        ..HoleRecord::new(Owner::Hole(0))
+    });
+    assert_eq!(of(&b), (missing, missing));
 }

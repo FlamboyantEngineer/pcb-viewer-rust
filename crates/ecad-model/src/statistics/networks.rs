@@ -9,11 +9,14 @@ use super::area::{Region, point};
 use super::artwork::Pieces;
 use super::boxes::Boxes;
 use super::edges::{Edges, Gap};
-use super::fabric::Fabric;
-use super::figures::{Located, Share, least};
+pub use super::fabric::UncertainJoin;
+use super::fabric::{Barrel, Fabric, PieceNets, Union};
+use super::figures::{Completeness, Located, Share, least};
+use super::holes::Bore;
 use super::measure::{Land, millimetres, note, outer_layer};
+use super::solids::missing_dielectrics;
 use super::{DetailOptions, Measurements};
-use crate::board::{Graphic, NetId, Track};
+use crate::board::{Graphic, NetId, TestPoint, Track};
 use crate::fabrication::LandFunction;
 use crate::geometry::{Point, Shape};
 use crate::layer::{Layer, Side};
@@ -69,11 +72,14 @@ pub struct NetStatistics {
     pub vias: Option<usize>,
     /// Holes that are known to be plated, vias among them.
     pub plated_holes: usize,
-    /// Holes on the net of which the source does not say whether they are plated. They are taken to join its copper.
+    /// Holes on the net of which the source does not say whether they are plated. What they join is uncertain.
     pub holes_of_unknown_plating: usize,
-    /// Its connected pieces of copper, joined by plated holes. More than one means that the net is not joined on this
-    /// board.
+    /// Its networks of copper that are known to be apart: those that remain when every uncertain join is one. More than one
+    /// means that the net is not joined on this board.
     pub islands: usize,
+    /// Its networks of copper by confirmed joins alone, at least as many. More than `islands` means that the source does not
+    /// say whether the net is joined.
+    pub confirmed_islands: usize,
     /// The layers with copper of the net, from the top.
     pub layers: Vec<NetLayer>,
     /// The finished copper of all layers.
@@ -90,7 +96,7 @@ pub struct NetStatistics {
     /// The centre lines of its tracks, or of its lines where copper is artwork, together.
     pub routed_length_mm: f64,
     /// The way through its plated holes, from the middle of the first copper layer of each to that of the last. `None`
-    /// without the heights of the layers, and when it is not known of a hole whether it is plated.
+    /// without the heights of the layers, and when it is not known of a hole whether it is plated or which layers it joins.
     pub vertical_length_mm: Option<f64>,
     /// The width of its narrowest track or line. `None` when it has none.
     pub min_conductor_width_um: Option<Located>,
@@ -100,6 +106,9 @@ pub struct NetStatistics {
     /// The shortest distance to copper of another known net on one layer, up to
     /// [`DetailOptions::reach_mm`](super::DetailOptions::reach_mm).
     pub min_clearance_um: Option<Located>,
+    /// What that is worth. It counts the layers with copper of the net and of another one. Layers whose copper is unknown
+    /// count for every net.
+    pub clearance_completeness: Completeness,
     /// The net on the other side of that.
     pub clearance_to: Option<NetId>,
     /// The longest part of the barrel of a via beyond the copper that it joins, 0 when none has one. `None` when the net has
@@ -114,6 +123,7 @@ pub struct NetStatistics {
 }
 
 /// How many networks of connected copper there are. A network is copper that touches or that plated holes and edges join.
+/// The field that holds it says whether uncertain joins count.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 #[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
 #[cfg_attr(feature = "serde", serde(default))]
@@ -155,12 +165,22 @@ pub struct NetworkStatistics {
     pub named_nets: usize,
     /// Named nets with one pin. `None` when the source has no pins.
     pub single_pin_nets: Option<usize>,
-    /// Named nets whose pins are in more than one network.
+    /// Named nets whose pins are known to be in more than one network, also if every uncertain join is one.
     pub divided_nets: Option<usize>,
-    /// Networks with copper of a known net.
+    /// Other named nets whose pins no confirmed join connects: whether these are divided depends on uncertain joins. `None`
+    /// when the source has no pins.
+    pub possibly_divided_nets: Option<usize>,
+    /// Networks with copper of a known net, by confirmed joins alone.
     pub named: NetworkCounts,
-    /// Networks without any known net.
+    /// Networks without any known net, by confirmed joins alone.
     pub anonymous: NetworkCounts,
+    /// Networks with copper of a known net, if every uncertain join is one.
+    pub possible_named: NetworkCounts,
+    /// Networks without any known net, if every uncertain join is one.
+    pub possible_anonymous: NetworkCounts,
+    /// The holes that may join copper, but of which the source does not say whether they are plated or which layers they
+    /// reach. Those that touch only one piece are not in it.
+    pub uncertain_joins: Vec<UncertainJoin>,
     /// The finished copper of no known net.
     pub anonymous_copper_mm2: f64,
     /// Every net of the source, also those without copper, in its order.
@@ -178,14 +198,17 @@ pub struct NetworkStatistics {
 impl NetworkStatistics {
     pub(super) fn of(measured: &Measurements<'_>, options: &DetailOptions) -> Self {
         let board = measured.source;
+        let fabric = measured.fabric();
         let mut work = Work {
             measured,
-            fabric: Fabric::new(measured),
+            fabric,
+            piece_nets: fabric.piece_nets(measured),
             nets: Vec::new(),
             pins: Pins::default(),
             under: Vec::new(),
             whole_nets: Vec::new(),
             unjoined: 0,
+            unknown_spans: 0,
             out: Self::default(),
         };
         for (net, info) in board.nets.iter().enumerate() {
@@ -195,7 +218,7 @@ impl NetworkStatistics {
                 ..NetStatistics::default()
             });
         }
-        work.whole_nets = work.fabric.whole_nets(board.nets.len());
+        work.whole_nets = work.piece_nets.whole_nets(fabric, board.nets.len());
         work.pins();
         work.networks();
         work.copper();
@@ -261,9 +284,30 @@ enum Place {
     Flat(Layer, Point),
 }
 
+/// The networks of one union and the pins on them.
+struct Counted {
+    named: NetworkCounts,
+    anonymous: NetworkCounts,
+    /// How many networks have copper of each net.
+    islands: BTreeMap<NetId, usize>,
+    /// The nets whose pins are in more than one network.
+    divided: BTreeSet<NetId>,
+}
+
+/// The copper that a hole gives a pin on some layers. Where the hole joins its layers without doubt that is all of it.
+fn pieces_of_hole(barrel: &Barrel, layers: &[Layer]) -> Vec<usize> {
+    let on_layers = barrel.layers.iter().filter(|(l, _)| layers.contains(l));
+    let own: Vec<usize> = on_layers.flat_map(|(_, p)| p).copied().collect();
+    if barrel.is_confirmed() || own.is_empty() {
+        return barrel.pieces().collect();
+    }
+    own
+}
+
 struct Work<'a, 'b> {
     measured: &'b Measurements<'a>,
-    fabric: Fabric,
+    fabric: &'b Fabric,
+    piece_nets: PieceNets,
     nets: Vec<NetStatistics>,
     pins: Pins,
     /// The pieces of copper under each land, in the order of [`Work::lands`]. Those of vias have none.
@@ -272,7 +316,16 @@ struct Work<'a, 'b> {
     whole_nets: Vec<Option<usize>>,
     /// Vias that join nothing, on layers of known heights.
     unjoined: usize,
+    /// Holes on nets of which it is not known which layers they reach.
+    unknown_spans: usize,
     out: NetworkStatistics,
+}
+
+/// The outer layers from which a place to test can be reached.
+fn layers_of(point: &TestPoint) -> Vec<Layer> {
+    let sides = [Side::Top, Side::Bottom].into_iter();
+    let sides = sides.filter(|&s| point.side.is_none_or(|own| own == s));
+    sides.map(outer_layer).collect()
 }
 
 fn is_named(net: &NetStatistics) -> bool {
@@ -337,25 +390,25 @@ impl Work<'_, '_> {
 
     /// The barrel whose hole a place lies in.
     fn barrel_at(&self, place: Point) -> Option<usize> {
-        let bore = self.measured.hole_at(place, |b| b.drill.plated)?;
+        let can_join = |b: &Bore| self.measured.hole_plating(b) != Some(false);
+        let bore = self.measured.hole_at(place, can_join)?;
         self.fabric.barrel(bore)
     }
 
     /// The barrel of the plated hole of a land.
     fn barrel_of(&self, land: &Land) -> Option<usize> {
-        let bore = self.measured.hole_of(land, |b| b.drill.plated)?;
+        let can_join = |b: &Bore| self.measured.hole_plating(b) != Some(false);
+        let bore = self.measured.hole_of(land, can_join)?;
         self.fabric.barrel(bore)
     }
 
-    /// The copper at a place: that of the hole around it, else that of the outer layers which `sides` names.
-    fn pieces_at(&self, place: Point, sides: [bool; 2]) -> Vec<usize> {
-        if let Some(barrel) = self.barrel_at(place) {
-            let barrel = self.fabric.barrels.get(barrel);
-            return barrel.map_or_else(Vec::new, |b| b.pieces().collect());
+    /// The copper at a place on some layers: that of the hole around it, or else that around it.
+    fn pieces_at(&self, place: Point, layers: &[Layer]) -> Vec<usize> {
+        let barrel = self.barrel_at(place);
+        if let Some(barrel) = barrel.and_then(|b| self.fabric.barrels.get(b)) {
+            return pieces_of_hole(barrel, layers);
         }
-        let outer = [Side::Top, Side::Bottom].into_iter().zip(sides);
-        let outer = outer.filter(|(_, is_open)| *is_open);
-        let found = outer.filter_map(|(side, _)| self.fabric.at(outer_layer(side), place));
+        let found = layers.iter().filter_map(|&l| self.fabric.at(l, place));
         found.collect()
     }
 
@@ -366,7 +419,7 @@ impl Work<'_, '_> {
             return found;
         };
         let is_own = |p: &usize| {
-            let nets = self.fabric.nets.get(*p);
+            let nets = self.piece_nets.of(*p);
             nets.is_none_or(|nets| nets.is_empty() || nets.contains(&net))
         };
         if found.is_empty() || found.iter().any(is_own) {
@@ -402,8 +455,15 @@ impl Work<'_, '_> {
         }
         for barrel in &self.fabric.barrels {
             let bore = self.measured.bores.get(barrel.bore);
-            if let Some(Owner::Pad(i)) = bore.map(|b| b.owner) {
-                by_pad.entry(i).or_default().extend(barrel.pieces());
+            for owner in bore.into_iter().flat_map(|b| &b.owners) {
+                let Owner::Pad(i) = owner else {
+                    continue;
+                };
+                let own = by_pad.entry(*i).or_default();
+                // The lands of a pad are on it also when nothing says how far its wall goes.
+                if barrel.is_confirmed() || own.is_empty() {
+                    own.extend(barrel.pieces());
+                }
             }
         }
         for (i, pad) in board.pads.iter().enumerate() {
@@ -428,7 +488,7 @@ impl Work<'_, '_> {
             };
             let place = record.flash.as_ref().map(|f| f.position);
             let place = place.unwrap_or_else(|| graphic.shape.bbox().center());
-            let mut pieces = self.pieces_at(place, [false; 2]);
+            let mut pieces = self.pieces_at(place, &[graphic.layer]);
             pieces.extend(self.fabric.at(graphic.layer, place));
             let pieces = self.pieces_of_pin(graphic.net, pieces);
             if let Some(part) = part_of(&named, &pin.designator, &pin.pad, place) {
@@ -436,8 +496,7 @@ impl Work<'_, '_> {
             }
         }
         for point in &board.test_points {
-            let sides = [Side::Top, Side::Bottom].map(|s| point.side.is_none_or(|own| own == s));
-            let pieces = self.pieces_at(point.position, sides);
+            let pieces = self.pieces_at(point.position, &layers_of(point));
             let pieces = self.pieces_of_pin(point.net, pieces);
             if let Some(part) = part_of(&named, &point.designator, &point.pin, point.position) {
                 pins.add(part, &point.pin, point.net, pieces);
@@ -448,60 +507,82 @@ impl Work<'_, '_> {
         self.under = under;
     }
 
-    fn networks(&mut self) {
+    /// Counts the networks of one union.
+    fn count(&self, union: &Union) -> Counted {
         let has_pins = !self.pins.found.is_empty();
+        let none = || NetworkCounts {
+            networks: 0,
+            single_pin: has_pins.then_some(0),
+            isolated: has_pins.then_some(0),
+        };
+        let mut out = Counted {
+            named: none(),
+            anonymous: none(),
+            islands: BTreeMap::new(),
+            divided: BTreeSet::new(),
+        };
         let mut reached: BTreeMap<usize, usize> = BTreeMap::new();
-        let mut on_net: BTreeMap<NetId, (usize, BTreeSet<usize>)> = BTreeMap::new();
+        let mut on_net: BTreeMap<NetId, BTreeSet<usize>> = BTreeMap::new();
         for (nets, pieces) in self.pins.found.values() {
-            let networks: BTreeSet<usize> =
-                pieces.iter().map(|&p| self.fabric.network(p)).collect();
+            let networks = union.networks_of(pieces.iter().copied());
             for &network in &networks {
                 *reached.entry(network).or_default() += 1;
             }
             for &net in nets {
-                let pins = on_net.entry(net).or_default();
-                pins.0 += 1;
-                pins.1.extend(&networks);
+                on_net.entry(net).or_default().extend(&networks);
             }
         }
-        for (network, nets) in self.fabric.networks() {
+        for (network, nets) in self.piece_nets.networks(union) {
             let counts = if nets.is_empty() {
-                &mut self.out.anonymous
+                &mut out.anonymous
             } else {
-                &mut self.out.named
+                &mut out.named
             };
             counts.networks += 1;
-            if has_pins {
-                let pins = reached.get(&network).copied().unwrap_or(0);
-                *counts.single_pin.get_or_insert(0) += usize::from(pins == 1);
-                *counts.isolated.get_or_insert(0) += usize::from(pins == 0);
-            }
+            let pins = reached.get(&network).copied().unwrap_or(0);
+            counts.single_pin = counts.single_pin.map(|n| n + usize::from(pins == 1));
+            counts.isolated = counts.isolated.map(|n| n + usize::from(pins == 0));
             for net in nets {
-                if let Some(row) = self.nets.get_mut(net) {
-                    row.islands += 1;
-                }
+                *out.islands.entry(net).or_default() += 1;
             }
         }
-        if !has_pins {
+        let divided = on_net.into_iter().filter(|(_, own)| own.len() > 1);
+        out.divided = divided.map(|(net, _)| net).collect();
+        out
+    }
+
+    fn networks(&mut self) {
+        let confirmed = self.count(&self.fabric.confirmed);
+        let possible = self.count(&self.fabric.possible);
+        for (net, row) in self.nets.iter_mut().enumerate() {
+            let islands = |of: &Counted| of.islands.get(&net).copied().unwrap_or(0);
+            row.islands = islands(&possible);
+            row.confirmed_islands = islands(&confirmed);
+        }
+        self.out.named = confirmed.named;
+        self.out.anonymous = confirmed.anonymous;
+        self.out.possible_named = possible.named;
+        self.out.possible_anonymous = possible.anonymous;
+        self.out.uncertain_joins = self.fabric.uncertain_joins(self.measured, &self.piece_nets);
+        if self.pins.found.is_empty() {
             return;
         }
+        let mut pins: BTreeMap<NetId, usize> = BTreeMap::new();
+        for &net in self.pins.found.values().flat_map(|(nets, _)| nets) {
+            *pins.entry(net).or_default() += 1;
+        }
         for (net, row) in self.nets.iter_mut().enumerate() {
-            row.pins = Some(on_net.get(&net).map_or(0, |(pins, _)| *pins));
+            row.pins = Some(pins.get(&net).copied().unwrap_or(0));
         }
-        // A board without any copper has no networks, but its pins are known.
-        for counts in [&mut self.out.named, &mut self.out.anonymous] {
-            counts.single_pin.get_or_insert(0);
-            counts.isolated.get_or_insert(0);
-        }
-        let single = self
-            .nets
-            .iter()
-            .filter(|n| is_named(n) && n.pins == Some(1));
-        self.out.single_pin_nets = Some(single.count());
-        let divided = on_net.iter().filter(|(net, (_, networks))| {
-            networks.len() > 1 && self.nets.get(**net).is_some_and(is_named)
-        });
-        self.out.divided_nets = Some(divided.count());
+        let named = || self.nets.iter().filter(|n| is_named(n));
+        self.out.single_pin_nets = Some(named().filter(|n| n.pins == Some(1)).count());
+        let divided = named()
+            .filter(|n| possible.divided.contains(&n.net))
+            .count();
+        let unproven = named().filter(|n| confirmed.divided.contains(&n.net));
+        self.out.divided_nets = Some(divided);
+        // Each net that is divided in any case is so by confirmed joins too.
+        self.out.possibly_divided_nets = Some(unproven.count().saturating_sub(divided));
     }
 
     fn copper(&mut self) {
@@ -603,7 +684,6 @@ impl Work<'_, '_> {
     /// Vias, plated holes, their copper, the way through them and what of them is not used.
     fn holes(&mut self) {
         let measured = self.measured;
-        let board = measured.source;
         let heights = copper_heights(measured);
         let height = |layer: Layer| {
             let heights = heights.as_ref()?;
@@ -625,20 +705,20 @@ impl Work<'_, '_> {
                 used.extend(pieces);
             }
         }
-        let fabric = &self.fabric;
+        let fabric = self.fabric;
         for barrel in &fabric.barrels {
             let Some(bore) = measured.bores.get(barrel.bore) else {
                 continue;
             };
-            let own = match bore.owner {
-                Owner::Pad(i) => board.pads.get(i).and_then(|p| p.net),
-                Owner::Via(i) => board.vias.get(i).and_then(|v| v.net),
-                _ => None,
-            };
-            let net = own.or_else(|| fabric.net_of(barrel.pieces()));
+            let is_open = !bore.conflicts.net;
+            let own = measured.hole_net(bore);
+            let net = own.or_else(|| self.piece_nets.net_of(barrel.pieces()).filter(|_| is_open));
             let Some(row) = net.and_then(|n| self.nets.get_mut(n)) else {
                 continue;
             };
+            if !barrel.is_span_known {
+                self.unknown_spans += 1;
+            }
             if barrel.is_known {
                 row.plated_holes += 1;
             } else {
@@ -650,9 +730,11 @@ impl Work<'_, '_> {
                 .map(|(count, is_via)| count + usize::from(is_via));
             let ends = barrel.layers.first().zip(barrel.layers.last());
             let depths = ends.and_then(|(a, b)| Some([height(a.0)?, height(b.0)?]));
-            let way = depths.map(|[a, b]| b - a).filter(|_| barrel.is_known);
+            // Without the layers that a wall reaches there is no way through it and no stub.
+            let depths = depths.filter(|_| barrel.is_confirmed());
+            let way = depths.map(|[a, b]| b - a);
             row.vertical_length_mm = row.vertical_length_mm.zip(way).map(|(a, b)| a + b);
-            let copper = copper.get(barrel.bore);
+            let copper = copper.get(barrel.bore).filter(|_| barrel.is_confirmed());
             let copper = copper.and_then(|c| Some(c.wall?.volume + c.cap?.volume));
             row.hole_copper_mm3 = row.hole_copper_mm3.zip(copper).map(|(a, b)| a + b);
             let Some([top, bottom]) = depths.filter(|_| barrel.is_via == Some(true)) else {
@@ -749,6 +831,13 @@ impl Work<'_, '_> {
     }
 
     fn clearances(&mut self, options: &DetailOptions) {
+        let layers = self.measured.copper_layers().into_iter();
+        let unknown = layers.filter(|l| self.measured.copper_area(*l).is_none());
+        let none = Completeness::of(Some(options.stated_reach()), false, 0, 0);
+        let none = none.leaving_out(unknown.count());
+        for row in &mut self.nets {
+            row.clearance_completeness = none;
+        }
         for layer in self.measured.copper_layers() {
             let nets = self.measured.net_copper(layer);
             let known = || {
@@ -756,7 +845,8 @@ impl Work<'_, '_> {
                     .filter_map(|(net, copper)| Some(((*net)?, copper)))
             };
             let edges = Edges::new(known());
-            let shared = self.fabric.shared_nets(layer);
+            let has_other = known().nth(1).is_some();
+            let shared = self.piece_nets.shared_nets(self.fabric, layer);
             let inside = overlaps(known().filter(|(net, _)| shared.contains(net)), &edges);
             for (net, copper) in known() {
                 let Some(row) = self.nets.get_mut(net) else {
@@ -768,6 +858,13 @@ impl Work<'_, '_> {
                     Some(gap) => Some(*gap),
                     None => edges.from_area(copper, reach, |tag| tag != net),
                 };
+                if has_other {
+                    // Beyond a value that was found already nothing is looked for.
+                    let is_measured = gap.is_some() || old.is_some();
+                    let on_layer = [usize::from(is_measured), usize::from(!is_measured)];
+                    let on_layer = Completeness::of(None, is_measured, on_layer[0], on_layer[1]);
+                    row.clearance_completeness = row.clearance_completeness.and(on_layer);
+                }
                 let Some(gap) = gap else {
                     continue;
                 };
@@ -805,7 +902,10 @@ impl Work<'_, '_> {
                     // Lands of artwork at one place on two sides are two, unless a hole joins them.
                     None => (Some(land.owner), None, land.position),
                 };
-                let on = || self.fabric.net_of(self.fabric.under(layer, &land.region));
+                let on = || {
+                    self.piece_nets
+                        .net_of(self.fabric.under(layer, &land.region))
+                };
                 let place = places.entry(key).or_default();
                 place.0 = place.0.or(land.net).or_else(on);
                 place.1[side as usize] = true;
@@ -819,7 +919,10 @@ impl Work<'_, '_> {
                 continue;
             }
             let sides = [Side::Top, Side::Bottom].map(|s| point.side.is_none_or(|own| own == s));
-            let on = || self.fabric.net_of(self.pieces_at(point.position, sides));
+            let on = || {
+                self.piece_nets
+                    .net_of(self.pieces_at(point.position, &layers_of(point)))
+            };
             let at @ [x, y] = millimetres(point.position);
             let is_there = |(_, side, land): &&(Key, Side, &Land)| {
                 let is_near = land.position.distance(point.position) <= SAME_PLACE;
@@ -920,6 +1023,15 @@ impl Work<'_, '_> {
                 "The source has no pins of parts, so nets with one pin and isolated networks are unknown.",
             ),
             (
+                self.measured
+                    .bores
+                    .iter()
+                    .filter(|b| b.conflicts.net)
+                    .count(),
+                "conflicting-net",
+                "The objects that describe one hole have different nets. It counts for none of them.",
+            ),
+            (
                 self.pins.loose,
                 "pin-without-copper",
                 "No finished copper lies at a pin.",
@@ -937,8 +1049,23 @@ impl Work<'_, '_> {
             (
                 unknown.count(),
                 "unknown-plating",
-                "The source does not say whether a hole is plated. It is taken to join copper of one net, and what the plating \
-                 adds is unknown.",
+                "The source does not say whether a hole is plated. What it joins is uncertain, and what the plating adds is \
+                 unknown.",
+            ),
+            (
+                self.unknown_spans,
+                "unknown-span",
+                "The source does not say which layers a hole or a back drill over it reaches. What it joins, its copper, \
+                 the way through it and its stub are unknown.",
+            ),
+            (
+                self.out
+                    .uncertain_joins
+                    .iter()
+                    .filter(|j| j.networks > 1)
+                    .count(),
+                "uncertain-joins",
+                "Whether a hole joins networks is not known. They count as apart, and as joined in the possible counts.",
             ),
             (
                 self.unjoined,
@@ -993,6 +1120,7 @@ const SAME_PLACE: f64 = 10_000.0;
 fn copper_heights(measured: &Measurements<'_>) -> Option<Vec<(Layer, f64)>> {
     let mut slabs = measured.slabs(None).into_iter();
     let is_known = slabs.all(|s| s.thickness.is_some() || !s.entry.material.structural());
+    let is_known = is_known && missing_dielectrics(&measured.source.stackup) == 0;
     is_known.then(|| stackup_copper_heights(measured.source))?
 }
 

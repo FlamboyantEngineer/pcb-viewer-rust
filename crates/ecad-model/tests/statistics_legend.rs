@@ -7,7 +7,9 @@ use ecad_model::board::{BoardText, Drill, Graphic, Hole, Pad, PadShape, Via};
 use ecad_model::geometry::{Contour, Point, Polygon, Shape, Size, Stroke, Text, mm};
 use ecad_model::layer::{Layer, LayerInfo, LayerSpan, Side};
 use ecad_model::statistics::legend::{LegendOverlap, LegendSide, LegendStatistics};
-use ecad_model::statistics::{DetailOptions, Located, Measurements, StatisticsOptions};
+use ecad_model::statistics::{
+    DetailOptions, Located, Measurements, MinimumState, StatisticsOptions,
+};
 use ecad_model::{Board, Diagnostic, Owner};
 
 const TOP: Layer = Layer::TOP_COPPER;
@@ -353,4 +355,17 @@ fn an_inverted_layer_without_an_outline_is_unknown() {
     let expected = ("model.statistics.inverted-layer", Some(1));
     assert_eq!(codes(&s.notes)[0], expected);
     assert_eq!(m.summary().silkscreen[0], None);
+}
+
+/// PV-STAT-7.10, 18.10: ink that is wider than the reach is told from no ink.
+#[test]
+fn ink_wider_than_the_reach_is_a_lower_bound() {
+    let state = |b: &Board| top(b).ink_widths.completeness.state;
+    let mut b = board();
+    assert_eq!(state(&b), MinimumState::NoPair);
+    b.graphics.push(area(SILK, rect(2.0, 1.0, 8.0, 8.0)));
+    assert_eq!(state(&b), MinimumState::LowerBound);
+    b.graphics.push(area(SILK, rect(12.0, 1.0, 5.0, 8.0)));
+    assert_eq!(state(&b), MinimumState::Exact);
+    measured(top(&b).ink_widths.narrowest_um.as_ref(), 5000.0);
 }

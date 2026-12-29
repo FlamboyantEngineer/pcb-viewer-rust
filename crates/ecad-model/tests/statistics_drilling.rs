@@ -8,8 +8,10 @@ use ecad_model::fabrication::{DiameterBasis, Evidence, HoleFunction, HoleRecord}
 use ecad_model::geometry::{Contour, Point, Polygon, Size, mm};
 use ecad_model::layer::{Layer, LayerSpan, StackEntry, StackMaterial};
 use ecad_model::stackup::{ViaKind, ViaSpan};
-use ecad_model::statistics::drilling::DrillingStatistics;
-use ecad_model::statistics::{DetailOptions, Measurements, StatisticsOptions};
+use ecad_model::statistics::drilling::{DrillingStatistics, HoleClearances};
+use ecad_model::statistics::{
+    BoardStatistics, DetailOptions, Located, Measurements, Provenance, StatisticsOptions,
+};
 use ecad_model::{Board, Owner};
 
 const TOP: Layer = Layer::TOP_COPPER;
@@ -175,7 +177,9 @@ fn the_model_gives_finished_diameters() {
     b.stackup = stack();
     b.vias.push(Via::new(at(1.0, 1.0), mm(0.6), mm(0.3)));
     let s = drilling(&b);
-    assert_eq!((s.unknown_finished, s.notes.len()), (0, 0));
+    // Nothing says how thick the wall is, so the size of the tool is unknown.
+    assert_eq!((s.unknown_finished, s.notes.len()), (0, 1));
+    assert!(has_note(&s, "drilled-size", 1));
     assert_eq!(s.finished_diameter_mm.unwrap().median, 0.3);
     close(s.plated_wall_mm2.unwrap(), PI * 0.3 * 1.4);
     b.fabrication.holes = vec![HoleRecord::new(Owner::Via(0))];
@@ -381,11 +385,11 @@ fn a_back_drill_is_not_another_hole() {
         assert_eq!(s.classes[1].function, Some(HoleFunction::BackDrill));
         assert_eq!(s.rows.len(), 2);
     }
-    // One that goes through the whole board leaves nothing of the via and is a hole.
+    // One that goes through the whole board is the same opening as the via.
     b.fabrication.holes.clear();
     b.holes[0].span = None;
     let s = drilling(&b);
-    assert_eq!((s.back_drills, s.round), (0, 2));
+    assert_eq!((s.back_drills, s.round), (0, 1));
 }
 
 /// PV-STAT-3.2, 13.1: a span given from the bottom up is the same one, and the hole of a pad that is a via object too is
@@ -591,6 +595,351 @@ fn amounts_follow_from_the_finished_size() {
     assert_eq!((s.plated_wall_mm2, s.unplated_wall_mm2), (None, None));
 }
 
+/// The board with its objects in the opposite order. The records follow them.
+fn reversed(b: &Board) -> Board {
+    let mut out = b.clone();
+    out.pads.reverse();
+    out.vias.reverse();
+    out.holes.reverse();
+    for record in &mut out.fabrication.holes {
+        record.owner = match record.owner {
+            Owner::Pad(i) => Owner::Pad(b.pads.len() - 1 - i),
+            Owner::Via(i) => Owner::Via(b.vias.len() - 1 - i),
+            Owner::Hole(i) => Owner::Hole(b.holes.len() - 1 - i),
+            other => other,
+        };
+    }
+    out.fabrication.holes.reverse();
+    out
+}
+
+fn plated_pad(x: f64, y: f64, diameter: f64) -> Pad {
+    Pad {
+        kind: PadKind::ThroughHole,
+        position: at(x, y),
+        size: Size::new(mm(diameter + 0.4), mm(diameter + 0.4)),
+        drill: Some(Drill {
+            diameter: mm(diameter),
+            plated: true,
+            ..Drill::default()
+        }),
+        ..Pad::default()
+    }
+}
+
+fn stated(owner: Owner) -> HoleRecord {
+    HoleRecord {
+        plating: Evidence::Stated,
+        span: Evidence::Stated,
+        ..HoleRecord::new(owner)
+    }
+}
+
+/// PV-STAT-3.4: slots of one box that cross are two, and a slot from its other end is the same one.
+#[test]
+fn mirrored_slots_are_two_and_a_turned_one_is_one() {
+    let mut b = board(2);
+    b.holes = vec![
+        slot(5.0, 5.0, 0.5, 4.0, 45.0),
+        slot(5.0, 5.0, 0.5, 4.0, -45.0),
+    ];
+    let measured = |b: &Board| {
+        let s = drilling(b);
+        let list = BoardStatistics::of(b).drills;
+        let counts: Vec<usize> = list.iter().map(|d| d.count).collect();
+        (s.slots, s.rows[0].count, counts, s.shared_holes.len())
+    };
+    assert_eq!(measured(&b), (2, 2, vec![2], 0));
+    // The other end first, and the same slot upright and level.
+    for rotation in [225.0, 135.0, -135.0] {
+        b.holes.push(slot(5.0, 5.0, 0.5, 4.0, rotation));
+    }
+    for rotation in [0.0, 180.0, 360.0] {
+        b.holes.push(slot(15.0, 5.0, 0.5, 4.0, rotation));
+    }
+    for b in [&b, &reversed(&b)] {
+        assert_eq!(measured(b), (3, 3, vec![3], 3));
+    }
+    // A round hole in the middle of a slot is not that slot.
+    b.holes.push(hole(15.0, 5.0, 0.5, false));
+    assert_eq!(measured(&b).0, 3);
+    assert_eq!(drilling(&b).round, 1);
+}
+
+/// PV-STAT-3.4, 13.13: a pad, a via and a hole of the board that describe one opening are one hole with all that they say.
+#[test]
+fn one_opening_of_three_objects_has_what_each_says() {
+    let mut b = board(2);
+    b.pads.push(plated_pad(5.0, 5.0, 0.3));
+    b.vias.push(Via::new(at(5.0, 5.0), mm(0.7), mm(0.3)));
+    // A drill file rounds the place.
+    let mut filled = hole(5.002, 4.999, 0.3, true);
+    filled.protection.filled = true;
+    b.holes.push(filled);
+    b.fabrication.holes = vec![HoleRecord {
+        basis: DiameterBasis::Drilled,
+        finished: Some(mm(0.25)),
+        ..HoleRecord::new(Owner::Hole(0))
+    }];
+    let owners = [Owner::Pad(0), Owner::Via(0), Owner::Hole(0)];
+    let s = drilling(&b);
+    assert_eq!((s.round, s.plated, s.unknown_plating), (1, 1, 0));
+    assert_eq!((s.reach.through, s.via_reach.through), (1, 1));
+    assert_eq!(s.rows[0].finished_diameter_mm, Some(0.25));
+    assert_eq!(s.rows[0].drilled_diameter_mm, Some(0.3));
+    assert_eq!(s.shared_holes[0].owners, owners);
+    assert_eq!(s.shared_holes[0].center, at(5.0, 5.0));
+    assert!(!s.shared_holes[0].conflicts.any());
+    assert!(s.notes.iter().all(|n| !n.code.contains("conflicting")));
+
+    let measured = Measurements::new(&b, &StatisticsOptions::default());
+    let summary = measured.summary();
+    assert_eq!((summary.drills.len(), summary.drills[0].count), (1, 1));
+    assert_eq!(summary.drills[0].holes, owners[..1]);
+    assert_eq!(summary.drills[0].others, owners[1..]);
+    let plugs = summary.to_plug.unwrap().holes;
+    assert_eq!((plugs.len(), &plugs[0].owners[..]), (1, &owners[..]));
+    assert!(plugs[0].protection.filled);
+    let options = DetailOptions::default();
+    let protection = measured.protection(&options).protection;
+    assert_eq!((protection.vias, protection.filled), (1, 1));
+    assert_eq!(measured.rings(&options).holes[0].owners, owners);
+}
+
+/// PV-STAT-13.13: what the objects of one hole contradict each other in is unknown, with a note, in either order.
+#[test]
+fn contradictions_of_one_hole_are_shown() {
+    let found = |b: &Board| {
+        let of = |b: &Board| {
+            let s = drilling(b);
+            assert_eq!((s.round, s.shared_holes.len()), (1, 1));
+            let notes = s.notes.iter().filter(|n| n.code.contains("conflicting"));
+            let notes: Vec<String> = notes.map(|n| n.code.clone()).collect();
+            let summary = BoardStatistics::of(b).notes;
+            assert!(notes.iter().all(|n| summary.iter().any(|s| s.code == *n)));
+            let known = [s.unknown_finished, s.unknown_plating, s.unknown_function];
+            (s.shared_holes[0].conflicts, known, notes.join(" "))
+        };
+        let once = of(b);
+        assert_eq!(of(&reversed(b)), once);
+        once
+    };
+    // Two finished diameters.
+    let mut b = board(2);
+    b.holes = vec![hole(5.0, 5.0, 0.3, true), hole(5.0, 5.0, 0.3, true)];
+    b.fabrication.holes = [0.25, 0.2]
+        .into_iter()
+        .enumerate()
+        .map(|(i, finished)| HoleRecord {
+            finished: Some(mm(finished)),
+            function: Some(HoleFunction::Via),
+            ..stated(Owner::Hole(i))
+        })
+        .collect();
+    let (conflicts, unknown, notes) = found(&b);
+    assert!(conflicts.diameter && !conflicts.plating && !conflicts.function);
+    assert_eq!(unknown, [1, 0, 0]);
+    assert_eq!(notes, "model.statistics.conflicting-diameter");
+
+    // A diameter 4 µm apart is one, and a finished one beside that of the tool contradicts nothing.
+    for (diameter, basis, finished) in [
+        (0.304, DiameterBasis::Finished, 0.304),
+        (0.35, DiameterBasis::Drilled, 0.3),
+    ] {
+        b.holes[1].drill.diameter = mm(diameter);
+        b.fabrication.holes = vec![HoleRecord {
+            basis,
+            function: None,
+            ..stated(Owner::Hole(1))
+        }];
+        assert!(!found(&b).0.any());
+        let row = &drilling(&b).rows[0];
+        assert_eq!(row.finished_diameter_mm, Some(finished));
+    }
+    // Without a word on what they are, two diameters are a contradiction.
+    b.fabrication.holes.clear();
+    assert!(found(&b).0.diameter);
+    assert_eq!(drilling(&b).rows[0].finished_diameter_mm, None);
+
+    // Plated and unplated.
+    b.holes[1] = hole(5.0, 5.0, 0.3, false);
+    let (conflicts, unknown, notes) = found(&b);
+    assert!(conflicts.plating && !conflicts.diameter);
+    assert_eq!((unknown[1], drilling(&b).rows[0].plated), (1, None));
+    assert_eq!(notes, "model.statistics.conflicting-plating");
+    // A guess of the reader contradicts nothing.
+    b.fabrication.holes = vec![HoleRecord::new(Owner::Hole(0))];
+    assert!(!found(&b).0.any());
+    assert_eq!(drilling(&b).unplated, 1);
+
+    // Closed in two ways, and two uses.
+    b.fabrication.holes = [HoleFunction::Component, HoleFunction::Mechanical]
+        .into_iter()
+        .enumerate()
+        .map(|(i, function)| HoleRecord {
+            function: Some(function),
+            ..stated(Owner::Hole(i))
+        })
+        .collect();
+    b.holes[1] = b.holes[0].clone();
+    b.holes[0].protection.filled = true;
+    b.holes[1].protection.capped = true;
+    let (conflicts, unknown, notes) = found(&b);
+    assert!(conflicts.protection && conflicts.function);
+    assert_eq!(unknown[2], 1);
+    assert_eq!(
+        notes,
+        "model.statistics.conflicting-protection model.statistics.conflicting-function"
+    );
+    let plugs = BoardStatistics::of(&b).to_plug.unwrap().holes;
+    assert!(plugs[0].protection.filled && plugs[0].protection.capped);
+}
+
+/// PV-STAT-3.4: holes of different layers at one place are different, and one of unknown layers is the only other one.
+#[test]
+fn holes_of_other_layers_stay_apart() {
+    let mut b = board(4);
+    let via = |from, to| Via {
+        span: span(from, to),
+        ..Via::new(at(5.0, 5.0), mm(0.6), mm(0.3))
+    };
+    b.vias.push(via(TOP, Layer::Copper(1)));
+    b.holes.push(hole(5.0, 5.0, 0.3, true));
+    b.fabrication.holes = vec![HoleRecord::new(Owner::Hole(0))];
+    let s = drilling(&b);
+    assert_eq!((s.round, s.reach.blind, s.reach.unknown), (1, 1, 0));
+    b.vias.push(via(Layer::Copper(1), Layer::Copper(2)));
+    for b in [&b, &reversed(&b)] {
+        let s = drilling(b);
+        let reach = [s.reach.blind, s.reach.buried, s.reach.unknown];
+        assert_eq!((s.round, reach), (3, [1, 1, 1]));
+    }
+    // A named back drill is no part of the hole that it widens, and is one however many objects describe it.
+    b.vias.truncate(1);
+    b.vias[0].span = LayerSpan::THROUGH;
+    let drill = Hole {
+        span: Some(span(Layer::Copper(2), BOTTOM)),
+        ..hole(5.0, 5.0, 0.7, false)
+    };
+    b.holes = vec![drill.clone(), drill];
+    b.fabrication.holes = vec![HoleRecord {
+        function: Some(HoleFunction::BackDrill),
+        ..stated(Owner::Hole(1))
+    }];
+    let s = drilling(&b);
+    assert_eq!((s.round, s.back_drills, s.shared_holes.len()), (1, 1, 1));
+}
+
+/// PV-STAT-13.14: holes of one size and different depth are rows of their own, and an unknown depth is one too.
+#[test]
+fn rows_are_split_by_depth() {
+    let mut b = board(4);
+    b.stackup = stack();
+    b.stack_regions.push(flex());
+    let via = |x| Via::new(at(x, 5.0), mm(0.6), mm(0.3));
+    b.vias = vec![via(5.0), via(15.0), via(6.0), via(17.0)];
+    let s = drilling(&b);
+    let found: Vec<_> = s.rows.iter().map(|r| (r.count, r.depth_mm)).collect();
+    assert_eq!(found, [(2, Some(0.15)), (2, Some(1.4))]);
+    for (row, ratio) in s.rows.iter().zip([0.5, 4.667]) {
+        close(row.depth_to_nominal_diameter.unwrap(), ratio);
+        close(row.depth_to_finished_diameter.unwrap(), ratio);
+    }
+    close(s.rows[0].void_mm3.unwrap(), 2.0 * PI * 0.0225 * 0.15);
+    assert_eq!(s.classes.len(), 1);
+    let same = |b: &Board| {
+        let (s, r) = (drilling(b), drilling(&reversed(b)));
+        assert_eq!((&s.rows, &s.classes), (&r.rows, &r.classes));
+        assert_eq!((&s.depth_mm, s.void_mm3), (&r.depth_mm, r.void_mm3));
+        assert_eq!(s.depth_to_nominal_diameter, r.depth_to_nominal_diameter);
+        assert_eq!(s.plated_wall_mm2, r.plated_wall_mm2);
+    };
+    same(&b);
+    b.stack_regions[0].layers[1].thickness = 0;
+    let s = drilling(&b);
+    let found: Vec<_> = s.rows.iter().map(|r| (r.count, r.depth_mm)).collect();
+    assert_eq!(found, [(2, Some(1.4)), (2, None)]);
+    let unknown = &s.rows[1];
+    assert_eq!(
+        (unknown.depth_to_nominal_diameter, unknown.void_mm3),
+        (None, None)
+    );
+    assert_eq!(s.unknown_depth, 2);
+    same(&b);
+}
+
+/// PV-STAT-13.15: distances say which size they are for, and are given for the finished opening and for the barrel.
+#[test]
+fn clearances_name_the_boundary() {
+    let value = |l: &Option<Located>| l.as_ref().map(|l| l.value.round());
+    let of = |c: &HoleClearances| {
+        let found = [
+            &c.wall_clearance_um,
+            &c.profile_clearance_um,
+            &c.cutout_clearance_um,
+        ];
+        (c.holes, c.unknown, found.map(value))
+    };
+    let mut b = board(2);
+    b.cutouts = vec![Contour::rect(at(2.0, 6.0), at(4.0, 8.0))];
+    b.holes = vec![hole(1.0, 5.0, 0.3, true), hole(1.5, 5.0, 0.3, true)];
+    let record = |i| HoleRecord {
+        basis: DiameterBasis::Drilled,
+        finished: Some(mm(0.25)),
+        ..stated(Owner::Hole(i))
+    };
+    b.fabrication.holes = vec![record(0), record(1)];
+    let s = drilling(&b);
+    let corner = (0.5_f64.hypot(1.0) * 1e3 - 150.0).round();
+    assert_eq!(value(&s.wall_clearance_um), Some(200.0));
+    assert_eq!(s.wall_clearance_basis, [DiameterBasis::Drilled; 2]);
+    assert_eq!(s.profile_clearance_basis, Some(DiameterBasis::Drilled));
+    assert_eq!(s.bases.drilled, 2);
+    let drilled = [Some(200.0), Some(850.0), Some(corner)];
+    assert_eq!(of(&s.drilled_clearances), (2, 0, drilled));
+    let finished = [Some(250.0), Some(875.0), Some(corner + 25.0)];
+    assert_eq!(of(&s.finished_clearances), (2, 0, finished));
+
+    // From the finished size and the copper on the wall to the barrel.
+    b.fabrication.holes.clear();
+    b.plating.hole_wall = Some(mm(0.025));
+    let s = drilling(&b);
+    assert_eq!(s.wall_clearance_basis, [DiameterBasis::Finished; 2]);
+    assert_eq!(value(&s.finished_clearances.wall_clearance_um), Some(200.0));
+    assert_eq!(value(&s.drilled_clearances.wall_clearance_um), Some(150.0));
+
+    // What the source does not say is unknown, and the nominal figure tells that.
+    b.fabrication.holes = vec![record(0), stated(Owner::Hole(1))];
+    let s = drilling(&b);
+    let bases = [DiameterBasis::Drilled, DiameterBasis::Unspecified];
+    assert_eq!(s.wall_clearance_basis, bases);
+    assert_eq!((s.bases.drilled, s.bases.unspecified), (1, 1));
+    assert_eq!(value(&s.wall_clearance_um), Some(200.0));
+    for c in [&s.finished_clearances, &s.drilled_clearances] {
+        assert_eq!((c.holes, c.unknown), (1, 1));
+        assert_eq!(c.wall_clearance_um, None);
+    }
+    assert_eq!((s.unknown_drilled, s.unknown_finished), (1, 1));
+    assert!(has_note(&s, "drilled-size", 1) && has_note(&s, "finished-size", 1));
+
+    // A slot is narrower and shorter once it is plated.
+    b.cutouts.clear();
+    b.plating.hole_wall = None;
+    let mut long = slot(1.5, 5.0, 0.5, 2.0, 0.0);
+    long.drill.plated = true;
+    b.holes = vec![long, hole(3.0, 5.0, 0.4, false)];
+    b.fabrication.holes = vec![HoleRecord {
+        finished: Some(mm(0.4)),
+        ..record(0)
+    }];
+    let s = drilling(&b);
+    assert_eq!(value(&s.wall_clearance_um), Some(300.0));
+    let drilled = [Some(300.0), Some(500.0), None];
+    assert_eq!(of(&s.drilled_clearances), (2, 0, drilled));
+    let finished = [Some(350.0), Some(550.0), None];
+    assert_eq!(of(&s.finished_clearances), (2, 0, finished));
+}
+
 /// PV-STAT-13.10: the mean and the densest window.
 #[test]
 fn density_has_a_mean_and_a_peak() {
@@ -696,4 +1045,146 @@ fn the_statistics_are_saved_as_json() {
         serde_json::from_str::<DrillingStatistics>(&json).unwrap(),
         s
     );
+}
+
+/// PV-STAT-13.6: a hole past a dielectric that the stack-up leaves out has no known depth, and one beside it has.
+#[test]
+fn a_missing_dielectric_gives_no_depth() {
+    let mut b = board(4);
+    b.stackup = stack();
+    let copper = |e: &StackEntry| e.material == StackMaterial::Copper;
+    let places = b.stackup.iter().enumerate();
+    let places: Vec<usize> = places.filter(|(_, e)| copper(e)).map(|(i, _)| i).collect();
+    b.stackup.drain(places[1] + 1..places[2]);
+    b.vias.push(Via::new(at(1.0, 1.0), mm(0.6), mm(0.2)));
+    b.vias.push(Via {
+        span: span(TOP, Layer::Copper(1)),
+        ..Via::new(at(3.0, 1.0), mm(0.4), mm(0.1))
+    });
+    let s = drilling(&b);
+    assert_eq!(s.unknown_depth, 1);
+    close(s.depth_mm.unwrap().max, 0.2);
+}
+
+/// PV-STAT-13.13: the objects of one hole can have different nets.
+#[test]
+fn different_nets_of_one_hole_are_a_contradiction() {
+    let mut b = board(2);
+    let via = |net| Via {
+        net,
+        ..Via::new(at(1.0, 1.0), mm(0.6), mm(0.2))
+    };
+    b.vias = vec![via(Some(0)), via(None)];
+    assert!(!drilling(&b).shared_holes[0].conflicts.any());
+    b.vias.push(via(Some(1)));
+    let s = drilling(&b);
+    assert!(s.shared_holes[0].conflicts.net);
+    assert!(has_note(&s, "conflicting-net", 1));
+}
+
+/// PV-STAT-3.4, 13.13: a plated and a wider unplated record of the same layers are one opening, unless the wider one is a
+/// back drill by name or its layers are unknown.
+#[test]
+fn a_wider_unplated_record_of_the_same_layers_is_the_same_hole() {
+    let mut b = board(2);
+    b.pads.push(plated_pad(5.0, 5.0, 0.95));
+    b.holes.push(hole(5.0, 5.0, 1.0, false));
+    let of = |b: &Board| {
+        let s = drilling(b);
+        assert_eq!(s.round, drilling(&reversed(b)).round);
+        assert_eq!(
+            (s.back_drills, s.meeting_pairs),
+            (2 - s.round - s.shared_holes.len(), 0)
+        );
+        let conflicts = s.shared_holes.first().map(|h| h.conflicts);
+        let conflicts = conflicts.map(|c| (c.plating, c.diameter));
+        (s.round, s.unknown_plating, s.unknown_finished, conflicts)
+    };
+    assert_eq!(of(&b), (1, 1, 1, Some((true, true))));
+    // A tool of 1.00 mm for a finished hole of 0.95 mm is no contradiction.
+    b.fabrication.holes = vec![HoleRecord {
+        basis: DiameterBasis::Drilled,
+        ..stated(Owner::Hole(0))
+    }];
+    assert_eq!(of(&b), (1, 1, 0, Some((true, false))));
+    b.fabrication.holes[0].function = Some(HoleFunction::BackDrill);
+    assert_eq!(of(&b), (1, 0, 0, None));
+    // On more layers one of unknown layers can be a back drill.
+    b.copper_layer_count = 4;
+    b.fabrication.holes[0] = HoleRecord {
+        plating: Evidence::Stated,
+        ..HoleRecord::new(Owner::Hole(0))
+    };
+    assert_eq!(drilling(&b).shared_holes, []);
+}
+
+/// PV-STAT-13.1, 13.2, 13.13: a contradiction in one thing leaves the others as they are.
+#[test]
+fn a_contradiction_hides_nothing_else() {
+    let mut b = board(2);
+    b.holes = vec![hole(5.0, 5.0, 0.3, true), hole(5.0, 5.0, 0.3, true)];
+    let mut of = |records: [HoleRecord; 2]| {
+        b.fabrication.holes = records.to_vec();
+        let s = drilling(&b);
+        assert_eq!(s.shared_holes.len(), 1);
+        assert!(s.shared_holes[0].conflicts.any());
+        (s.plated, s.unknown_plating, s.via_reach.through)
+    };
+    let usual = |i| HoleRecord::new(Owner::Hole(i));
+    // Two tents, two uses that need plating, and two finished sizes below that of the tool.
+    let tented = |i, sides| HoleRecord {
+        tented: Some(sides),
+        ..stated(Owner::Hole(i))
+    };
+    assert_eq!(
+        of([tented(0, [true; 2]), tented(1, [true, false])]),
+        (1, 0, 1)
+    );
+    let used = |i, function| HoleRecord {
+        function: Some(function),
+        ..usual(i)
+    };
+    let uses = [HoleFunction::Via, HoleFunction::Castellated];
+    assert_eq!(of([used(0, uses[0]), used(1, uses[1])]), (1, 0, 0));
+    let sized = |i, finished| HoleRecord {
+        finished: Some(mm(finished)),
+        ..usual(i)
+    };
+    assert_eq!(of([sized(0, 0.25), sized(1, 0.2)]), (1, 0, 0));
+}
+
+/// PV-STAT-13.24: a depth says how it is known, by the stack-up or the thickness of the board and by the span.
+#[test]
+fn a_depth_says_how_it_is_known() {
+    use Provenance::{Inferred, Stated, Unavailable};
+    let mut b = board(4);
+    b.thickness = mm(1.4);
+    b.holes = vec![hole(5.0, 5.0, 0.3, true), hole(8.0, 5.0, 0.3, true)];
+    let known = |b: &Board| {
+        let s = drilling(b);
+        // Holes of one depth stay one row, with the weakest of both.
+        assert_eq!(s.rows.len(), 1);
+        assert_eq!(s.rows[0].depth_provenance, s.depth_provenance);
+        s.depth_provenance
+    };
+    assert_eq!(known(&b), Inferred);
+    b.fabrication.thickness = Some(mm(1.4));
+    assert_eq!(known(&b), Stated);
+    b.fabrication.thickness = None;
+    b.stackup = stack();
+    assert_eq!(known(&b), Stated);
+    let record = |span| HoleRecord {
+        plating: Evidence::Stated,
+        span,
+        basis: DiameterBasis::Finished,
+        ..HoleRecord::new(Owner::Hole(1))
+    };
+    b.fabrication.holes = vec![record(Evidence::Inferred)];
+    assert_eq!(known(&b), Inferred);
+    // A hole of unknown layers has no depth, and takes nothing from what is known of the others.
+    b.fabrication.holes = vec![record(Evidence::Unknown)];
+    let s = drilling(&b);
+    let rows: Vec<_> = s.rows.iter().map(|r| r.depth_provenance).collect();
+    assert_eq!(rows, [Stated, Unavailable]);
+    assert_eq!((s.depth_provenance, s.unknown_depth), (Stated, 1));
 }

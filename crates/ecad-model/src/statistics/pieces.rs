@@ -1,79 +1,43 @@
-//! The connected pieces of copper on each layer, and which holes, lands and nets each has.
+//! The connected pieces of copper on each layer, and which lands and nets each has.
 
 use std::collections::BTreeMap;
+use std::sync::Arc;
 
 use super::area::{Region, Xy};
 use super::edges::Edges;
 use super::measure::{Measurements, millimetres, outer_layer};
 use crate::board::NetId;
-use crate::fabrication::Evidence;
 use crate::layer::{Layer, Side};
-use crate::length::Sets;
 
-/// Copper this near to the wall of a hole touches it, millimetres. Both are rounded to less.
+/// Boxes this near to each other are one, millimetres. Both are rounded to less.
 const TOUCH: f64 = 1e-3;
 
 /// The pieces of one layer. Lists of pieces are in the order of `regions`, and a tag of `edges` is a place in it.
 pub(super) struct LayerPieces {
-    pub regions: Vec<Region>,
-    pub edges: Edges,
+    pub regions: Arc<Vec<Region>>,
+    pub edges: Arc<Edges>,
     /// The known nets of the copper in each piece: several where a net tie or a short joins them.
     pub nets: Vec<Vec<NetId>>,
     /// Whether a piece has a land in it.
     pub has_land: Vec<bool>,
-    /// What each piece is joined with by plated holes, over all layers: pieces of one number are one conductor. A hole
-    /// of unknown plating counts as plated.
-    pub conductors: Vec<usize>,
-    /// The pieces that the wall of each hole touches, for the holes of [`Measurements::bores`].
-    pub touched: Vec<Vec<usize>>,
-}
-
-/// Whether the wall of a hole conducts. `None` where the reader says that it does not know.
-pub(super) fn is_plated(measured: &Measurements<'_>, bore: usize) -> Option<bool> {
-    let bore = measured.bores.get(bore)?;
-    let record = measured.hole_record(bore.owner);
-    let is_known = record.is_none_or(|r| r.plating != Evidence::Unknown);
-    is_known.then_some(bore.drill.plated)
+    /// The number of the first piece in [`Fabric`](super::fabric::Fabric), which has them in the same order.
+    pub first: usize,
 }
 
 impl LayerPieces {
     pub fn all(measured: &Measurements<'_>) -> BTreeMap<Layer, Self> {
+        let fabric = measured.fabric();
         let layers = measured.copper_layers().into_iter();
-        let mut all: BTreeMap<Layer, Self> = layers
-            .filter_map(|layer| {
-                Some((
-                    layer,
-                    Self::of(measured, layer, measured.copper_area(layer)?),
-                ))
-            })
-            .collect();
-        let count = all.values().map(|l| l.regions.len()).sum();
-        let mut sets = Sets::new(count);
-        for bore in 0..measured.bores.len() {
-            if is_plated(measured, bore) == Some(false) {
-                continue;
-            }
-            let mut first = None;
-            let mut before = 0;
-            for layer in all.values() {
-                for piece in layer.touched.get(bore).into_iter().flatten() {
-                    sets.join(*first.get_or_insert(before + piece), before + piece);
-                }
-                before += layer.regions.len();
-            }
-        }
-        let mut before = 0;
-        for layer in all.values_mut() {
-            let count = layer.regions.len();
-            layer.conductors = (before..before + count).map(|i| sets.find(i)).collect();
-            before += count;
-        }
-        all
+        let known = layers
+            .filter_map(|layer| Some((layer, Self::of(measured, layer, fabric.sheet(layer)?))));
+        known.collect()
     }
 
-    fn of(measured: &Measurements<'_>, layer: Layer, copper: &Region) -> Self {
-        let regions: Vec<Region> = copper.pieces().collect();
-        let edges = Edges::new(regions.iter().enumerate());
+    fn of(
+        measured: &Measurements<'_>,
+        layer: Layer,
+        (regions, edges, first): (Arc<Vec<Region>>, Arc<Edges>, usize),
+    ) -> Self {
         let mut nets = vec![Vec::new(); regions.len()];
         for feature in measured.features(layer) {
             let Some(net) = feature.net else { continue };
@@ -99,20 +63,12 @@ impl LayerPieces {
                 has_land[piece] = true;
             }
         }
-        let touched = measured.bores.iter().map(|bore| {
-            if bore.span.contains(layer) {
-                touching(&edges, &measured.hole(bore), millimetres(bore.center))
-            } else {
-                Vec::new()
-            }
-        });
         Self {
-            touched: touched.collect(),
-            conductors: Vec::new(),
-            has_land,
-            nets,
-            edges,
             regions,
+            edges,
+            nets,
+            has_land,
+            first,
         }
     }
 
@@ -168,14 +124,5 @@ fn on_pieces(edges: &Edges, region: &Region) -> Vec<usize> {
     }
     found.sort_unstable();
     found.dedup();
-    found
-}
-
-/// The pieces that touch the wall of a hole, or cover it as a cap does.
-fn touching(edges: &Edges, hole: &Region, center: Xy) -> Vec<usize> {
-    let mut found: Vec<usize> = edges.around(center).into_iter().collect();
-    while let Some(gap) = edges.from_area(hole, TOUCH, |tag| !found.contains(&tag)) {
-        found.push(gap.tag);
-    }
     found
 }

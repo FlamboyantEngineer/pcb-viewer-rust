@@ -163,7 +163,8 @@ fn of_side(
         ..LegendSide::default()
     };
     texts(measured, layer, &mut out, notes);
-    if let Some(board) = &board {
+    // Where an area with a stack of its own begins the board goes on, so that is no edge.
+    if let Some(board) = &measured.board {
         let profile = Edges::new([(0, board)]);
         let nearest = pieces.shortest(&profile, options.reach(), |_, _| true);
         out.min_profile_clearance_um = nearest.map(|(_, gap)| distance(&gap, layer));

@@ -6,7 +6,7 @@ use serde::{Deserialize, Serialize};
 use super::area::Region;
 use super::artwork::{Pieces, WidthSpread, overlap_pieces};
 use super::measure::{Land, note, outer_layer};
-use super::{DetailOptions, Distribution, Located, Measurements, percent};
+use super::{DetailOptions, Distribution, Located, Measurements, Surface, percent};
 use crate::board::PadKind;
 use crate::fabrication::LandFunction;
 use crate::geometry::Point;
@@ -22,6 +22,18 @@ pub struct PasteStatistics {
     /// Top and bottom. `None` where the source has no paste layer, which does not mean that the pads get no paste.
     pub sides: [Option<PasteSide>; 2],
     /// What is left out or unknown, and why.
+    pub notes: Vec<Diagnostic>,
+}
+
+/// The paste on each face alone, without its apertures and pads.
+#[derive(Debug, Clone, PartialEq, Default)]
+#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
+#[cfg_attr(feature = "serde", serde(default))]
+#[non_exhaustive]
+pub struct PasteSurfaces {
+    /// Top and bottom. `None` where the source has no paste layer.
+    pub sides: [Option<Surface>; 2],
+    /// The objects of these layers that have no area here.
     pub notes: Vec<Diagnostic>,
 }
 
@@ -109,6 +121,28 @@ pub struct PadPaste {
     pub overlap_percent: f64,
 }
 
+impl PasteSurfaces {
+    pub(super) fn of(measured: &Measurements<'_>) -> Self {
+        let mut notes = Vec::new();
+        let sides = [Side::Top, Side::Bottom].map(|side| {
+            let surface = covered(measured, side, measured.stencil(side)?);
+            notes.extend(measured.artwork_notes(Layer::SolderPaste(side)));
+            Some(surface)
+        });
+        Self { sides, notes }
+    }
+}
+
+/// The paste on the face of a side, and the rest of the face.
+fn covered(measured: &Measurements<'_>, side: Side, drawn: &Region) -> Surface {
+    if let Some(face) = measured.face(side).map(|f| f.merged()) {
+        Surface::new(drawn.within(&face).area(), Some(face.area()))
+    } else {
+        let holes = measured.holes(|b| b.opens(outer_layer(side)));
+        Surface::new(drawn.clone().less(&holes).area(), None)
+    }
+}
+
 impl PasteStatistics {
     pub(super) fn of(measured: &Measurements<'_>, options: &DetailOptions) -> Self {
         let mut notes = Vec::new();
@@ -139,15 +173,9 @@ fn of_side(
         return None;
     };
     notes.extend(measured.artwork_notes(layer));
-    let face = measured.face(side).map(|f| f.merged());
-    let covered = if let Some(face) = &face {
-        drawn.within(face).area()
-    } else {
-        let holes = measured.holes(|b| b.opens(copper));
-        drawn.clone().less(&holes).area()
-    };
-    let whole = face.map(|f| f.area());
-    let uncovered = whole.map(|w| (w - covered).max(0.0));
+    let surface = covered(measured, side, drawn);
+    let (covered, uncovered) = (surface.covered_mm2, surface.uncovered_mm2);
+    let whole = uncovered.map(|rest| covered + rest);
     let share = |part: f64| whole.and_then(|w| percent(part, w));
     let apertures = Pieces::new(on_board(drawn, measured.board_on(copper).as_ref()));
     let edges = apertures.edges();

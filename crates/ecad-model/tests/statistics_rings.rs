@@ -4,11 +4,15 @@
 use ecad_model::board::{
     Drill, Graphic, Hole, Pad, PadCopper, PadKind, PadShape, StackRegion, Via, Zone,
 };
-use ecad_model::fabrication::{Flash, HoleFunction, HoleRecord, LandFunction, LandRecord};
+use ecad_model::fabrication::{
+    DiameterBasis, Evidence, Flash, HoleFunction, HoleRecord, LandFunction, LandRecord,
+};
 use ecad_model::geometry::{Contour, Point, Polygon, Shape, Size, Stroke, mm};
 use ecad_model::layer::{Layer, LayerSpan, StackEntry, StackMaterial};
 use ecad_model::statistics::rings::{Breakout, HoleLand, HoleRing, LayerRings, RingStatistics};
-use ecad_model::statistics::{DetailOptions, Measurements, StatisticsOptions};
+use ecad_model::statistics::{
+    Completeness, DetailOptions, Measurements, MinimumState, StatisticsOptions,
+};
 use ecad_model::{Board, Owner};
 
 const TOP: Layer = Layer::TOP_COPPER;
@@ -127,7 +131,9 @@ fn the_ring_of_a_via_is_half_the_difference() {
     let from_center = |p: Point| p.distance(at(5.0, 5.0)) / 1e3;
     close(Some(from_center(least.from)), 200.0);
     close(Some(from_center(least.to)), 300.0);
-    assert!(s.breakouts_um.is_empty() && s.notes.is_empty());
+    assert_eq!(s.breakouts_um, []);
+    // Nothing says how thick the walls are.
+    assert_eq!(codes(&s), [("model.statistics.drilled-size", Some(4))]);
 }
 
 /// PV-STAT-15.3, 15.5: a hole beside the centre of its land has its offset, and a narrow and a wide side.
@@ -488,8 +494,104 @@ fn a_negative_plane_has_antipads_and_no_lands() {
     assert_eq!(s.layers[1].indeterminate, 2);
     assert_eq!(
         codes(&s),
-        [("model.statistics.plane-without-edge", Some(2))]
+        [
+            ("model.statistics.plane-without-edge", Some(2)),
+            // Two holes on four layers with a wall of unknown thickness.
+            ("model.statistics.drilled-size", Some(8)),
+        ]
     );
+}
+
+/// PV-STAT-15.16: rings say which size they are for, and are given for the finished opening and for the barrel.
+#[test]
+fn rings_name_the_boundary() {
+    let mut b = board(2);
+    b.vias.push(Via::new(at(5.0, 5.0), mm(0.6), mm(0.3)));
+    let slot = Drill {
+        slot_length: Some(mm(2.0)),
+        ..round(0.5)
+    };
+    b.pads.push(pad(PadShape::Rect, 3.0, 1.5, slot));
+    let record = |owner, finished| HoleRecord {
+        basis: DiameterBasis::Drilled,
+        finished: Some(mm(finished)),
+        ..HoleRecord::new(owner)
+    };
+    b.fabrication.holes = vec![record(Owner::Via(0), 0.25), record(Owner::Pad(0), 0.4)];
+    let s = measure(&b);
+    let top = &s.layers[0];
+    assert_eq!((top.bases.drilled, top.finished.holes), (2, 2));
+    let row = |owner| s.holes.iter().find(|h| h.hole == owner).unwrap();
+    for (owner, nominal, finished) in [(Owner::Via(0), 150.0, 175.0), (Owner::Pad(0), 500.0, 550.0)]
+    {
+        let row = row(owner);
+        assert_eq!(row.basis, DiameterBasis::Drilled);
+        close(row.min_ring_um, nominal);
+        close(row.drilled.unwrap().min_ring_um, nominal);
+        close(row.finished.unwrap().min_ring_um, finished);
+    }
+    close(top.finished.least_ring_um.as_ref().map(|l| l.value), 175.0);
+    close(top.drilled.min_ring_um.as_ref().map(|d| d.min), 150.0);
+    assert_eq!(s.notes, []);
+
+    // The finished size of the model and a wall give the barrel.
+    b.fabrication.holes.clear();
+    b.plating.hole_wall = Some(mm(0.025));
+    let via = measure(&b).holes[1].clone();
+    assert_eq!(
+        (via.hole, via.basis),
+        (Owner::Via(0), DiameterBasis::Finished)
+    );
+    close(via.finished.unwrap().min_ring_um, 150.0);
+    close(via.drilled.unwrap().min_ring_um, 125.0);
+
+    // Nothing takes the place of an unknown size.
+    b.fabrication.holes = vec![HoleRecord::new(Owner::Via(0))];
+    let s = measure(&b);
+    let via = &s.holes[1];
+    assert_eq!(via.basis, DiameterBasis::Unspecified);
+    assert_eq!((via.finished, via.drilled), (None, None));
+    close(via.min_ring_um, 150.0);
+    let top = &s.layers[0];
+    assert_eq!((top.finished.unknown, top.drilled.unknown), (1, 1));
+    assert_eq!(
+        codes(&s),
+        [
+            ("model.statistics.finished-size", Some(2)),
+            ("model.statistics.drilled-size", Some(2))
+        ]
+    );
+}
+
+/// PV-STAT-15.16: margins and antipads are given for both boundaries too.
+#[test]
+fn margins_and_antipads_name_the_boundary() {
+    let mut b = board(2);
+    b.graphics.push(area(TOP, rect(1.0, 1.0, 20.0, 18.0)));
+    b.graphics.push(Graphic {
+        clear: true,
+        ..area(TOP, rect(9.0, 9.0, 2.0, 2.0))
+    });
+    b.holes.push(hole(10.0, 10.0, round(0.6)));
+    b.holes.push(hole(3.0, 5.0, round(0.6)));
+    // Its barrel reaches the copper and its opening does not.
+    b.holes.push(hole(10.68, 10.0, round(0.6)));
+    b.plating.hole_wall = Some(mm(0.025));
+    let s = measure(&b);
+    let [bare, inside, near] = [0, 1, 2].map(|i| &s.holes[i]);
+    assert_eq!(bare.state, HoleLand::NoLand);
+    close(bare.antipad_um, 700.0);
+    close(bare.finished.unwrap().antipad_um, 700.0);
+    close(bare.drilled.unwrap().antipad_um, 675.0);
+    let [_, copper] = bare.drilled.unwrap().places.unwrap();
+    assert_eq!(copper, bare.places.unwrap()[1]);
+    assert_eq!(inside.state, HoleLand::Indeterminate);
+    close(inside.finished.unwrap().margin_um, 1700.0);
+    close(inside.drilled.unwrap().margin_um, 1675.0);
+    close(near.finished.unwrap().antipad_um, 20.0);
+    assert_eq!(near.drilled.unwrap().antipad_um, Some(0.0));
+    let least = s.layers[0].drilled.least_antipad_um.as_ref();
+    assert_eq!(least.map(|l| l.value), Some(0.0));
 }
 
 /// PV-STAT-15.1: a blind hole is on the layers that it joins only.
@@ -538,4 +640,166 @@ fn rings_are_saved_as_json() {
     let s = measure(&b);
     let text = serde_json::to_string(&s).unwrap();
     assert_eq!(serde_json::from_str::<RingStatistics>(&text).unwrap(), s);
+}
+
+/// PV-STAT-7.10, 15.17: a clearance of 8 mm is above a reach of 5 mm and exact at 8 mm, and a layer without copper has none.
+#[test]
+fn clearances_beyond_the_reach_are_told_apart() {
+    let mut b = board(4);
+    b.graphics
+        .push(area(Layer::Copper(1), rect(1.0, 1.0, 9.0, 18.0)));
+    b.holes.push(hole(18.3, 10.0, round(0.6)));
+    b.negative_planes.push(Layer::Copper(2));
+    b.outlines.clear();
+    let of = |reach: f64| {
+        let mut options = DetailOptions::default();
+        options.reach_mm = reach;
+        let measured = Measurements::new(&b, &StatisticsOptions::default());
+        measured.rings(&options).layers
+    };
+    let tally = |c: Completeness| (c.state, c.measured, c.beyond_reach, c.unknown);
+    let near = of(5.0);
+    let found = near[1].antipad_completeness;
+    assert_eq!(tally(found), (MinimumState::LowerBound, 0, 1, 0));
+    assert_eq!(found.reach_mm, Some(5.0));
+    let no_pair = (MinimumState::NoPair, 0, 0, 0);
+    assert_eq!(tally(near[1].margin_completeness), no_pair);
+    assert_eq!(tally(near[0].antipad_completeness), no_pair);
+    // The plane has no edge, so nothing is known at the hole.
+    let missing = (MinimumState::MissingGeometry, 0, 0, 1);
+    assert_eq!(tally(near[2].antipad_completeness), missing);
+    assert_eq!(tally(near[2].margin_completeness), missing);
+    for reach in [8.0, 10.0] {
+        let far = of(reach);
+        let least = far[1].least_antipad_um.as_ref().unwrap();
+        close(Some(least.value), 8000.0);
+        let found = tally(far[1].antipad_completeness);
+        assert_eq!(found, (MinimumState::Exact, 1, 0, 0));
+    }
+}
+
+/// PV-STAT-15.18: nobody knows what a back drill of unknown layers leaves, so the hole has no row on any layer.
+#[test]
+fn a_back_drill_of_unknown_layers_leaves_no_ring() {
+    let mut b = board(4);
+    b.vias.push(Via::new(at(10.0, 10.0), mm(0.6), mm(0.3)));
+    let drill = Drill {
+        plated: false,
+        ..round(0.7)
+    };
+    b.holes.push(hole(10.0, 10.0, drill));
+    b.fabrication.holes = vec![HoleRecord {
+        function: Some(HoleFunction::BackDrill),
+        ..HoleRecord::new(Owner::Hole(0))
+    }];
+    let s = measure(&b);
+    assert_eq!(s.holes.len(), 0);
+    let rows = |l: &LayerRings| (l.holes, l.back_drilled, l.maybe_back_drilled);
+    let found: Vec<_> = s.layers.iter().map(rows).collect();
+    assert_eq!(found, [(0, 0, 1); 4]);
+    assert!(codes(&s).contains(&("model.statistics.back-drill-span", Some(4))));
+}
+
+/// PV-STAT-15.17: each boundary has its own reach, and says what its distance is worth.
+#[test]
+fn each_boundary_has_its_own_reach() {
+    let mut b = board(2);
+    b.graphics.push(area(TOP, rect(1.0, 1.0, 4.0, 18.0)));
+    // 5.01 mm from the finished opening and 4.985 mm from the barrel.
+    b.holes.push(hole(10.31, 10.0, round(0.6)));
+    b.plating.hole_wall = Some(mm(0.025));
+    let s = measure(&b);
+    let ring = &s.holes[0];
+    let (finished, drilled) = (ring.finished.unwrap(), ring.drilled.unwrap());
+    assert_eq!(finished.antipad_um, None);
+    let state = |c: Completeness| (c.state, c.measured, c.beyond_reach);
+    assert_eq!(
+        state(finished.completeness),
+        (MinimumState::LowerBound, 0, 1)
+    );
+    close(drilled.antipad_um, 4985.0);
+    assert_eq!(state(drilled.completeness), (MinimumState::Exact, 1, 0));
+    let layer = &s.layers[0];
+    let worth = [&layer.finished, &layer.drilled].map(|l| state(l.antipad_completeness));
+    let expected = [
+        (MinimumState::LowerBound, 0, 1),
+        (MinimumState::Exact, 1, 0),
+    ];
+    assert_eq!(worth, expected);
+    // A size that nobody knows is a hole that is not measured.
+    b.fabrication.holes = vec![HoleRecord {
+        plating: Evidence::Stated,
+        ..HoleRecord::new(Owner::Hole(0))
+    }];
+    let layer = measure(&b).layers.remove(0);
+    assert_eq!(layer.drilled.antipad_completeness.unknown, 1);
+    let saved = &layer.drilled.antipad_completeness;
+    assert_eq!(saved.state, MinimumState::MissingGeometry);
+}
+
+/// PV-STAT-15.17, 15.18, 15.19: a hole of unknown layers, and one under such a back drill, are unknown in the margins and
+/// clearances of every boundary.
+#[test]
+fn holes_of_unknown_layers_are_told() {
+    let mut b = board(4);
+    b.graphics = vec![
+        area(TOP, rect(4.0, 4.0, 2.0, 2.0)),
+        area(Layer::Copper(2), rect(5.3, 4.0, 2.0, 2.0)),
+    ];
+    b.holes.push(hole(5.0, 5.0, round(0.4)));
+    let record = HoleRecord {
+        plating: Evidence::Stated,
+        ..HoleRecord::new(Owner::Hole(0))
+    };
+    b.fabrication.holes = vec![record];
+    let mut drilled = b.clone();
+    drilled.vias.push(Via::new(at(5.0, 5.0), 0, mm(0.3)));
+    drilled.holes[0].drill.plated = false;
+    drilled.fabrication.holes[0].function = Some(HoleFunction::BackDrill);
+    for (b, code, counts) in [
+        (&b, "model.statistics.hole-span", (1, 0)),
+        (&drilled, "model.statistics.back-drill-span", (0, 1)),
+    ] {
+        let s = measure(b);
+        assert_eq!(s.holes, []);
+        assert!(codes(&s).contains(&(code, Some(4))));
+        // The layers between have no copper to be near to.
+        for (l, unknown) in s.layers.iter().zip([1, 0, 1, 0]) {
+            assert_eq!((l.unknown_span, l.maybe_back_drilled), counts);
+            for c in [
+                l.margin_completeness,
+                l.antipad_completeness,
+                l.finished.margin_completeness,
+                l.finished.antipad_completeness,
+                l.drilled.margin_completeness,
+                l.drilled.antipad_completeness,
+            ] {
+                assert_eq!(c.unknown, unknown);
+            }
+        }
+    }
+    // A land of its own shows that it is there.
+    b.pads.push(Pad {
+        copper: Some(LayerSpan { from: TOP, to: TOP }),
+        ..pad(PadShape::Circle, 1.0, 1.0, round(0.4))
+    });
+    b.pads[0].position = at(5.0, 5.0);
+    b.pads[0].drill = None;
+    let s = measure(&b);
+    assert_eq!((s.holes.len(), s.layers[0].unknown_span), (1, 0));
+    close(s.holes[0].min_ring_um, 300.0);
+}
+
+/// PV-STAT-15.2, 8.9: of two pads with one hole the largest land counts, whichever comes first.
+#[test]
+fn the_largest_land_of_a_hole_counts() {
+    for lands in [[0.8, 1.2], [1.2, 0.8]] {
+        let mut b = board(2);
+        b.pads = lands
+            .map(|d| pad(PadShape::Circle, d, d, round(0.4)))
+            .to_vec();
+        let s = measure(&b);
+        assert_eq!(s.holes.len(), 2);
+        close(s.holes[0].min_ring_um, 400.0);
+    }
 }

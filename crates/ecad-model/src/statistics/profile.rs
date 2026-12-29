@@ -398,6 +398,7 @@ fn narrowest(board: &Region, options: &DetailOptions, size: f64) -> Option<Locat
         let found = edges.widths(step.max(size * 1e-5), limit);
         // The circle may touch a third edge a little earlier. The way across is what counts here.
         let found = found
+            .found
             .iter()
             .map(|w| located(distance(w.from, w.to), w.from, w.to));
         let narrowest = least(at_corner.iter().cloned().chain(found));

@@ -7,10 +7,10 @@ use serde::{Deserialize, Serialize};
 
 use super::area::Region;
 use super::boxes::Boxes;
-use super::holes::{Bore, LocalPeaks, Opening, known_sum, row_of};
+use super::holes::{Bore, LocalPeaks, known_sum, row_of, weakest};
 use super::measure::{Land, millimetres, outer_layer};
 use super::rings::LandIndex;
-use super::{DetailOptions, LocalPeak, Measurements, Share};
+use super::{DetailOptions, LocalPeak, Measurements, Provenance, Share};
 use crate::board::HoleFill;
 use crate::fabrication::LandFunction;
 use crate::layer::{LayerSpan, Side};
@@ -152,10 +152,23 @@ pub struct FillRow {
     pub span: Option<LayerSpan>,
     /// How many vias are filled.
     pub vias: usize,
-    /// How many of them have an unknown finished size or depth.
+    /// How many of them have a fill of an unknown volume: their finished size, their depth or the thickness of their caps is
+    /// unknown.
     pub unknown: usize,
-    /// The fill of the others, cubic millimetres. `None` when all are unknown.
+    /// The fill of the others, between their caps, cubic millimetres. `None` when all are unknown.
     pub volume_mm3: Option<f64>,
+    /// The room in the finished bores before anything is in them, as far as it is known, cubic millimetres. The fill of a
+    /// via with caps of an unknown thickness is less than that. `None` when no room is known.
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub capacity_mm3: Option<f64>,
+    /// The copper of the caps in these bores, as far as it is known, cubic millimetres. 0 without caps, `None` when none
+    /// of it is known.
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub cap_mm3: Option<f64>,
+    /// How the depths behind [`Self::volume_mm3`] and [`Self::capacity_mm3`] are known: the weakest of those vias whose
+    /// room is known. `Unavailable` when no room is known, and in a file from before this was told.
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub depth_provenance: Provenance,
 }
 
 /// How vias are closed, and vias in pads.
@@ -188,15 +201,27 @@ pub struct ProtectionStatistics {
     pub in_pad: ViaInPad,
     /// What fills vias.
     pub fills: Vec<FillRow>,
-    /// All known fill, cubic millimetres. `None` when none of it is known, and when the source names no fill, cap, plug or
-    /// cover on any via.
+    /// All known fill, between the caps, cubic millimetres. `None` when none of it is known, and when the source names no
+    /// fill, cap, plug or cover on any via.
     pub fill_mm3: Option<f64>,
-    /// The finished openings that caps close, both ends together, square millimetres. `None` as for `fill_mm3`.
+    /// The finished openings that caps close, all ends together, square millimetres. `None` as for `fill_mm3`.
     pub cap_mm2: Option<f64>,
     /// The copper of the caps over those openings, cubic millimetres. `None` when their thickness is unknown too.
     pub cap_mm3: Option<f64>,
     /// Capped vias whose finished size is unknown.
     pub unknown_caps: usize,
+    /// The known room in the finished bores of vias that are filled, capped or plugged, before anything is in them, cubic
+    /// millimetres. `None` as for `fill_mm3`.
+    pub capacity_mm3: Option<f64>,
+    /// What is known to stay open in these bores, cubic millimetres: nothing in a filled one, and the room between the caps
+    /// of one without a fill. `None` as for `fill_mm3`.
+    pub residual_void_mm3: Option<f64>,
+    /// How the depths behind [`Self::fill_mm3`], [`Self::capacity_mm3`] and [`Self::residual_void_mm3`] are known: the
+    /// weakest of those vias whose room is known. `Unavailable` without a known room, and in a file from before this was
+    /// told.
+    pub depth_provenance: Provenance,
+    /// Vias of these whose open room is unknown, such as all plugged ones.
+    pub unknown_residual: usize,
     /// The known fill on the board for each square centimetre of it, cubic millimetres. `None` without an outline too.
     pub fill_mm3_per_cm2: Option<f64>,
     /// The most known fill in a window, cubic millimetres for each square centimetre of the board in it, by the size of
@@ -208,7 +233,7 @@ pub struct ProtectionStatistics {
 
 /// How much of a circle the mask leaves open.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Cover {
+pub(super) enum Cover {
     Covered,
     Partial,
     Exposed,
@@ -220,23 +245,27 @@ const ROUNDING: f64 = 1e-3;
 /// Centres no further apart than this are one place, nanometres.
 const SAME_PLACE: f64 = 2_000.0;
 
-/// The openings of one side, filed by place.
-struct Openings {
-    pieces: Vec<Region>,
+/// Most edges of a tile in [`Openings`].
+const TILE: usize = 128;
+
+/// The openings of one side, in tiles that are filed by place. The openings of many vias can be one piece, and no via
+/// should have to look at all of it.
+pub(super) struct Openings {
+    tiles: Vec<Region>,
     filed: Boxes,
 }
 
 impl Openings {
-    fn new(openings: &Region) -> Self {
-        let pieces: Vec<Region> = openings.pieces().collect();
-        let filed = Boxes::new(pieces.iter().map(Region::bounds).enumerate());
-        Self { pieces, filed }
+    pub fn new(openings: &Region) -> Self {
+        let tiles: Vec<Region> = openings.pieces().flat_map(|p| p.tiles(TILE)).collect();
+        let filed = Boxes::new(tiles.iter().map(Region::bounds).enumerate());
+        Self { tiles, filed }
     }
 
-    fn cover(&self, of: &Region) -> Cover {
+    pub fn cover(&self, of: &Region) -> Cover {
         let whole = of.area();
         let near = self.filed.near(of.bounds(), 0.0);
-        let open: f64 = near.map(|i| of.within(&self.pieces[i]).area()).sum();
+        let open: f64 = near.map(|i| of.within(&self.tiles[i]).area()).sum();
         if open <= whole * ROUNDING {
             Cover::Covered
         } else if open < whole * (1.0 - ROUNDING) {
@@ -312,7 +341,7 @@ impl<'a> Lands<'a> {
             let land = self.all.get(i)?;
             let what = match (land.function, land.owner) {
                 (Some(LandFunction::Via), _) => return None,
-                _ if [bore.owner, bore.via()].contains(&land.owner) => return None,
+                _ if bore.owners.contains(&land.owner) => return None,
                 (None, Owner::Graphic(_)) if own.is_none() || is_own(land) => Meets::Unknown,
                 (None, Owner::Graphic(_)) if self.of_vias.contains(&i) => return None,
                 _ => Meets::Pad,
@@ -402,8 +431,8 @@ impl ProtectionStatistics {
             unidentified_holes: measured.unidentified_holes(),
             ..Self::default()
         };
-        let openings = SIDES.map(|side| measured.openings(side).map(Openings::new));
-        out.hole_artwork = [0, 1].map(|s| openings[s].as_ref().map(|_| ArtworkCounts::default()));
+        let openings = SIDES.map(|side| measured.filed_openings(side));
+        out.hole_artwork = [0, 1].map(|s| openings[s].map(|_| ArtworkCounts::default()));
         out.land_artwork = out.hole_artwork;
         let lands = SIDES.map(|side| Lands::new(measured, side));
         let mut vias = Vec::new();
@@ -422,7 +451,7 @@ impl ProtectionStatistics {
                     continue;
                 }
                 via.meets[s] = lands[s].meets(bore, &hole);
-                if let Some(openings) = &openings[s] {
+                if let Some(openings) = openings[s] {
                     via.cover[s] = Some(openings.cover(&hole));
                     let land = own_land(&lands[s], bore, &hole);
                     let cover = land.map(|land| openings.cover(&land));
@@ -517,13 +546,30 @@ impl ProtectionStatistics {
         // A tent says nothing of a fill, and holes that may be vias may be filled too.
         let says_nothing = vias.iter().all(|v| v.bore.protection.is_none())
             && !(vias.is_empty() && self.unidentified_holes == 0);
-        let opening = |v: &Closed| measured.finished(v.bore).map(Opening::area);
         let mut places = Vec::new();
-        let mut volumes = Vec::new();
-        for via in vias.iter().filter(|v| v.bore.protection.filled) {
-            let depth = measured.known_depth(via.bore.center, via.span);
-            let volume = opening(via).zip(depth).map(|(area, depth)| area * depth);
-            volumes.push(volume);
+        let mut fills = Vec::new();
+        let mut caps = Vec::new();
+        let mut closed = Vec::new();
+        let mut depths = Vec::new();
+        for via in vias {
+            let protection = via.bore.protection;
+            let is_plugged = protection.plugged.contains(&true);
+            if !(protection.filled || protection.capped || is_plugged) {
+                continue;
+            }
+            let inside = measured.inside(via.bore);
+            let (capacity, cap) = (inside.capacity(), inside.cap_volume());
+            closed.push((capacity, inside.residual()));
+            let depth = capacity.map_or(Provenance::Unavailable, |_| inside.depth_provenance);
+            depths.push(depth);
+            if protection.capped {
+                caps.push((inside.cap_area(), cap));
+            }
+            if !protection.filled {
+                continue;
+            }
+            let volume = inside.fill();
+            fills.push(volume);
             places.extend(volume.map(|v| (millimetres(via.bore.center), v)));
             let new = || FillRow {
                 material: plating.fill,
@@ -531,27 +577,31 @@ impl ProtectionStatistics {
                 vias: 0,
                 unknown: 0,
                 volume_mm3: None,
+                capacity_mm3: None,
+                cap_mm3: None,
+                depth_provenance: Provenance::Unavailable,
             };
             if let Some(row) = row_of(&mut self.fills, |r| r.span == via.span, new) {
                 row.vias += 1;
                 row.unknown += usize::from(volume.is_none());
                 row.volume_mm3 = known_sum([row.volume_mm3, volume]);
+                row.capacity_mm3 = known_sum([row.capacity_mm3, capacity]);
+                row.cap_mm3 = known_sum([row.cap_mm3, cap]);
+                row.depth_provenance = weakest([row.depth_provenance, depth]);
             }
         }
         self.fills.sort_by_key(|r| ends(r.span));
-        self.fill_mm3 = known_sum(volumes).filter(|_| !says_nothing);
-        let caps = vias.iter().filter(|v| v.bore.protection.capped);
-        // A cap lies over both ends.
-        let caps: Vec<Option<f64>> = caps.map(|v| opening(v).map(|a| a * 2.0)).collect();
-        self.unknown_caps = caps.iter().filter(|c| c.is_none()).count();
-        let has_caps = !caps.is_empty();
-        self.cap_mm2 = known_sum(caps).filter(|_| !says_nothing);
-        let thickness = plating.cap.filter(|&t| t > 0).map(|t| t as f64 / 1e6);
-        self.cap_mm3 = match (self.cap_mm2, thickness) {
-            (Some(_), _) if !has_caps => Some(0.0),
-            (Some(area), Some(thickness)) => Some(area * thickness),
-            _ => None,
-        };
+        self.unknown_caps = caps.iter().filter(|(area, _)| area.is_none()).count();
+        self.unknown_residual = closed.iter().filter(|(_, open)| open.is_none()).count();
+        let sum = |values: Vec<Option<f64>>| known_sum(values).filter(|_| !says_nothing);
+        self.fill_mm3 = sum(fills);
+        self.cap_mm2 = sum(caps.iter().map(|(area, _)| *area).collect());
+        self.cap_mm3 = sum(caps.iter().map(|(_, volume)| *volume).collect());
+        self.capacity_mm3 = sum(closed.iter().map(|(room, _)| *room).collect());
+        self.residual_void_mm3 = sum(closed.iter().map(|(_, open)| *open).collect());
+        if self.capacity_mm3.is_some() {
+            self.depth_provenance = weakest(depths);
+        }
         let board = measured.board.as_ref().map(|b| b.area() / 100.0);
         let places = measured.on_board(&places);
         let on_board = places.iter().fold(0.0, |sum, (_, volume)| sum + volume);
@@ -570,7 +620,13 @@ impl ProtectionStatistics {
         let plugged = vias
             .iter()
             .filter(|v| !v.bore.protection.filled && v.bore.protection.plugged.contains(&true));
-        let has_unknown_cap = self.protection.capped > 0 && measured.source.plating.cap.is_none();
+        let is_too_thick = |v: &Closed| {
+            let inside = measured.inside(v.bore);
+            inside.cap_area().is_some() && inside.cap_volume().is_none()
+        };
+        let has_no_cap = measured.source.plating.cap.is_none_or(|t| t <= 0);
+        let has_unknown_cap =
+            self.protection.capped > 0 && (has_no_cap || vias.iter().any(is_too_thick));
         let has_unknown_fill = self.protection.filled > 0 && measured.source.plating.fill.is_none();
         self.notes = super::holes::notes([
             (
@@ -601,7 +657,8 @@ impl ProtectionStatistics {
             (
                 filled.count() - known_fills(&self.fills),
                 "fill-volume",
-                "The finished size or the depth of a filled via is unknown, and so is the volume of its fill.",
+                "The finished size, the depth or the thickness of the caps of a filled via is unknown, and so is the volume \
+                 of its fill.",
             ),
             (
                 plugged.count(),
@@ -616,7 +673,7 @@ impl ProtectionStatistics {
             (
                 usize::from(has_unknown_cap),
                 "cap-thickness",
-                "The source does not say how thick the caps are.",
+                "The source does not say how thick the caps are, or they are thicker than a via has room for.",
             ),
             LocalPeaks::note(without_board),
         ]);
@@ -647,4 +704,37 @@ fn own_land(lands: &Lands, bore: &Bore, hole: &Region) -> Option<Region> {
     let mut land = lands.all.get(found)?.region.clone();
     land.add(hole.clone());
     Some(land.merged())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::Point;
+
+    /// PV-STAT-16.12: the openings of many vias in one piece are in small tiles, so that no via looks at all of them, and
+    /// a tile border over a hole changes nothing.
+    #[test]
+    fn one_large_opening_is_asked_in_small_tiles() {
+        let disc = |i: i32, j: i32, diameter: i64| {
+            let center = Point::from_mm(f64::from(i), f64::from(j));
+            Region::circle(center, diameter, 1_000.0)
+        };
+        let places = || (0..12).flat_map(|i| (0..12).map(move |j| (i, j)));
+        let mut open = Region::default();
+        for (i, j) in places() {
+            open.add(disc(i, j, 1_050_000));
+        }
+        let open = open.merged();
+        assert_eq!(open.pieces().count(), 1);
+        let filed = Openings::new(&open);
+        assert!(filed.tiles.len() > 1);
+        assert!(filed.tiles.iter().all(|t| t.edges().count() <= TILE));
+        let area: f64 = filed.tiles.iter().map(Region::area).sum();
+        assert!((area - open.area()).abs() < 1e-5);
+        for (i, j) in places() {
+            assert_eq!(filed.cover(&disc(i, j, 400_000)), Cover::Exposed);
+            assert_eq!(filed.cover(&disc(i, j, 1_200_000)), Cover::Partial);
+        }
+        assert_eq!(filed.cover(&disc(13, 0, 400_000)), Cover::Covered);
+    }
 }

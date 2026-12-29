@@ -349,7 +349,8 @@ pub enum HoleFill {
 pub struct Plating {
     /// Thickness of the copper on the walls of plated holes.
     pub hole_wall: Option<Coord>,
-    /// Thickness of the copper that closes a capped hole.
+    /// Thickness of the copper that closes a capped hole at each end. It lies inside the hole, flush with the outer
+    /// copper.
     pub cap: Option<Coord>,
     /// Thickness of the copper on plated edges that give none of their own.
     pub edge: Option<Coord>,

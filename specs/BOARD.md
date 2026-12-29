@@ -281,7 +281,8 @@ files and `crates/ecad-model/tests`.
   is as the model says: its plating and span count as stated, and its diameter is that of the finished hole.
 - **13.3** `FabricationData::thickness` is the thickness that the source states, and `assumed_layers` are the layers of
   the stack-up whose thickness the reader filled in. The detailed statistics take such a thickness as unknown, and
-  `Board::thickness` too when there are any, because it can be the sum with them. `BoardStatistics` uses the values as
-  they are. `drawn_texts` has the layer, place and height of each text that became graphics.
+  `Board::thickness` too when there are any, because it can be the sum with them. `BoardStatistics` uses the values and says that
+  they are assumed. `drawn_texts` has the layer, place and height of each text that became graphics. `finishes` has the figures
+  of the surface finish of each side, such as its density.
 - **13.4** `unstated` lists the functions of lands that the reader cannot tell from others.
 - **13.5** It is not saved when it is empty, and boards that were saved without it are read.

@@ -16,14 +16,15 @@ The copper is the finished one of PV-STAT-1: on the board, drilled, with overlap
   does the edge of the board where copper reaches it. `boundary_mm_per_mm2` divides it by the area of the board on that
   layer before drilling (PV-STAT-1.1), and is `None` without an outline.
 - **11.3** `regions` counts the connected pieces of copper of the layer. Pieces that only a hole joins are separate.
-- **11.4** An island is a piece without a land and without a plated hole to another copper layer. A hole joins a piece when
+- **11.4** An island is a piece without a land that no plated hole and no plated edge joins to another copper layer, by the
+  joins of PV-STAT-22.1: a back drill takes the wall away on its layers. A hole joins a piece when
   its wall comes within 1 µm of it, or when a cap of that piece closes it. A land is a pad, the land of a via or a graphic
   with a land record; a test point of the source marks one too. An unplated hole joins nothing. Letters drawn in copper
   are islands by this rule. `islands` has the number, the total area, and the smallest and the largest with a place in
   each.
 - **11.5** `islands` is `None` when copper is artwork and the source has no pads, tracks, vias or land records, because a
   pad looks like an island then. The pieces that nothing joins are in `undecided_regions`. That field also counts the
-  pieces that have only holes of unknown plating (`Evidence::Unknown`) and no land.
+  pieces of 11.11.
 - **11.6** The conductors are the tracks, and the graphics that are drawn with a pen and not filled, have a net and are in
   no land record. A clear or keep-out graphic is none, nor is what is drawn on a negative plane. A line is one straight
   segment; an arc, a circle, an ellipse and a Bézier curve are one curved segment each; a polyline or a closed shape has
@@ -38,6 +39,9 @@ The copper is the finished one of PV-STAT-1: on the board, drilled, with overlap
   the longer. `painting_strokes` has their number. Hatching with open gaps cannot be told from conductors and counts.
 - **11.9** A negative plane without an outline or zones has no edge, so all that depends on its area is `None`.
 - **11.10** With the feature `serde` the statistics are saved and read back as JSON.
+- **11.11** A piece without a land that only uncertain joins (PV-STAT-22.13) connect to another layer, by a hole of unknown
+  plating or unknown layers, may be an island. It is not in `islands`. `uncertain_islands` has the number, areas and places
+  of these pieces, and is `None` when `islands` is.
 
 `notes` has these codes:
 
@@ -46,7 +50,7 @@ The copper is the finished one of PV-STAT-1: on the board, drilled, with overlap
 | `model.statistics.no-outline` | No outline, so no share of the board |
 | `model.statistics.endless-plane` | A negative plane without an edge |
 | `model.statistics.lands-unknown` | Nothing says where the lands are (11.5) |
-| `model.statistics.island-unknown` | Pieces with only holes of unknown plating, counted |
+| `model.statistics.island-unknown` | Pieces with only uncertain holes (11.11), counted |
 | `model.statistics.conductors-unknown` | All copper is drawn as areas |
 | `model.statistics.conductors-guessed` | No line has a net, so all lines count |
 | `model.statistics.line-without-net` | Lines that do not count for want of a net, counted |

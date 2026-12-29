@@ -4,8 +4,9 @@
 use serde::{Deserialize, Serialize};
 
 use super::area::{Region, point};
+use super::fabric::Reach;
 use super::measure::note;
-use super::pieces::{LayerPieces, is_plated};
+use super::pieces::LayerPieces;
 use super::strokes::Conductors;
 use super::{DetailOptions, Located, Measurements, percent};
 use crate::Diagnostic;
@@ -46,10 +47,15 @@ pub struct CopperLayer {
     pub boundary_mm_per_mm2: Option<f64>,
     /// How many pieces of copper there are that no copper of this layer joins.
     pub regions: Option<usize>,
-    /// The pieces that nothing uses: no plated hole joins them to another layer, and they have no land. `None` when the
-    /// source does not say where the lands are.
+    /// The pieces that nothing uses: they have no land, and no plated hole or edge joins them to another layer, not even
+    /// one that only may do so. `None` when the source does not say where the lands are.
     pub islands: Option<CopperIslands>,
-    /// Pieces of which the source does not tell whether they are islands.
+    /// The other pieces without a land that no confirmed join connects to another layer: only a hole of unknown plating or
+    /// unknown layers may do so. `None` as for `islands`.
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub uncertain_islands: Option<CopperIslands>,
+    /// Pieces of which the source does not tell whether they are islands: those of `uncertain_islands`, or all that no
+    /// confirmed join connects when it does not say where the lands are.
     pub undecided_regions: usize,
     /// Straight pieces of conductors, as the source divides them. `None` when it draws all copper as areas.
     pub straight_segments: Option<usize>,
@@ -106,10 +112,14 @@ impl CopperStatistics {
                 boundary_mm_per_mm2: boundary.zip(whole.filter(|&w| w > 0.0)).map(|(b, w)| b / w),
                 regions: pieces.map(|p| p.regions.len()),
                 undecided_regions: match &sorted {
-                    Some(s) if are_lands_known => s.unknown,
-                    Some(s) => s.unknown + s.apart.len(),
+                    Some(s) if are_lands_known => s.uncertain.len(),
+                    Some(s) => s.uncertain.len() + s.apart.len(),
                     None => 0,
                 },
+                uncertain_islands: sorted
+                    .as_ref()
+                    .filter(|_| are_lands_known)
+                    .map(|s| CopperIslands::of(layer, &s.uncertain)),
                 islands: sorted
                     .filter(|_| are_lands_known)
                     .map(|s| CopperIslands::of(layer, &s.apart)),
@@ -138,7 +148,7 @@ impl CopperStatistics {
         } else if layers.iter().any(|l| l.undecided_regions > 0) {
             let count: usize = layers.iter().map(|l| l.undecided_regions).sum();
             let count = u32::try_from(count).unwrap_or(u32::MAX);
-            let message = "A piece of copper has no land, and only holes of unknown plating, so it may be an island.";
+            let message = "A piece without a land has only holes of unknown plating or layers, so it may be an island.";
             notes.push(note("island-unknown", message).times(count));
         }
         Self { layers, notes }
@@ -156,39 +166,24 @@ fn are_lands_known(measured: &Measurements<'_>) -> bool {
         || !graphics.any(|g| g.layer.is_copper() && !g.clear && g.keepout.is_none())
 }
 
-/// The pieces of a layer that have neither a land nor a hole to another layer.
+/// The pieces of a layer that have no land and that nothing certainly joins to another layer.
+#[derive(Default)]
 struct Sorted<'a> {
-    /// Those without any hole that could join them.
+    /// Those without anything that could join them.
     apart: Vec<&'a Region>,
-    /// How many have only holes of unknown plating.
-    unknown: usize,
+    /// Those that only an uncertain hole may join.
+    uncertain: Vec<&'a Region>,
 }
 
 fn sort<'a>(measured: &Measurements<'_>, layer: Layer, pieces: &'a LayerPieces) -> Sorted<'a> {
-    // `Some(None)` is a hole of unknown plating.
-    let mut joined: Vec<Option<Option<bool>>> = vec![None; pieces.regions.len()];
-    let layers = measured.copper_layers();
-    for (i, bore) in measured.bores.iter().enumerate() {
-        let is_on = |&l: &Layer| l != layer && bore.span.contains(l);
-        let plated = is_plated(measured, i);
-        if plated == Some(false) || !layers.iter().any(is_on) {
-            continue;
-        }
-        for &piece in pieces.touched.get(i).into_iter().flatten() {
-            let joined = &mut joined[piece];
-            *joined = Some(joined.flatten().or(plated));
-        }
-    }
-    let mut out = Sorted {
-        apart: Vec::new(),
-        unknown: 0,
-    };
-    for ((region, has_land), joined) in pieces.regions.iter().zip(&pieces.has_land).zip(joined) {
-        match joined {
-            _ if *has_land => {}
-            None => out.apart.push(region),
-            Some(None) => out.unknown += 1,
-            Some(Some(_)) => {}
+    let mut out = Sorted::default();
+    let reach = measured.fabric().reach(layer);
+    let pieces = pieces.regions.iter().zip(&pieces.has_land).zip(reach);
+    for ((region, _), reach) in pieces.filter(|((_, has_land), _)| !**has_land) {
+        match reach {
+            Reach::No => out.apart.push(region),
+            Reach::Possible => out.uncertain.push(region),
+            Reach::Confirmed => {}
         }
     }
     out

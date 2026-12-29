@@ -158,6 +158,35 @@ pub(super) struct Width {
     pub is_sample: bool,
 }
 
+/// A place of a boundary with nothing across from it up to the limit.
+#[derive(Debug, Clone, Copy)]
+pub(super) struct Beyond {
+    pub from: Xy,
+    /// The tag of its area.
+    pub tag: usize,
+    /// As [`Width::is_sample`].
+    is_sample: bool,
+}
+
+/// What was looked at along some boundaries.
+#[derive(Debug, Default)]
+pub(super) struct Widths {
+    pub found: Vec<Width>,
+    pub beyond: Vec<Beyond>,
+}
+
+impl Widths {
+    /// How many samples have nothing across from them, or places where the areas are too small for a sample.
+    pub fn count_beyond(&self) -> usize {
+        let samples = self.beyond.iter().filter(|b| b.is_sample).count();
+        if samples == 0 {
+            self.beyond.len()
+        } else {
+            samples
+        }
+    }
+}
+
 #[derive(Clone, Copy)]
 struct Edge {
     ends: [Xy; 2],
@@ -181,8 +210,8 @@ impl Edge {
 enum Across {
     /// The boundary across from it. The second is how far along all boundaries it is.
     Boundary(Width, f64),
-    /// Nothing up to the limit.
-    Nothing,
+    /// Nothing up to the limit. The second is the diameter of a circle that has room there, millimetres.
+    Nothing(Beyond, f64),
     /// The boundary beside it, as in a corner.
     Beside,
 }
@@ -336,6 +365,11 @@ impl Edges {
                 visit(row * self.columns + column);
             }
         }
+    }
+
+    /// Whether there is no boundary at all.
+    pub fn is_empty(&self) -> bool {
+        self.all.is_empty()
     }
 
     /// The numbers of the edges in a cell.
@@ -497,6 +531,29 @@ impl Edges {
         best
     }
 
+    /// The tags of the areas whose boundary is within `margin` millimetres of that of `area`, in their order.
+    pub fn touching(&self, area: &Region, margin: f64) -> Vec<usize> {
+        let mut found = BTreeSet::new();
+        for ends in area.edges() {
+            let low = [0, 1].map(|k| ends[0][k].min(ends[1][k]) - margin);
+            let high = [0, 1].map(|k| ends[0][k].max(ends[1][k]) + margin);
+            for row in self.row(low[1])..=self.row(high[1]) {
+                for column in self.column(low[0])..=self.column(high[0]) {
+                    for edge in self.in_cell(row * self.columns + column) {
+                        let is_near = || {
+                            let [from, to] = between(ends, edge.ends);
+                            length(less(to, from)) <= margin
+                        };
+                        if !found.contains(&edge.tag) && is_near() {
+                            found.insert(edge.tag);
+                        }
+                    }
+                }
+            }
+        }
+        found.into_iter().collect()
+    }
+
     /// How far the farthest corner of the grid is from a place. No edge is further away.
     fn farthest(&self, p: Xy) -> f64 {
         let size = [self.columns as f64, self.rows as f64];
@@ -582,25 +639,27 @@ impl Edges {
 
     /// How wide the areas are along their boundary, with a sample every `step` millimetres. Places where they are wider
     /// than `limit` millimetres, and corners, where no two edges face each other, have none.
-    pub fn widths(&self, step: f64, limit: f64) -> Vec<Width> {
-        found(&self.across(step, limit, 1.0))
+    pub fn widths(&self, step: f64, limit: f64) -> Widths {
+        found(&self.across(step, limit, limit, 1.0))
     }
 
     /// How wide the gaps between and inside the areas are, as [`Edges::widths`].
-    pub fn gaps(&self, step: f64, limit: f64) -> Vec<Width> {
-        found(&self.across(step, limit, -1.0))
+    pub fn gaps(&self, step: f64, limit: f64) -> Widths {
+        found(&self.across(step, limit, limit, -1.0))
     }
 
     /// The [widths](Edges::widths) of the areas, and the narrowest place of each neck: a stretch that widens to
-    /// [`NECK`] times that place wherever it ends in more of the area. The branches of a stretch are one neck.
-    pub fn widths_and_necks(&self, step: f64, limit: f64) -> (Vec<Width>, Vec<Width>) {
-        let rings = self.across(step, limit, 1.0);
-        let necks = necks(&rings, limit);
+    /// [`NECK`] times that place wherever it ends in more of the area. The branches of a stretch are one neck. The ends
+    /// are looked for so far beyond the limit that every neck up to it is found.
+    pub fn widths_and_necks(&self, step: f64, limit: f64) -> (Widths, Vec<Width>) {
+        let rings = self.across(step, limit, limit * NECK, 1.0);
+        let necks = necks(&rings);
         (found(&rings), necks)
     }
 
-    /// What is across from each place of the boundary, ring by ring.
-    fn across(&self, step: f64, limit: f64, inward: f64) -> Vec<Vec<Place>> {
+    /// What is across from each place of the boundary up to `limit`, ring by ring. How much room there is beyond that is
+    /// told up to `farthest`.
+    fn across(&self, step: f64, limit: f64, farthest: f64, inward: f64) -> Vec<Vec<Place>> {
         let mut starts = Vec::with_capacity(self.all.len());
         let mut whole = 0.0;
         for edge in &self.all {
@@ -612,7 +671,21 @@ impl Edges {
         let mut last = None;
         let mut ahead = None;
         let mut look = |edge: &Edge, at: f64, from: Xy, normal: Xy, is_sample, ring: &Circuit| {
-            let across = match self.opposite(from, normal, limit, &mut last) {
+            let nothing = |room: f64| {
+                let beyond = Beyond {
+                    from,
+                    tag: edge.tag,
+                    is_sample,
+                };
+                Across::Nothing(beyond, room)
+            };
+            let across = match self.opposite(from, normal, farthest, &mut last) {
+                Opposite::Nothing => nothing(farthest),
+                Opposite::Boundary(Gap { width: room, .. }, _) | Opposite::Beside(room)
+                    if room >= limit =>
+                {
+                    nothing(room)
+                }
                 Opposite::Boundary(gap, i) => {
                     let width = Width {
                         width: gap.width,
@@ -631,8 +704,7 @@ impl Edges {
                         Across::Boundary(width, starts[i] + way)
                     }
                 }
-                Opposite::Nothing => Across::Nothing,
-                Opposite::Beside => Across::Beside,
+                Opposite::Beside(_) => Across::Beside,
             };
             Place { at, across }
         };
@@ -754,7 +826,7 @@ impl Edges {
         let limit = match self.opposite(corner, ahead, limit, last) {
             Opposite::Boundary(gap, _) => length(less(gap.to, corner)) * (1.0 + 1e-9),
             Opposite::Nothing if turn >= 0.0 => return None,
-            Opposite::Nothing | Opposite::Beside => limit,
+            Opposite::Nothing | Opposite::Beside(_) => limit,
         };
         let is_ahead = |_: &Edge, to: Xy| {
             let v = less(to, corner);
@@ -849,7 +921,7 @@ impl Edges {
         };
         let pole = along(center, normal, radius);
         let Some((found, i)) = self.nearest(pole, radius * 0.53, is_across) else {
-            return Opposite::Beside;
+            return Opposite::Beside(radius * 2.0);
         };
         let to = nearest_on(self.all[i as usize].ends, center);
         let width = radius * 2.0;
@@ -871,7 +943,8 @@ enum Opposite {
     /// The boundary across the circle and the number of its edge.
     Boundary(Gap, u32),
     Nothing,
-    Beside,
+    /// The boundary beside the place, with the diameter of the circle.
+    Beside(f64),
 }
 
 /// The cosine of 30 degrees. Two sides that are out of parallel by up to that angle face each other: the circle between
@@ -966,13 +1039,16 @@ fn steps(mut due: f64, step: f64, long: f64, mut visit: impl FnMut(f64, bool)) -
     due - long
 }
 
-fn found(rings: &[Vec<Place>]) -> Vec<Width> {
-    let places = rings.iter().flatten();
-    let widths = places.filter_map(|p| match p.across {
-        Across::Boundary(width, _) => Some(width),
-        Across::Nothing | Across::Beside => None,
-    });
-    widths.collect()
+fn found(rings: &[Vec<Place>]) -> Widths {
+    let mut out = Widths::default();
+    for place in rings.iter().flatten() {
+        match place.across {
+            Across::Boundary(width, _) => out.found.push(width),
+            Across::Nothing(beyond, _) => out.beyond.push(beyond),
+            Across::Beside => {}
+        }
+    }
+    out
 }
 
 /// How many times wider than its narrowest place an area gets at the ends of a neck. Where tracks of one width meet, a
@@ -990,10 +1066,10 @@ struct Stretch {
     across: Vec<f64>,
 }
 
-fn necks(rings: &[Vec<Place>], limit: f64) -> Vec<Width> {
+fn necks(rings: &[Vec<Place>]) -> Vec<Width> {
     let mut stretches = Vec::new();
     for (number, ring) in rings.iter().enumerate() {
-        narrow_stretches(number, ring, limit, &mut stretches);
+        narrow_stretches(number, ring, &mut stretches);
     }
     stretches.sort_by(|a, b| a.ring.cmp(&b.ring).then(a.from.total_cmp(&b.from)));
     let holding = |at: f64| {
@@ -1030,13 +1106,13 @@ fn turn(ring: &[Place]) -> f64 {
 }
 
 /// Finds the stretches of a ring that are narrow between two wide places.
-fn narrow_stretches(number: usize, ring: &[Place], limit: f64, out: &mut Vec<Stretch>) {
+fn narrow_stretches(number: usize, ring: &[Place], out: &mut Vec<Stretch>) {
     // Each place with its width. A corner has none.
     let places: Vec<(&Place, f64)> = ring
         .iter()
         .filter_map(|p| match p.across {
             Across::Boundary(width, _) => Some((p, width.width)),
-            Across::Nothing => Some((p, limit)),
+            Across::Nothing(_, room) => Some((p, room)),
             Across::Beside => None,
         })
         .collect();
@@ -1075,7 +1151,7 @@ fn narrow_stretches(number: usize, ring: &[Place], limit: f64, out: &mut Vec<Str
                     across: part
                         .filter_map(|i| match places[i % places.len()].0.across {
                             Across::Boundary(_, at) => Some(at),
-                            Across::Nothing | Across::Beside => None,
+                            Across::Nothing(..) | Across::Beside => None,
                         })
                         .collect(),
                 });
@@ -1111,6 +1187,34 @@ fn shrink(radius: &mut f64, ends: [Xy; 2], from: Xy, normal: Xy) -> bool {
         }
     }
     true
+}
+
+/// Whether there can be a gap beside an area: between two boundaries, or between two sides of one. Sides that face each
+/// other are at most 30 degrees out of parallel, so between them the boundary turns towards itself by 150 or more.
+pub(super) fn has_space(area: &Region) -> bool {
+    let mut rings = area.rings();
+    let Some(ring) = rings.next() else {
+        return false;
+    };
+    if rings.next().is_some() {
+        return true;
+    }
+    let ways: Vec<Xy> = (ring.iter().zip(ring.iter().cycle().skip(1)))
+        .map(|(a, b)| less(*b, *a))
+        .filter(|way| length(*way) > 0.0)
+        .collect();
+    let turns = ways.iter().zip(ways.iter().cycle().skip(1));
+    // The area is on the left, so a turn to the right is one towards itself.
+    let inward = turns.map(|(a, b)| -cross(*a, *b).atan2(dot(*a, *b)));
+    // The most that successive corners turn, from any corner to any other. Turns away from itself count against it, so
+    // that the two corners of a T do not add up. Twice around is enough to pass the start of the ring.
+    let turns: Vec<f64> = inward.collect();
+    let all = turns.iter().chain(&turns);
+    let mut so_far = 0.0_f64;
+    all.fold(0.0_f64, |most, turn| {
+        so_far = (so_far + turn).max(0.0);
+        most.max(so_far)
+    }) > 120.0_f64.to_radians()
 }
 
 /// Whether the boundary of a region runs within `margin` millimetres of a place.
@@ -1373,22 +1477,22 @@ mod tests {
             end: Point::from_mm(10.0, 3.0),
         };
         let track = Region::stroke(&line, mm(0.2), 100.0).merged();
-        let found = Edges::new([(0, &track)]).widths(0.05, 5.0);
+        let found = Edges::new([(0, &track)]).widths(0.05, 5.0).found;
         assert!(found.len() > 300, "{}", found.len());
         assert!(found.iter().all(|w| (w.width - 0.2).abs() < 2e-3));
 
         let disc = Region::circle(Point::from_mm(3.0, 3.0), mm(1.0), 100.0);
-        let found = Edges::new([(0, &disc)]).widths(0.05, 5.0);
+        let found = Edges::new([(0, &disc)]).widths(0.05, 5.0).found;
         assert!(found.len() > 30 && found.iter().all(|w| (w.width - 1.0).abs() < 5e-3));
         // One sample for each step along the boundary, however coarse the chords.
         let coarse = Region::circle(Point::from_mm(3.0, 3.0), mm(1.0), 1e6);
-        let found = Edges::new([(0, &coarse)]).widths(0.05, 5.0);
+        let found = Edges::new([(0, &coarse)]).widths(0.05, 5.0).found;
         let samples = found.iter().filter(|w| w.is_sample).count();
         assert!((61..=64).contains(&samples), "{samples}");
 
         // A plate of 3 mm by 1 mm: 1 mm along the long sides, and at most 1 mm near the corners.
         let plate = rect(0.0, 0.0, 3.0, 1.0);
-        let found = Edges::new([(0, &plate)]).widths(0.01, 5.0);
+        let found = Edges::new([(0, &plate)]).widths(0.01, 5.0).found;
         let widest = found.iter().map(|w| w.width).fold(0.0, f64::max);
         let narrowest = found.iter().map(|w| w.width).fold(9.0, f64::min);
         assert!(near(widest, 1.0) && near(narrowest, 1.0), "{narrowest}");
@@ -1425,11 +1529,11 @@ mod tests {
     fn gaps_are_measured_outside_the_areas() {
         let mut two = rect(0.0, 0.0, 2.0, 4.0);
         two.add(rect(2.3, 0.0, 2.0, 4.0));
-        let found = Edges::new([(7, &two)]).gaps(0.1, 1.0);
+        let found = Edges::new([(7, &two)]).gaps(0.1, 1.0).found;
         assert!(found.len() > 70);
         assert!(found.iter().all(|w| near(w.width, 0.3) && w.tags == [7, 7]));
         let ring = rect(0.0, 0.0, 9.0, 9.0).less(&rect(4.0, 4.0, 0.5, 2.0));
-        let found = Edges::new([(0, &ring)]).gaps(0.1, 1.0);
+        let found = Edges::new([(0, &ring)]).gaps(0.1, 1.0).found;
         assert!(found.iter().all(|w| near(w.width, 0.5)) && !found.is_empty());
     }
 
@@ -1450,7 +1554,7 @@ mod tests {
         bone.add(rect(2.05, 0.0, 2.0, 2.0));
         bone.add(rect(1.9, 0.9, 0.3, 0.2));
         let edges = Edges::new([(0, &bone.merged())]);
-        let (widths, necks) = edges.widths_and_necks(1.0, 5.0);
+        let (Widths { found: widths, .. }, necks) = edges.widths_and_necks(1.0, 5.0);
         assert!(
             widths
                 .iter()
@@ -1461,7 +1565,7 @@ mod tests {
         assert_eq!(necks.len(), 1, "{necks:?}");
         assert!(near(necks[0].width, 0.2));
         // The slot between the halves is as wide as the neck is long.
-        assert!(near(narrowest(&edges.gaps(1.0, 5.0)).width, 0.05));
+        assert!(near(narrowest(&edges.gaps(1.0, 5.0).found).width, 0.05));
     }
 
     /// PV-STAT-7.5: the narrowest place at a corner is the way from the corner itself.
@@ -1477,7 +1581,7 @@ mod tests {
             [0.0, 2.0],
         ];
         let edges = Edges::new([(0, &polygon(&notched))]);
-        let found = narrowest(&edges.widths(1.0, 5.0));
+        let found = narrowest(&edges.widths(1.0, 5.0).found);
         assert!(near(found.width, 0.3), "{found:?}");
         let ends = [found.from, found.to];
         assert!(ends.iter().all(|p| near(p[0], 3.13)), "{found:?}");
@@ -1492,14 +1596,16 @@ mod tests {
         };
         for degrees in [5.0, 9.0, 15.0, 22.0, 29.0_f64] {
             let (sin, cos) = degrees.to_radians().sin_cos();
-            let found = Edges::new([(0, &taper(degrees, 1.0))]).widths(0.1, 50.0);
+            let found = Edges::new([(0, &taper(degrees, 1.0))])
+                .widths(0.1, 50.0)
+                .found;
             // The circle that touches both sides and the end.
             let exact = 2.0 * cos / (1.0 + cos - sin);
             let least = narrowest(&found).width;
             assert!((least - exact).abs() < 0.01 * exact, "{least} {exact}");
             assert!(found.len() > 290, "{degrees}: {}", found.len());
         }
-        let blunt = Edges::new([(0, &taper(31.0, 1.0))]).widths(0.1, 50.0);
+        let blunt = Edges::new([(0, &taper(31.0, 1.0))]).widths(0.1, 50.0).found;
         assert_eq!(blunt.len(), 0);
         // Two pads whose gap opens by 10 degrees from 0.2 mm.
         let upper = 0.2 + 10.0 * 10.0_f64.to_radians().tan();
@@ -1507,7 +1613,7 @@ mod tests {
             rect(0.0, -3.0, 10.0, 3.0),
             polygon(&[[0.0, 0.2], [10.0, upper], [10.0, 6.0], [0.0, 6.0]]),
         ];
-        let found = Edges::new(pads.iter().enumerate()).gaps(0.1, 5.0);
+        let found = Edges::new(pads.iter().enumerate()).gaps(0.1, 5.0).found;
         let samples = found.iter().filter(|w| w.is_sample).count();
         assert!((185..=202).contains(&samples), "{samples}");
         let least = narrowest(&found);
@@ -1518,7 +1624,7 @@ mod tests {
     /// PV-STAT-7.5: the sides of a point, also of a curved one, have no width, and where they are parallel they do.
     #[test]
     fn a_point_has_no_width() {
-        let widths = |r: &Region| Edges::new([(0, r)]).widths(0.05, 9.0);
+        let widths = |r: &Region| Edges::new([(0, r)]).widths(0.05, 9.0).found;
         for height in [2.0, 3.0, 4.0] {
             let found = widths(&polygon(&[[0.0, 0.0], [10.0, 0.0], [10.0, height]]));
             assert_eq!(found.len(), 0, "{height}");
@@ -1532,7 +1638,7 @@ mod tests {
             let disc = |x: f64| Region::circle(Point::from_mm(x, 0.0), mm(4.0), 100.0);
             let mut both = disc(0.0);
             both.add(disc(apart));
-            Edges::new([(0, &both.merged())]).gaps(0.05, 1.0)
+            Edges::new([(0, &both.merged())]).gaps(0.05, 1.0).found
         };
         assert!((narrowest(&gaps(4.1)).width - 0.1).abs() < 1e-3);
         let found = gaps(3.97);

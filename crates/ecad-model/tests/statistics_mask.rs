@@ -8,7 +8,9 @@ use ecad_model::fabrication::{LandDefinition, LandRecord};
 use ecad_model::geometry::{Contour, Point, Polygon, Shape, Size, Stroke, mm};
 use ecad_model::layer::{Layer, LayerInfo, LayerSpan, Side, StackEntry, StackMaterial};
 use ecad_model::statistics::mask::{MaskSide, MaskStatistics};
-use ecad_model::statistics::{DetailOptions, Located, Measurements, StatisticsOptions};
+use ecad_model::statistics::{
+    DetailOptions, Located, Measurements, MinimumState, StatisticsOptions,
+};
 use ecad_model::{Board, Diagnostic, Owner};
 
 const TOP: Layer = Layer::TOP_COPPER;
@@ -572,4 +574,68 @@ fn an_area_without_mask_in_its_stack_has_none() {
     // A stack-up that lists no mask at all says nothing of it.
     b.stackup.remove(0);
     assert_eq!(areas(&b), ([196.0, 4.0, 0.0, 0.0], Some(200.0)));
+}
+
+/// PV-STAT-7.10, 17.12: webs and openings wider than the reach are told from none at all.
+#[test]
+fn webs_beyond_the_reach_are_told_apart() {
+    let of = |b: &Board, reach: f64| {
+        let mut options = DetailOptions::default();
+        options.reach_mm = reach;
+        let measured = Measurements::new(b, &StatisticsOptions::default());
+        let [top, _] = measured.mask(&options).sides;
+        top.expect("a solder mask on top")
+    };
+    let mut b = board();
+    b.graphics.push(area(MASK, rect(2.0, 2.0, 1.0, 6.0)));
+    let s = of(&b, 5.0);
+    assert_eq!(s.web_widths.completeness.state, MinimumState::NoPair);
+    assert_eq!(s.opening_widths.completeness.state, MinimumState::Exact);
+    assert_eq!(
+        of(&b, 0.5).opening_widths.completeness.state,
+        MinimumState::LowerBound
+    );
+    // The shortest way between two openings has no limit, so it is exact with a spread that has nothing.
+    b.graphics.push(area(MASK, rect(11.0, 2.0, 1.0, 6.0)));
+    let webs = of(&b, 5.0).web_widths;
+    measured(webs.narrowest_um.as_ref(), 8000.0);
+    assert_eq!((webs.spread_um, webs.completeness.measured), (None, 0));
+    assert_eq!(webs.completeness.state, MinimumState::Exact);
+    assert!(webs.completeness.beyond_reach > 0 && !webs.completeness.is_complete());
+    let webs = of(&b, 10.0).web_widths;
+    assert_eq!(webs.completeness.state, MinimumState::Exact);
+    assert!(webs.completeness.measured > 0);
+    // With a slot of 6 mm in one of them, the way between the two is not the narrowest web.
+    let frame = [(11.0, 1.0), (19.0, 1.0), (19.0, 9.0), (11.0, 9.0)];
+    let slot = [(11.0, 8.0), (18.0, 8.0), (18.0, 2.0), (11.0, 2.0)];
+    let points = frame.into_iter().chain(slot);
+    let points: Vec<Point> = points.map(|(x, y)| at(x, y)).collect();
+    b.graphics[1] = area(MASK, Contour::from_points(&points));
+    let webs = of(&b, 5.0).web_widths;
+    measured(webs.narrowest_um.as_ref(), 8000.0);
+    assert_eq!(webs.completeness.state, MinimumState::LowerBound);
+    let webs = of(&b, 6.0).web_widths;
+    measured(webs.narrowest_um.as_ref(), 6000.0);
+    assert_eq!(webs.completeness.state, MinimumState::Exact);
+}
+
+/// PV-STAT-17.12: an opening like a T has no web between its own edges, alone and beside another opening.
+#[test]
+fn a_t_has_no_web() {
+    let mut b = board();
+    for part in [rect(1.0, 7.0, 5.0, 1.0), rect(3.0, 2.0, 1.0, 5.5)] {
+        b.graphics.push(area(MASK, part));
+    }
+    let of = |b: &Board| {
+        let mut options = DetailOptions::default();
+        options.reach_mm = 5.0;
+        let measured = Measurements::new(b, &StatisticsOptions::default());
+        let [top, _] = measured.mask(&options).sides;
+        top.expect("a solder mask on top").web_widths
+    };
+    assert_eq!(of(&b).completeness.state, MinimumState::NoPair);
+    b.graphics.push(area(MASK, rect(14.0, 7.0, 1.0, 1.0)));
+    let webs = of(&b);
+    measured(webs.narrowest_um.as_ref(), 8000.0);
+    assert_eq!(webs.completeness.state, MinimumState::Exact);
 }

@@ -15,15 +15,15 @@ Sources: `crates/ecad-model/src/statistics/mask.rs`, `artwork.rs` and `measure.r
 - **17.2** `opening_count`, `opening_area_mm2`, `opening_areas_mm2` (PV-STAT-7.1) and `opening_perimeter_mm` (7.3) are those
   of these pieces. Where an opening is cut by the profile, the cut is part of its perimeter.
 - **17.3** `opening_widths` has the widths of the openings (7.5): the spread and the intervals from samples every
-  `DetailOptions::sample_mm`, whose weights are lengths of boundary, and the narrowest place of all. Widths of
-  `DetailOptions::reach_mm` and more are left out. Every width and distance is rounded to a nanometre.
+  `DetailOptions::sample_mm`, whose weights are lengths of boundary, and the narrowest place of all. Widths above
+  `DetailOptions::reach_mm` are left out. Every width and distance is rounded to a nanometre.
 - **17.4** `web_widths` has the widths of the mask between two openings or two edges of one (7.5, gaps). The gap has mask
   over its whole width: where the profile, a cut-out, an area without mask (2.7) or an unplated hole that is not closed
   lies between, there is no web. The narrowest web is also looked for as the shortest way between two separate openings,
   whose middle has to be mask.
 - **17.5** `min_opening_to_profile_um` is the shortest way from an opening to an edge of the board or of a cut-out, and 0 where
   an opening reaches it. `min_mask_to_profile_um` is the same from the finished mask. It is 0 unless openings run along the
-  whole profile.
+  whole profile. Where an area with a stack of its own begins the board goes on, so its border is no edge.
 - **17.6** The areas of a side, all less the drilled holes that open the outer copper (1.4):
   - `exposed_copper_mm2`: finished copper in the openings and in areas without mask (2.2, 2.7)
   - `exposed_substrate_mm2`: the board there without copper
@@ -64,11 +64,16 @@ Sources: `crates/ecad-model/src/statistics/mask.rs`, `artwork.rs` and `measure.r
 
   It is 0, at a place in the largest overlap, where an opening shows copper of another net than its lands have.
 - **17.10** `opening_windows` and `exposed_copper_windows` have one entry for each size of `DetailOptions::windows_mm`. The
-  windows are squares side by side from the lower left corner of the box around the board (7.6). `percent` is the covered
-  area in a window by the area of the board in it, with drilled holes counted as board, and `None` without board. The mean
-  and the extremes are those of the windows that are at least half board, or of all with board when none is. The mean does not
-  weigh the windows. The places of an extreme are two corners of its window.
+  windows are squares side by side from the lower left corner of the box around the board (7.6), the same as those of
+  PV-STAT-12.1. `percent` is the covered area in a window by the area of the board in it that has the outer copper layer
+  (1.7), with drilled holes counted as board, and `None` without board. The mean and the extremes are those of the windows
+  that are at least half board, or of all with board when none is. The mean does not weigh the windows. The places of an
+  extreme are two corners of its window.
 - **17.11** A side without solder mask in the source is `None`, with the note `no-mask`. A side with a mask layer and
   nothing on it has 0 openings. Without an outline the areas of 17.6 other than those of copper, the distances of 17.5 and
   the windows are unknown, with the note `no-outline`. A mask that is drawn the other way round is `None` then, with
   `inverted-layer`. The codes of 1.6 apply to the mask layer too.
+- **17.12** `opening_widths` and `web_widths` have a `completeness` (PV-STAT-7.10) that counts samples. The shortest way of
+  17.4 between two openings has no reach. When it is above the reach it is `Exact` only if no opening can have a web
+  between two of its own edges; else it stands beside a `LowerBound`. One opening that does not turn back towards itself
+  (14.15) has no pair.
