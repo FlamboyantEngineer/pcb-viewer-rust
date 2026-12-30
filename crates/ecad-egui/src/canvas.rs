@@ -2126,6 +2126,36 @@ mod tests {
         assert_ne!(view.camera, camera);
     }
 
+    fn outline_view() -> (Harness, DrawingView, egui::Rect) {
+        let mut view = DrawingView::new(arc(board_view_drawing(Side::Top)));
+        view.camera.center = [0.0, 0.0];
+        view.camera.scale = 24.0;
+        let rect = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(800.0, 600.0));
+        (Harness::new(), view, rect)
+    }
+
+    fn draw_text(
+        view: &DrawingView,
+        ui: &egui::Ui,
+        rect: egui::Rect,
+        item: &ecad_draw::Item,
+        layer: &ecad_draw::DrawLayer,
+        alpha: f32,
+    ) -> egui::Shape {
+        let bounds = item.bounds();
+        view.text_shape(
+            ui.painter(),
+            rect,
+            item,
+            bounds,
+            layer,
+            bounds,
+            0.0,
+            alpha.into(),
+        )
+        .expect("text")
+    }
+
     #[test]
     fn altium_table_columns_and_rows_scale_continuously_in_both_directions() {
         use ecad_draw::{Anchor, Item, text_prim};
@@ -2155,7 +2185,6 @@ mod tests {
             },
             false,
         ));
-        let bounds = item.bounds();
         v.camera.center = [0.0, 0.0];
         h.frame_only(|ui| {
             let mut width_per_em = None;
@@ -2163,16 +2192,8 @@ mod tests {
                 8.0, 8.12, 8.13, 9.1, 12.0, 23.0, 25.01, 51.0, 24.99, 12.0, 8.13, 8.0,
             ] {
                 v.camera.scale = scale;
-                let Some(Shape::Text(text)) = v.text_shape(
-                    ui.painter(),
-                    rect,
-                    &item,
-                    bounds,
-                    &v.drawing.layers[0],
-                    bounds,
-                    0.0,
-                    1.0.into(),
-                ) else {
+                let Shape::Text(text) = draw_text(&v, ui, rect, &item, &v.drawing.layers[0], 1.0)
+                else {
                     panic!("expected table");
                 };
                 let rows = &text.galley.rows;
@@ -2217,22 +2238,13 @@ mod tests {
             },
             false,
         ));
-        let bounds = item.bounds();
         v.camera.center = [0.0, 0.0];
         h.frame_only(|ui| {
             // Glyph starts in ems, measured from the anchor, at each scale.
             let mut shot = |scale: f32| {
                 v.camera.scale = scale;
-                let Some(Shape::Text(text)) = v.text_shape(
-                    ui.painter(),
-                    rect,
-                    &item,
-                    bounds,
-                    &v.drawing.layers[0],
-                    bounds,
-                    0.0,
-                    1.0.into(),
-                ) else {
+                let Shape::Text(text) = draw_text(&v, ui, rect, &item, &v.drawing.layers[0], 1.0)
+                else {
                     panic!("expected text");
                 };
                 let row = &text.galley.rows[0];
@@ -2361,10 +2373,8 @@ mod tests {
     fn outline_text_is_positioned_by_its_rotated_anchor_and_first_baseline() {
         use ecad_draw::{Anchor, Item, text_prim};
         use ecad_model::geometry::{HAlign, Point, Text, TextMetrics, TextStyle, VAlign};
-        use egui::{Pos2, Rect, Shape, vec2};
-        let mut h = Harness::new();
-        let mut v = DrawingView::new(arc(board_view_drawing(Side::Top)));
-        let rect = Rect::from_min_size(Pos2::ZERO, vec2(800.0, 600.0));
+        use egui::{Shape, vec2};
+        let (mut h, mut v, rect) = outline_view();
         let label = Text {
             style: TextStyle {
                 font: Some("Times New Roman".into()),
@@ -2372,8 +2382,6 @@ mod tests {
             },
             ..Text::new("Example", Point::new(0, 0))
         };
-        v.camera.center = [0.0, 0.0];
-        v.camera.scale = 24.0;
         h.frame_only(|ui| {
             for (angle, mirrored) in [(0.0, false), (90.0, false), (0.0, true)] {
                 v.camera.mirrored = mirrored;
@@ -2386,18 +2394,8 @@ mod tests {
                     },
                     false,
                 ));
-                let bounds = item.bounds();
-                let shape = v.text_shape(
-                    ui.painter(),
-                    rect,
-                    &item,
-                    bounds,
-                    &v.drawing.layers[0],
-                    bounds,
-                    0.0,
-                    1.0.into(),
-                );
-                let Some(Shape::Text(text)) = shape else {
+                let shape = draw_text(&v, ui, rect, &item, &v.drawing.layers[0], 1.0);
+                let Shape::Text(text) = shape else {
                     panic!("expected text");
                 };
                 // KiCad text: the first baseline sits where KiCad puts it below a middle
@@ -2433,18 +2431,8 @@ mod tests {
                 },
                 false,
             ));
-            let bounds = item.bounds();
-            let shape = v.text_shape(
-                ui.painter(),
-                rect,
-                &item,
-                bounds,
-                v.drawing.layer("extra").unwrap(),
-                bounds,
-                0.0,
-                1.0.into(),
-            );
-            let Some(Shape::Vec(inks)) = shape else {
+            let shape = draw_text(&v, ui, rect, &item, v.drawing.layer("extra").unwrap(), 1.0);
+            let Shape::Vec(inks) = shape else {
                 panic!("expected bold text");
             };
             assert!(inks.len() > 1);
@@ -2464,7 +2452,7 @@ mod tests {
     fn reflected_outline_text_is_the_mirror_image_of_the_plain_text() {
         use ecad_draw::{Anchor, Item, text_prim};
         use ecad_model::geometry::{HAlign, Point, Text, TextStyle, VAlign};
-        use egui::{Pos2, Rect, Shape, vec2};
+        use egui::{Pos2, Shape};
         // Drawn points: glyph corners with their place in the font texture, and bar ends.
         fn points(shape: &Shape, out: &mut Vec<(Pos2, Pos2)>) {
             match shape {
@@ -2485,11 +2473,7 @@ mod tests {
                 other => panic!("unexpected {other:?}"),
             }
         }
-        let mut h = Harness::new();
-        let mut v = DrawingView::new(arc(board_view_drawing(Side::Top)));
-        let rect = Rect::from_min_size(Pos2::ZERO, vec2(800.0, 600.0));
-        v.camera.center = [0.0, 0.0];
-        v.camera.scale = 24.0;
+        let (mut h, mut v, rect) = outline_view();
         let label = Text {
             style: TextStyle {
                 font: Some("Arial".into()),
@@ -2507,20 +2491,8 @@ mod tests {
                         v: VAlign::Middle,
                     };
                     let item = Item::new(text_prim(&label, angle, anchor, text_mirrored));
-                    let bounds = item.bounds();
                     let layer = v.drawing.layer("extra").unwrap();
-                    let shape = v
-                        .text_shape(
-                            ui.painter(),
-                            rect,
-                            &item,
-                            bounds,
-                            layer,
-                            bounds,
-                            0.0,
-                            1.0.into(),
-                        )
-                        .expect("text");
+                    let shape = draw_text(&v, ui, rect, &item, layer, 1.0);
                     let mut out = Vec::new();
                     points(&shape, &mut out);
                     out
@@ -2556,12 +2528,8 @@ mod tests {
     fn overbars_on_later_lines_cover_their_characters() {
         use ecad_draw::{Anchor, Item, text_prim};
         use ecad_model::geometry::{HAlign, Point, Text, TextStyle, VAlign};
-        use egui::{Pos2, Rect, Shape, vec2};
-        let mut h = Harness::new();
-        let mut v = DrawingView::new(arc(board_view_drawing(Side::Top)));
-        let rect = Rect::from_min_size(Pos2::ZERO, vec2(800.0, 600.0));
-        v.camera.center = [0.0, 0.0];
-        v.camera.scale = 24.0;
+        use egui::Shape;
+        let (mut h, v, rect) = outline_view();
         let label = Text {
             style: TextStyle {
                 font: Some("Arial".into()),
@@ -2575,18 +2543,8 @@ mod tests {
                 v: VAlign::Top,
             };
             let item = Item::new(text_prim(&label, 0.0, anchor, false));
-            let bounds = item.bounds();
-            let shape = v.text_shape(
-                ui.painter(),
-                rect,
-                &item,
-                bounds,
-                &v.drawing.layers[0],
-                bounds,
-                0.0,
-                1.0.into(),
-            );
-            let Some(Shape::Vec(out)) = shape else {
+            let shape = draw_text(&v, ui, rect, &item, &v.drawing.layers[0], 1.0);
+            let Shape::Vec(out) = shape else {
                 panic!("expected text with overbars");
             };
             let Shape::Text(text) = &out[0] else {
@@ -2679,20 +2637,10 @@ mod tests {
                 v: VAlign::Top,
             };
             let item = Item::new(text_prim(&label, 0.0, anchor, false));
-            let bounds = item.bounds();
             let layer = v.drawing.layer("extra").unwrap();
-            let impressions = |alpha: f32| match v.text_shape(
-                ui.painter(),
-                rect,
-                &item,
-                bounds,
-                layer,
-                bounds,
-                0.0,
-                alpha.into(),
-            ) {
-                Some(Shape::Vec(out)) => out.len(),
-                Some(Shape::Text(_)) => 1,
+            let impressions = |alpha: f32| match draw_text(&v, ui, rect, &item, layer, alpha) {
+                Shape::Vec(out) => out.len(),
+                Shape::Text(_) => 1,
                 other => panic!("{other:?}"),
             };
             assert!(impressions(1.0) > 1);

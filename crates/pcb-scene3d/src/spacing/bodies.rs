@@ -13,7 +13,7 @@ use std::sync::OnceLock;
 use ecad_model::board::{ComponentId, NetId};
 use ecad_model::layer::Layer;
 
-use crate::analysis::solids::builder;
+use crate::analysis::solids::{Rings, builder};
 use crate::math::{Mat4, apply, distance, rigid_inverse};
 use crate::nearest::{Box3, Soup, V3, apart, around, moved};
 use crate::sweep::Flat;
@@ -504,8 +504,8 @@ impl<'a> Surroundings<'a> {
             legs: vec![On::Air],
             ends: owners,
             layers: [
-                self.layer_at(owners[0], near.a),
-                self.layer_at(owners[1], near.b),
+                self.layer_at(ends[0], owners[0], near.a),
+                self.layer_at(ends[1], owners[1], near.b),
             ],
             over: Vec::new(),
         })
@@ -695,13 +695,11 @@ impl<'a> Surroundings<'a> {
         legs.pop();
         let at = |p: Option<&V3>, end: usize| p.map_or(On::Air, |p| ends[end].at(*p));
         let owners = [at(points.first(), 0), at(points.last(), 1)];
-        let layer = |p: Option<&V3>, on: On| p.and_then(|p| self.layer_at(on, *p));
+        let layer =
+            |p: Option<&V3>, i: usize| p.and_then(|p| self.layer_at(ends[i], owners[i], *p));
         BodyPath {
             length,
-            layers: [
-                layer(points.first(), owners[0]),
-                layer(points.last(), owners[1]),
-            ],
+            layers: [layer(points.first(), 0), layer(points.last(), 1)],
             points,
             legs,
             ends: owners,
@@ -709,15 +707,34 @@ impl<'a> Surroundings<'a> {
         }
     }
 
-    /// The outer copper layer at a point of a board.
-    fn layer_at(&self, on: On, p: V3) -> Option<Layer> {
+    /// The copper layer at a point of a board.
+    fn layer_at(&self, end: &End, on: On, p: V3) -> Option<Layer> {
         let On::Board { board } = on else {
             return None;
         };
         let placed = self.boards.get(board)?;
-        let z = apply(&rigid_inverse(&placed.place), p)[2];
-        let side = (placed.finder.heights.iter()).position(|h| (h - z).abs() < SAME)?;
-        placed.finder.outer_layer(side)
+        let [x, y, z] = apply(&rigid_inverse(&placed.place), p);
+        if let Some(side) = placed
+            .finder
+            .heights
+            .iter()
+            .position(|h| (h - z).abs() < SAME)
+        {
+            return placed.finder.outer_layer(side);
+        }
+        // A plated wall passes through layers even where they have no copper of this net.
+        let copper = end.copper.iter().filter(|(i, _)| *i == board);
+        let sheets = copper.flat_map(|(_, c)| &c.sheets);
+        let mut foils =
+            sheets.filter(|s| s.layer.is_some() && s.bottom - SAME <= z && z <= s.top + SAME);
+        foils
+            .find(|s| {
+                s.edges.is_within([x, y, 0.0], SAME)
+                    || s.region
+                        .iter()
+                        .any(|shape| Rings::of(shape).contain([x, y]))
+            })?
+            .layer
     }
 
     fn clearance(
@@ -728,36 +745,30 @@ impl<'a> Surroundings<'a> {
         kept: &KeptSkins,
     ) -> Option<BodyPath> {
         let near = |i: &usize| !is_end(*i) && is_near(&self.bodies[*i].bounds, ends, limit);
-        let near: Vec<usize> = (0..self.bodies.len()).filter(near).collect();
-        let bodies = near.iter().flat_map(|&i| self.bodies[i].skins());
-        let bodies: Vec<&Skin> = bodies
-            .filter(|s| is_near(&s.bounds(), ends, limit))
-            .collect();
-        let sets = [&ends[0].open, &ends[1].open];
-        // The answer for the board alone holds when no body is in its way.
-        let alone = self.on_boards(ends, SpacingFinder::clearance);
-        let alone = alone.filter(|path| {
-            path.points.array_windows().all(|[p, q]| {
-                let air = Air {
-                    solids: bodies.clone(),
-                    ends: sets,
-                };
-                air.is_free(*p, *q)
-            })
-        });
-        let alone = alone
+        let bodies = (0..self.bodies.len())
+            .filter(near)
+            .flat_map(|i| self.bodies[i].skins());
+        let bodies = bodies.filter(|s| is_near(&s.bounds(), ends, limit));
+        let boards = self.board_skins(ends, limit, false, kept);
+        let solids = boards.iter().flat_map(|(_, s)| s.iter()).chain(bodies);
+        let air = Air {
+            solids: solids.collect(),
+            ends: [&ends[0].open, &ends[1].open],
+        };
+        // Even a way between nets on one board can be blocked by another board.
+        let alone = self
+            .on_boards(ends, SpacingFinder::clearance)
             .filter(|path| path.length <= limit)
+            .filter(|path| {
+                path.points
+                    .array_windows()
+                    .all(|[p, q]| air.is_free(*p, *q))
+            })
             .map(|path| BodyPath {
                 legs: vec![On::Air; path.legs.len()],
                 ..path
             });
         let limit = alone.as_ref().map_or(limit, |a| a.length);
-        let boards = self.board_skins(ends, limit, false, kept);
-        let solids = boards.iter().flat_map(|(_, s)| s.iter()).chain(bodies);
-        let air = Air {
-            solids: solids.collect(),
-            ends: sets,
-        };
         let Some((length, points)) = air.shortest(limit - SAME) else {
             return alone;
         };

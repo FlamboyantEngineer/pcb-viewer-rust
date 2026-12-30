@@ -34,6 +34,16 @@ pub struct MeshId {
     pub index: u32,
 }
 
+impl MeshId {
+    // Sparse names in a saved scene can reach the last number with gaps below it.
+    fn unused<T>(mut self, taken: &HashMap<Self, T>) -> Self {
+        while taken.contains_key(&self) {
+            self.index = self.index.wrapping_add(1);
+        }
+        self
+    }
+}
+
 impl std::fmt::Display for MeshId {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(f, "{}/", self.instance)?;
@@ -378,12 +388,19 @@ impl Scene3dData {
     /// The name of the next mesh of a component of the scene's own board, or of that board. The meshes of
     /// each are pushed together.
     pub(super) fn next_id(&self, component: Option<usize>) -> MeshId {
-        let same = self.meshes.iter().rev();
-        MeshId {
+        // Filtering can leave gaps in the indices. Continue from the last
+        // retained mesh without recounting the component for every placement.
+        let last = self
+            .meshes
+            .last()
+            .filter(|m| m.component == component && m.id.instance == 0);
+        let id = MeshId {
             instance: 0,
             component,
-            index: same.take_while(|m| m.component == component).count() as u32,
-        }
+            index: last.map_or(0, |m| m.id.index.wrapping_add(1)),
+        };
+        // A restored scene need not list its meshes in index order.
+        id.unused(self.mesh_indices())
     }
 
     pub(super) fn place(
@@ -402,7 +419,9 @@ impl Scene3dData {
         mesh.component = component;
         mesh.bounds = b;
         mesh.id = id;
-        self.index = OnceLock::new();
+        if let Some(index) = self.index.get_mut() {
+            index.entry(id).or_insert(self.meshes.len());
+        }
         self.meshes.push(mesh);
     }
 
@@ -425,13 +444,17 @@ impl Scene3dData {
         self.meshes.get(self.mesh_index(id)?)
     }
 
-    /// The place of a mesh in [`Self::meshes`].
-    pub fn mesh_index(&self, id: MeshId) -> Option<usize> {
-        let index = self.index.get_or_init(|| {
+    fn mesh_indices(&self) -> &HashMap<MeshId, usize> {
+        self.index.get_or_init(|| {
             let ids = self.meshes.iter().enumerate();
             // Of two with one name the first.
             ids.rev().map(|(i, m)| (m.id, i)).collect()
-        });
+        })
+    }
+
+    /// The place of a mesh in [`Self::meshes`].
+    pub fn mesh_index(&self, id: MeshId) -> Option<usize> {
+        let index = self.mesh_indices();
         let is_it = |i: &usize| self.meshes.get(*i).is_some_and(|m| m.id == id);
         // The list is public and may have changed since.
         let known = index.get(&id).copied().filter(is_it);
@@ -446,6 +469,7 @@ impl Scene3dData {
     ///
     /// # Errors
     /// [`AssemblyError::InstanceTaken`] when the number is 0 or has an instance already.
+    /// [`AssemblyError::Range`] when the component numbers do not fit.
     pub fn append(
         &mut self,
         other: &Self,
@@ -455,9 +479,8 @@ impl Scene3dData {
     ) -> Result<(), AssemblyError> {
         // Of meshes that a host put into the list itself nothing else tells the number.
         let is_taken = self.meshes.iter().any(|m| m.id.instance == instance);
-        self.add(other, placement, instance, first_component, is_taken)?;
-        self.added();
-        Ok(())
+        self.add(other, placement, instance, first_component, is_taken)
+            .map(|_| self.added())
     }
 
     /// The new names of a scene to which others were added.
@@ -467,7 +490,7 @@ impl Scene3dData {
         self.revision = next_generation();
     }
 
-    /// [`Self::append`] without [`Self::added`].
+    /// [`Self::append`] without [`Self::added`]. Returns the last component number added.
     fn add(
         &mut self,
         other: &Self,
@@ -475,10 +498,19 @@ impl Scene3dData {
         instance: u32,
         first_component: usize,
         is_taken: bool,
-    ) -> Result<(), AssemblyError> {
+    ) -> Result<Option<usize>, AssemblyError> {
         if instance == 0 || is_taken || self.instances.contains_key(&instance) {
             return Err(AssemblyError::InstanceTaken);
         }
+        // Check the whole range before changing the scene. A hand-built mesh
+        // need not appear in the component boxes.
+        let numbers = other.meshes.iter().filter_map(|m| m.component);
+        let last = numbers
+            .chain(other.sides.keys().copied())
+            .chain(other.components.keys().copied())
+            .max()
+            .map(|n| first_component.checked_add(n).ok_or(AssemblyError::Range))
+            .transpose()?;
         if self.meshes.is_empty() && !other.meshes.is_empty() {
             self.bounds = EMPTY_BOX;
         } else if self.own_revision.is_none() {
@@ -496,8 +528,9 @@ impl Scene3dData {
             let next = counts.entry(id.component).or_default();
             if parts.contains_key(&id) {
                 id.index = *next;
+                id = id.unused(&parts);
             }
-            *next = (*next).max(id.index + 1);
+            *next = (*next).max(id.index.wrapping_add(1));
             let coats = other.coats(mesh);
             parts.insert(id, instance::Part::new(mesh.transform, mesh.bounds, coats));
             let world = mul(placement.matrix(), &mesh.transform.map(f64::from));
@@ -537,7 +570,7 @@ impl Scene3dData {
         }
         self.arrangement = (self.arrangement).wrapping_add(added.place_number(instance));
         self.instances.insert(instance, added);
-        Ok(())
+        Ok(last)
     }
 
     /// An assembly of scenes at their places, each with its instance number as in [`Self::append`]. The
@@ -550,11 +583,12 @@ impl Scene3dData {
         parts: impl IntoIterator<Item = (u32, &'a Self, ecad_field::Transform)>,
     ) -> Result<Self, AssemblyError> {
         let mut scene = Self::default();
-        let mut first = 0;
+        let mut first = Some(0);
         for (instance, part, placement) in parts {
-            scene.add(part, &placement, instance, first, false)?;
-            let numbers = part.sides.keys().chain(part.components.keys());
-            first += numbers.max().map_or(0, |last| last + 1);
+            let offset = first.ok_or(AssemblyError::Range)?;
+            if let Some(last) = scene.add(part, &placement, instance, offset, false)? {
+                first = last.checked_add(1);
+            }
         }
         scene.added();
         Ok(scene)
@@ -691,6 +725,72 @@ pub(super) mod tests {
         }
     }
 
+    /// PV-V3D-2.15
+    #[test]
+    fn a_filtered_component_keeps_its_mesh_numbers_when_more_are_added() {
+        let mut data = Scene3dData::default();
+        for component in [None, Some(3), Some(3), Some(3)] {
+            let mut m = mesh(component, 0.0);
+            m.id = data.next_id(component);
+            data.meshes.push(m);
+        }
+        assert_eq!(
+            data.meshes.iter().map(|m| m.id.index).collect::<Vec<_>>(),
+            [0, 0, 1, 2]
+        );
+        let kept = data.filtered(|m| m.id.index != 0);
+        assert_eq!(kept.next_id(Some(3)).index, 3);
+        assert_eq!(kept.next_id(Some(4)).index, 0);
+    }
+
+    /// PV-V3D-2.15, PV-V3D-2.17
+    #[test]
+    fn restored_mesh_numbers_can_reach_the_limit_with_gaps() {
+        let mut data = Scene3dData::default();
+        for index in [0, 2, u32::MAX] {
+            let mut m = mesh(None, 0.0);
+            m.id.index = index;
+            data.meshes.push(m);
+        }
+        let mut snapshot = data.snapshot().unwrap();
+        let mut data = snapshot.clone().restore().unwrap();
+        for expected in [1, 3] {
+            let id = data.next_id(None);
+            assert_eq!(id.index, expected);
+            data.place(mesh(None, 0.0), m32(&pcb_scene3d::math::IDENTITY), None, id);
+        }
+        snapshot.meshes.swap(0, 2);
+        snapshot.meshes[1].id.index = 1;
+        assert_eq!(snapshot.restore().unwrap().next_id(None).index, 2);
+        let parts = [1, 2].map(|n| (n, &data, ecad_field::Transform::IDENTITY));
+        let both = Scene3dData::assembled(parts).unwrap();
+        let mut scene = Scene3dData::default();
+        scene
+            .append(&both, &ecad_field::Transform::IDENTITY, 3, 0)
+            .unwrap();
+        assert_eq!(scene.meshes.len(), 10);
+        for (at, m) in scene.meshes.iter().enumerate() {
+            assert_eq!(scene.mesh_index(m.id), Some(at));
+        }
+    }
+
+    /// PV-V3D-2.17
+    #[test]
+    fn overflowing_a_component_number_leaves_the_assembly_unchanged() {
+        let place = ecad_field::Transform::IDENTITY;
+        let mut part = Scene3dData::default();
+        part.meshes.push(mesh(Some(usize::MAX), 0.0));
+        let mut scene = Scene3dData::default();
+        assert_eq!(scene.append(&part, &place, 1, 1), Err(AssemblyError::Range));
+        assert!(scene.meshes.is_empty());
+        assert_eq!(scene.append(&part, &place, 1, 0), Ok(()));
+        let parts = [1, 2].map(|n| (n, &part, place));
+        assert_eq!(
+            Scene3dData::assembled(parts).err(),
+            Some(AssemblyError::Range)
+        );
+    }
+
     #[test]
     fn a_mesh_is_found_by_its_name_also_after_the_list_was_edited() {
         let mut data = Scene3dData::default();
@@ -778,6 +878,20 @@ pub(super) mod tests {
         }
     }
 
+    fn shown_color(model: ecad_model::board::Model3d, loader: &mut MemoryModels) -> [f32; 4] {
+        let mut board = Board::default();
+        board.components.push(ecad_model::board::Component {
+            models: vec![model],
+            ..Default::default()
+        });
+        let data = Scene3dData::build(&board, &SceneOptions::default(), loader);
+        data.meshes
+            .iter()
+            .find(|m| m.component == Some(0))
+            .unwrap()
+            .color
+    }
+
     #[test]
     fn a_model_shows_the_colour_its_file_writes() {
         // VRML colours are display (sRGB) values; the loader linearises them and the viewer
@@ -789,15 +903,9 @@ pub(super) mod tests {
         let mut loader = MemoryModels {
             files: HashMap::from([("m.wrl".into(), Arc::new(vrml.to_vec()))]),
         };
-        let mut board = Board::default();
-        board.components.push(ecad_model::board::Component {
-            models: vec![ecad_model::board::Model3d::from_path("m.wrl")],
-            ..Default::default()
-        });
-        let data = Scene3dData::build(&board, &SceneOptions::default(), &mut loader);
-        let model = data.meshes.iter().find(|m| m.component == Some(0)).unwrap();
-        for (got, want) in model.color.iter().zip([0.2, 0.4, 0.6, 1.0]) {
-            assert!((got - want).abs() < 1e-5, "{:?}", model.color);
+        let color = shown_color(ecad_model::board::Model3d::from_path("m.wrl"), &mut loader);
+        for (got, want) in color.iter().zip([0.2, 0.4, 0.6, 1.0]) {
+            assert!((got - want).abs() < 1e-5, "{color:?}");
         }
     }
 
@@ -864,44 +972,30 @@ pub(super) mod tests {
         let mut loader = MemoryModels {
             files: HashMap::from([("m.stl".into(), Arc::new(stl.to_vec()))]),
         };
-        let mut board = Board::default();
-        board.components.push(ecad_model::board::Component {
-            models: vec![ecad_model::board::Model3d {
-                opacity: 0.5,
-                ..ecad_model::board::Model3d::from_path("m.stl")
-            }],
-            ..Default::default()
-        });
-        let data = Scene3dData::build(&board, &SceneOptions::default(), &mut loader);
-        let model = data.meshes.iter().find(|m| m.component == Some(0)).unwrap();
-        assert!((model.color[3] - 0.5).abs() < 1e-6);
+        let model = ecad_model::board::Model3d {
+            opacity: 0.5,
+            ..ecad_model::board::Model3d::from_path("m.stl")
+        };
+        let color = shown_color(model, &mut loader);
+        assert!((color[3] - 0.5).abs() < 1e-6);
     }
 
     #[test]
     fn generated_body_opacity_is_applied_once() {
-        use ecad_model::board::{Component, Model3d, ModelFormat};
+        use ecad_model::board::{Model3d, ModelFormat};
         use ecad_model::geometry::{Color, Contour, Point, mm};
-        let mut board = Board::default();
-        board.components.push(Component {
-            models: vec![Model3d {
-                source: ModelSource::Extruded {
-                    outline: Contour::rect(Point::ZERO, Point::from_mm(2.0, 1.0)),
-                    height: mm(1.0),
-                    standoff: 0,
-                    color: Some(Color::rgba(10, 20, 30, 102)),
-                },
-                format: ModelFormat::Extruded,
-                opacity: 0.5,
-                ..Model3d::from_path("")
-            }],
-            ..Default::default()
-        });
-        let data = Scene3dData::build(
-            &board,
-            &SceneOptions::default(),
-            &mut MemoryModels::default(),
-        );
-        let model = data.meshes.iter().find(|m| m.component == Some(0)).unwrap();
-        assert!((model.color[3] - 0.2).abs() < 1e-6);
+        let model = Model3d {
+            source: ModelSource::Extruded {
+                outline: Contour::rect(Point::ZERO, Point::from_mm(2.0, 1.0)),
+                height: mm(1.0),
+                standoff: 0,
+                color: Some(Color::rgba(10, 20, 30, 102)),
+            },
+            format: ModelFormat::Extruded,
+            opacity: 0.5,
+            ..Model3d::from_path("")
+        };
+        let color = shown_color(model, &mut MemoryModels::default());
+        assert!((color[3] - 0.2).abs() < 1e-6);
     }
 }

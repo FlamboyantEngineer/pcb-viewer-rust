@@ -5,7 +5,7 @@ use ecad_draw::sheet::{SheetTheme, sheet_drawing};
 use ecad_draw::{Owner, Prim};
 use ecad_model::geometry::{Point, Shape, Size, mm};
 use ecad_model::layer::Side;
-use ecad_model::schematic::{Pin, SchSymbol, Sheet, Wire};
+use ecad_model::schematic::{PageFrame, Pin, SchSymbol, Sheet, Wire};
 
 #[path = "support/routed.rs"]
 mod routed;
@@ -124,25 +124,28 @@ fn kicad_sheet_has_a_default_frame_and_stroke_text() {
     assert!(t.iter().all(|(_, f)| *f == ecad_draw::TextFont::Stroke));
 }
 
+fn altium_frame() -> PageFrame {
+    PageFrame {
+        border: true,
+        title_block: true,
+        zones_x: 4,
+        zones_y: 4,
+        margin: mm(5.08),
+        color: None,
+        text_height: 0,
+        text_font: None,
+    }
+}
+
 #[test]
 fn altium_sheet_uses_its_paper_zones_and_serif_text() {
     use ecad_model::geometry::{Color, Text};
-    use ecad_model::schematic::PageFrame;
     let mut s = Sheet {
         name: "root".into(),
         file_name: "demo.SchDoc".into(),
         paper: Some(Size::new(mm(292.1), mm(193.04))),
         background: Some(Color::rgba(255, 252, 248, 255)),
-        frame: Some(PageFrame {
-            border: true,
-            title_block: true,
-            zones_x: 4,
-            zones_y: 4,
-            margin: mm(5.08),
-            color: None,
-            text_height: 0,
-            text_font: None,
-        }),
+        frame: Some(altium_frame()),
         ..Sheet::default()
     };
     s.title_block.insert("Title".into(), "Blocks".into());
@@ -255,7 +258,6 @@ fn kicad_sheet_pins_and_hierarchical_labels_are_a_small_flag_and_plain_text() {
 /// CX18, CONTRACT D9: title blocks read the canonical keys.
 #[test]
 fn title_blocks_read_the_canonical_keys() {
-    use ecad_model::schematic::PageFrame;
     let mut s = Sheet {
         paper: Some(Size::new(mm(297.0), mm(210.0))),
         ..Sheet::default()
@@ -278,16 +280,7 @@ fn title_blocks_read_the_canonical_keys() {
             "kicad missing {want}: {t:?}"
         );
     }
-    s.frame = Some(PageFrame {
-        border: true,
-        title_block: true,
-        zones_x: 4,
-        zones_y: 4,
-        margin: mm(5.08),
-        color: None,
-        text_height: 0,
-        text_font: None,
-    });
+    s.frame = Some(altium_frame());
     let t = texts(&sheet_drawing(&s, &SheetTheme::altium()));
     for want in ["T", "B", "2026-01-02", "2", "5"] {
         assert!(

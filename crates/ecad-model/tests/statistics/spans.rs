@@ -1,14 +1,14 @@
 //! Via spans, stacks and chains of boards small enough to work out by hand (`specs/STATISTICS-SPANS.md`).
-use ecad_model::board::{Drill, Graphic, Hole, Net, Track, Via, ViaProtection, Zone};
+use ecad_model::board::{Graphic, Hole, Net, Track, Via, ViaProtection, Zone};
 use ecad_model::fabrication::{Evidence, HoleFunction, HoleRecord};
 use ecad_model::geometry::{Contour, Polygon, Shape, Stroke, mm};
-use ecad_model::layer::{Layer, LayerSpan, StackEntry, StackMaterial};
+use ecad_model::layer::{Layer, LayerSpan, StackMaterial};
 use ecad_model::stackup::{ViaKind, ViaSpan};
 use ecad_model::statistics::spans::{ChainCount, ViaSpanStatistics};
 use ecad_model::statistics::{DetailOptions, Measurements, Provenance, StatisticsOptions};
 use ecad_model::{Board, Owner};
 
-use crate::common::{at, near};
+use crate::common::{at, entry, near, round_hole};
 
 /// The copper layers of a board of six, from the top.
 const L: [Layer; 6] = [
@@ -46,6 +46,13 @@ fn via(x: f64, from: usize, to: usize) -> Via {
         span: span(from, to),
         net: Some(0),
         ..Via::new(at(x, 5.0), mm(0.3), mm(0.1))
+    }
+}
+
+fn hole(x: f64, from: usize, to: usize) -> Hole {
+    Hole {
+        span: Some(span(from, to)),
+        ..round_hole(x, 5.0, 0.1, true)
     }
 }
 
@@ -126,15 +133,9 @@ fn vias_on_one_axis_are_a_stack() {
     assert_eq!(most.depth_provenance, Provenance::Unavailable);
     assert_eq!((s.highest_stack, s.chains.len()), (None, 0));
 
-    let entry = |layer, material, thickness| StackEntry {
-        layer,
-        material,
-        thickness: mm(thickness),
-        ..StackEntry::default()
-    };
     let layers = L.iter().flat_map(|&l| {
-        let core = (l != L[5]).then(|| entry(None, StackMaterial::Dielectric, 0.1));
-        [Some(entry(Some(l), StackMaterial::Copper, 0.02)), core]
+        let core = (l != L[5]).then(|| entry(StackMaterial::Dielectric, None, 0.1));
+        [Some(entry(StackMaterial::Copper, Some(l), 0.02)), core]
     });
     b.stackup = layers.flatten().collect();
     let s = spans(&b);
@@ -257,16 +258,6 @@ fn holes_of_fabrication_files_make_chains_too() {
         outlines: vec![Contour::rect(at(0.0, 0.0), at(20.0, 10.0))],
         ..Board::new(6)
     };
-    let hole = |x, from, to| Hole {
-        position: at(x, 5.0),
-        drill: Drill {
-            diameter: mm(0.1),
-            plated: true,
-            ..Drill::default()
-        },
-        span: Some(span(from, to)),
-        ..Hole::default()
-    };
     b.holes = vec![
         hole(2.0, 0, 1),
         hole(2.4, 1, 2),
@@ -308,16 +299,6 @@ fn holes_of_fabrication_files_make_chains_too() {
 /// PV-STAT-20.9: a stack or chain with a via of unknown plating is reported apart, and an unplated hole is in none.
 #[test]
 fn uncertain_vias_make_uncertain_chains() {
-    let hole = |x, from, to| Hole {
-        position: at(x, 5.0),
-        drill: Drill {
-            diameter: mm(0.1),
-            plated: true,
-            ..Drill::default()
-        },
-        span: Some(span(from, to)),
-        ..Hole::default()
-    };
     // Tenting tells that the last hole is a via, and its record nothing of its plating.
     let record = |plating| HoleRecord {
         plating,
@@ -392,13 +373,8 @@ fn a_back_drill_shortens_a_stack() {
     b.vias = vec![via(2.0, 0, 3), via(2.0, 3, 5)];
     assert_eq!(rows(&spans(&b).stacks), [(2, span(0, 5), 1)]);
     b.holes.push(Hole {
-        position: at(2.0, 5.0),
-        drill: Drill {
-            diameter: mm(0.2),
-            ..Drill::default()
-        },
         span: Some(span(5, 5)),
-        ..Hole::default()
+        ..round_hole(2.0, 5.0, 0.2, false)
     });
     let s = spans(&b);
     assert_eq!(rows(&s.stacks), [(2, span(0, 4), 1)]);
@@ -445,16 +421,7 @@ fn a_height_says_how_it_is_known() {
     b.fabrication.thickness = Some(mm(1.2));
     assert_eq!(known(&b), Provenance::Stated);
     b.vias.pop();
-    b.holes.push(Hole {
-        position: at(2.0, 5.0),
-        drill: Drill {
-            diameter: mm(0.1),
-            plated: true,
-            ..Drill::default()
-        },
-        span: Some(span(1, 5)),
-        ..Hole::default()
-    });
+    b.holes.push(hole(2.0, 1, 5));
     b.fabrication.holes = vec![HoleRecord {
         plating: Evidence::Stated,
         span: Evidence::Inferred,
@@ -473,16 +440,7 @@ fn one_chain_counts_once() {
         ..track(1, 2.0, 3.0)
     });
     b.vias = vec![via(2.0, 0, 1), via(2.6, 1, 2)];
-    b.holes = vec![Hole {
-        position: at(2.3, 5.0),
-        drill: Drill {
-            diameter: mm(0.1),
-            plated: true,
-            ..Drill::default()
-        },
-        span: Some(span(1, 2)),
-        ..Hole::default()
-    }];
+    b.holes = vec![hole(2.3, 1, 2)];
     b.fabrication.holes = vec![HoleRecord {
         plating: Evidence::Unknown,
         span: Evidence::Stated,

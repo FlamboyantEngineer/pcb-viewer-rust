@@ -5,7 +5,10 @@ use ecad_draw::{Item, Prim, Rgba};
 
 #[path = "support/coverage.rs"]
 mod coverage;
-use coverage::{coats, layer, square};
+#[path = "support/ink.rs"]
+mod ink;
+use coverage::coats;
+use ink::{layer, square};
 
 fn boxed(x: f32, y: f32, w: f32) -> Item {
     Item::new(Prim::Fill {

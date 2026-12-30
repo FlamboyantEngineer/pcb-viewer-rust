@@ -213,6 +213,14 @@ fn a_component_without_a_model_or_a_lead_on_its_pad_is_noted() {
         component: 0,
     };
     assert_eq!(found.parts, [floating]);
+    // A guessed lead can count for one net even when another lacks a lead.
+    let guessed = self::scene(&board, false);
+    let mixed = find(&guessed, &[(0, &board)], [net(0, 0), net(0, 1)], PACKAGES);
+    let assumed = PartNote::AssumedLeads {
+        instance: 0,
+        component: 0,
+    };
+    assert_eq!(mixed.parts, [assumed, floating]);
     // The lead that stands on no pad conducts and is no part of N.
     let over = SceneConductor::Part {
         instance: 0,

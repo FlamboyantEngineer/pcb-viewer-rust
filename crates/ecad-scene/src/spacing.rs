@@ -313,15 +313,28 @@ pub fn spacing(
     }
 
     let mut made: [SpacingEnd; 2] = Default::default();
-    let mut nets: BTreeSet<(u32, NetId)> = BTreeSet::new();
+    // Index just the requested nets. Per-package scans of every pad make
+    // loading the bodies of a large board quadratic.
+    let mut requested = BTreeMap::new();
     for (own, end) in made.iter_mut().zip(ends) {
         if let SceneEnd::Net { instance, net } = end {
             let board = names.boards.iter().position(|i| *i == instance)?;
-            boards
+            let (_, design) = boards
                 .iter()
                 .find(|(i, b)| *i == instance && net < b.nets.len())?;
             own.nets.push((board, net));
-            nets.insert((instance, net));
+            if included.packages {
+                for pad in &design.pads {
+                    if pad.net == Some(net)
+                        && let Some(component) = pad.component
+                    {
+                        let (_, asked) = requested
+                            .entry((instance, component))
+                            .or_insert_with(|| (board, BTreeSet::new()));
+                        asked.insert(net);
+                    }
+                }
+            }
         }
     }
 
@@ -352,7 +365,6 @@ pub fn spacing(
         }
     }
 
-    let numbers = names.boards.clone();
     for ((instance, component), meshes) in bodies {
         let as_end = ends.iter().position(|e| {
             *e == SceneEnd::Part {
@@ -380,14 +392,8 @@ pub fn spacing(
             continue;
         }
         let board = component.and_then(|component| {
-            let (_, board) = boards.iter().find(|(i, _)| *i == instance)?;
-            let own = board.pads.iter().filter(|p| p.component == Some(component));
-            let asked: Vec<NetId> = own
-                .filter_map(|p| p.net)
-                .filter(|net| nets.contains(&(instance, *net)))
-                .collect();
-            let number = numbers.iter().position(|i| *i == instance)?;
-            (!asked.is_empty()).then_some((number, component, asked))
+            let (number, asked) = requested.remove(&(instance, component))?;
+            Some((number, component, asked))
         });
         let Some((board, component, asked)) = board else {
             for mesh in meshes {
@@ -437,7 +443,8 @@ pub fn spacing(
                 instance,
                 component,
             });
-        } else if !says_metal {
+        }
+        if !says_metal && asked.iter().any(|net| found.contains(&Some(*net))) {
             parts.insert(PartNote::AssumedLeads {
                 instance,
                 component,

@@ -32,7 +32,7 @@
 use serde::{Deserialize, Serialize};
 
 use std::cmp::Reverse;
-use std::collections::{BTreeMap, BinaryHeap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, BinaryHeap, HashMap, HashSet};
 
 use crate::board::{Board, DiffPair, NetId, PinRef, ValueSource};
 use crate::geometry::Coord;
@@ -584,71 +584,25 @@ pub(crate) fn pad_ref(board: &Board, pad: usize) -> PadRef {
 /// [`compute_with`] on this board. The entries are in board order. A pair has no
 /// segments when either net is absent from `nets`.
 pub fn diff_pair_lengths(board: &Board, nets: &[NetLengths]) -> Vec<DiffPairLengths> {
-    fn prefix(d: &str) -> &str {
-        let len = d.bytes().take_while(u8::is_ascii_alphabetic).count();
-        &d[..len]
+    if board.diff_pairs.is_empty() {
+        return Vec::new();
     }
-
     let by_net: HashMap<NetId, &NetLengths> = nets.iter().map(|n| (n.net, n)).collect();
+    let name = |id: NetId| {
+        board
+            .nets
+            .get(id)
+            .map(|n| n.name.clone())
+            .unwrap_or_default()
+    };
     board
         .diff_pairs
         .iter()
         .map(|dp| {
-            let name = |n: NetId| {
-                board
-                    .nets
-                    .get(n)
-                    .map(|n| n.name.clone())
-                    .unwrap_or_default()
+            let segments = match (by_net.get(&dp.positive), by_net.get(&dp.negative)) {
+                (Some(p), Some(n)) => pair_segments(p, n),
+                _ => Vec::new(),
             };
-            let mut segments = Vec::new();
-            if let (Some(p), Some(n)) = (by_net.get(&dp.positive), by_net.get(&dp.negative)) {
-                // Shortest connection per component pair on each side.
-                let (pos, mut neg) = (shortest_by_parts(p), shortest_by_parts(n));
-                // Same two parts first; then a part shared at one end with the other end on
-                // parts of the same kind (`C13`/`C12` AC-coupling caps on each leg).
-                let mut matched = Vec::new();
-                let mut unmatched = Vec::new();
-                for (k, a) in &pos {
-                    if let Some(b) = neg.remove(k) {
-                        matched.push((k.clone(), *a, b));
-                    } else {
-                        unmatched.push((k, a));
-                    }
-                }
-                for (k, a) in unmatched {
-                    if neg.is_empty() {
-                        break;
-                    }
-                    let hit = neg.keys().find(|nk| {
-                        (0..2).any(|i| {
-                            (0..2).any(|j| {
-                                let left = &nk[1 - j];
-                                let right = &k[1 - i];
-                                nk[j] == k[i] && prefix(left) == prefix(right)
-                            })
-                        })
-                    });
-                    if let Some(nk) = hit.cloned()
-                        && let Some(b) = neg.remove(&nk)
-                    {
-                        matched.push((k.clone(), *a, b));
-                    }
-                }
-                for (k, a, b) in matched {
-                    let mut nk = [b.from.designator.clone(), b.to.designator.clone()];
-                    nk.sort();
-                    segments.push(DiffPairSegment {
-                        negative_parts: (nk != k).then_some(nk),
-                        from: k[0].clone(),
-                        to: k[1].clone(),
-                        positive: a.length,
-                        negative: b.length,
-                        skew: a.length.saturating_sub(b.length),
-                        skew_ps: a.delay_ps - b.delay_ps,
-                    });
-                }
-            }
             DiffPairLengths {
                 name: dp.name.clone(),
                 positive: name(dp.positive),
@@ -660,11 +614,11 @@ pub fn diff_pair_lengths(board: &Board, nets: &[NetLengths]) -> Vec<DiffPairLeng
 }
 
 /// The shortest connection of a net between each pair of distinct components.
-fn shortest_by_parts(net: &NetLengths) -> BTreeMap<[String; 2], &PadToPad> {
-    let mut m: BTreeMap<[String; 2], &PadToPad> = BTreeMap::new();
+fn shortest_by_parts(net: &NetLengths) -> BTreeMap<[&str; 2], &PadToPad> {
+    let mut m = BTreeMap::new();
     for pair in &net.pairs {
-        let mut k = [pair.from.designator.clone(), pair.to.designator.clone()];
-        k.sort();
+        let mut k = [pair.from.designator.as_str(), pair.to.designator.as_str()];
+        k.sort_unstable();
         if k[0] == k[1] {
             continue;
         }
@@ -676,7 +630,75 @@ fn shortest_by_parts(net: &NetLengths) -> BTreeMap<[String; 2], &PadToPad> {
     m
 }
 
+/// For a segment with a coupling capacitor at one end, the other leg can end
+/// on a different capacitor. Match the shared part and the kind at the far end.
+fn ends([a, b]: [&str; 2]) -> [(&str, &str); 2] {
+    fn prefix(d: &str) -> &str {
+        let len = d.bytes().take_while(u8::is_ascii_alphabetic).count();
+        &d[..len]
+    }
+    [(a, prefix(b)), (b, prefix(a))]
+}
+
+fn pair_segments(positive: &NetLengths, negative: &NetLengths) -> Vec<DiffPairSegment> {
+    let mut remaining = shortest_by_parts(negative);
+    let mut segments = Vec::new();
+    let mut push = |[from, to]: [&str; 2], a: &PadToPad, b: &PadToPad, negative_parts| {
+        segments.push(DiffPairSegment {
+            from: from.to_owned(),
+            to: to.to_owned(),
+            negative_parts,
+            positive: a.length,
+            negative: b.length,
+            skew: a.length.saturating_sub(b.length),
+            skew_ps: a.delay_ps - b.delay_ps,
+        });
+    };
+    let mut unmatched = Vec::new();
+    for (parts, a) in shortest_by_parts(positive) {
+        if let Some(b) = remaining.remove(&parts) {
+            push(parts, a, b, None);
+        } else {
+            unmatched.push((parts, a));
+        }
+    }
+    if unmatched.is_empty() || remaining.is_empty() {
+        return segments;
+    }
+
+    // Index both directions only after exact matches. The first available
+    // pair in designator order wins even when both ends have candidates.
+    let mut by_end: HashMap<_, BTreeSet<_>> = HashMap::new();
+    for &parts in remaining.keys() {
+        for end in ends(parts) {
+            by_end.entry(end).or_default().insert(parts);
+        }
+    }
+    for (parts, a) in unmatched {
+        let other = ends(parts)
+            .into_iter()
+            .filter_map(|end| by_end.get(&end)?.first())
+            .min()
+            .copied();
+        if let Some(other) = other
+            && let Some(b) = remaining.remove(&other)
+        {
+            for end in ends(other) {
+                if let Some(candidates) = by_end.get_mut(&end) {
+                    candidates.remove(&other);
+                }
+            }
+            push(parts, a, b, Some(other.map(str::to_owned)));
+        }
+    }
+    segments
+}
+
 fn xsignal_lengths(board: &Board, nets: &[NetLengths], model: &DelayModel) -> Vec<XSignalLength> {
+    fn key(pin: &PinRef) -> (&str, &str) {
+        (&pin.designator, &pin.pad)
+    }
+
     if board.xsignals.is_empty() {
         return Vec::new();
     }
@@ -698,17 +720,11 @@ fn xsignal_lengths(board: &Board, nets: &[NetLengths], model: &DelayModel) -> Ve
     }
     rows::measured_signals(board)
         .map(|x| {
-            let pads_of = |pin: &PinRef| {
-                by_pin
-                    .get(&(pin.designator.as_str(), pin.pad.as_str()))
-                    .cloned()
-                    .unwrap_or_default()
-            };
             // A pin listed twice counts once.
             let pads: HashSet<usize> = x
                 .pins
                 .iter()
-                .map(|pin| (pin.designator.as_str(), pin.pad.as_str()))
+                .map(key)
                 .collect::<HashSet<_>>()
                 .iter()
                 .filter_map(|pin| by_pin.get(pin))
@@ -716,7 +732,9 @@ fn xsignal_lengths(board: &Board, nets: &[NetLengths], model: &DelayModel) -> Ve
                 .copied()
                 .collect();
             let (first, last) = (&x.pins[0], &x.pins[x.pins.len() - 1]);
-            let route = xsignal_route(board, &pads, &pads_of(first), &pads_of(last), &routed);
+            let [start, end] = [first, last]
+                .map(|pin| by_pin.get(&key(pin)).map(Vec::as_slice).unwrap_or_default());
+            let route = xsignal_route(board, &pads, start, end, &routed);
             let mut out = XSignalLength {
                 name: x.name.clone(),
                 from: first.clone(),

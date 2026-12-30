@@ -134,6 +134,62 @@ fn pair_measurements_need_both_routed_nets() {
 }
 
 #[test]
+fn pair_segments_prefer_exact_endpoints_then_the_first_unused_match() {
+    // PV-LEN-4.2. Both ends of C2-U1 have a candidate, and C4-U1 must
+    // remain available for its exact match even though C3-U1 sorts first.
+    let board = paired_tracks();
+    let mut nets = compute_nets(&board, LengthOptions::default(), &[0, 1]);
+    let measured = nets[0].pairs.pop().unwrap();
+    let path = |from: &str, to: &str, length| {
+        let mut pair = measured.clone();
+        pair.from.designator = from.into();
+        pair.to.designator = to.into();
+        pair.length = length;
+        pair
+    };
+    nets[0].pairs = vec![
+        path("C2", "U1", 20),
+        path("C2", "U3", 23),
+        path("C3", "U1", 30),
+        path("U1", "C3", 27),
+        path("C4", "U1", 40),
+        path("C5", "U1", 50),
+    ];
+    nets[1].pairs = vec![
+        path("C4", "U1", 41),
+        path("C2", "U2", 22),
+        path("U1", "C1", 11),
+        path("C6", "U1", 61),
+        path("R1", "U1", 10),
+    ];
+    let pairs = diff_pair_lengths(&board, &nets);
+    let segments: Vec<_> = pairs[0]
+        .segments
+        .iter()
+        .map(|s| {
+            (
+                s.from.as_str(),
+                s.to.as_str(),
+                s.positive,
+                s.negative,
+                s.negative_parts
+                    .as_ref()
+                    .map(|p| p.each_ref().map(String::as_str)),
+            )
+        })
+        .collect();
+    assert_eq!(
+        segments,
+        [
+            ("C4", "U1", 40, 41, None),
+            ("C2", "U1", 20, 11, Some(["C1", "U1"])),
+            ("C2", "U3", 23, 22, Some(["C2", "U2"])),
+            ("C3", "U1", 27, 61, Some(["C6", "U1"])),
+        ]
+    );
+}
+
+#[test]
 fn a_pairs_skew_saturates() {
     let mut b = paired_tracks();
     let die = |length| {

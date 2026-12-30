@@ -5,7 +5,7 @@ use std::f64::consts::PI;
 use ecad_model::board::{Board, Net, Zone};
 use ecad_model::geometry::{Contour, Point, Polygon, mm};
 use ecad_model::layer::{Layer, StackEntry, StackMaterial};
-use pcb_scene3d::math::{IDENTITY, Mat4, mul, rotate_x, translate};
+use pcb_scene3d::math::{IDENTITY, Mat4, mul, rotate_x, rotate_y, translate};
 use pcb_scene3d::mesh::Mesh;
 use pcb_scene3d::spacing::{
     BodyPath, BodySpacing, Conductor, On, SpacingEnd, SpacingFinder, SpacingOptions, Surroundings,
@@ -308,6 +308,25 @@ fn two_boards_at_an_angle_have_a_clearance_between_them() {
         10.0_f64.hypot(10.0 - BODY),
     );
     assert!(found.creepage.is_none());
+}
+
+/// PV-SPACE-5.2
+#[test]
+fn a_board_through_a_slot_blocks_the_way_across_it() {
+    let mut main = board(two());
+    main.cutouts = vec![rect(19.0, 2.0, 21.0, 18.0)];
+    let mut rib = board(vec![]);
+    rib.outlines = vec![rect(-5.0, 2.0, 5.0, 18.0)];
+    let mut all = Surroundings::new(&SpacingOptions::default());
+    all.add_board(&main, &IDENTITY);
+    all.add_board(&rib, &mul(&translate(20.0, 0.0, 0.0), &rotate_y(90.0)));
+    let found = between(&all, &net(0, L), &net(0, N));
+    // The nearer edge is 3 mm beyond the copper, closer than the top of the rib.
+    close(length(found.gap.as_ref()), 10.0);
+    close(
+        length(found.clearance.as_ref()),
+        2.0 * (5.0 - FACE).hypot(3.0) + BODY,
+    );
 }
 
 /// PV-SPACE-5.5

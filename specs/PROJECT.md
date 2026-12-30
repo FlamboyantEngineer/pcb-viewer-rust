@@ -142,5 +142,6 @@ in `ecad_project::codes`.
   a board (PV-BOARD-12.1): pads by their number, on both sides, and other items as gone and as new. Equal items go
   together first, so that of two pads with one number the one that changed is named.
 - **9.2** What counts is where copper, openings, holes and lines are, on every copper layer, within a tolerance. Order, where an
-  outline begins, its direction and half turns of a slot do not. Expansions of mask and paste count when both sides
+  outline begins, its direction and half turns of a slot do not. A via land removed on one copper layer
+  differs from a land removed on another layer. Expansions of mask and paste count when both sides
   give them. Texts, 3D models and the fills of zones are not compared. Coordinates can be as far apart as their type allows.

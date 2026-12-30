@@ -62,8 +62,8 @@ Sources: `crates/pcb-scene3d/src/spacing.rs` and `spacing/`, `crates/ecad-scene/
 - **5.1** `Surroundings` holds any number of boards, each at its place, and bodies as triangles. `between` takes two ends, each made
   of nets and bodies, and gives a `BodySpacing` with the same three lengths. With one board and no body they are those of
   `SpacingFinder`.
-- **5.2** A closed body is solid: air goes around it, and creepage over its surface. A sheet, which encloses nothing, stops air and
-  carries creepage.
+- **5.2** A closed body is solid: air goes around it, and creepage over its surface. Other boards also block air between nets
+  of the same board. A sheet, which encloses nothing, stops air and carries creepage.
 - **5.3** Surfaces no more than 0.05 mm apart touch, and creepage goes from one to the other there. A board has its copper,
   solder mask and paste over the face that ways go on, so what lies on those touches the board too. With `bridged` creepage
   also crosses gaps between bodies up to that width.
@@ -75,7 +75,8 @@ Sources: `crates/pcb-scene3d/src/spacing.rs` and `spacing/`, `crates/ecad-scene/
 - **5.6** A length is that of a way that is really there, so it is never too short by more than the joints of 5.3. On a face
   the way is straight, whatever triangles the face is divided into. On boards with the exact search to compare with, it is
   no more than 0.05 % too long.
-- **5.7** `BodyPath::legs` tells for each line what it runs over: air, a board or a body.
+- **5.7** `BodyPath::legs` tells for each line what it runs over: air, a board or a body. `BodyPath::layers` names the copper
+  at each end, including inner layers, and is `None` for bodies and plated walls.
 
 ## PV-SPACE-6 In a scene
 

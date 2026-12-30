@@ -237,6 +237,8 @@ impl Scene3dData {
             if data.meshes.len() != before {
                 // The board's meshes have no component and stay first.
                 data.meshes.sort_by_key(|m| m.component);
+                // The mesh IDs survive the sort, their positions do not.
+                data.index.take();
                 data.generation = next_generation();
             }
             publish(Arc::clone(&p.data), done, total)

@@ -22,7 +22,7 @@ const WORTH: f64 = 2e-6;
 const GAIN: f64 = 1e-9;
 /// The most corners of a way that are moved at once.
 const MOST_AT_ONCE: usize = 24;
-/// The most places of one search. With more, they are set farther apart.
+/// Target number of bends. Corners stay even when they alone exceed it.
 const MOST: usize = 6_000;
 
 /// What two ends and the bodies between them are.
@@ -143,8 +143,7 @@ impl Air<'_> {
     fn look(&self, blockers: &BTreeSet<usize>, step: f64, limit: f64) -> Look<'_> {
         let mut step = step;
         loop {
-            let look = self.look_by(blockers, step, limit);
-            if look.bends.len() <= MOST {
+            if let Some(look) = self.look_by(blockers, step, limit) {
                 return look;
             }
             step *= 2.0;
@@ -158,9 +157,11 @@ impl Air<'_> {
         Some([behind, ahead])
     }
 
-    fn look_by(&self, blockers: &BTreeSet<usize>, step: f64, limit: f64) -> Look<'_> {
+    /// `None` asks for a wider step, which can only remove bends inside edges.
+    fn look_by(&self, blockers: &BTreeSet<usize>, step: f64, limit: f64) -> Option<Look<'_>> {
         let mut bends = Vec::new();
         let mut least = Vec::new();
+        let mut has_interior = false;
         for &solid in blockers {
             let skin = self.solids[solid];
             let mut is_kept = vec![false; skin.corners.len()];
@@ -175,20 +176,24 @@ impl Air<'_> {
                         return;
                     }
                     if let Some(l) = self.least(at, limit) {
+                        has_interior |= corner.is_none();
                         bends.push(Bend { at, solid, edge });
                         least.push(l);
                     }
                 });
+                if has_interior && bends.len() > MOST {
+                    return None;
+                }
             }
         }
         let samples = [0, 1].map(|end| sampled(self.ends[end], self.ends[1 - end], step, limit));
-        Look {
+        Some(Look {
             air: self,
             bends,
             least,
             samples,
             stopped_by: BTreeSet::new(),
-        }
+        })
     }
 
     /// Moves the corners of a way until it gets no shorter, and leaves out those that it does not need.
@@ -526,4 +531,20 @@ impl Look<'_> {
         way.reverse();
         way
     }
+}
+
+#[test]
+fn coarsening_stops_when_only_corners_remain() {
+    let skins = Skin::pieces(&[[[0.0; 3], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]]]);
+    let triangle = &skins[0];
+    let air = Air {
+        solids: vec![triangle; MOST / 3 + 1],
+        ends: [&triangle.soup; 2],
+    };
+    let blockers = (0..air.solids.len()).collect();
+    assert!(air.look_by(&blockers, 0.5, 10.0).is_none());
+    let look = air
+        .look_by(&blockers, 2.0, 10.0)
+        .expect("each edge is shorter than the step");
+    assert_eq!(look.bends.len(), 3 * air.solids.len());
 }
