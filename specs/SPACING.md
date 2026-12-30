@@ -67,8 +67,8 @@ Sources: `crates/pcb-scene3d/src/spacing.rs` and `spacing/`, `crates/ecad-scene/
 - **5.3** Surfaces no more than 0.05 mm apart touch, and creepage goes from one to the other there. With `bridged` it also
   crosses gaps between bodies up to that width.
 - **5.4** What stands on a board is not glued to it. The joint is a way, as IEC 60664-1 has it for joints without cement, so a
-  package never makes creepage longer than on the bare board. A body that is sunk into another one takes away the surface
-  that it covers.
+  package never makes creepage longer than on the bare board, nor clearance longer than that. A body that is sunk into
+  another one takes away the surface that it covers.
 - **5.5** The bodies of an end are part of it: a way begins anywhere on them. Metal of no end counts as bare surface, and
   `BodyPath::over` names it, like copper of other nets.
 - **5.6** A length is that of a way that is really there, so it is never too short by more than the joints of 5.3. On a face
@@ -87,8 +87,8 @@ Sources: `crates/pcb-scene3d/src/spacing.rs` and `spacing/`, `crates/ecad-scene/
   touch it. Metal between two nets, such as the wire of a fuse, belongs to neither.
 - **6.4** Metal is what the material says. When a model has none, the pieces on its pads except the largest count as
   its leads, with `PartNote::AssumedLeads`.
-- **6.5** `PartNote::NoModel` names a component with pads and without a 3D model, and `NoLeads` one whose leads were not found
-  on a pad of a net asked for. Components that are not fitted are not there.
+- **6.5** `PartNote::NoModel` names a component that has pads or names a 3D model and shows none, and `NoLeads` one whose
+  leads were not found on a pad of a net asked for. Components that are not fitted are not there.
 - **6.6** Lengths and corners are in the millimetres of the scene, with every part where it is now.
 
 ## Known gaps

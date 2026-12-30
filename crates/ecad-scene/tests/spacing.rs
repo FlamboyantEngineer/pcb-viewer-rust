@@ -197,6 +197,12 @@ fn a_component_without_a_model_or_a_lead_on_its_pad_is_noted() {
         component: 0,
     };
     assert_eq!(found.parts, [missing]);
+    // Neither is a part without pads, such as a heat sink, whose file is not there.
+    board.components[0].models = vec![Model3d::from_path("lost.stl")];
+    board.pads.iter_mut().for_each(|p| p.component = None);
+    let lost = scene(&board, false);
+    let found = find(&lost, &[(0, &board)], [net(0, 0), net(0, 1)], PACKAGES);
+    assert_eq!(found.parts, [missing]);
 
     let mut board = self::board();
     board.pads[1].position = Point::from_mm(9.0, 0.0);

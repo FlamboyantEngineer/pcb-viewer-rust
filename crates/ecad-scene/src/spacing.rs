@@ -146,7 +146,7 @@ pub struct ScenePath {
 )]
 #[non_exhaustive]
 pub enum PartNote {
-    /// The component has pads and no 3D model, so it is not there.
+    /// The component has pads or names a 3D model and shows none, so it is not there.
     NoModel {
         /// The instance of the board.
         instance: u32,
@@ -337,9 +337,11 @@ pub fn spacing(
     let mut parts = BTreeSet::new();
     if included.packages {
         for (instance, board) in boards.iter().filter(|(i, _)| is_wanted(*i)) {
-            let with_pads: BTreeSet<usize> =
-                board.pads.iter().filter_map(|p| p.component).collect();
-            let missing = with_pads.into_iter().filter(|c| {
+            let with_pads = board.pads.iter().filter_map(|p| p.component);
+            let with_models = board.components.iter().enumerate();
+            let with_models = with_models.filter(|(_, c)| !c.models.is_empty());
+            let expected: BTreeSet<usize> = with_pads.chain(with_models.map(|(i, _)| i)).collect();
+            let missing = expected.into_iter().filter(|c| {
                 let is_fitted = board.components.get(*c).is_some_and(|c| !c.do_not_populate);
                 is_fitted && !bodies.contains_key(&(*instance, Some(*c)))
             });
