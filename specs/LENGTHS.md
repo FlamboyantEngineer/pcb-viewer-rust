@@ -9,7 +9,8 @@ Sources: `crates/ecad-model/src/length/`. Tests: `crates/ecad-model/src/length/t
 - **1.1** `compute(board)` gives, for each net, the shortest routed path between the centres of every
   two pads. `Board::update_lengths()` stores the result in `Board::lengths`, which is empty until a
   program calls it: measuring takes time and room that most programs have no use for. `compute_nets` measures some nets
-  only. When routes compete, a
+  only. `diff_pair_lengths` uses those measurements in board pair order. Pairs missing
+  either net have no segments. When routes compete, a
   straight leg inside copper counts 1.5 times where tracks may lead around it, so that the path
   follows the tracks; the leg from a pad or via centre to the end of a track that comes no closer
   counts once.

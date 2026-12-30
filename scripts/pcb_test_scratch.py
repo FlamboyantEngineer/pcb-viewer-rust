@@ -33,6 +33,7 @@ FILES = {
     "kicad-tools-rust": {
         "sensor-module.kicad_pcb", "sensor-module.kicad_pro", "~sensor-module.kicad_pcb.lck",
         "sensor-module.kicad_pcb.bak", "sensor-module.kicad_pcb.editing",
+        "items.kicad_pcb", "items.kicad_pcb.bak",
         "s.kicad_sch", "s.kicad_sch.bak", "~s.kicad_sch.lck",
         "main.kicad_pro", "~main.kicad_sch.lck", "~main.kicad_pcb.lck",
         "parts/power.kicad_pro", "parts/power/s.kicad_pro", "parts/power/s.kicad_sch",

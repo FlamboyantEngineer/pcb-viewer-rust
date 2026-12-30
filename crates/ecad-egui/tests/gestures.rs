@@ -874,42 +874,43 @@ fn a_plane_in_the_hand_stays_where_it_is_when_the_host_moves_the_camera() {
     }
 }
 
-/// PV-ASM-3.6, PV-ASM-3.8
-#[test]
-fn a_part_in_the_hand_goes_back_when_a_plane_takes_the_place_of_its_handles() {
+/// Interrupt an active drag and check that the original pose is restored exactly once.
+#[track_caller]
+fn cancelled_drag(interrupt: impl FnOnce(&mut Shown)) {
     let mut shown = Shown::editing();
     let pose = shown.view.data().instance_pose(1).unwrap();
     let at = shown.view.handle_position(Handle::Move(Axis::X)).unwrap();
     shown.press(at);
     shown.move_to(at + vec2(40.0, 0.0));
-    // A plane with one handle leaves it in the hand.
-    let plane = across([0.0; 3], [1.0, 0.0, 0.0]);
-    shown.view.plane_handle = Some(PlaneHandle::new(plane));
-    assert_eq!(shown.frame().assembly, []);
-    assert!(shown.view.drag_state().is_some());
-    shown.view.plane_handle = Some(PlaneHandle::turning(plane));
+    interrupt(&mut shown);
     let events = shown.move_to(at + vec2(60.0, 0.0)).assembly;
     assert_eq!(events, [AssemblyEvent::Cancelled { instance: 1, pose }]);
     assert_eq!(shown.view.data().instance_pose(1), Some(pose));
     assert_eq!(shown.release(at).assembly, []);
 }
 
+/// PV-ASM-3.6, PV-ASM-3.8
+#[test]
+fn a_part_in_the_hand_goes_back_when_a_plane_takes_the_place_of_its_handles() {
+    cancelled_drag(|shown| {
+        // A plane with one handle leaves it in the hand.
+        let plane = across([0.0; 3], [1.0, 0.0, 0.0]);
+        shown.view.plane_handle = Some(PlaneHandle::new(plane));
+        assert_eq!(shown.frame().assembly, []);
+        assert!(shown.view.drag_state().is_some());
+        shown.view.plane_handle = Some(PlaneHandle::turning(plane));
+    });
+}
+
 /// PV-ASM-3.8
 #[test]
 fn a_part_that_is_locked_in_the_hand_goes_back() {
-    let mut shown = Shown::editing();
-    let pose = shown.view.data().instance_pose(1).unwrap();
-    let at = shown.view.handle_position(Handle::Move(Axis::X)).unwrap();
-    shown.press(at);
-    shown.move_to(at + vec2(40.0, 0.0));
-    // Another one that is locked is no matter.
-    shown.view.assembly.locked.insert(2);
-    assert_eq!(shown.frame().assembly, []);
-    shown.view.assembly.locked.insert(1);
-    let events = shown.move_to(at + vec2(60.0, 0.0)).assembly;
-    assert_eq!(events, [AssemblyEvent::Cancelled { instance: 1, pose }]);
-    assert_eq!(shown.view.data().instance_pose(1), Some(pose));
-    assert_eq!(shown.release(at).assembly, []);
+    cancelled_drag(|shown| {
+        // Another one that is locked is no matter.
+        shown.view.assembly.locked.insert(2);
+        assert_eq!(shown.frame().assembly, []);
+        shown.view.assembly.locked.insert(1);
+    });
 }
 
 /// PV-ASM-3.6

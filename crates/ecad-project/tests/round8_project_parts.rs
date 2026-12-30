@@ -132,11 +132,16 @@ fn pads_of_one_number_on_two_nets_are_both_checked() {
     assert!(project.checks.is_empty(), "{:?}", project.checks);
 }
 
+fn split_pin() -> Sheet {
+    let mut s = sheet("root");
+    part(&mut s, "U1", &[("1", "X"), ("1", "Y")]);
+    s
+}
+
 /// PJ8-8: pins of one number on different nets.
 #[test]
 fn pins_of_one_number_on_two_nets_keep_both() {
-    let mut s = sheet("root");
-    part(&mut s, "U1", &[("1", "X"), ("1", "Y")]);
+    let s = split_pin();
     let project = analyze(vec![s.clone()], None);
     assert_eq!(pins(&project, "U1"), [("1", "X", "-"), ("1", "Y", "-")]);
     assert_eq!(project.nets_of("U1").len(), 2);
@@ -151,13 +156,28 @@ fn pins_of_one_number_on_two_nets_keep_both() {
     assert!(project.checks.is_empty(), "{:?}", project.checks);
 }
 
+/// PV-PRJ-4.1: without a shared net name, spare pads use the first pin net and vice versa.
+#[test]
+fn split_contacts_without_a_shared_name_pair_in_order() {
+    let with_pads = |names: &[&str]| {
+        let pads: Vec<_> = names.iter().map(|&name| ("U1", "1", name)).collect();
+        analyze(vec![split_pin()], Some(board_of(&pads)))
+    };
+    assert_eq!(
+        pins(&with_pads(&["C", "A", "B"]), "U1"),
+        [("1", "X", "A"), ("1", "Y", "B"), ("1", "X", "C")]
+    );
+    assert_eq!(
+        pins(&with_pads(&["A"]), "U1"),
+        [("1", "X", "A"), ("1", "Y", "A")]
+    );
+}
+
 #[test]
 fn a_split_pin_counts_once_per_net_even_when_the_pad_rows_interleave() {
     // PV-PRJ-4.1, 4.2: equal names go together first, then the spare pad goes with X.
-    let mut s = sheet("root");
-    part(&mut s, "U1", &[("1", "X"), ("1", "Y")]);
     let board = board_of(&[("U1", "1", "X"), ("U1", "1", "Y"), ("U1", "1", "Z")]);
-    let project = analyze(vec![s], Some(board));
+    let project = analyze(vec![split_pin()], Some(board));
     assert_eq!(
         pins(&project, "U1"),
         [("1", "X", "X"), ("1", "Y", "Y"), ("1", "X", "Z")]

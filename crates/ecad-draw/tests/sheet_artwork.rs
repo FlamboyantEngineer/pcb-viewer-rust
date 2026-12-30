@@ -1,12 +1,13 @@
 //! Sheet artwork must preserve electrical contact positions and source styling.
 
 use ecad_draw::sheet::{SheetTheme, sheet_drawing};
-use ecad_draw::{Owner, Prim, Rgba, TextFont};
+use ecad_draw::{Drawing, Owner, Prim, Rgba, TextFont};
 use ecad_model::geometry::{
     Color, Fill, HAlign, Point, Shape, Size, Stroke, Text, TextMetrics, TextStyle, VAlign, mm,
 };
 use ecad_model::schematic::{
-    LabelKind, LabelShape, NetLabel, SchGraphic, Sheet, SheetSymbol, Wire,
+    LabelKind, LabelShape, NetLabel, Pin, PinDecoration, SchGraphic, SchSymbol, Sheet, SheetSymbol,
+    Wire,
 };
 
 fn text(value: &str, x: f64, y: f64) -> Text {
@@ -468,24 +469,28 @@ fn kicad_sheet_text_without_thickness_uses_the_default_pen() {
     assert!((pen(0.4) - 0.1).abs() < 1e-6, "{}", pen(0.4));
 }
 
+/// The body starts at x = 2.54 mm, so a mark before it is outside.
+fn decorated_pin(decoration: PinDecoration) -> Drawing {
+    let sheet = Sheet {
+        symbols: vec![SchSymbol {
+            pins: vec![Pin {
+                position: Point::new(0, 0),
+                length: mm(2.54),
+                decoration,
+                ..Pin::default()
+            }],
+            ..SchSymbol::default()
+        }],
+        ..Sheet::default()
+    };
+    sheet_drawing(&sheet, &SheetTheme::kicad())
+}
+
 /// DR16: every pin decoration adds its own mark to the plain pin.
 #[test]
 fn pin_decorations_add_their_marks() {
-    use ecad_model::schematic::{Pin, PinDecoration, SchSymbol};
     let strokes = |decoration| {
-        let sheet = Sheet {
-            symbols: vec![SchSymbol {
-                pins: vec![Pin {
-                    position: Point::new(0, 0),
-                    length: mm(2.54),
-                    decoration,
-                    ..Pin::default()
-                }],
-                ..SchSymbol::default()
-            }],
-            ..Sheet::default()
-        };
-        sheet_drawing(&sheet, &SheetTheme::kicad()).layers[0]
+        decorated_pin(decoration).layers[0]
             .items
             .iter()
             .filter(|i| matches!(i.prim, Prim::Stroke { .. } | Prim::Circle { .. }))
@@ -508,26 +513,12 @@ fn pin_decorations_add_their_marks() {
 /// starts, with nothing inside the body (KiCad `clock_low` and `edge_clock_high`).
 #[test]
 fn falling_edge_and_low_clocks_have_their_own_shapes() {
-    use ecad_model::schematic::{Pin, PinDecoration, SchSymbol};
-    // A pin from (0, 0) to its body end at x = 2.54 mm, the body beyond.
     let points = |decoration| -> Vec<[f32; 2]> {
-        let sheet = Sheet {
-            symbols: vec![SchSymbol {
-                pins: vec![Pin {
-                    position: Point::new(0, 0),
-                    length: mm(2.54),
-                    decoration,
-                    ..Pin::default()
-                }],
-                ..SchSymbol::default()
-            }],
-            ..Sheet::default()
-        };
-        sheet_drawing(&sheet, &SheetTheme::kicad()).layers[0]
+        decorated_pin(decoration).layers[0]
             .items
             .iter()
             .filter_map(|i| match &i.prim {
-                Prim::Stroke { points, .. } => Some(points.clone()),
+                Prim::Stroke { points, .. } => Some(points.iter().copied()),
                 _ => None,
             })
             .flatten()

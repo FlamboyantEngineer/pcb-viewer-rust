@@ -1,17 +1,15 @@
 //! What the SVG documents must hold whatever draws them.
 
 use ecad_model::Board;
-use ecad_model::board::{BoardText, Component, Pad, PadShape, TextRole, Track, Via};
-use ecad_model::geometry::{
-    Contour, HAlign, Point, Shape, Size, Text, TextMetrics, TextStyle, VAlign, mm,
-};
-use ecad_model::layer::{Layer, LayerSpan, Side};
+use ecad_model::board::{BoardText, TextRole};
+use ecad_model::geometry::{HAlign, Point, Shape, Size, Text, TextMetrics, TextStyle, VAlign, mm};
+use ecad_model::layer::{Layer, Side};
 use ecad_model::schematic::{Pin, SchSymbol, Sheet, Wire};
 use ecad_svg::{BoardOptions, PcbOptions, View, render_board, render_sheet};
 
-fn p(x: f64, y: f64) -> Point {
-    Point::new(mm(x), mm(y))
-}
+#[path = "../../ecad-draw/tests/support/routed.rs"]
+mod routed;
+use routed::p;
 
 fn text(s: &str, at: Point) -> Text {
     Text {
@@ -26,42 +24,7 @@ fn text(s: &str, at: Point) -> Text {
 }
 
 fn board() -> Board {
-    let mut b = Board::default();
-    b.outlines.push(Contour::rect(p(0.0, 0.0), p(20.0, 10.0)));
-    b.copper_layer_count = 2;
-    let gnd = b.intern_net("GND");
-    b.components.push(Component {
-        designator: "R1".into(),
-        position: p(5.0, 5.0),
-        side: Side::Top,
-        ..Component::default()
-    });
-    b.pads.push(Pad {
-        component: Some(0),
-        number: "1".into(),
-        position: p(5.0, 5.0),
-        shape: PadShape::Rect,
-        size: Size::new(mm(1.0), mm(1.0)),
-        copper: Some(LayerSpan::on(Layer::TOP_COPPER)),
-        mask: [true, false],
-        net: Some(gnd),
-        ..Pad::default()
-    });
-    b.tracks.push(Track {
-        net: Some(gnd),
-        ..Track::new(
-            Layer::TOP_COPPER,
-            mm(0.25),
-            Shape::Line {
-                start: p(5.0, 5.0),
-                end: p(15.0, 5.0),
-            },
-        )
-    });
-    b.vias.push(Via {
-        net: Some(gnd),
-        ..Via::new(p(15.0, 5.0), mm(0.6), mm(0.3))
-    });
+    let mut b = routed::board();
     b.texts.push(BoardText {
         role: TextRole::Designator,
         component: Some(0),

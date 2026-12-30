@@ -579,17 +579,22 @@ fn board_only_and_unannotated_parts_raise_no_reconciliation_noise() {
     );
 }
 
-#[test]
-fn generated_net_names_show_the_board_name_when_one_to_one() {
-    // CX14: R1.2–R2.1 are joined by a bare wire; the board calls that net `Net-(U1-CAP+)`.
-    let mut s = sheet("root");
+fn wired_resistors(name: &str) -> Sheet {
+    let mut s = sheet(name);
     s.symbols
         .push(resistor("R1", "1k", p(0.0, 0.0), p(10.0, 0.0)));
     s.symbols
         .push(resistor("R2", "1k", p(20.0, 0.0), p(30.0, 0.0)));
     s.wires.push(wire(p(10.0, 0.0), p(20.0, 0.0)));
+    s
+}
+
+#[test]
+fn generated_net_names_show_the_board_name_when_one_to_one() {
+    // CX14: R1.2–R2.1 are joined by a bare wire; the board calls that net `Net-(U1-CAP+)`.
     let board = board_of(&[("R1", "2", "Net-(U1-CAP+)"), ("R2", "1", "Net-(U1-CAP+)")]);
-    let project = Project::analyze(&kicad(vec![s.clone()], Some(board)), None);
+    let mut design = kicad(vec![wired_resistors("root")], Some(board));
+    let project = Project::analyze(&design, None);
     let rows = project.net_rows();
     let row = rows
         .iter()
@@ -598,7 +603,8 @@ fn generated_net_names_show_the_board_name_when_one_to_one() {
     assert_eq!(row.name, "Net-(U1-CAP+)");
     assert_eq!(row.schematic_name.as_deref(), Some("Net-(R1-Pad2)"));
     // Without a board the generated name stays.
-    let alone = Project::analyze(&kicad(vec![s], None), None);
+    design.board = None;
+    let alone = Project::analyze(&design, None);
     assert!(alone.net_rows().iter().any(|r| r.name == "Net-(R1-Pad2)"));
 }
 
@@ -606,12 +612,7 @@ fn generated_net_names_show_the_board_name_when_one_to_one() {
 fn board_only_pads_join_the_row_shown_under_the_board_name() {
     // RM6-3: R2.3 has no symbol pin and TP1 is only on the board; both sit on the board net
     // that the generated schematic net `Net-(R1-Pad2)` is shown as.
-    let mut s = sheet("root");
-    s.symbols
-        .push(resistor("R1", "1k", p(0.0, 0.0), p(10.0, 0.0)));
-    s.symbols
-        .push(resistor("R2", "1k", p(20.0, 0.0), p(30.0, 0.0)));
-    s.wires.push(wire(p(10.0, 0.0), p(20.0, 0.0)));
+    let s = wired_resistors("root");
     let board = board_of(&[
         ("R1", "2", "Net-(U1-CAP+)"),
         ("R2", "1", "Net-(U1-CAP+)"),
@@ -650,14 +651,7 @@ fn generated_names_are_unique_across_sheet_instances() {
             ..SheetSymbol::default()
         });
     }
-    let mut child = sheet("child");
-    child
-        .symbols
-        .push(resistor("R1", "1k", p(0.0, 0.0), p(10.0, 0.0)));
-    child
-        .symbols
-        .push(resistor("R2", "1k", p(20.0, 0.0), p(30.0, 0.0)));
-    child.wires.push(wire(p(10.0, 0.0), p(20.0, 0.0)));
+    let child = wired_resistors("child");
     let project = Project::analyze(&kicad(vec![root, child], None), None);
     let mut names: Vec<&str> = project.nets.iter().map(|n| n.name.as_str()).collect();
     assert_eq!(names.len(), 2, "{names:?}");

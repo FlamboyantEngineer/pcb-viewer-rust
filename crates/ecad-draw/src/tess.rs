@@ -115,8 +115,8 @@ impl Mesh2 {
         }
         // Earcut wants coordinates near the origin for precision; offset by the first point.
         let o = rings[0][0];
-        let mut data: Vec<[f64; 2]> = Vec::new();
-        let mut holes: Vec<u32> = Vec::new();
+        let mut data = Vec::with_capacity(rings.iter().map(|r| r.len()).sum());
+        let mut holes = Vec::with_capacity(rings.len() - 1);
         for (i, r) in rings.iter().enumerate() {
             if i > 0 {
                 holes.push(data.len() as u32);
@@ -132,14 +132,12 @@ impl Mesh2 {
         let mut tris: Vec<u32> = Vec::new();
         earcut::Earcut::new().earcut_slice(&data, &holes, &mut tris);
         let first = self.positions.len() as u32;
-        for r in &rings {
-            for p in *r {
-                self.vertex(*p, color);
-            }
+        self.positions.reserve(data.len());
+        for ring in rings {
+            self.positions.extend_from_slice(ring);
         }
-        for t in tris.as_chunks::<3>().0 {
-            self.tri(first + t[0], first + t[1], first + t[2]);
-        }
+        self.colors.extend(std::iter::repeat_n(color, data.len()));
+        self.indices.extend(tris.into_iter().map(|i| first + i));
     }
 
     /// Adds an area given as even-odd rings in any order (several outlines, holes, islands),

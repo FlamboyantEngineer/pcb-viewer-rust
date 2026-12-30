@@ -1,67 +1,15 @@
 //! Round 8: signals through several parts, pair skew and the delay model.
 
 use ecad_model::board::{
-    Board, Component, DiffPair, Net, Pad, PadKind, PadShape, PinLength, PinRef, Track, ValueSource,
-    XSignal,
+    Board, Component, DiffPair, Net, Pad, PinLength, PinRef, ValueSource, XSignal,
 };
-use ecad_model::geometry::{Coord, Point, Shape, Size, mm};
-use ecad_model::layer::{Layer, LayerSpan, StackEntry, StackMaterial};
-use ecad_model::length::compute;
+use ecad_model::geometry::{Coord, mm};
+use ecad_model::layer::{StackEntry, StackMaterial};
+use ecad_model::length::{LengthOptions, compute, compute_nets, diff_pair_lengths};
 
-const TOP: Layer = Layer::TOP_COPPER;
-
-fn p(x: f64, y: f64) -> Point {
-    Point::from_mm(x, y)
-}
-
-fn base() -> Board {
-    Board {
-        thickness: mm(1.6),
-        copper_layer_count: 2,
-        nets: vec![Net::new("SIG")],
-        components: ["U1", "U2", "U3", "R1"]
-            .map(|d| Component {
-                designator: d.into(),
-                ..Default::default()
-            })
-            .into(),
-        ..Default::default()
-    }
-}
-
-fn pad(b: &mut Board, part: usize, at: Point) -> usize {
-    b.pads.push(Pad {
-        component: Some(part),
-        number: "1".into(),
-        kind: PadKind::Smd,
-        position: at,
-        shape: PadShape::Rect,
-        size: Size {
-            width: mm(1.0),
-            height: mm(1.0),
-        },
-        copper: Some(LayerSpan::on(TOP)),
-        net: Some(0),
-        ..Default::default()
-    });
-    b.pads.len() - 1
-}
-
-fn line(b: &mut Board, start: Point, end: Point) {
-    b.tracks.push(Track {
-        net: Some(0),
-        ..Track::new(TOP, mm(0.2), Shape::Line { start, end })
-    });
-}
-
-/// Pads A and B 10 mm apart, joined by one straight track.
-fn trunk() -> Board {
-    let mut b = base();
-    pad(&mut b, 0, p(0.0, 0.0));
-    pad(&mut b, 1, p(10.0, 0.0));
-    line(&mut b, p(0.0, 0.0), p(10.0, 0.0));
-    b
-}
+#[path = "support/length.rs"]
+mod length;
+use length::{TOP, base, line, p, pad, trunk};
 
 fn pin(designator: &str, number: &str) -> PinRef {
     PinRef {
@@ -74,15 +22,15 @@ fn pin(designator: &str, number: &str) -> PinRef {
 fn a_signal_that_returns_to_its_part_is_measured_outside_it() {
     let mut b = base();
     b.nets.push(Net::new("FB"));
-    pad(&mut b, 0, p(0.0, 0.0));
-    pad(&mut b, 3, p(10.0, 0.0));
+    pad(&mut b, 0, p(0.0, 0.0), TOP, (1.0, 1.0));
+    pad(&mut b, 3, p(10.0, 0.0), TOP, (1.0, 1.0));
     for (part, x) in [(3, 10.0), (0, 0.0)] {
-        let i = pad(&mut b, part, p(x, 3.0));
+        let i = pad(&mut b, part, p(x, 3.0), TOP, (1.0, 1.0));
         b.pads[i].number = "2".into();
         b.pads[i].net = Some(1);
     }
-    line(&mut b, p(0.0, 0.0), p(10.0, 0.0));
-    line(&mut b, p(0.0, 3.0), p(10.0, 3.0));
+    line(&mut b, TOP, 0.2, p(0.0, 0.0), p(10.0, 0.0));
+    line(&mut b, TOP, 0.2, p(0.0, 3.0), p(10.0, 3.0));
     b.tracks[1].net = Some(1);
     let signal = |pins: &[PinRef]| XSignal {
         name: "X".into(),
@@ -148,9 +96,8 @@ fn a_signal_with_many_pins_is_searched_quickly() {
     assert!(elapsed.as_secs() < 20, "{elapsed:?}");
 }
 
-#[test]
-fn a_pairs_skew_saturates() {
-    let mut b = trunk();
+fn paired_tracks() -> Board {
+    let mut b = trunk(0.2);
     b.nets.push(Net::new("SIG2"));
     for i in 0..2 {
         let mut other = b.pads[i].clone();
@@ -160,6 +107,35 @@ fn a_pairs_skew_saturates() {
     let mut t = b.tracks[0].clone();
     t.net = Some(1);
     b.tracks.push(t);
+    b.diff_pairs.push(DiffPair {
+        name: "D".into(),
+        positive: 0,
+        negative: 1,
+        classes: Vec::new(),
+        source: ValueSource::File,
+    });
+    b
+}
+
+/// PV-LEN-1.1
+#[test]
+fn pair_measurements_need_both_routed_nets() {
+    let board = paired_tracks();
+    let nets = compute_nets(&board, LengthOptions::default(), &[1, 0]);
+    let pairs = diff_pair_lengths(&board, &nets);
+    assert_eq!(pairs, compute(&board).diff_pairs);
+    assert_eq!(pairs[0].segments.len(), 1);
+    for net in &nets {
+        let partial = diff_pair_lengths(&board, std::slice::from_ref(net));
+        assert_eq!(partial.len(), 1);
+        assert_eq!(partial[0].name, "D");
+        assert_eq!(partial[0].segments, []);
+    }
+}
+
+#[test]
+fn a_pairs_skew_saturates() {
+    let mut b = paired_tracks();
     let die = |length| {
         Some(PinLength {
             length,
@@ -170,13 +146,6 @@ fn a_pairs_skew_saturates() {
     };
     b.pads[0].die = die(Coord::MAX);
     b.pads[2].die = die(-mm(30.0));
-    b.diff_pairs.push(DiffPair {
-        name: "D".into(),
-        positive: 0,
-        negative: 1,
-        classes: Vec::new(),
-        source: ValueSource::File,
-    });
     let segment = compute(&b).diff_pairs[0].segments[0].clone();
     assert_eq!(segment.negative, -mm(20.0));
     assert_eq!(segment.skew, Coord::MAX);
@@ -195,7 +164,7 @@ fn one_copper_layer_uses_the_permittivity_it_lies_on() {
         thickness: mm(0.035),
         ..Default::default()
     };
-    let mut b = trunk();
+    let mut b = trunk(0.2);
     b.copper_layer_count = 1;
     let mut check = |stack: Vec<StackEntry>, er: f64, assumed: bool| {
         b.stackup = stack;

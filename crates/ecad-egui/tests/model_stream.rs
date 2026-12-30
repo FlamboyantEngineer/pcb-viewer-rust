@@ -4,53 +4,20 @@
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc::channel;
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
 
 use ecad_egui::{ModelStream, Scene3dData, Scene3dView, SceneLayer};
 use ecad_model::Board;
-use ecad_model::board::{Component, Model3d};
-use ecad_model::geometry::{Contour, Point};
+use ecad_model::board::Model3d;
+use pcb_scene3d::Scene;
 use pcb_scene3d::loaders::{LoadedModel, ModelError, ModelKey, ModelLoader};
-use pcb_scene3d::mesh::Mesh;
-use pcb_scene3d::{Scene, SceneOptions, build_scene};
 
-/// Longest wait for a thread, for a machine under load.
-const PATIENCE: Duration = Duration::from_secs(30);
+#[path = "../../ecad-scene/tests/models/stream.rs"]
+mod stream;
+use stream::{PATIENCE, decode, parts};
 
-/// Parts with these models in a row; the second one is not fitted.
 fn design(models: &[&str]) -> (Arc<Board>, Arc<Scene>, Arc<Scene3dData>) {
-    let mut board = Board {
-        outlines: vec![Contour::rect(Point::ZERO, Point::from_mm(40.0, 10.0))],
-        ..Board::default()
-    };
-    for (i, path) in models.iter().enumerate() {
-        board.components.push(Component {
-            position: Point::from_mm(4.0 * i as f64 + 4.0, 5.0),
-            do_not_populate: i == 1,
-            models: vec![Model3d::from_path(path)],
-            ..Component::default()
-        });
-    }
-    let options = SceneOptions {
-        show_dnp: true,
-        placeholders: false,
-        ..SceneOptions::default()
-    };
-    let scene = build_scene(&board, &options);
-    let bare = Arc::new(Scene3dData::board_only(&scene));
-    (Arc::new(board), Arc::new(scene), bare)
-}
-
-fn decode(model: &Model3d) -> Result<LoadedModel, ModelError> {
-    if ModelKey::new(model).is_none_or(|key| key.name() == "absent.step") {
-        return Err(ModelError::NotFound);
-    }
-    let mut mesh = Mesh::new("t", 0);
-    mesh.triangle([0.0; 3], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]);
-    Ok(LoadedModel {
-        meshes: vec![mesh],
-        ..LoadedModel::default()
-    })
+    let (board, scene, bare) = stream::row(models);
+    (Arc::new(board), scene, bare)
 }
 
 struct Loader;
@@ -59,10 +26,6 @@ impl ModelLoader for Loader {
     fn try_load(&mut self, model: &Model3d) -> Result<LoadedModel, ModelError> {
         decode(model)
     }
-}
-
-fn parts(data: &Scene3dData) -> Vec<usize> {
-    data.meshes.iter().filter_map(|m| m.component).collect()
 }
 
 /// PV-V3D-5.1, PV-V3D-5.2, PV-V3D-5.4

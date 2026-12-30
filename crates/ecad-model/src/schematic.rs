@@ -1327,18 +1327,23 @@ impl SchSymbol {
     /// Each unit of the part as a symbol of its own, this one first, without [`SchSymbol::other_units`]. For a
     /// library symbol these are all its units.
     pub fn units(&self) -> impl Iterator<Item = SchSymbol> {
-        let own = |body: Option<&UnitBody>| {
-            let mut unit = self.clone();
-            unit.other_units = Vec::new();
-            if let Some(body) = body {
-                unit.unit = body.unit;
-                unit.graphics.clone_from(&body.graphics);
-                unit.pins.clone_from(&body.pins);
-            }
-            unit
+        // Copy the bodies once. Cloning the entire part for each unit would
+        // copy every other unit's pins and graphics just to discard them.
+        let mut common = self.clone();
+        let others = std::mem::take(&mut common.other_units);
+        let first = UnitBody {
+            unit: common.unit,
+            graphics: std::mem::take(&mut common.graphics),
+            pins: std::mem::take(&mut common.pins),
         };
-        let others = self.other_units.iter().map(Some);
-        std::iter::once(None).chain(others).map(own)
+        std::iter::repeat_n(common, 1 + others.len())
+            .zip(std::iter::once(first).chain(others))
+            .map(|(symbol, body)| Self {
+                unit: body.unit,
+                graphics: body.graphics,
+                pins: body.pins,
+                ..symbol
+            })
     }
 
     /// The pins of the unit shown in sheet instance `path`. Pin indices (for example in
@@ -2103,6 +2108,10 @@ mod tests {
         }
     }
 
+    fn paths(s: &Schematic) -> Vec<&str> {
+        s.instances.iter().map(|i| i.path.as_str()).collect()
+    }
+
     #[test]
     fn repeated_sheets_cannot_grow_the_hierarchy_without_bound() {
         let mut s = Schematic::default();
@@ -2133,15 +2142,10 @@ mod tests {
                 sheet("Child2", &[]),
                 sheet("Top2", &["Child2"]),
             ],
-            instances: Vec::new(),
-            labels_name_nets_before_power: false,
-            ports_name_nets: None,
-            higher_level_names_win: None,
-            net_rules: None,
+            ..Schematic::default()
         };
         s.build_instances();
-        let paths: Vec<&str> = s.instances.iter().map(|i| i.path.as_str()).collect();
-        assert_eq!(paths, ["/", "/Top2", "/Top2/Child2"]);
+        assert_eq!(paths(&s), ["/", "/Top2", "/Top2/Child2"]);
         assert_eq!(s.instances.iter().filter(|i| i.sheet == 1).count(), 1);
     }
 
@@ -2149,15 +2153,10 @@ mod tests {
     fn a_sheet_reached_only_through_a_cycle_still_gets_an_instance() {
         let mut s = Schematic {
             sheets: vec![sheet("Root", &[]), sheet("A", &["B"]), sheet("B", &["A"])],
-            instances: Vec::new(),
-            labels_name_nets_before_power: false,
-            ports_name_nets: None,
-            higher_level_names_win: None,
-            net_rules: None,
+            ..Schematic::default()
         };
         s.build_instances();
-        let paths: Vec<&str> = s.instances.iter().map(|i| i.path.as_str()).collect();
-        assert_eq!(paths, ["/", "/A", "/A/B"]);
+        assert_eq!(paths(&s), ["/", "/A", "/A/B"]);
     }
 
     #[test]
@@ -2175,8 +2174,7 @@ mod tests {
             ..Schematic::default()
         };
         s.try_build_instances_by_path().unwrap();
-        let paths: Vec<_> = s.instances.iter().map(|i| i.path.as_str()).collect();
-        assert_eq!(paths, ["/", "/correct", "/Unknown"]);
+        assert_eq!(paths(&s), ["/", "/correct", "/Unknown"]);
     }
 
     #[test]
@@ -2189,20 +2187,14 @@ mod tests {
         root.sheet_symbols[0].file_name = "z/child.sch".into();
         let mut s = Schematic {
             sheets: vec![root, a, b],
-            instances: Vec::new(),
-            labels_name_nets_before_power: false,
-            ports_name_nets: None,
-            higher_level_names_win: None,
-            net_rules: None,
+            ..Schematic::default()
         };
         s.build_instances();
         // Neither A nor B is the root's child: both become roots of their own.
-        let paths: Vec<&str> = s.instances.iter().map(|i| i.path.as_str()).collect();
-        assert_eq!(paths, ["/", "/A", "/B"]);
+        assert_eq!(paths(&s), ["/", "/A", "/B"]);
         s.sheets.pop();
         s.build_instances();
-        let paths: Vec<&str> = s.instances.iter().map(|i| i.path.as_str()).collect();
-        assert_eq!(paths, ["/", "/child"]);
+        assert_eq!(paths(&s), ["/", "/child"]);
     }
 
     #[test]
