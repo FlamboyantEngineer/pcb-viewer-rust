@@ -424,20 +424,31 @@ impl<'a> Surroundings<'a> {
         let mut creepage = self.on_boards(ends, SpacingFinder::creepage);
         let limit = length_of(creepage.as_ref());
         let straight = ends[0].open.nearest_in(&ends[1].open, f64::INFINITY);
+        // Ends that touch need no search.
+        if let Some(near) = straight.filter(|n| n.distance < SAME && limit > SAME) {
+            let stops = [(near.a, None), (near.b, None)];
+            creepage = Some(self.path(ends, near.distance, &stops, |_| On::Air));
+        }
+        let limit = length_of(creepage.as_ref());
         let straight = straight.map(|n| n.distance);
         let size = self.size(ends);
         let kept = KeptSkins::default();
-        let found = straight.and_then(|straight| {
-            deepen(straight, limit, 16.0 * size, |most| {
-                match self.creepage(ends, &is_end, most, &kept) {
+        let search = |limit: f64, has_bodies: bool| {
+            deepen(straight?, limit, 16.0 * size, |most| {
+                match self.creepage(ends, &|i| is_end(i) || !has_bodies, most, &kept) {
                     // With all of the scene in reach, no longer way finds what does not hang together.
                     Err(Apart) if most > 2.0 * size => ControlFlow::Break(None),
                     Err(Apart) | Ok(None) => ControlFlow::Continue(()),
                     Ok(found) => ControlFlow::Break(found),
                 }
             })
-        });
-        creepage = found.or(creepage);
+        };
+        // A way over the boards alone is still there with bodies on them, and keeps the search among those short. A
+        // body can only close a gap that is bridged.
+        if self.options.bridged <= 0.0 && (0..self.bodies.len()).any(|i| !is_end(i)) {
+            creepage = search(limit, false).or(creepage);
+        }
+        creepage = search(length_of(creepage.as_ref()), true).or(creepage);
         if let Some(path) = &mut creepage {
             path.over = self.crossed(path, first, second);
         }
@@ -606,6 +617,10 @@ impl<'a> Surroundings<'a> {
             return Err(Apart);
         }
         let boards = self.board_skins(ends, limit, bridged > 0.0, kept);
+        let coat = |on: On| match on {
+            On::Board { board } => (self.boards.get(board)).map_or(0.0, |b| b.finder.coat()),
+            On::Body { .. } | On::Air => 0.0,
+        };
         let mut all: Vec<(On, &Skin)> = Vec::new();
         for (board, skins) in &boards {
             all.extend(skins.iter().map(|s| (On::Board { board: *board }, s)));
@@ -615,8 +630,10 @@ impl<'a> Surroundings<'a> {
             let own = own.filter(|s| is_near(&s.bounds(), ends, limit));
             all.extend(own.map(|s| (On::Body { body }, s)));
         }
-        let reached = reached(&all, ends[0], reach);
+        let coats: Vec<f64> = all.iter().map(|(on, _)| coat(*on)).collect();
+        let reached = reached(&all, &coats, ends[0], reach);
         let leads_there = |i: &usize| {
+            let reach = reach.max(TOUCH + coats[*i]);
             let near = all[*i].1.soup.nearest_in(&ends[1].open, reach);
             near.is_some()
         };
@@ -626,6 +643,7 @@ impl<'a> Surroundings<'a> {
         let grounds = reached.iter().map(|&i| Ground {
             skin: all[i].1,
             is_board: matches!(all[i].0, On::Board { .. }),
+            coat: coats[i],
         });
         let land = Land {
             grounds: grounds.collect(),
@@ -819,14 +837,15 @@ fn length_of(path: Option<&BodyPath>) -> f64 {
     path.map_or(f64::INFINITY, |p| p.length)
 }
 
-/// The surfaces that hang together with an end, over gaps of up to `reach`, by index.
-fn reached(all: &[(On, &Skin)], from: &End, reach: f64) -> Vec<usize> {
+/// The surfaces that hang together with an end, over gaps of up to `reach` or the coats of both, by index.
+fn reached(all: &[(On, &Skin)], coats: &[f64], from: &End, reach: f64) -> Vec<usize> {
     let mut is_known = vec![false; all.len()];
     let mut found = Vec::new();
     let mut open: Vec<usize> = Vec::new();
     let bounds: Vec<Box3> = all.iter().map(|(_, s)| s.bounds()).collect();
-    let mut spread = |soup: &Soup, around: &Box3, open: &mut Vec<usize>| {
+    let mut spread = |soup: &Soup, around: &Box3, coat: f64, open: &mut Vec<usize>| {
         for (i, (_, skin)) in all.iter().enumerate() {
+            let reach = reach.max(TOUCH + coat + coats[i]);
             if !is_known[i]
                 && apart(around, &bounds[i]) <= reach * reach
                 && skin.soup.nearest_in(soup, reach).is_some()
@@ -837,11 +856,11 @@ fn reached(all: &[(On, &Skin)], from: &End, reach: f64) -> Vec<usize> {
         }
     };
     if let Some(around) = from.open.bounds() {
-        spread(&from.open, &around, &mut open);
+        spread(&from.open, &around, 0.0, &mut open);
     }
     while let Some(i) = open.pop() {
         found.push(i);
-        spread(&all[i].1.soup, &bounds[i], &mut open);
+        spread(&all[i].1.soup, &bounds[i], coats[i], &mut open);
     }
     found.sort_unstable();
     found

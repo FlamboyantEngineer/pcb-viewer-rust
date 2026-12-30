@@ -37,6 +37,8 @@ pub(super) struct Ground<'a> {
     /// Whether it is of a board. What covers a surface takes it away, but the face of a board stays: what stands
     /// on it is a joint that a way goes through.
     pub is_board: bool,
+    /// How far over it lies what stands on it, millimetres: on the copper, the solder mask and the paste of a board.
+    pub coat: f64,
 }
 
 /// What two ends and the ground between them are.
@@ -101,14 +103,25 @@ impl PartialOrd for Open {
 }
 
 impl Land<'_> {
+    /// The widest gap that a way crosses from a surface to an end.
+    fn reach_of(&self, ground: usize) -> f64 {
+        self.reach.max(TOUCH + self.grounds[ground].coat)
+    }
+
+    /// The same between two surfaces.
+    fn reach_between(&self, a: usize, b: usize) -> f64 {
+        let coats = self.grounds[a].coat + self.grounds[b].coat;
+        self.reach.max(TOUCH + coats)
+    }
+
     /// Whether nothing is in the way of a jump over a gap.
     fn is_free(&self, from: V3, to: V3) -> bool {
         distance(from, to) <= TOUCH || !self.solids.iter().any(|s| s.stops(from, to))
     }
 
-    /// The place of an end that is within reach of `p`, with the distance.
-    fn end_at(&self, end: usize, p: V3) -> Option<(f64, V3)> {
-        let near = self.ends[end].nearest_to(p, self.reach)?;
+    /// The place of an end that is within reach of `p` on a surface, with the distance.
+    fn end_at(&self, end: usize, ground: usize, p: V3) -> Option<(f64, V3)> {
+        let near = self.ends[end].nearest_to(p, self.reach_of(ground))?;
         self.is_free(p, near.b).then_some((near.distance, near.b))
     }
 
@@ -124,7 +137,7 @@ impl Land<'_> {
         if self.is_hidden(ground, at) {
             return None;
         }
-        let ends = [0, 1].map(|end| self.end_at(end, at).map_or(f64::INFINITY, |e| e.0));
+        let ends = [0, 1].map(|end| self.end_at(end, ground, at).map_or(f64::INFINITY, |e| e.0));
         let number = graph.nodes.len() as u32;
         let node = Node {
             at,
@@ -207,10 +220,11 @@ impl Land<'_> {
                 }
                 continue;
             }
-            if apart(&skin.bounds(), &(at, at)) > self.reach * self.reach {
+            let reach = self.reach_between(own, other);
+            if apart(&skin.bounds(), &(at, at)) > reach * reach {
                 continue;
             }
-            let Some(near) = skin.soup.nearest_to(at, self.reach) else {
+            let Some(near) = skin.soup.nearest_to(at, reach) else {
                 continue;
             };
             if self.is_free(at, near.b) {
@@ -307,7 +321,7 @@ impl Land<'_> {
         for (g, ground) in self.grounds.iter().enumerate() {
             // The copper of a board has its outline among the edges of the face already.
             for &p in if ground.is_board { &bodies } else { &all } {
-                if let Some(near) = ground.skin.soup.nearest_to(p, self.reach) {
+                if let Some(near) = ground.skin.soup.nearest_to(p, self.reach_of(g)) {
                     let place = Place::Face(near.triangle_b as u32);
                     self.put(graph, (g, place, near.b), limit);
                 }
@@ -325,7 +339,7 @@ impl Land<'_> {
             for (end, places) in if ground.is_board { &bodies } else { &all } {
                 let mut met = Vec::new();
                 let done: ControlFlow<()> =
-                    pairs_within(own, &IDENTITY, end, &IDENTITY, TOUCH, |n| {
+                    pairs_within(own, &IDENTITY, end, &IDENTITY, TOUCH + ground.coat, |n| {
                         let t = n.triangle_a as u32;
                         met.push((t, n.a));
                         if let Some(line) = crossing(
@@ -346,8 +360,9 @@ impl Land<'_> {
             for (h, other) in self.grounds.iter().enumerate().skip(g + 1) {
                 let mut met = Vec::new();
                 let theirs = &other.skin.soup;
+                let touch = TOUCH + ground.coat + other.coat;
                 let done: ControlFlow<()> =
-                    pairs_within(own, &IDENTITY, theirs, &IDENTITY, TOUCH, |n| {
+                    pairs_within(own, &IDENTITY, theirs, &IDENTITY, touch, |n| {
                         let on = (n.triangle_a as u32, n.triangle_b as u32);
                         met.push((on, n.a, n.b));
                         if let Some(line) = crossing(
@@ -535,11 +550,12 @@ impl Land<'_> {
     fn around_joint(&self, graph: &mut Graph, corner: &(usize, Place, V3), step: f64, limit: f64) {
         let &(ground, place, at) = corner;
         let skin = self.grounds[ground].skin;
-        let others: Vec<&Soup> = (self.grounds.iter().enumerate())
+        let others = (self.grounds.iter().enumerate())
             .filter(|(i, _)| *i != ground)
-            .map(|(_, g)| &g.skin.soup)
-            .chain(self.ends)
-            .filter(|s| s.is_within(at, self.reach + step))
+            .map(|(i, g)| (&g.skin.soup, self.reach_between(ground, i)));
+        let others: Vec<(&Soup, f64)> = others
+            .chain(self.ends.map(|e| (e, self.reach_of(ground))))
+            .filter(|(s, reach)| s.is_within(at, reach + step))
             .collect();
         if others.is_empty() {
             return;
@@ -557,8 +573,9 @@ impl Land<'_> {
                     (ground, Place::Face(t), on_triangle(p, &corners)),
                     limit,
                 );
-                for other in &others {
-                    if let Some((t, p)) = self.on_both(&skin.soup, other, p, step) {
+                for (other, reach) in &others {
+                    let reach = reach + 2.0 * step;
+                    if let Some((t, p)) = on_both(&skin.soup, other, p, reach) {
                         self.put(graph, (ground, Place::Face(t), p), limit);
                     }
                 }
@@ -566,30 +583,12 @@ impl Land<'_> {
         }
     }
 
-    /// The place of a surface near `p` that is also as near as can be to another one.
-    fn on_both(&self, own: &Soup, other: &Soup, p: V3, step: f64) -> Option<(u32, V3)> {
-        let reach = self.reach + 2.0 * step;
-        let mut p = p;
-        let mut triangle = None;
-        for _ in 0..6 {
-            let there = other.nearest_to(p, reach)?.b;
-            let here = own.nearest_to(there, reach)?;
-            triangle = Some(here.triangle_b as u32);
-            let is_settled = distance(p, here.b) < FINEST;
-            p = here.b;
-            if is_settled {
-                break;
-            }
-        }
-        Some((triangle?, p))
-    }
-
     /// The corners of a way with what it runs over after each.
     fn stops(&self, graph: &Graph, way: &[u32]) -> Vec<Stop> {
         let mut stops: Vec<Stop> = Vec::new();
         let node = |n: u32| &graph.nodes[n as usize];
         if let Some(&first) = way.first()
-            && let Some((gap, p)) = self.end_at(0, node(first).at)
+            && let Some((gap, p)) = self.end_at(0, node(first).ground, node(first).at)
             && gap > 0.0
         {
             stops.push((p, None));
@@ -600,13 +599,30 @@ impl Land<'_> {
             stops.push((node(n).at, (!is_jump).then_some(node(n).ground)));
         }
         if let Some(&last) = way.last()
-            && let Some((gap, p)) = self.end_at(1, node(last).at)
+            && let Some((gap, p)) = self.end_at(1, node(last).ground, node(last).at)
             && gap > 0.0
         {
             stops.push((p, None));
         }
         stops
     }
+}
+
+/// The place of a surface near `p` that is also as near as can be to another one.
+fn on_both(own: &Soup, other: &Soup, p: V3, reach: f64) -> Option<(u32, V3)> {
+    let mut p = p;
+    let mut triangle = None;
+    for _ in 0..6 {
+        let there = other.nearest_to(p, reach)?.b;
+        let here = own.nearest_to(there, reach)?;
+        triangle = Some(here.triangle_b as u32);
+        let is_settled = distance(p, here.b) < FINEST;
+        p = here.b;
+        if is_settled {
+            break;
+        }
+    }
+    Some((triangle?, p))
 }
 
 /// The point of a line between two points nearest to another one.

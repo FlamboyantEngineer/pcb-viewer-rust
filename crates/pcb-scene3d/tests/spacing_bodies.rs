@@ -144,6 +144,36 @@ fn a_joint_between_a_body_and_the_board_is_a_way() {
     close(length(found.clearance.as_ref()), 10.0);
 }
 
+/// PV-SPACE-5.3
+#[test]
+fn what_lies_on_the_solder_mask_touches_the_board() {
+    let mut board = board(two());
+    board.cutouts = vec![rect(19.0, 2.0, 21.0, 18.0)];
+    // A scene seats parts at this height over the face, and a housing holds the outside of the mask.
+    for (lift, touches) in [(0.0, true), (0.07, true), (0.2, false)] {
+        let mut all = Surroundings::new(&SpacingOptions::default());
+        all.add_board(&board, &IDENTITY);
+        let low = FACE + lift;
+        all.add_body(block([17.0, 8.0, low], [23.0, 12.0, low + 2.0]), false);
+        let across = between(&all, &net(0, L), &net(0, N)).creepage;
+        let around = 2.0 * 4.0_f64.hypot(3.0) + 2.0;
+        // Up onto the part and down again, straight or on a slant.
+        let expected = if touches {
+            10.0..=10.0 + 2.0 * lift + 1e-3
+        } else {
+            around - 1e-3..=around + 1e-3
+        };
+        let found = length(across.as_ref());
+        assert!(expected.contains(&found), "{lift}: {found}");
+
+        // A post under the board belongs to the housing.
+        let top = -FACE - lift;
+        let post = all.add_body(block([28.0, 16.0, top - 5.0], [30.0, 18.0, top]), false);
+        let to_post = between(&all, &net(0, N), &bodies(&[post])).creepage;
+        assert_eq!(to_post.is_some(), touches, "{lift}: {to_post:?}");
+    }
+}
+
 /// PV-SPACE-5.2, 5.3
 #[test]
 fn a_package_that_lies_across_a_slot_is_a_bridge() {

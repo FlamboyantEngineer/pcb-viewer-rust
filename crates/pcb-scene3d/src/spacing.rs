@@ -327,6 +327,13 @@ impl<'a> SpacingFinder<'a> {
         }
     }
 
+    /// How far over its faces a part lies that stands on the board: on the copper, the solder mask and the paste.
+    fn coat(&self) -> f64 {
+        let levels = &self.section.levels;
+        let coats = [Side::Top, Side::Bottom].map(|s| (levels.seat(s) - levels.laminate(s)).abs());
+        coats[0].max(coats[1])
+    }
+
     /// The shortest ways between two nets. `None` when they are the same or not both on the board.
     pub fn between(&self, first: NetId, second: NetId) -> Option<Spacing> {
         let count = self.board.nets.len();
