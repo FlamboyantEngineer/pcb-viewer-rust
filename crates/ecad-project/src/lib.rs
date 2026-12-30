@@ -1013,8 +1013,14 @@ fn add_points(
 ) {
     for point in points.unwrap_or_default() {
         let contact = contacts.entry((point.pin.clone(), 0)).or_default();
-        let has_pad =
-            !contact.loose_pads.is_empty() || contact.board.values().any(|p| !p.is_empty());
+        // A contact has either pad lists from the board or empty lists from test
+        // points, never both. Do not rescan all prior nets for each new point.
+        let has_pad = !contact.loose_pads.is_empty()
+            || contact
+                .board
+                .values()
+                .next()
+                .is_some_and(|pads| !pads.is_empty());
         if !has_pad && let Some(net) = net_name(point.net) {
             contact.board.entry(net).or_default();
         }
@@ -1039,10 +1045,8 @@ fn rows_of(designator: &str, component: Option<usize>, contacts: Contacts) -> Ve
         let mut loose_pins = std::mem::take(&mut contact.loose_pins);
         let mut loose_pads = std::mem::take(&mut contact.loose_pads);
         for (schematic_net, board_net) in contact.net_pairs() {
-            let pins = schematic_net
-                .as_ref()
-                .and_then(|n| contact.schematic.get(n));
-            let pads = board_net.as_ref().and_then(|n| contact.board.get(n));
+            let pins = schematic_net.and_then(|n| contact.schematic.get(n));
+            let pads = board_net.and_then(|n| contact.board.get(n));
             let mut row = PinRow {
                 designator: designator.to_owned(),
                 number: number.clone(),
@@ -1050,8 +1054,8 @@ fn rows_of(designator: &str, component: Option<usize>, contacts: Contacts) -> Ve
                 component,
                 symbol_pins: pins.cloned().unwrap_or_default(),
                 pads: pads.cloned().unwrap_or_default(),
-                schematic_net,
-                board_net,
+                schematic_net: schematic_net.map(str::to_owned),
+                board_net: board_net.map(str::to_owned),
             };
             row.symbol_pins.append(&mut loose_pins);
             row.pads.append(&mut loose_pads);
@@ -1088,34 +1092,35 @@ impl Contact {
     /// The nets of its pins and pads side by side, one pair in the usual case. Nets of one name
     /// go together, then the others in order; what is left over goes with the first net of the
     /// other side. Every net is in a pair.
-    fn net_pairs(&self) -> Vec<(Option<String>, Option<String>)> {
-        let (equal, schematic): (Vec<String>, Vec<String>) = self
-            .schematic
-            .keys()
-            .cloned()
-            .partition(|n| self.board.contains_key(n));
-        let board: Vec<String> = self
-            .board
-            .keys()
-            .filter(|n| !self.schematic.contains_key(*n))
-            .cloned()
-            .collect();
-        let first = |rest: &[String]| equal.first().or_else(|| rest.first()).cloned();
-        let (any_schematic, any_board) = (first(&schematic), first(&board));
-        let mut out: Vec<_> = equal
-            .iter()
-            .map(|n| (Some(n.clone()), Some(n.clone())))
-            .collect();
-        for i in 0..schematic.len().max(board.len()) {
-            out.push((
-                schematic.get(i).cloned().or_else(|| any_schematic.clone()),
-                board.get(i).cloned().or_else(|| any_board.clone()),
+    fn net_pairs(&self) -> Vec<(Option<&str>, Option<&str>)> {
+        // Most contacts need one row, including those missing one or both nets.
+        let count = self.schematic.len().max(self.board.len());
+        let mut schematic = self.schematic.keys().map(String::as_str);
+        let mut board = self.board.keys().map(String::as_str);
+        if count <= 1 {
+            return vec![(schematic.next(), board.next())];
+        }
+        let mut pairs = Vec::with_capacity(count);
+        let mut others = Vec::new();
+        for name in schematic {
+            if self.board.contains_key(name) {
+                pairs.push((Some(name), Some(name)));
+            } else {
+                others.push(name);
+            }
+        }
+        let mut schematic = others.into_iter();
+        let mut board = board.filter(|name| !self.schematic.contains_key(*name));
+        // A surplus net pairs with the first equal name, or with the first
+        // unmatched name when the two sides have none in common.
+        while pairs.len() < count {
+            let (first_schematic, first_board) = pairs.first().copied().unwrap_or_default();
+            pairs.push((
+                schematic.next().or(first_schematic),
+                board.next().or(first_board),
             ));
         }
-        if out.is_empty() {
-            out.push((None, None));
-        }
-        out
+        pairs
     }
 }
 

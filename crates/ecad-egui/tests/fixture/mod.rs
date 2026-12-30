@@ -112,6 +112,46 @@ pub fn board(cols: usize, rows: usize) -> Board {
     b
 }
 
+/// 30 by 20 mm, away from the origin, with matching tracks on the two outer layers.
+pub fn field_board([left, right]: [f64; 2], width: f64) -> Board {
+    let mut b = Board {
+        thickness: mm(1.6),
+        copper_layer_count: 2,
+        outlines: vec![Contour::rect(p(100.0, -40.0), p(130.0, -20.0))],
+        ..Board::default()
+    };
+    for layer in [Layer::TOP_COPPER, Layer::BOTTOM_COPPER] {
+        b.tracks.push(Track::new(
+            layer,
+            mm(width),
+            Shape::Line {
+                start: p(left, -30.0),
+                end: p(right, -30.0),
+            },
+        ));
+    }
+    b
+}
+
+/// A component and its square pad, centred on one of the tracks.
+pub fn field_part(b: &mut Board, name: &str, side: Side, x: f64, width: f64) {
+    let component = Some(b.components.len());
+    let position = p(x, -30.0);
+    b.components.push(Component {
+        designator: name.into(),
+        position,
+        side,
+        ..Component::default()
+    });
+    b.pads.push(Pad {
+        component,
+        position,
+        size: Size::new(mm(width), mm(width)),
+        copper: Some(LayerSpan::on(Layer::outer_copper(side))),
+        ..Pad::default()
+    });
+}
+
 /// The board drawing plus a layer with clear-polarity items, hairlines and outline circles.
 pub fn board_view_drawing(side: Side) -> Drawing {
     let mut d = board_drawing(

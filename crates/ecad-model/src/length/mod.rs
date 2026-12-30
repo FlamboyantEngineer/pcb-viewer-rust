@@ -580,7 +580,10 @@ pub(crate) fn pad_ref(board: &Board, pad: usize) -> PadRef {
     }
 }
 
-fn diff_pair_lengths(board: &Board, nets: &[NetLengths]) -> Vec<DiffPairLengths> {
+/// Matches the board's differential pairs using measurements from [`compute_nets`] or
+/// [`compute_with`] on this board. The entries are in board order. A pair has no
+/// segments when either net is absent from `nets`.
+pub fn diff_pair_lengths(board: &Board, nets: &[NetLengths]) -> Vec<DiffPairLengths> {
     fn prefix(d: &str) -> &str {
         let len = d.bytes().take_while(u8::is_ascii_alphabetic).count();
         &d[..len]

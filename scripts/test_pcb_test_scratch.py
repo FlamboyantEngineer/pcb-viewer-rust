@@ -137,6 +137,7 @@ class Fixtures(unittest.TestCase):
         names = (
             "sensor-module.kicad_pcb", "sensor-module.kicad_pcb.bak", "sensor-module.kicad_pro",
             "sensor-module.kicad_pcb.editing", "~sensor-module.kicad_pcb.lck",
+            "items.kicad_pcb", "items.kicad_pcb.bak",
             "s.kicad_sch", "s.kicad_sch.bak", "~s.kicad_sch.lck", "main.kicad_pro",
             "~main.kicad_pcb.lck", "~main.kicad_sch.lck", "parts/power.kicad_pro",
             "parts/power/s.kicad_sch", "parts/power/s.kicad_pro",

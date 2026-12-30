@@ -21,10 +21,8 @@ use ecad_field::{
     Samples, Transform, V3, Validity, Volume, VolumeHit,
 };
 use ecad_model::Board;
-use ecad_model::board::{Component, Pad, Track};
-use ecad_model::geometry::{Contour, Shape, Size, mm};
-use ecad_model::layer::{Layer, LayerSpan, Side};
-use fixture::{Harness, p};
+use ecad_model::layer::Side;
+use fixture::Harness;
 use pcb_scene3d::loaders::NoModels;
 use pcb_scene3d::mesh::Mesh;
 use pcb_scene3d::{Material, SceneOptions, build_scene};
@@ -55,39 +53,10 @@ fn ring([low, high]: Block) -> Vec<[f64; 2]> {
 /// A board of 30 by 20 mm with one wide track on each side, a part on the top and one on the bottom,
 /// and over the middle a cover with a block in it.
 fn scene() -> Scene3dData {
-    let mut b = Board {
-        thickness: mm(1.6),
-        copper_layer_count: 2,
-        outlines: vec![Contour::rect(p(100.0, -40.0), p(130.0, -20.0))],
-        ..Board::default()
-    };
-    for layer in [Layer::TOP_COPPER, Layer::BOTTOM_COPPER] {
-        b.tracks.push(Track::new(
-            layer,
-            mm(6.0),
-            Shape::Line {
-                start: p(105.0, -30.0),
-                end: p(125.0, -30.0),
-            },
-        ));
-    }
+    let mut b = fixture::field_board([105.0, 125.0], 6.0);
     // The first part is under the cover, beside the block.
-    for (x, side) in [(118.5, Side::Top), (106.0, Side::Bottom)] {
-        let layer = Layer::outer_copper(side);
-        let component = Some(b.components.len());
-        b.components.push(Component {
-            position: p(x, -30.0),
-            side,
-            ..Component::default()
-        });
-        b.pads.push(Pad {
-            component,
-            position: p(x, -30.0),
-            size: Size::new(mm(1.6), mm(1.6)),
-            copper: Some(LayerSpan::on(layer)),
-            ..Pad::default()
-        });
-    }
+    fixture::field_part(&mut b, "", Side::Top, 118.5, 1.6);
+    fixture::field_part(&mut b, "", Side::Bottom, 106.0, 1.6);
     let mut built = build_scene(&b, &SceneOptions::default());
     let metal = built.materials.len();
     let gray = [0.7, 0.7, 0.75, 1.0];

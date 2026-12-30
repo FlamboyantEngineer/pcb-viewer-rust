@@ -9,8 +9,8 @@ use ecad_model::schematic::{
 };
 use ecad_model::{Design, Owner, SourceFormat, Variant, VariantPart};
 use ecad_project::{
-    ChangedField, DesignIndex, Hit, LabelRef, Mention, NetChange, PinRef, Project, bom_by, compare,
-    compare_designs, compare_matching, label_links, schematic_nets,
+    ChangedField, DesignIndex, Hit, LabelRef, Mention, NetChange, NetRow, PinRef, Project, bom_by,
+    compare, compare_designs, compare_matching, label_links, schematic_nets,
 };
 
 mod common;
@@ -221,6 +221,26 @@ fn linked() -> Design {
     design
 }
 
+fn root_pin(symbol: usize, pin: usize) -> PinRef {
+    PinRef {
+        instance: 0,
+        symbol,
+        pin,
+    }
+}
+
+fn index_of(design: &Design) -> DesignIndex {
+    DesignIndex::new(design, &Project::analyze(design, None))
+}
+
+fn net_row<'a>(index: &'a DesignIndex, name: &str) -> &'a NetRow {
+    index
+        .net_rows()
+        .iter()
+        .find(|row| row.name == name)
+        .unwrap_or_else(|| panic!("missing net {name}"))
+}
+
 #[test]
 fn a_pin_row_leads_to_its_part_pins_and_pads() {
     // PV-PRJ-4.4
@@ -228,18 +248,11 @@ fn a_pin_row_leads_to_its_part_pins_and_pads() {
     let project = Project::analyze(&design, None);
     let index = DesignIndex::new(&design, &project);
     let r1 = index.component("R1").unwrap();
-    let pin = |symbol, pin| PinRef {
-        instance: 0,
-        symbol,
-        pin,
-    };
     let one = project.pin(r1, "1").unwrap();
     // The pad without a net is a pad of the pin too.
-    assert_eq!(
-        (&one.symbol_pins, &one.pads),
-        (&vec![pin(1, 0)], &vec![0, 4])
-    );
-    assert_eq!(project.pin(r1, "2").unwrap().symbol_pins, [pin(1, 1)]);
+    assert_eq!(one.symbol_pins, [root_pin(1, 0)]);
+    assert_eq!(one.pads, [0, 4]);
+    assert_eq!(project.pin(r1, "2").unwrap().symbol_pins, [root_pin(1, 1)]);
     assert_eq!(project.pin(r1, "9"), None);
 
     // The second `R1` of the board is a part of its own.
@@ -252,7 +265,8 @@ fn a_pin_row_leads_to_its_part_pins_and_pads() {
     assert_ne!(second, r1);
     let pins = project.pins_of(second);
     assert_eq!(pins.len(), 1);
-    assert_eq!((pins[0].component, &pins[0].pads), (Some(second), &vec![5]));
+    assert_eq!(pins[0].component, Some(second));
+    assert_eq!(pins[0].pads, [5]);
 
     // Every row is found by its part, and both units of `R2` belong to one.
     let found: usize = (0..project.components.len())
@@ -285,16 +299,19 @@ fn a_pin_on_two_nets_keeps_its_pads_apart() {
     assert_eq!(rows, [(Some("A"), vec![1, 2]), (Some("B"), vec![0, 3])]);
 }
 
-#[test]
-fn pins_come_from_test_points_where_no_pad_has_them() {
-    // PV-PRJ-4.2, 4.5
-    let point = |designator: &str, pin: &str, net| TestPoint {
+fn point(designator: &str, pin: &str, net: Option<usize>) -> TestPoint {
+    TestPoint {
         designator: designator.into(),
         pin: pin.into(),
         net,
         position: Point::default(),
         side: None,
-    };
+    }
+}
+
+#[test]
+fn pins_come_from_test_points_where_no_pad_has_them() {
+    // PV-PRJ-4.2, 4.5
     let project = analyze(Board {
         nets: nets(&["GND", "SDA", "LOOP"]),
         components: vec![part("U2", "", "", "")],
@@ -336,20 +353,35 @@ fn pins_come_from_test_points_where_no_pad_has_them() {
 }
 
 #[test]
+fn multiple_test_points_keep_every_net_unless_a_pad_defines_the_pin() {
+    // PV-PRJ-4.5: a pad without a net still owns its pin.
+    let project = analyze(Board {
+        nets: nets(&["A", "B"]),
+        components: vec![part("U1", "", "", "")],
+        pads: vec![pad(0, "1", None)],
+        test_points: vec![
+            point("U1", "1", Some(0)),
+            point("U1", "2", Some(1)),
+            point("U1", "2", Some(0)),
+        ],
+        ..Board::default()
+    });
+    let pins: Vec<_> = project
+        .pins_of(0)
+        .iter()
+        .map(|p| (p.number.as_str(), p.board_net.as_deref()))
+        .collect();
+    assert_eq!(pins, [("1", None), ("2", Some("A")), ("2", Some("B"))]);
+}
+
+#[test]
 fn the_net_check_sees_pins_of_test_points() {
     // PV-PRJ-5.4
     let mut design = linked();
-    let point = |designator: &str, pin: &str, net| TestPoint {
-        designator: designator.into(),
-        pin: pin.into(),
-        net: Some(net),
-        position: Point::default(),
-        side: None,
-    };
     // One drawn wire joins these two pins.
     design.board = Some(Board {
         nets: nets(&["A", "B"]),
-        test_points: vec![point("R1", "2", 0), point("R2", "1", 1)],
+        test_points: vec![point("R1", "2", Some(0)), point("R2", "1", Some(1))],
         ..Board::default()
     });
     let project = Project::analyze(&design, None);
@@ -402,12 +434,12 @@ fn a_generated_net_cannot_take_another_schematic_nets_name() {
     board.nets[0].name = "VCC".into();
     board.nets[1].name = "PWR".into();
     board.pads[5].net = Some(0);
-    let index = DesignIndex::new(&design, &Project::analyze(&design, None));
-    let row = |name: &str| index.net_rows().iter().find(|r| r.name == name).unwrap();
+    let index = index_of(&design);
     let generated = "Net-(R1-Pad2)";
-    assert_eq!(row(generated).board_names, ["VCC"]);
-    assert_eq!(row(generated).pins.len(), 3);
-    assert_eq!(row("VCC").board_names, ["PWR"]);
+    let row = net_row(&index, generated);
+    assert_eq!(row.board_names, ["VCC"]);
+    assert_eq!(row.pins.len(), 3);
+    assert_eq!(net_row(&index, "VCC").board_names, ["PWR"]);
     assert_eq!(index.board_nets(generated), [0]);
     assert_eq!(index.board_nets("VCC"), [1]);
 }
@@ -419,7 +451,7 @@ fn a_bare_board_net_matches_the_original_name_even_when_the_row_has_an_alias() {
     let generated = "Net-(R1-Pad2)";
     let alias = "Net-(R2-Pad1)";
     design.board.as_mut().unwrap().nets[3].name = generated.into();
-    let index = DesignIndex::new(&design, &Project::analyze(&design, None));
+    let index = index_of(&design);
     let mut matches = index
         .net_rows()
         .iter()
@@ -459,10 +491,9 @@ fn swapped_generated_names_do_not_merge_their_pins_or_board_selections() {
     let board = design.board.as_mut().unwrap();
     board.nets[0].name = one.into();
     board.nets[1].name = two.into();
-    let index = DesignIndex::new(&design, &Project::analyze(&design, None));
-    let row = |name: &str| index.net_rows().iter().find(|r| r.name == name).unwrap();
-    assert_eq!(row(one).designators, ["R1", "R4"]);
-    assert_eq!(row(two).designators, ["R1", "R2"]);
+    let index = index_of(&design);
+    assert_eq!(net_row(&index, one).designators, ["R1", "R4"]);
+    assert_eq!(net_row(&index, two).designators, ["R1", "R2"]);
     assert_eq!(index.board_nets(one), [1]);
     assert_eq!(index.board_nets(two), [0]);
     assert_eq!(index.shown_net(0), Some(two));
@@ -502,19 +533,18 @@ fn the_index_links_what_is_drawn_to_parts_and_nets() {
     let project = Project::analyze(&design, None);
     let index = DesignIndex::new(&design, &project);
     let wired = "Net-(R1-Pad2)";
-    let pin = |symbol, pin| PinRef {
-        instance: 0,
-        symbol,
-        pin,
-    };
 
-    assert_eq!(index.net_of_pin(pin(2, 0)), Some(wired));
+    assert_eq!(index.net_of_pin(root_pin(2, 0)), Some(wired));
     assert_eq!(index.net_of_wire(0, 0), Some(wired));
     assert_eq!(
         index.net_of_label(0, LabelRef::Label { label: 0 }),
         Some("VCC")
     );
-    assert_eq!(index.net_of_pin(pin(3, 0)), None, "nothing is connected");
+    assert_eq!(
+        index.net_of_pin(root_pin(3, 0)),
+        None,
+        "nothing is connected"
+    );
 
     // The board calls the wired net otherwise. An isolated pin does not rename the net of its pad.
     assert_eq!(index.shown_net(0), Some(wired));
@@ -592,7 +622,7 @@ fn footprint_drills_have_an_owner_but_a_via_still_selects_its_net() {
         assert_eq!(Owner::Via(i).component(board), expected);
         assert_eq!(Owner::Hole(i).component(board), expected);
     }
-    let index = DesignIndex::new(&design, &Project::analyze(&design, None));
+    let index = index_of(&design);
     let board = design.board.as_ref().unwrap();
     let pick = |owner| index.board_pick(board, &[owner]);
     assert_eq!(pick(Owner::Hole(0)).part, Some("R2"));
@@ -666,7 +696,7 @@ fn a_board_net_of_two_schematic_nets_has_one_name_and_belongs_to_both() {
     let mut design = linked();
     let board = design.board.as_mut().unwrap();
     board.pads[0].net = Some(0);
-    let index = DesignIndex::new(&design, &Project::analyze(&design, None));
+    let index = index_of(&design);
     let shown = index.shown_net(0).unwrap().to_owned();
     assert_eq!(shown, "Net-(R1-Pad2)");
     assert_eq!(index.board_nets(&shown), [0]);
@@ -1155,21 +1185,19 @@ fn a_board_net_of_another_schematic_net_is_not_taken_for_its_name() {
     let mut design = linked();
     let board = design.board.as_mut().unwrap();
     board.nets[1].name = "Net-(R1-Pad2)".into();
-    let index = DesignIndex::new(&design, &Project::analyze(&design, None));
+    let index = index_of(&design);
     assert_eq!(index.board_nets("Net-(R1-Pad2)"), [0]);
     assert_eq!(index.board_nets("VCC"), [1]);
     // A footprint that only the board has is on the net of its pad, not on the one of that name.
-    let row = |name: &str| index.net_rows().iter().find(|r| r.name == name).unwrap();
-    assert_eq!(
-        (row("VCC").pins.len(), &row("VCC").board_names[..]),
-        (2, &["Net-(R1-Pad2)".to_owned()][..])
-    );
+    let vcc = net_row(&index, "VCC");
+    assert_eq!(vcc.pins.len(), 2);
+    assert_eq!(vcc.board_names, ["Net-(R1-Pad2)"]);
 
     // Either board name of a split net gives both.
     let board = design.board.as_mut().unwrap();
     board.pads[2].net = Some(2);
     board.pads[3].net = None;
-    let index = DesignIndex::new(&design, &Project::analyze(&design, None));
+    let index = index_of(&design);
     for name in ["Net-(R1-Pad2)", "Net-(R2-Pad1)", "R3_NC"] {
         assert_eq!(index.board_nets(name), [0, 2], "{name}");
     }

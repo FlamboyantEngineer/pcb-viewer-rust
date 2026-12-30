@@ -24,10 +24,8 @@ use ecad_field::{
     Tracing, V3, Validity,
 };
 use ecad_model::Board;
-use ecad_model::board::{Component, Pad, Track};
-use ecad_model::geometry::{Contour, Shape, Size, mm};
-use ecad_model::layer::{Layer, LayerSpan, Side};
-use fixture::{Harness, p};
+use ecad_model::layer::Side;
+use fixture::Harness;
 use pcb_scene3d::loaders::NoModels;
 use pcb_scene3d::{SceneOptions, build_scene};
 use shown::Shown;
@@ -35,34 +33,8 @@ use shown::Shown;
 /// 30 x 20 mm with the scene's origin in its middle, copper along X on both sides and a part on top
 /// in the middle.
 fn board() -> Board {
-    let mut b = Board {
-        thickness: mm(1.6),
-        copper_layer_count: 2,
-        outlines: vec![Contour::rect(p(100.0, -40.0), p(130.0, -20.0))],
-        ..Board::default()
-    };
-    for layer in [Layer::TOP_COPPER, Layer::BOTTOM_COPPER] {
-        b.tracks.push(Track::new(
-            layer,
-            mm(8.0),
-            Shape::Line {
-                start: p(104.0, -30.0),
-                end: p(126.0, -30.0),
-            },
-        ));
-    }
-    b.components.push(Component {
-        designator: "U1".into(),
-        position: p(115.0, -30.0),
-        ..Component::default()
-    });
-    b.pads.push(Pad {
-        component: Some(0),
-        position: p(115.0, -30.0),
-        size: Size::new(mm(2.0), mm(2.0)),
-        copper: Some(LayerSpan::on(Layer::TOP_COPPER)),
-        ..Pad::default()
-    });
+    let mut b = fixture::field_board([104.0, 126.0], 8.0);
+    fixture::field_part(&mut b, "U1", Side::Top, 115.0, 2.0);
     b
 }
 

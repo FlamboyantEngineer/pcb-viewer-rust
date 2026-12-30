@@ -228,14 +228,21 @@ fn a_library_symbol_comes_apart_into_its_units() {
         }],
         ..SchSymbol::default()
     };
+    let expected = |unit, pins| SchSymbol {
+        lib_id: "Dual".into(),
+        unit,
+        pins,
+        ..SchSymbol::default()
+    };
     let units: Vec<_> = symbol.units().collect();
-    let shape: Vec<_> = units.iter().map(|u| (u.unit, u.pins.len())).collect();
-    assert_eq!(shape, [(1, 1), (2, 2)]);
-    assert!(
-        units
-            .iter()
-            .all(|u| u.lib_id == "Dual" && u.other_units.is_empty())
+    assert_eq!(
+        units,
+        [
+            expected(1, vec![pin("1")]),
+            expected(2, vec![pin("5"), pin("6")]),
+        ]
     );
+    assert_eq!(units[0].units().collect::<Vec<_>>(), units[..1]);
 }
 
 #[test]

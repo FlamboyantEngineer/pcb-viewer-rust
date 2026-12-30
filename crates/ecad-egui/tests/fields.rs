@@ -18,9 +18,9 @@ use ecad_field::{
     Validity,
 };
 use ecad_model::Board;
-use ecad_model::board::{Component, Drill, Pad, PadKind, PadShape, Track};
-use ecad_model::geometry::{Contour, Shape, Size, mm};
-use ecad_model::layer::{Layer, LayerSpan, Side};
+use ecad_model::board::{Drill, Pad, PadKind, PadShape};
+use ecad_model::geometry::{Size, mm};
+use ecad_model::layer::{LayerSpan, Side};
 use fixture::{Harness, p};
 use pcb_scene3d::loaders::NoModels;
 use pcb_scene3d::{SceneOptions, build_scene};
@@ -37,22 +37,7 @@ const PRECISION: f32 = 2e-5;
 /// A board away from the origin, wide copper on both sides, a plated and an unplated hole in it and
 /// one part on each side.
 fn board() -> Board {
-    let mut b = Board {
-        thickness: mm(1.6),
-        copper_layer_count: 2,
-        outlines: vec![Contour::rect(p(100.0, -40.0), p(130.0, -20.0))],
-        ..Board::default()
-    };
-    for layer in [Layer::TOP_COPPER, Layer::BOTTOM_COPPER] {
-        b.tracks.push(Track::new(
-            layer,
-            mm(8.0),
-            Shape::Line {
-                start: p(104.0, -30.0),
-                end: p(126.0, -30.0),
-            },
-        ));
-    }
+    let mut b = fixture::field_board([104.0, 126.0], 8.0);
     for (x, kind) in [(110.0, PadKind::NonPlated), (120.0, PadKind::ThroughHole)] {
         b.pads.push(Pad {
             position: p(x, -30.0),
@@ -62,35 +47,13 @@ fn board() -> Board {
                 diameter: mm(2.0),
                 ..Drill::default()
             }),
-            copper: Some(LayerSpan {
-                from: Layer::TOP_COPPER,
-                to: Layer::BOTTOM_COPPER,
-            }),
+            copper: Some(LayerSpan::THROUGH),
             kind,
             ..Pad::default()
         });
     }
-    for (x, side) in [(115.0, Side::Top), (106.0, Side::Bottom)] {
-        let component = Some(b.components.len());
-        b.components.push(Component {
-            designator: format!("U{x}"),
-            position: p(x, -30.0),
-            side,
-            ..Component::default()
-        });
-        let layer = if side == Side::Top {
-            Layer::TOP_COPPER
-        } else {
-            Layer::BOTTOM_COPPER
-        };
-        b.pads.push(Pad {
-            component,
-            position: p(x, -30.0),
-            size: Size::new(mm(2.0), mm(2.0)),
-            copper: Some(LayerSpan::on(layer)),
-            ..Pad::default()
-        });
-    }
+    fixture::field_part(&mut b, "U115", Side::Top, 115.0, 2.0);
+    fixture::field_part(&mut b, "U106", Side::Bottom, 106.0, 2.0);
     b
 }
 
