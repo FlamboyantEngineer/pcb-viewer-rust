@@ -195,7 +195,7 @@ pub enum BodyKind {
     Solid,
     /// Faces without a volume.
     Surface,
-    /// Triangles alone, of a file that has no exact geometry.
+    /// Triangles without exact surfaces.
     Triangles,
 }
 
@@ -496,6 +496,46 @@ impl Source {
                     });
                 }
             }
+            self.shells.insert(id, shell);
+        }
+        for (&id, faces) in index.triangulated_bodies()? {
+            let placed = placements.get(&id).map_or(&[][..], Vec::as_slice);
+            let mm_per_unit = placed.first().map_or(fallback, |p| p.mm_per_unit);
+            let color = colors.get(&id).copied();
+            let body = Body {
+                name: index.name_of_shell(id),
+                kind: BodyKind::Triangles,
+                shells: vec![id],
+                color,
+                product: index.product_id_of(id),
+                mm_per_unit,
+                placements: if placed.is_empty() {
+                    vec![IDENTITY]
+                } else {
+                    let places = placed.iter().map(|p| rigid(&p.matrix, p.mm_per_unit));
+                    places.collect()
+                },
+            };
+            self.bodies.insert(id, body);
+            for face in faces {
+                let read = Face {
+                    shell: id,
+                    surface: Surface::Other {
+                        name: index.triangulated_name(face.id).to_owned(),
+                    },
+                    is_along_normal: true,
+                    loops: Vec::new(),
+                    color: colors.get(&face.id).copied().or(color),
+                };
+                self.faces.insert(face.id, read);
+            }
+            let shell = Shell {
+                body: id,
+                is_closed: index.record(id, "TESSELLATED_SOLID").is_some(),
+                is_void: false,
+                is_turned: false,
+                faces: faces.iter().map(|f| f.id).collect(),
+            };
             self.shells.insert(id, shell);
         }
         Ok(())

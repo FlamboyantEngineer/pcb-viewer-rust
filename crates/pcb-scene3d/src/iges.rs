@@ -25,7 +25,7 @@ pub(crate) mod write;
 
 use std::collections::{BTreeMap, HashMap};
 
-use crate::gzip::unpacked;
+use crate::archive::unpacked;
 use crate::loaders::ModelError;
 use crate::math::{cross, distance, dot, sub};
 use records::File;

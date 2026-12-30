@@ -1,6 +1,6 @@
 # STEP export
 
-How `pcb-scene3d` writes boards and component models as one STEP file (AP214) for CAD programs, from the plain shape of
+How `pcb-scene3d` writes boards and component models as one STEP file (AP214 or AP242) for CAD programs, from the plain shape of
 a board to all of its copper.
 
 Sources: `crates/pcb-scene3d/src/export.rs` and `export/` (feature `step`). Tests: `crates/pcb-scene3d/tests/export.rs` and
@@ -22,6 +22,9 @@ the test modules in the sources.
   entity ids leave no room for others is too large.
 - **1.7** `StepAssembly::is_empty` is true until a part is placed at any level of the assembly.
   Loading a model or adding an empty group leaves the assembly empty.
+- **1.8** `StepAssembly::protocol` chooses between `Protocol::Ap214`, the default, and `Protocol::Ap242`. The shapes and colours
+  are the same. A file with a part that came from an AP242 file is always AP242, since the older one has no triangles.
+  `archive::pack_step` compresses the file (PV-MOD-9.5).
 
 ## PV-EXPORT-2 The board
 

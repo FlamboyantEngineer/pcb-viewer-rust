@@ -5,9 +5,9 @@ use std::hash::{DefaultHasher, Hash, Hasher};
 
 use ecad_model::board::ModelFormat;
 
-use super::facets;
 use super::prism::Shapes;
-use crate::gzip::unpacked;
+use super::{Protocol, facets};
+use crate::archive::unpacked;
 use crate::iges::write::{self, Entities};
 use crate::loaders::{LoadedModel, ModelError, read_bytes, sniff_format};
 use crate::math::{IDENTITY, Mat4};
@@ -83,6 +83,14 @@ impl StepAssembly {
                 members: Vec::new(),
             }],
         }
+    }
+
+    /// Chooses the protocol, before parts are added. A part that is an AP242 file makes the whole file one, for it can
+    /// have what AP214 does not know.
+    #[must_use]
+    pub fn protocol(mut self, protocol: Protocol) -> Self {
+        self.out.protocol = protocol;
+        self
     }
 
     /// Adds a group to another one, or to the assembly without one.
@@ -203,6 +211,7 @@ impl StepAssembly {
     /// Takes over all entities of a STEP file with ids of their own.
     fn step(&mut self, name: &str, file: &str) -> Result<PartId, ModelError> {
         let found = text::Found::read(file).ok_or(ModelError::Damaged)?;
+        let is_newer = found.head().to_ascii_uppercase().contains("AP242_");
         let mut products = found.products();
         if products.is_empty() {
             // A file of a shape alone gets the product that an assembly needs.
@@ -217,6 +226,9 @@ impl StepAssembly {
             .filter(|last| *last <= HIGHEST)
             .ok_or(ModelError::TooLarge("ids"))?;
         self.out.last = last;
+        if is_newer {
+            self.out.protocol = Protocol::Ap242;
+        }
         for (id, entity) in found.shifted(shift) {
             self.out.write(id, &entity);
         }
@@ -235,10 +247,7 @@ impl StepAssembly {
     }
 
     fn product_contexts(&mut self) -> (u64, u64) {
-        let app = self.add("APPLICATION_CONTEXT('automotive design')");
-        self.add(&format!(
-            "APPLICATION_PROTOCOL_DEFINITION('international standard','automotive_design',2000,#{app})"
-        ));
+        let app = self.out.application();
         let product = self.add(&format!("PRODUCT_CONTEXT('',#{app},'mechanical')"));
         let definition = self.add(&format!(
             "PRODUCT_DEFINITION_CONTEXT('part definition',#{app},'design')"

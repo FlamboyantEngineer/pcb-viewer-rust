@@ -1,7 +1,7 @@
 //! Loading component model files into meshes.
 //!
-//! [`FileLoader`] reads STEP (with the `step` feature), VRML and STL, and the gzip-compressed
-//! `.stpz` and `.wrz` forms of STEP and VRML. When the named file is missing or unreadable it
+//! [`FileLoader`] reads STEP (with the `step` feature), VRML and STL, and the compressed `.stpz`,
+//! `.stpa` and `.wrz` forms of STEP and VRML ([`crate::archive`]). When the named file is missing or unreadable it
 //! tries the same name with the other extensions, since ECAD libraries often ship a model as
 //! both `.step` and `.wrl`. [`MemoryModels`] does the same with files that are in memory. Other
 //! sources plug in by implementing [`ModelLoader`]. [`missing_models`] tells which files a board
@@ -256,8 +256,8 @@ impl ModelLoader for NoModels {
 
 /// File extensions of the model formats, best first: the same part is often shipped in several
 /// of them, so a loader that misses the named file tries its siblings in this order.
-pub const MODEL_EXTENSIONS: [&str; 9] = [
-    "step", "stp", "wrl", "vrml", "stl", "stpz", "wrz", "igs", "iges",
+pub const MODEL_EXTENSIONS: [&str; 12] = [
+    "step", "stp", "wrl", "vrml", "stl", "stpz", "wrz", "igs", "iges", "stepz", "p21", "stpa",
 ];
 
 /// Loads models from disk and from embedded data: STEP, IGES, VRML (`.wrl`) and STL.
@@ -511,7 +511,7 @@ fn unicode_pairs(
 }
 
 /// The format of a model file by its name: [`ModelFormat::from_path`], which also names the
-/// compressed `.stpz` (STEP) and `.wrz` (VRML) that [`read_bytes`] inflates.
+/// compressed `.stpz` (STEP) and `.wrz` (VRML) that [`read_bytes`] unpacks.
 pub fn model_format(name: &str) -> ModelFormat {
     ModelFormat::from_path(name)
 }
@@ -539,7 +539,7 @@ impl Default for ReadOptions {
     }
 }
 
-/// Reads the bytes of a model file. A gzip container (`.stpz`, `.wrz`) is taken off first, to at most
+/// Reads the bytes of a model file. A gzip or ZIP container (`.stpz`, `.wrz`) is taken off first, to at most
 /// [`crate::gzip::MAX_INFLATED`] bytes. An unknown format is told from the contents ([`sniff_format`]).
 ///
 /// # Errors
@@ -559,7 +559,7 @@ pub fn read_bytes_with(
     format: ModelFormat,
     options: &ReadOptions,
 ) -> Result<LoadedModel, ModelError> {
-    let bytes = crate::gzip::unpacked(bytes)?;
+    let bytes = crate::archive::unpacked(bytes)?;
     let format = match format {
         ModelFormat::Unknown => sniff_format(&bytes),
         f => f,

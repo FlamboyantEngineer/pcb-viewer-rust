@@ -22,7 +22,7 @@ use super::{
     FaceMesh, Index, Parameter, Record, TOLERANCE_MM, add_polygon, all_refs, args, as_ref, refs,
 };
 use super::{Records, decode, encode, exchange, is_representation, mesh_shells, text_of};
-use crate::gzip::unpacked;
+use crate::archive::unpacked;
 use crate::loaders::ModelError;
 use crate::loaders::packed::parts as packed;
 use crate::math::{dot, length, normalize};
@@ -40,7 +40,7 @@ pub struct StepPart {
     pub color: Option<[f32; 4]>,
     /// Its surface in millimetres, every instance of it.
     pub mesh: Mesh,
-    /// Its `ADVANCED_FACE`s.
+    /// Its `ADVANCED_FACE`s, or the entities with its triangles.
     pub(crate) faces: Vec<u64>,
 }
 
@@ -306,6 +306,10 @@ pub(super) fn paint(text: &str, colors: &[(&[u64], String, f32)]) -> Result<Stri
 
 /// Groups the faces of a shell into its body, first, and the features that stand on it.
 pub(super) fn features(index: &Index, faces: &[FaceMesh]) -> Vec<Vec<usize>> {
+    // Faces of triangles name no edges that they share.
+    if faces.iter().all(|f| index.face(f.id).is_none()) {
+        return vec![(0..faces.len()).collect()];
+    }
     // The edges of each face; those of a flat face's inner loops apart.
     let mut around: HashMap<u64, Vec<usize>> = HashMap::new();
     let mut inside: Vec<(usize, Vec<u64>)> = Vec::new();

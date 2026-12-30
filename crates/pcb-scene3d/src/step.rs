@@ -1,4 +1,5 @@
-//! STEP (ISO 10303-21, AP203/AP214/AP242) models: B-rep solids tessellated into meshes.
+//! STEP (ISO 10303-21, AP203/AP214/AP242) models: B-rep solids tessellated into meshes, and the triangles that
+//! AP242 files have beside or in place of them.
 //!
 //! The text and its curves and surfaces are read here; the `truck` crates evaluate and tessellate
 //! them. This module adds what ECAD models need on top: length units, face and solid colours from `STYLED_ITEM`s, and assembly
@@ -9,12 +10,14 @@ mod cone;
 mod convert;
 mod exchange;
 mod geometry;
+mod join;
 mod parts;
 mod refine;
 mod repair;
 mod shell;
 pub mod source;
 pub(crate) mod surgery;
+mod tessellated;
 mod tessellation;
 pub(crate) mod text;
 #[cfg(not(target_arch = "wasm32"))]
@@ -24,6 +27,7 @@ pub mod worker;
 pub(crate) use exchange::READS;
 use exchange::{EntityInstance, Parameter, Record};
 use geometry::{ElementarySurface, StepSurface};
+pub(crate) use join::join;
 use parts::Products;
 #[cfg(not(target_arch = "wasm32"))]
 use parts::list;
@@ -42,7 +46,7 @@ use truck_meshalgo::prelude::*;
 use truck_topology::compress::{CompressedFace, CompressedShell};
 
 use crate::Material;
-use crate::gzip::unpacked;
+use crate::archive::unpacked;
 use crate::loaders::{LoadedModel, ModelError, UNCOLORED, usable};
 use crate::math::{IDENTITY, Mat4, apply, cross, dot, length, mul, normalize, rigid_inverse};
 use crate::mesh::Mesh;
@@ -182,7 +186,7 @@ impl Loading {
 
 /// A tessellated face of a shell.
 struct FaceMesh<'a> {
-    /// The `ADVANCED_FACE`.
+    /// The `ADVANCED_FACE`, or the entity with the triangles.
     id: u64,
     color: Option<[f32; 4]>,
     /// The [`crate::refine::Finish`] that the file names with the colour.
@@ -224,7 +228,8 @@ impl Records {
     }
 }
 
-/// Tessellates every shell of a STEP file, in the order of their ids. An error of `each` ends it.
+/// Tessellates every shell of a STEP file, in the order of their ids, then takes the bodies that are triangles in the file.
+/// An error of `each` ends it.
 fn mesh_shells(
     records: &Records,
     tolerance_mm: f64,
@@ -316,6 +321,43 @@ fn mesh_shells(
             id,
             faces,
             edges: edges.map(|(id, e)| (*id, e.curve.as_slice())).collect(),
+            instances,
+        };
+        each(&index, shell)?;
+    }
+    for (&id, own) in index.triangulated_bodies()? {
+        let unplaced = [Instance::new(fallback)];
+        let instances = placements.get(&id).map_or(&unplaced[..], Vec::as_slice);
+        let body_color = colors.get(&id).copied();
+        let mut meshes = Vec::with_capacity(own.len());
+        for face in own {
+            let Some(mesh) = index.triangles(*face) else {
+                continue;
+            };
+            let count = mesh.faces().triangle_iter().count();
+            triangles = triangles.saturating_add(count.saturating_mul(instances.len()));
+            if triangles > MAX_TRIANGLES {
+                return Err(ModelError::TooLarge("triangles"));
+            }
+            if count > 0 {
+                meshes.push((face.id, mesh));
+            }
+        }
+        let faces = meshes.iter().map(|(id, mesh)| {
+            let color = colors.get(id).copied().or(body_color);
+            FaceMesh {
+                id: *id,
+                color,
+                finish: color.and_then(|c| finishes.get(&bits(c)).copied()),
+                mesh,
+                orientation: true,
+                is_thin: false,
+            }
+        });
+        let shell = ShellMesh {
+            id,
+            faces: faces.collect(),
+            edges: Vec::new(),
             instances,
         };
         each(&index, shell)?;
@@ -495,6 +537,8 @@ struct Index<'a> {
     void_shells: HashSet<u64>,
     /// Shells used with their faces turned over (`ORIENTED_CLOSED_SHELL` with `.F.`).
     turned_shells: HashSet<u64>,
+    /// The faces of the bodies that are there as triangles alone. `None` when there are too many.
+    triangulated: Option<BTreeMap<u64, Vec<tessellated::Face>>>,
     products: OnceCell<Products>,
 }
 
@@ -602,13 +646,25 @@ impl<'a> Index<'a> {
                 }
             }
         }
-        Self {
+        let mut out = Self {
             records,
             solid_of_shell,
             void_shells,
             turned_shells,
+            triangulated: None,
             products: OnceCell::new(),
-        }
+        };
+        out.triangulated = out.tessellated();
+        // Such a body is placed, coloured and named as its own shell.
+        let bodies = out.triangulated.iter().flatten().map(|(id, _)| (*id, *id));
+        out.solid_of_shell.extend(bodies);
+        out
+    }
+
+    /// The bodies that are there as triangles alone, with their faces.
+    fn triangulated_bodies(&self) -> Result<&BTreeMap<u64, Vec<tessellated::Face>>, ModelError> {
+        let bodies = self.triangulated.as_ref();
+        bodies.ok_or(ModelError::TooLarge("tessellated items"))
     }
 
     fn record(&self, id: u64, name: &str) -> Option<&'a Record> {
@@ -1000,7 +1056,11 @@ impl<'a> Index<'a> {
 const MAX_UNIT_CHAIN: usize = 4;
 
 fn is_representation(r: &Record) -> bool {
-    r.name.ends_with("SHAPE_REPRESENTATION") || r.name == "REPRESENTATION"
+    r.name.ends_with("SHAPE_REPRESENTATION")
+        || matches!(
+            r.name.as_str(),
+            "REPRESENTATION" | "TESSELLATED_SHAPE_REPRESENTATION_WITH_ACCURACY_PARAMETERS"
+        )
 }
 
 #[derive(Clone, Copy)]

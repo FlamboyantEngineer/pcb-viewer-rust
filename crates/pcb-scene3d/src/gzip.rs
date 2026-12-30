@@ -1,10 +1,9 @@
-//! The gzip container (RFC 1952) around compressed model files (`.stpz`, `.wrz`, S3-15).
+//! The gzip container (RFC 1952) around compressed model files (`.stpz`, `.wrz`, S3-15). [`crate::archive`] takes a
+//! model out of this container or a ZIP archive.
 //!
 //! The header and trailer are read here; the DEFLATE data inside is inflated with
 //! `miniz_oxide`, never to more than a caller's limit. Concatenated members are joined, as
 //! `gunzip` does.
-
-use std::borrow::Cow;
 
 use crate::loaders::ModelError;
 use ecad_model::crc::crc32;
@@ -25,23 +24,6 @@ const RESERVED: u8 = 0xe0;
 /// Whether the bytes start with the gzip magic number.
 pub fn is_gzip(bytes: &[u8]) -> bool {
     bytes.starts_with(&[0x1f, 0x8b])
-}
-
-/// A model file as it is without its gzip container, or as given when it has none.
-///
-/// # Errors
-///
-/// As [`gunzip`] with [`MAX_INFLATED`], and [`ModelError::Unsupported`] for a gzip file inside a gzip file.
-pub(crate) fn unpacked(bytes: &[u8]) -> Result<Cow<'_, [u8]>, ModelError> {
-    if !is_gzip(bytes) {
-        return Ok(Cow::Borrowed(bytes));
-    }
-    let inner = gunzip(bytes, MAX_INFLATED)?;
-    // A gzip file inside a gzip file is not a model.
-    if is_gzip(&inner) {
-        return Err(ModelError::Unsupported);
-    }
-    Ok(Cow::Owned(inner))
 }
 
 /// The contents of a gzip file.

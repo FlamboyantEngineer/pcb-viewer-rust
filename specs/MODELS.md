@@ -3,16 +3,19 @@
 How `pcb-scene3d` finds and reads component models. Where a model sits is in PV-CONV-3, and how one is
 repaired in [MODEL-EDIT.md](MODEL-EDIT.md).
 
-Sources: `crates/pcb-scene3d/src/{loaders,kicad,step,iges,vrml,gzip}.rs`. Tests:
-`crates/pcb-scene3d/tests/{step,step_parts,step_cones,step_worker,robustness,loader_options,kicad_models}.rs` and the test modules in those files.
+Sources: `crates/pcb-scene3d/src/{loaders,kicad,step,iges,vrml,archive,gzip}.rs`. Tests:
+`crates/pcb-scene3d/tests/{step,step_parts,step_cones,step_tessellated,step_archives,step_worker,robustness,loader_options,kicad_models}.rs` and the test modules in those files.
 
 | Format | Support | Units |
 | --- | --- | --- |
-| STEP (`.step`, `.stp`) | feature `step` | from the file |
+| STEP: AP203, AP214 and AP242 (`.step`, `.stp`, `.p21`) | feature `step` | from the file |
+| Compressed STEP (`.stpz`, `.stepz`, `.stp.gz`), ZIP or gzip | feature `step`, written too (PV-MOD-9) | as above |
+| STEP assemblies of several files (`.stpa`) | feature `step` (PV-MOD-9) | as above |
 | IGES (`.igs`, `.iges`) | feature `step`, through STEP ([IGES.md](IGES.md)) | from the file |
 | VRML 2.0 (`.wrl`, `.vrml`) | yes | 1 unit = 2.54 mm, or as chosen (1.7) |
 | STL, binary and ASCII | yes | millimetres, or as chosen (1.7) |
-| Gzip of STEP and VRML (`.stpz`, `.wrz`) | yes | as above |
+| Compressed VRML (`.wrz`) | yes | as above |
+| AP242 in XML (`.stpx`, `.stpxz`), STEP in HDF5 | no: the XML has products and places, and names files for the shapes | |
 | VRML 1.0, OBJ | no | |
 | glTF, GLB | written only ([SCENE.md](SCENE.md)) | |
 
@@ -30,7 +33,7 @@ Sources: `crates/pcb-scene3d/src/{loaders,kicad,step,iges,vrml,gzip}.rs`. Tests:
 - **1.7** `ReadOptions` has what a file does not say: the unit of VRML and STL, and how far the chords of a STEP curve may be
   off it. `read_bytes_with` and `FileLoader::options` take them. A coarser tolerance gives fewer triangles.
 - **1.8** A file of an unknown format is told by its contents (`sniff_format`): the first words of STEP, VRML and ASCII
-  STL, the first line of IGES, and the length of a binary STL.
+  STL, inside a container of PV-MOD-9 too, the first line of IGES, and the length of a binary STL.
 
 ## PV-MOD-2 Finding files
 
@@ -41,8 +44,8 @@ Sources: `crates/pcb-scene3d/src/{loaders,kicad,step,iges,vrml,gzip}.rs`. Tests:
   A missing `KISYS3DMOD` or `KICAD<n>_3DMODEL_DIR` is the newest
   `KICAD<n>_3DMODEL_DIR` that is set.
 - **2.4** When the named file is missing or cannot be read, files of the same name with the extensions
-  `step`, `stp`, `wrl`, `vrml`, `stl`, `stpz`, `wrz`, `igs` and `iges` are tried, in this order, in lower and upper
-  case.
+  `step`, `stp`, `wrl`, `vrml`, `stl`, `stpz`, `wrz`, `igs`, `iges`, `stepz`, `p21` and `stpa` are tried, in this order,
+  in lower and upper case.
 - **2.5** `missing_models` lists the files that a scene of a board needs and that are not there, with the component
   that names each. It looks at the models that `build_scene` places with the same options. `FileLoader::has`
   and `MemoryModels::has` tell whether a file is there. Nothing is decoded.
@@ -85,6 +88,13 @@ Sources: `crates/pcb-scene3d/src/{loaders,kicad,step,iges,vrml,gzip}.rs`. Tests:
   that it does not change.
 - **3.13** `FACE_SURFACE`, the general form of `ADVANCED_FACE`, is a face of its part like that one.
 - **3.14** The exponent of a number may be a small `e`, which some writers use though the standard has only `E`.
+- **3.15** A body that an AP242 file has as triangles alone is read too: `TESSELLATED_SOLID`, `TESSELLATED_SHELL` and
+  `TESSELLATED_GEOMETRIC_SET` with `TRIANGULATED_FACE`, `TRIANGULATED_SURFACE_SET` and the `COMPLEX_` forms with strips and
+  fans, also within a `REPOSITIONED_TESSELLATED_ITEM`. It has its place, name and colours like any other body. A triangle
+  runs the way the file has it; some writers turn those of reversed faces inwards, which does not show in the
+  view. `CUBIC_BEZIER_TRIANGULATED_FACE` is not read.
+- **3.16** Triangles of a body whose exact surfaces are in the file as well are left out, so that nothing is there twice.
+  So are those of notes and dimensions (`TESSELLATED_ANNOTATION_OCCURRENCE`), which are not shown.
 
 ## PV-MOD-4 VRML
 
@@ -153,3 +163,24 @@ board may read. It needs no file system for the files of the project.
   for the reader of KiCad's installation to say, `kicad-tools` for one, which gives them in this type.
 - **8.7** `read_models` reads the files of a board. For each path it asks the host for the places of 8.1 in their
   order until one can be read, and gives the bytes under the name by which `MemoryModels` finds them.
+
+## PV-MOD-9 Compressed files and archives
+
+The module `archive`. Which container a file has is told by its contents, never by its extension.
+
+- **9.1** STEP and VRML files may be in a gzip stream or in a ZIP archive with one file, stored or packed with DEFLATE. All of
+  the readers take them. `archive::unpack` gives the bytes within, up to a limit, and the same bytes for a file without a container.
+- **9.2** A ZIP archive of several STEP files is an assembly (`.stpA`). It starts with the files that `stpa.ini`
+  has under `[root files]`, or else with `ISO-10303.p21`, or else with the one file that no other one names.
+  When none of these tells, the archive is not supported. Folders and what macOS adds are passed over.
+- **9.3** The files become one: the shape of a file stands where the product that names it stands, each time it is used. The name is
+  that of a `DOCUMENT_FILE` or of the `APPLIED_EXTERNAL_IDENTIFICATION_ASSIGNMENT` on it. It is looked up beside
+  the file that has it, then in its compressed form, then in all folders when only one file is called so. A file that is not
+  in the archive is left out, and the rest is shown. Files outside of the archive are never read.
+- **9.4** A cut archive and a wrong checksum are `Damaged`. A password, another packing, ZIP64, a container within a container,
+  and XML are `Unsupported`.
+- **9.5** `archive::pack_step` writes `.stpZ`: a ZIP archive with the one file `<name>.stp`, the form of ISO 10303-21:2016 and of
+  the CAx Implementor Forum, which KiCad reads as well. The same file gives the same archive each time.
+
+Sources of the facts: ISO 10303-21:2016 (exchange structure and archives), ISO 10303-42 (tessellated items), and the recommended
+practices of the CAx Implementor Forum for file compression, external references and tessellated geometry.

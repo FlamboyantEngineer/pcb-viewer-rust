@@ -238,7 +238,7 @@ fn open(bytes: &[u8], format: ModelFormat) -> Result<Read, ModelError> {
         }
         #[cfg(feature = "step")]
         ModelFormat::Step => {
-            let bytes = crate::gzip::unpacked(bytes)?;
+            let bytes = crate::archive::unpacked(bytes)?;
             let (text, is_latin) = crate::step::text_of(&bytes);
             let source = crate::step::source::Source::read(&text)?;
             Ok(Read::Step(Box::new(source), is_latin))

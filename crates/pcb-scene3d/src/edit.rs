@@ -59,11 +59,11 @@ pub use map::{Fate, Mapping};
 pub use model::{BodyEntry, Fetched, Inventory, Model, Totals};
 pub use reason::{Inferred, Mismatch, Missing, Obstacle};
 
+use crate::archive::unpacked;
 use crate::feature::{Feature, Revision};
-use crate::gzip::unpacked;
 use crate::loaders::ModelError;
 use crate::math::{IDENTITY, Mat4, mul, rigid_inverse};
-use crate::step::source::Source;
+use crate::step::source::{BodyKind, Source};
 use crate::step::surgery::{self, Edited};
 
 /// The coordinates that geometry is given in.
@@ -396,6 +396,10 @@ impl Editor {
             let source = active.source();
             let source = source.ok_or(EditError::Unsupported(Obstacle::TrianglesAlone))?;
             (source.shape(stop)).map_err(|why| or_stopped(why, EditError::Damaged))?;
+            let touched = targets(active, &edit.operation);
+            if has_triangles(source, touched.iter().copied()) {
+                return Err(EditError::Unsupported(Obstacle::TrianglesAlone));
+            }
             let edited = edited(source, edit, stop)?;
             going()?;
             let bytes = active.encode(&edited.text);
@@ -472,6 +476,12 @@ fn targets(model: &Model, operation: &Operation) -> BTreeSet<u64> {
                 .collect()
         }
     }
+}
+
+/// Whether one of the bodies is made of triangles.
+fn has_triangles(source: &Source, bodies: impl IntoIterator<Item = u64>) -> bool {
+    let mut kinds = bodies.into_iter().filter_map(|b| source.bodies().get(&b));
+    kinds.any(|b| b.kind == BodyKind::Triangles)
 }
 
 fn edited(source: &Source, edit: &Edit, stop: &AtomicBool) -> Result<Edited, EditError> {
@@ -575,6 +585,9 @@ fn given(source: &Source, body: u64, geometry: &Geometry) -> Result<Source, Edit
     let bytes = unpacked(&geometry.step).map_err(EditError::Damaged)?;
     let text = crate::step::decode(&bytes);
     let read = Source::read(&text).map_err(EditError::Damaged)?;
+    if has_triangles(&read, read.bodies().keys().copied()) {
+        return Err(EditError::Unsupported(Obstacle::TrianglesAlone));
+    }
     let target = &source.bodies()[&body];
     let same = |a: f64, b: f64| (a - b).abs() <= 1e-9 * a.abs().max(b.abs());
     for part in read.bodies().values() {

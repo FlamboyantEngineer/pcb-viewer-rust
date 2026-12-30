@@ -42,6 +42,7 @@
 )]
 
 pub mod analysis;
+pub mod archive;
 pub mod contact;
 mod copper;
 mod drills;

@@ -7,7 +7,7 @@ use std::collections::HashMap;
 use std::fmt::Write as _;
 
 use crate::Material;
-use crate::gzip::unpacked;
+use crate::archive::unpacked;
 use crate::loaders::{LoadedModel, ModelError, usable};
 use crate::math::{
     IDENTITY, Mat4, add, apply, cross, dot, mul, normal_transform, normalize, scale, sub, translate,
