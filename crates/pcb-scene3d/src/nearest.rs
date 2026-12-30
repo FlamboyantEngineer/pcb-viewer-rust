@@ -141,9 +141,10 @@ impl Soup {
         ControlFlow::Continue(())
     }
 
-    /// Where each triangle is kept, for [`Self::at`]: in the order given when none was left out.
+    /// Where each triangle is kept, for [`Self::at`], in the order given. One that was left out has the place 0.
     pub(crate) fn places(&self) -> Vec<u32> {
-        let mut places = vec![0; self.len()];
+        let given = self.triangles.iter().map(|(_, given)| given + 1).max();
+        let mut places = vec![0; given.unwrap_or(0)];
         for (at, (_, given)) in self.triangles.iter().enumerate() {
             places[*given] = at as u32;
         }

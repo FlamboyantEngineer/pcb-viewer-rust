@@ -2,6 +2,8 @@
 //! (`specs/SPACING.md`, PV-SPACE-4).
 
 use ecad_model::layer::Side;
+use ecad_scene::Scene3dData;
+use ecad_scene::spacing::ScenePath;
 use egui::{Align2, Color32, Painter, Pos2, Shape, Stroke, vec2};
 use pcb_scene3d::spacing::SpacingPath;
 
@@ -42,6 +44,25 @@ impl Route {
             color,
             label: None,
         }
+    }
+
+    /// A way that [`spacing`](crate::spacing::spacing) found in a scene, without a label. It lies on the board of
+    /// `instance` and goes along with it, such as the instance that the way starts at. `None` for one that is not
+    /// there.
+    pub fn in_scene(
+        scene: &Scene3dData,
+        path: &ScenePath,
+        instance: u32,
+        color: Color32,
+    ) -> Option<Self> {
+        let points = path.points.iter();
+        let points = points.map(|p| scene.to_board_of(instance, *p));
+        Some(Self {
+            instance,
+            points: points.collect::<Option<_>>()?,
+            color,
+            label: None,
+        })
     }
 
     /// The same with a text beside its middle.

@@ -18,7 +18,11 @@ that a picked point is on. See PV-MEAS-4.4 in [MEASURE.md](specs/MEASURE.md).
 ### Clearance and creepage
 
 `pcb_scene3d::spacing` finds the shortest clearance and the shortest creepage path between two nets in 3D: around slots, through
-holes and over the edges of the board. `Route` draws such a path in `DrawingView::routes` and `Scene3dView::routes`. See
+holes and over the edges of the board. `Route` draws such a path in `DrawingView::routes` and `Scene3dView::routes`.
+
+`ecad_scene::spacing` finds them in a 3D scene, also between a net and a housing or between nets of two boards. `Included` says
+whether the packages on the boards and the other bodies count. `pcb_scene3d::spacing::Surroundings` is the same for boards
+and triangles without a scene. See
 [SPACING.md](specs/SPACING.md).
 
 ### Stack-up in a narrow pane

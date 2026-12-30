@@ -82,6 +82,10 @@ pub mod review;
 mod route;
 pub mod scene3d;
 pub mod section;
+/// Clearance and creepage in a 3D scene: [`ecad_scene::spacing`].
+pub mod spacing {
+    pub use ecad_scene::spacing::*;
+}
 mod words;
 
 /// The scene, the camera, alignment and measuring without a window. Its types are here under their old paths
