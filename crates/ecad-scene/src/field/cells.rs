@@ -8,17 +8,15 @@ use ecad_field::{
     CellField, CellMesh, ColorScale, FieldError, Plane, Transform, V3, Volume, plane_box,
 };
 
-use super::{FieldLayer, FieldPlane, ResultSurface, SurfaceMesh, SurfaceSamples};
+use super::{
+    FieldLayer, FieldPlane, ResultSurface, SurfaceMesh, SurfaceSamples, surface::local_origin,
+};
 use crate::scene3d::{MeshId, Scene3dData};
 
-// The renderer stores both the translation and the vertices as f32. Choose an exactly
-// representable translation before rounding offsets, so thin cells survive far from zero.
-pub(super) fn cell_frame([low, high]: [V3; 2]) -> Result<Transform, FieldError> {
-    let origin = std::array::from_fn(|i| {
-        let nearest = 0.0_f64.clamp(low[i], high[i]);
-        f64::from(nearest.trunc() as f32)
-    });
-    Transform::of_axes(Transform::IDENTITY.axes(), origin)
+pub(super) fn cell_origin([low, high]: [V3; 2]) -> V3 {
+    local_origin(std::array::from_fn(|i| {
+        0.0_f64.clamp(low[i], high[i]).trunc()
+    }))
 }
 
 struct Triangles {
@@ -29,8 +27,11 @@ struct Triangles {
 }
 
 impl Triangles {
-    fn new(pieces: &[CellTriangle], transform: Transform) -> Self {
-        let origin = transform.point([0.; 3]);
+    fn new(pieces: &[CellTriangle]) -> Result<Self, FieldError> {
+        // A cut or an occupied strip can be much narrower than the whole field.
+        let bounds = around(pieces.iter().flat_map(|piece| piece.corners));
+        let origin = cell_origin(bounds);
+        let transform = Transform::of_axes(Transform::IDENTITY.axes(), origin)?;
         let mut out = Self {
             corners: Vec::with_capacity(pieces.len() * 3),
             indices: Vec::with_capacity(pieces.len() * 3),
@@ -44,7 +45,7 @@ impl Triangles {
                 out.corners.push(sub(p, origin).map(|x| x as f32));
             }
         }
-        out
+        Ok(out)
     }
 
     fn surface<'a>(&'a self, name: &'a str, on: Option<MeshId>) -> ResultSurface<'a> {
@@ -129,10 +130,7 @@ impl CellSurface {
             remaining = remaining
                 .checked_sub(pieces.len())
                 .ok_or(FieldError::Size)?;
-            // The occupied strip can be much narrower than the original surface.
-            // Base its frame on the clipped pieces, before rounding any corners.
-            let bounds = around(pieces.iter().flat_map(|piece| piece.corners));
-            let drawn = Triangles::new(&pieces, cell_frame(bounds)?);
+            let drawn = Triangles::new(&pieces)?;
             let surface = SurfaceMesh::new(scene, &drawn.surface(&mesh.name, Some(id)))?;
             parts.push((surface, drawn.cells.into()));
         }
@@ -195,7 +193,7 @@ impl FieldPlane {
         if pieces.is_empty() {
             return Ok(None);
         }
-        let mut drawn = Triangles::new(&pieces, cell_frame(field.bounds())?);
+        let mut drawn = Triangles::new(&pieces)?;
         let samples = SurfaceSamples::Cells {
             values: field.samples().clone(),
             of_triangle: std::mem::take(&mut drawn.cells).into(),

@@ -464,6 +464,37 @@ fn one_pick_of_something_round_says_how_wide_it_is() {
 
 /// PV-MEAS-4.4
 #[test]
+fn the_radius_follows_the_pick_when_a_part_moves_or_is_hidden() {
+    let mut shown = Shown::measuring(scene(&[(&plate(), [0.0; 3])]), Quantity::Clearance);
+    let wall = shown.feature_id(1, |f| matches!(f.shape, Shape::Cylinder { .. }));
+    shown.view.measure_pick(Subject::Feature(wall)).unwrap();
+    let radius = |s: &Shown| s.view.measure_state().unwrap().radius;
+    let label = |s: &mut Shown| s.texts().iter().any(|(t, _)| t.contains('Ø'));
+    let before = radius(&shown).unwrap();
+    shown
+        .view
+        .set_instance_pose(1, Pose::at([2.0, 0.0, 0.0]))
+        .unwrap();
+    shown.frame();
+    let moved = shown.view.measure_now(&before.query).unwrap();
+    assert_ne!(moved.witnesses(), before.witnesses());
+    assert_eq!(radius(&shown).as_ref(), Some(&moved));
+    shown.view.set_instance_visible(1, false);
+    assert!(!label(&mut shown));
+    assert_eq!(radius(&shown), Some(moved));
+    shown.view.set_instance_visible(1, true);
+    assert!(label(&mut shown));
+
+    // A wall cannot be a point in a point-to-point distance.
+    shown.view.measure.quantity = Quantity::Distance;
+    assert!(!label(&mut shown));
+    let state = shown.view.measure_state().unwrap();
+    assert_eq!(state.picks, []);
+    assert_eq!(state.radius, None);
+}
+
+/// PV-MEAS-4.4
+#[test]
 fn a_pick_of_something_flat_has_no_width_and_a_second_pick_measures_as_before() {
     let mut shown = Shown::measuring(scene(&[(&plate(), [0.0; 3])]), Quantity::Clearance);
     shown.view.measure.filter = PickFilter::Faces;

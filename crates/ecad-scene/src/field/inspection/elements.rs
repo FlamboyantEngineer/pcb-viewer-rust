@@ -2,7 +2,7 @@
 //! a probe. Keep f64 corners for reconstruction at thin, distant layers.
 use super::{
     CellTag, FieldLayer, FieldPlane, Mode, Options, Polygons, Probe, Scene3dData, SurfaceSamples,
-    cell_frame, identity,
+    identity,
 };
 use ecad_field::{
     ColorScale, FieldError, FieldInfo, Plane, Reading, Samples, Stats, V3, Validity, Volume,
@@ -97,12 +97,12 @@ struct Drawing {
 }
 
 impl Drawing {
-    fn new(field: &ElementField) -> Result<Self, FieldError> {
-        Ok(Self {
-            polygons: Polygons::new(cell_frame(field.bounds())?),
+    fn new(polygons: Polygons) -> Self {
+        Self {
+            polygons,
             sources: Sources::default(),
             values: Vec::new(),
-        })
+        }
     }
 
     fn add(
@@ -131,13 +131,23 @@ impl Drawing {
             });
             view.read(centroid).sample.is_none()
         };
-        self.values.extend(points.iter().map(|&p| {
-            if ambiguous {
+        // A constant element has one sample for the whole polygon. Only
+        // nodal results need the inverse map at each clipped corner.
+        if ambiguous || view.field.association() == Association::Element {
+            let reading = if ambiguous {
                 Reading::None(Validity::Missing)
             } else {
-                view.field.sample_on(p, Side::Element(i)).reading
-            }
-        }));
+                view.field.samples().get(i)
+            };
+            self.values
+                .extend(std::iter::repeat_n(reading, points.len()));
+        } else {
+            self.values.extend(
+                points
+                    .iter()
+                    .map(|&p| view.field.sample_on(p, Side::Element(i)).reading),
+            );
+        }
     }
 
     fn samples(&self) -> SurfaceSamples {
@@ -273,7 +283,7 @@ impl ElementInspection {
             results,
             arrangement: scene.arrangement(),
         };
-        let mut drawing = Drawing::new(&view.field)?;
+        let mut drawing = Drawing::new(Polygons::exterior(view.field.bounds()));
         (view.shown_sides, view.total_sides) = options.exterior(
             tags,
             |i| view.field.mesh().elements()[i].connectivity.faces().len() as u8,
@@ -295,7 +305,7 @@ impl ElementInspection {
         )?;
         if !drawing.polygons.cells.is_empty() {
             let mut layer = FieldLayer::new(scene, view.info.clone(), view.scale.clone());
-            layer.on_surface(scene, &drawing.polygons.surface(), drawing.samples())?;
+            layer.on_surface(scene, &drawing.polygons.surface()?, drawing.samples())?;
             drawing.polygons.outlines(*options, &mut layer);
             layer.elements = Some(view.source(drawing.sources));
             view.layers.push(Arc::new(layer));
@@ -319,7 +329,7 @@ impl ElementInspection {
             return Err(FieldError::Revision);
         }
         let Some(plane) = plane else { return Ok(()) };
-        let mut drawing = Drawing::new(&self.field)?;
+        let mut drawing = Drawing::new(Polygons::default());
         self.field.mesh().sections(
             &plane,
             |i| self.tags[i].visible,
@@ -344,7 +354,7 @@ impl ElementInspection {
                 info,
                 self.scale.clone(),
                 &plane,
-                &drawing.polygons.surface(),
+                &drawing.polygons.surface()?,
                 drawing.samples(),
             )?;
             let mut layer = cut.layer().as_ref().clone();

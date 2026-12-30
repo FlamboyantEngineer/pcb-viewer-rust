@@ -44,7 +44,7 @@ modules in those files, and `field-viewer --verify` for the pixels.
   `local_vectors` turns local values once when binding them. Arrows use those same values.
   Hosts reject unknown archive layouts before passing cells to this typed interface.
 - **1.12** `CellSurface` clips scene triangles to cell boxes and `FieldPlane::cells` clips a
-  section to the same boxes. Both store local offsets to retain thin layers far from
+  section to the same boxes. Both store offsets local to the clipped pieces to retain thin layers far from
   scene zero. The original cell ID on each triangle selects its displayed
   value and its probe reading, including partial contacts. Holes have no triangles. The
   surface retains its registration and may be reused for another frame of that mesh.

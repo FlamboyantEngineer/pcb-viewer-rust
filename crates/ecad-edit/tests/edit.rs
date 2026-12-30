@@ -65,6 +65,84 @@ fn board() -> Snapshot {
     Snapshot::new(board, ids, Rules::default())
 }
 
+/// PV-EDIT-2.1, PV-EDIT-2.2. A reread may renumber both nets and pads.
+#[test]
+fn constraints_and_jumpers_follow_their_endpoints() {
+    use ecad_model::board::{Jumper, LengthRule};
+
+    let mut a = board();
+    a.board.diff_pairs.push(DiffPair {
+        name: "AB".into(),
+        positive: 0,
+        negative: 1,
+        classes: vec![],
+        source: ValueSource::File,
+    });
+    a.board.length_rules.push(LengthRule {
+        nets: vec![0],
+        enabled: true,
+        max: Some(mm(5.0)),
+        ..LengthRule::default()
+    });
+    a.board.jumpers.push(Jumper {
+        pads: vec![0, 2],
+        drawn: true,
+    });
+    let mut b = a.clone();
+    b.board.nets.reverse();
+    for pad in &mut b.board.pads {
+        pad.net = pad.net.map(|id| 1 - id);
+    }
+    b.board.diff_pairs[0].positive = 1;
+    b.board.diff_pairs[0].negative = 0;
+    b.board.length_rules[0].nets = vec![1];
+    b.board.pads.reverse();
+    b.board.jumpers[0].pads = vec![1, 3];
+    assert!(a.same_design(&b));
+
+    b.board.diff_pairs[0].classes.push("fast".into());
+    assert_eq!(areas(&b.content(), &a.content()), [Area::Rules]);
+    b.board.diff_pairs[0].classes.clear();
+    b.board.length_rules[0].nets = vec![0];
+    assert_eq!(areas(&b.content(), &a.content()), [Area::Rules]);
+    b.board.length_rules[0].nets = vec![1];
+    for pads in [vec![0, 2], vec![1, usize::MAX]] {
+        b.board.jumpers[0].pads = pads;
+        assert_eq!(areas(&b.content(), &a.content()), [Area::Board]);
+    }
+}
+
+#[test]
+fn signal_paths_keep_their_pin_order_across_a_reread() {
+    // PV-EDIT-2.1, PV-EDIT-2.2
+    use ecad_model::board::{LengthRule, PinRef, XSignal};
+    let mut a = board();
+    for name in ["1", "2"] {
+        let pins = ["R1", "R2"].map(|designator| PinRef {
+            designator: designator.into(),
+            pad: name.into(),
+        });
+        a.board.xsignals.push(XSignal {
+            name: name.into(),
+            pins: pins.into(),
+            classes: vec![],
+        });
+    }
+    a.board.length_rules.push(LengthRule {
+        xsignals: vec!["1".into(), "2".into()],
+        ..LengthRule::default()
+    });
+    let mut b = a.clone();
+    b.board.xsignals.reverse();
+    b.board.length_rules[0].xsignals.reverse();
+    assert!(a.same_design(&b));
+    b.board.xsignals[0].pins.reverse();
+    assert_eq!(areas(&b.content(), &a.content()), [Area::Rules]);
+    b.board.xsignals[0].pins.reverse();
+    b.board.xsignals[0].pins[1].pad = "1".into();
+    assert!(!a.same_design(&b));
+}
+
 fn add(net: &str, a: Point, b: Point) -> Change {
     Change::AddTrack {
         layer: Layer::TOP_COPPER,
@@ -1324,6 +1402,31 @@ fn a_preview_says_what_the_run_does() {
     assert_eq!(shown.conflicts, done.conflicts);
     assert_eq!(shown.left_out, done.left_out);
     assert_eq!(shown.changed_meanwhile, [Area::Tracks]);
+}
+
+#[test]
+fn rounding_a_moved_jumper_keeps_its_connections() {
+    // PV-EDIT-5.8
+    let mut base = board();
+    base.board.jumpers.push(ecad_model::board::Jumper {
+        pads: vec![0, 2],
+        drawn: true,
+    });
+    let plan = vec![shift("r1", at(5.001, 10.0), 0.0)];
+    let mut tool = Tool::new(base.clone());
+    tool.meanwhile = Some(|s| {
+        s.board.components[0].position.x += 3;
+        s.board.pads[0].position.x += 3;
+    });
+    let options = Options::default();
+    let report = run(&mut tool, &base, plan.clone(), &options, |_, _| vec![]).unwrap();
+    assert_eq!(report.applied, plan);
+    assert_eq!(report.changed_after, []);
+
+    let mut tool = Tool::new(base.clone());
+    tool.meanwhile = Some(|s| s.board.jumpers[0].pads[0] = 1);
+    let report = run(&mut tool, &base, plan, &options, |_, _| vec![]).unwrap();
+    assert_eq!(report.changed_after, [Area::Board]);
 }
 
 #[test]

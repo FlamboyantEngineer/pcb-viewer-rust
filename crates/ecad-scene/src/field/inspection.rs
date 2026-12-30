@@ -13,7 +13,8 @@ use ecad_field::{
 };
 
 use super::{
-    FieldLayer, FieldPlane, Probe, ResultSurface, SampleId, SurfaceSamples, cells::cell_frame,
+    FieldLayer, FieldPlane, Probe, ResultSurface, SampleId, SurfaceSamples, cells::cell_origin,
+    surface::local_origin,
 };
 use crate::Scene3dData;
 
@@ -115,7 +116,6 @@ pub struct Inspection {
     /// Visible exterior sides before sampling.
     pub total_sides: usize,
     mesh: CellMesh,
-    frame: Transform,
     tags: Vec<CellTag>,
     options: Options,
     info: FieldInfo,
@@ -266,8 +266,9 @@ impl Mode {
     }
 }
 
+#[derive(Default)]
 struct Polygons {
-    frame: Transform,
+    origin: Option<V3>,
     vertices: Vec<[f32; 3]>,
     triangles: Vec<u32>,
     cells: Vec<u32>,
@@ -275,19 +276,18 @@ struct Polygons {
 }
 
 impl Polygons {
-    fn new(frame: Transform) -> Self {
+    fn exterior(bounds: [V3; 2]) -> Self {
         Self {
-            frame,
-            vertices: Vec::new(),
-            triangles: Vec::new(),
-            cells: Vec::new(),
-            mask: Vec::new(),
+            origin: Some(cell_origin(bounds)),
+            ..Self::default()
         }
     }
 
     fn add(&mut self, cell: usize, polygon: &[V3], outline: bool, selected: bool) {
         let base = self.vertices.len() as u32;
-        let origin = self.frame.point([0.; 3]);
+        // Anchor a section at its first piece. Cells outside the plane can put
+        // the exterior origin far from a thin cut in any of the three axes.
+        let origin = *self.origin.get_or_insert_with(|| local_origin(polygon[0]));
         self.vertices
             .extend(polygon.iter().map(|&p| sub(p, origin).map(|v| v as f32)));
         for k in 1..polygon.len() - 1 {
@@ -306,14 +306,15 @@ impl Polygons {
         }
     }
 
-    fn surface(&self) -> ResultSurface<'_> {
-        ResultSurface {
+    fn surface(&self) -> Result<ResultSurface<'_>, FieldError> {
+        let origin = self.origin.ok_or(FieldError::Size)?;
+        Ok(ResultSurface {
             name: "Numerical mesh",
             positions: &self.vertices,
             indices: &self.triangles,
-            transform: self.frame,
+            transform: Transform::of_axes(Transform::IDENTITY.axes(), origin)?,
             on: None,
-        }
+        })
     }
 
     fn samples(&mut self, values: &Samples) -> SurfaceSamples {
@@ -390,7 +391,6 @@ impl Inspection {
             shown_sides: 0,
             total_sides: 0,
             mesh: mesh.clone(),
-            frame: cell_frame(around(mesh.cells().iter().map(|cell| cell.center_mm)))?,
             tags: tags.to_vec(),
             options: *options,
             info,
@@ -409,7 +409,8 @@ impl Inspection {
     }
 
     fn exterior(&mut self, scene: &Scene3dData) -> Result<(), FieldError> {
-        let mut faces = Polygons::new(self.frame);
+        let bounds = around(self.mesh.cells().iter().map(|cell| cell.center_mm));
+        let mut faces = Polygons::exterior(bounds);
         (self.shown_sides, self.total_sides) = self.options.exterior(
             &self.tags,
             |_| 6,
@@ -422,7 +423,7 @@ impl Inspection {
         if !faces.cells.is_empty() {
             let mut layer = FieldLayer::new(scene, self.info.clone(), self.scale.clone());
             let samples = faces.samples(&self.samples);
-            layer.on_surface(scene, &faces.surface(), samples)?;
+            layer.on_surface(scene, &faces.surface()?, samples)?;
             faces.outlines(self.options, &mut layer);
             self.layers.push(Arc::new(layer));
         }
@@ -443,7 +444,7 @@ impl Inspection {
         let Some(plane) = plane else {
             return Ok(());
         };
-        let mut polygons = Polygons::new(self.frame);
+        let mut polygons = Polygons::default();
         self.mesh.sections(
             &plane,
             |i| self.tags[i].visible,
@@ -465,7 +466,7 @@ impl Inspection {
             info,
             self.scale.clone(),
             &plane,
-            &polygons.surface(),
+            &polygons.surface()?,
             samples,
         )?;
         let mut layer = cut.layer().as_ref().clone();

@@ -70,6 +70,7 @@ impl<'a> MeasureStage<'a> {
         (desk.measurer).trim(self.scene, self.features, held.chain(picks));
         if let Some(session) = session {
             session.check_picks(self, is_new_scene);
+            session.size_up(self);
         }
     }
 
@@ -93,30 +94,28 @@ struct Preview {
 }
 
 impl Preview {
-    /// The value of a query. What `last` has is kept while it holds.
-    fn of(stage: &mut MeasureStage<'_>, query: Query, last: Option<Self>) -> Self {
-        let generation = stage.scene.generation();
-        let known = last.filter(|p| p.query == query && p.result != Err(MeasureError::Pending));
-        let stamp = match known {
-            Some(preview) if preview.generation == generation => return preview,
-            Some(preview) => {
-                let stamp = Stamp::of(stage.scene, &query);
-                if preview.stamp == stamp {
-                    return Self {
-                        generation,
-                        ..preview
-                    };
-                }
-                stamp
-            }
-            None => Stamp::of(stage.scene, &query),
-        };
+    fn new(stage: &mut MeasureStage<'_>, query: Query) -> Self {
+        let stamp = Stamp::of(stage.scene, &query);
         let result = stage.ask(&query, &stamp);
         Self {
             query,
-            generation,
+            generation: stage.scene.generation(),
             stamp,
             result,
+        }
+    }
+
+    /// A pending question must be asked each frame or the desk drops it.
+    fn refresh(&mut self, stage: &mut MeasureStage<'_>) {
+        let mut ask = self.result == Err(MeasureError::Pending);
+        if self.generation != stage.scene.generation() {
+            self.generation = stage.scene.generation();
+            let stamp = Stamp::of(stage.scene, &self.query);
+            ask |= self.stamp != stamp;
+            self.stamp = stamp;
+        }
+        if ask {
+            self.result = stage.ask(&self.query, &self.stamp);
         }
     }
 }
@@ -512,6 +511,7 @@ impl MeasureSession {
         stage: &mut MeasureStage<'_>,
         subject: Subject,
     ) -> Result<Option<u64>, MeasureError> {
+        self.refresh(stage);
         self.pick_on(stage, subject, None)
     }
 
@@ -521,7 +521,6 @@ impl MeasureSession {
         subject: Subject,
         surface: Option<FeatureId>,
     ) -> Result<Option<u64>, MeasureError> {
-        self.refresh(stage);
         let picked = self.try_pick(stage, subject);
         self.refuse(picked.as_ref().err().copied());
         if picked.is_ok() {
@@ -619,7 +618,6 @@ impl MeasureSession {
     /// with it. Picks that no longer hold, or that do not suit the quantity, are dropped.
     pub fn refresh(&mut self, stage: &mut MeasureStage<'_>) {
         stage.refresh(Some(self));
-        self.size_up(stage);
     }
 
     fn check_picks(&mut self, stage: &mut MeasureStage<'_>, is_new_scene: bool) {
@@ -695,14 +693,21 @@ impl MeasureSession {
         };
         self.hovered = usable.ok().flatten();
         self.problem = usable.err();
-        let mut subjects = self.picks.clone();
-        subjects.extend(self.hovered.filter(|h| !subjects.contains(h)));
-        let query = Query::new(stage.settings.quantity, subjects);
-        if query.subjects.len() < query.quantity.subjects().0 {
+        let quantity = stage.settings.quantity;
+        let extra = self.hovered.filter(|h| !self.picks.contains(h));
+        if self.picks.len() + usize::from(extra.is_some()) < quantity.subjects().0 {
             self.preview = None;
             return;
         }
-        self.preview = Some(Preview::of(stage, query, self.preview.take()));
+        let subjects = self.picks.iter().copied().chain(extra);
+        if let Some(preview) = &mut self.preview
+            && preview.query.quantity == quantity
+            && preview.query.subjects.iter().copied().eq(subjects.clone())
+        {
+            preview.refresh(stage);
+        } else {
+            self.preview = Some(Preview::new(stage, Query::new(quantity, subjects)));
+        }
     }
 
     /// Works out how wide the last pick is, if it is round.
@@ -712,14 +717,19 @@ impl MeasureSession {
             Subject::Point(_) => self.surface,
             Subject::Body(_) => None,
         });
-        self.radius = round.map(|id| {
-            let query = Query::new(Quantity::Radius, [Subject::Feature(id)]);
-            Box::new(Preview::of(
-                stage,
-                query,
-                self.radius.take().map(|last| *last),
-            ))
-        });
+        let Some(id) = round else {
+            self.radius = None;
+            return;
+        };
+        let subjects = [Subject::Feature(id)];
+        if let Some(radius) = &mut self.radius
+            && radius.query.subjects == subjects
+        {
+            radius.refresh(stage);
+        } else {
+            let query = Query::new(Quantity::Radius, subjects);
+            self.radius = Some(Box::new(Preview::new(stage, query)));
+        }
     }
 
     /// What there is to draw beside the `dimensions` ([`Annotations::all`]).

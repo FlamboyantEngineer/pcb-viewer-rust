@@ -103,6 +103,7 @@ Places are in the scene, in millimetres with Z up.
   exterior hits and the point in mm. A different field, stale cut or occluder gives no
   inspection hit. Where a side has several contacts, the host identifies the patch.
   A local frame preserves thin cells on both exterior and section probes far from scene zero.
+  A section keeps its height and the width of thin cells even when another cell lies far from the cut.
 - **50.5** The default shows neutral lines. Material and region colours come from the host's
   palette. The material view exposes matching slots through `material_slots` and
   `region_colors`. An unassigned material has the masked pattern. The size legend shows longest edge
@@ -112,7 +113,7 @@ Places are in the scene, in millimetres with Z up.
   which scene parts are visible.
 - **50.7** `ElementInspection` follows 50.1-50.5 with the ordered elements of 1.13.
   The tag body equals the region and bit positions index `Connectivity::faces`.
-  Exterior faces and cuts use the same local frame to retain thin elements far from scene zero.
+  Exterior faces and cuts use local frames to retain thin elements far from scene zero.
   Scalar results reuse the host colour scale and count original visible samples once.
   Geometry colours use the same modes as cuboids, with actual element edge lengths.
 - **50.8** Render the clipped polygons by interpolating the parent values at their

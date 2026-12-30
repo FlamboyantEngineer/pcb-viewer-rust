@@ -154,23 +154,23 @@ impl DesignIndex {
                 let own = symbol.pins_in(path).get(pin)?;
                 let number = own.number.as_str();
                 let pads = own.pad_numbers.as_slice();
-                let stack = symbol.stack_of(path, pin);
-                Some(match (pads, stack) {
-                    ([], Some(stack)) => Named::PinStack {
+                if pads.is_empty()
+                    && let Some(stack) = symbol.stack_of(path, pin)
+                {
+                    return Some(Named::PinStack {
                         part,
                         number,
                         numbers: match stack {
                             Cow::Borrowed(stack) => Cow::Borrowed(&stack.items),
                             Cow::Owned(stack) => Cow::Owned(stack.items),
                         },
-                    },
-                    ([pad], _) if pad == number => Named::Pin {
-                        part,
-                        number,
-                        pads: &[],
-                    },
-                    _ => Named::Pin { part, number, pads },
-                })
+                    });
+                }
+                let pads = match pads {
+                    [pad] if pad == number => &[][..],
+                    _ => pads,
+                };
+                Some(Named::Pin { part, number, pads })
             }
             Owner::Label(label) => {
                 let text = &sheet.labels.get(label)?.text.text;

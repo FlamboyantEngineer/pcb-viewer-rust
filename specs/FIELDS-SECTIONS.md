@@ -114,7 +114,8 @@ points to.
 
 - **25.1** `FieldPlane::slice` shows a volume on a plane, `FieldPlane::grid` a grid of the host and
   `FieldPlane::mesh` a flat mesh with values. `Scene3dView::set_field_planes` shows them, with or
-  without a clip.
+  without a clip. A grid or slice keeps the fractional offset of its plane when its world
+  position is rounded for drawing, so a distant probe still reads that plane.
 - **25.2** The colours and patterns are those of the fields on surfaces. A place without a value is
   empty, or has the pattern of its reason.
 - **25.3** Where a volume has samples in the plane itself, they are shown and no slice is made. A probe

@@ -10,7 +10,7 @@ use ecad_field::{
 
 use super::Inspect;
 use super::layer::{FieldLayer, SurfaceSamples};
-use super::surface::ResultSurface;
+use super::surface::{ResultSurface, local_origin};
 use crate::scene3d::Scene3dData;
 
 /// How far the values of a flat mesh may lie from the plane it is given for, in millimetres.
@@ -112,8 +112,9 @@ impl FieldPlane {
         }
         let corners = (grid.outline()).map(|c| plane.point(plane.project(c)));
         // Around a point of its own, so that it is as precise far from the origin.
-        let place = Transform::of_axes(Transform::IDENTITY.axes(), corners[0])?;
-        let positions = corners.map(|c| sub(c, corners[0]).map(|v| v as f32));
+        let origin = local_origin(corners[0]);
+        let place = Transform::of_axes(Transform::IDENTITY.axes(), origin)?;
+        let positions = corners.map(|c| sub(c, origin).map(|v| v as f32));
         let away = grid.corners().map(|c| plane.distance(c).abs());
         let reach = away.into_iter().fold(0.0, f64::max) + FLAT;
         let samples = SurfaceSamples::Grid {
@@ -363,8 +364,50 @@ pub(crate) const NOTHING: Reading = Reading::None(Validity::Missing);
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::field::pick;
     use ecad_field::phasor::Complex;
-    use ecad_field::{Cycle, TimeSign};
+    use ecad_field::{Cycle, Grid3, TimeSign};
+
+    /// PV-FIELD-25.1, PV-FIELD-25.4
+    #[test]
+    fn a_distant_grid_and_slice_are_probed_in_their_own_plane() {
+        let scene = Scene3dData::default();
+        // Rounding this height to a float moves the surface outside both the
+        // grid's reach and the entire sampled volume.
+        let z = 32_768.001_5;
+        let plane = Plane::across([0., 0., z], [0., 0., 1.]).unwrap();
+        let grid = Grid2::over(&plane, [0.; 2], [1.; 2], [2; 2], |_| Reading::Value(7.)).unwrap();
+        let volume: Arc<dyn Volume<f32>> = Arc::new(
+            Grid3::new(
+                [2; 3],
+                [0., 0., z - 0.0005],
+                [[1., 0., 0.], [0., 1., 0.], [0., 0., 0.001]],
+                Samples::new(vec![7.; 8]),
+            )
+            .unwrap(),
+        );
+        let scale = ColorScale::linear(0., 10.).unwrap();
+        let given =
+            FieldPlane::grid(&scene, FieldInfo::default(), scale.clone(), &Arc::new(grid)).unwrap();
+        let cut = FieldPlane::slice(
+            &scene,
+            FieldInfo::default(),
+            scale,
+            &volume,
+            &plane,
+            4,
+            &|| true,
+        )
+        .unwrap()
+        .unwrap();
+        for field in [given, cut] {
+            let bound = pick::bind_planes(&scene, &[Arc::new(field)]);
+            let mesh = bound[0].surface(&scene).unwrap();
+            let hit = pick::read(mesh, &[&bound[0]], 0, [0.25, 0.25, 0.5]).unwrap();
+            assert!((hit.world[2] - z).abs() < 1e-8);
+            assert_eq!(hit.reading, Reading::Value(7.));
+        }
+    }
 
     /// PV-FIELD-21.6
     #[test]

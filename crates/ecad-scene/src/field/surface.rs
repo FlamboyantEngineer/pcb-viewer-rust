@@ -14,6 +14,12 @@ use crate::scene3d::{CpuMesh, MeshId, Scene3dData};
 /// Most triangles of one surface.
 const MOST: usize = 1 << 22;
 
+// Both the translation and the vertices go to the renderer as f32. Round
+// the translation first so the offsets include the fractional remainder.
+pub(super) fn local_origin(origin: V3) -> V3 {
+    origin.map(|x| f64::from(x as f32))
+}
+
 /// A name for a surface that no scene has.
 fn own_id() -> MeshId {
     static NEXT: AtomicU32 = AtomicU32::new(0);
