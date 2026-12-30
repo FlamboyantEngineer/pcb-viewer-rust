@@ -2,7 +2,7 @@
 
 A 3D scene from a board: body, copper, coatings and component models from STEP, IGES, VRML and STL files.
 Writes GLB. `contact` finds where the bodies of an assembly touch, nearly touch or overlap, and `spacing` the shortest
-clearance and creepage between two nets.
+clearance and creepage between two nets, with packages and housings around the board or without.
 
 With STEP it also repairs models from code: read an inventory, fetch a few faces, close a hole, sew in or
 replace geometry, split a solid, and accept the outcome once it has been read back and checked

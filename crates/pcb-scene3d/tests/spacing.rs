@@ -8,7 +8,10 @@ use ecad_model::board::{
 };
 use ecad_model::geometry::{Contour, Point, Polygon, Shape, Size, mm};
 use ecad_model::layer::{Layer, LayerSpan, StackEntry, StackMaterial};
-use pcb_scene3d::spacing::{Spacing, SpacingFinder, SpacingNote, SpacingOptions, SpacingPath};
+use pcb_scene3d::math::rotate_y;
+use pcb_scene3d::spacing::{
+    Spacing, SpacingEnd, SpacingFinder, SpacingNote, SpacingOptions, SpacingPath, Surroundings,
+};
 
 const TOP: Layer = Layer::TOP_COPPER;
 const BOTTOM: Layer = Layer::BOTTOM_COPPER;
@@ -349,6 +352,16 @@ fn copper_inside_the_board_has_a_gap_only_until_an_edge_opens_it() {
     close(gap.length, half, 1e-6);
     assert_eq!(gap.layers, [Some(INNER), Some(TOP)]);
     assert!(found.clearance.is_none() && found.creepage.is_none());
+
+    let mut all = Surroundings::new(&SpacingOptions::default());
+    let id = all.add_board(&board, &rotate_y(90.0));
+    let [a, b] = [L, N].map(|net| SpacingEnd {
+        nets: vec![(id, net)],
+        ..SpacingEnd::default()
+    });
+    let placed = all.between(&a, &b).gap.unwrap();
+    assert_eq!(placed.layers, gap.layers);
+    close(placed.length, gap.length, 1e-6);
 
     // The inner copper now comes to the left edge, 5 mm from the other net.
     board.zones[0] = copper(L, INNER, [0.0, 5.0, 10.0, 10.0]);

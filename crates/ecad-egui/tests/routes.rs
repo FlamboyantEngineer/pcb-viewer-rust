@@ -5,6 +5,7 @@ mod fixture;
 use std::collections::BTreeSet;
 
 use ecad_draw::board::{BoardOptions, board_drawing};
+use ecad_egui::spacing::{SceneOn, ScenePath};
 use ecad_egui::{DrawingView, Highlight, Route, Scene3dData, Scene3dView, ViewPreset};
 use ecad_model::Board;
 use ecad_model::layer::Side;
@@ -141,4 +142,30 @@ fn both_views_write_the_label_and_the_3d_view_projects_the_way() {
         drawn(&frame(&mut view)).0.is_empty(),
         "a place that is not finite"
     );
+}
+
+/// PV-SPACE-4.5
+#[test]
+fn a_way_of_a_scene_lies_on_the_board_that_it_starts_at() {
+    let board = board(2, 1);
+    let data = Scene3dData::build(&board, &SceneOptions::default(), &mut NoModels);
+    let corners = [[2.0, 2.0, HALF], [6.0, 2.0, 5.0]];
+    let there = corners.map(|p| data.from_board_of(0, p).unwrap());
+    let path = ScenePath {
+        length: 5.8,
+        points: there.to_vec(),
+        legs: vec![SceneOn::Air],
+        ends: [SceneOn::Board { instance: 0 }, SceneOn::Air],
+        layers: [None; 2],
+        over: Vec::new(),
+    };
+    let route = Route::in_scene(&data, &path, 0, COLOR).unwrap();
+    for (found, expected) in route.points.iter().zip(corners) {
+        let off = found.iter().zip(expected).map(|(a, b)| (a - b).abs());
+        assert!(
+            off.fold(0.0, f64::max) < 1e-4,
+            "{found:?} is not {expected:?}"
+        );
+    }
+    assert!(Route::in_scene(&data, &path, 7, COLOR).is_none());
 }

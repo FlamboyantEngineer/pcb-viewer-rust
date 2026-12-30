@@ -9,6 +9,7 @@
 //! - [`assembly`] finds faces and edges and places parts by them.
 //! - [`measure`] measures distances, clearances, angles, radii and areas.
 //! - [`contact`] gives the bodies of a scene and the clearances between its instances.
+//! - [`spacing`] finds the shortest clearance and creepage between nets, packages and housings.
 //! - [`material`] names the solids of a scene and checks the materials that a host gives them.
 //! - [`field`] puts sampled fields on surfaces and planes and finds hot spots, gaps, profiles and
 //!   differences.
@@ -44,6 +45,7 @@ pub mod measure;
 mod name;
 mod scene3d;
 pub mod section;
+pub mod spacing;
 /// The parts of a [`SceneSnapshot`].
 pub mod snapshot {
     pub use crate::scene3d::snapshot::{
