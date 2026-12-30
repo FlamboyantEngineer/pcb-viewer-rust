@@ -1,20 +1,18 @@
 //! Closed vias and vias in pads of boards small enough to work out by hand (`specs/STATISTICS-PROTECTION.md`).
 use std::f64::consts::PI;
 
-use ecad_model::board::{
-    Drill, Graphic, Hole, HoleFill, Pad, PadShape, Plating, Via, ViaMask, ViaProtection,
-};
+use ecad_model::board::{Hole, HoleFill, Pad, PadShape, Plating, Via, ViaMask, ViaProtection};
 use ecad_model::fabrication::{
     DiameterBasis, Evidence, Flash, HoleFunction, HoleRecord, LandFunction, LandRecord,
 };
-use ecad_model::geometry::{Contour, Shape, Size, Stroke, mm};
+use ecad_model::geometry::{Contour, Size, mm};
 use ecad_model::layer::{Layer, LayerInfo, LayerSpan, Side, StackEntry, StackMaterial};
 use ecad_model::statistics::mass::MassPart;
 use ecad_model::statistics::protection::{ArtworkCounts, ProtectionStatistics, SideCount};
 use ecad_model::statistics::{DetailOptions, Measurements, Provenance, StatisticsOptions};
 use ecad_model::{Board, Owner};
 
-use crate::common::{BOTTOM, MASK, TOP, at, near};
+use crate::common::{BOTTOM, MASK, TOP, at, dot, entry, near, round_hole};
 
 /// A board of 20 mm by 10 mm with two mask layers.
 fn board(copper: u8) -> Board {
@@ -27,6 +25,14 @@ fn board(copper: u8) -> Board {
     }
 }
 
+fn stackup(copper: f64, core: f64) -> Vec<StackEntry> {
+    vec![
+        entry(StackMaterial::Copper, Some(TOP), copper),
+        entry(StackMaterial::Dielectric, None, core),
+        entry(StackMaterial::Copper, Some(BOTTOM), copper),
+    ]
+}
+
 fn protection(board: &Board) -> ProtectionStatistics {
     let measured = Measurements::new(board, &StatisticsOptions::default());
     measured.protection(&DetailOptions::default())
@@ -36,22 +42,6 @@ fn via(x: f64, protection: ViaProtection) -> Via {
     Via {
         protection,
         ..Via::new(at(x, 5.0), mm(0.6), mm(0.3))
-    }
-}
-
-/// A filled circle.
-fn disc(layer: Layer, x: f64, y: f64, diameter: f64) -> Graphic {
-    let circle = Shape::Circle {
-        center: at(x, y),
-        radius: mm(diameter / 2.0),
-    };
-    let pen = Stroke {
-        width: 0,
-        ..Stroke::default()
-    };
-    Graphic {
-        filled: true,
-        ..Graphic::new(layer, circle, pen)
     }
 }
 
@@ -173,9 +163,9 @@ fn artwork_shows_how_much_of_a_via_is_open() {
     ];
     b.graphics = vec![
         // A part of the hole, all of the land, and a part of the land beside the hole.
-        disc(MASK, 2.15, 5.0, 0.3),
-        disc(MASK, 5.0, 5.0, 1.0),
-        disc(MASK, 8.25, 5.0, 0.1),
+        dot(MASK, 2.15, 5.0, 0.3),
+        dot(MASK, 5.0, 5.0, 1.0),
+        dot(MASK, 8.25, 5.0, 0.1),
     ];
     let s = protection(&b);
     assert_eq!(artwork(s.hole_artwork[0]), [2, 1, 1]);
@@ -195,15 +185,7 @@ fn artwork_shows_how_much_of_a_via_is_open() {
 #[test]
 fn stated_openings_need_an_opening() {
     let mut b = board(2);
-    b.holes.push(Hole {
-        position: at(5.0, 5.0),
-        drill: Drill {
-            diameter: mm(0.3),
-            plated: true,
-            ..Drill::default()
-        },
-        ..Hole::default()
-    });
+    b.holes.push(round_hole(5.0, 5.0, 0.3, true));
     b.fabrication.holes = vec![HoleRecord {
         tented: Some([true, false]),
         ..HoleRecord::new(Owner::Hole(0))
@@ -247,7 +229,7 @@ fn a_logo_does_not_hide_the_pads_of_a_design() {
         },
         ..via(2.3, ViaProtection::default())
     });
-    b.graphics.push(disc(BOTTOM, 15.0, 5.0, 2.0));
+    b.graphics.push(dot(BOTTOM, 15.0, 5.0, 2.0));
     let s = protection(&b);
     assert_eq!((s.in_pad.count, s.in_pad.sides[1]), (Some(1), Some(0)));
     assert!(!has_note(&s, "no-lands"));
@@ -258,19 +240,11 @@ fn a_logo_does_not_hide_the_pads_of_a_design() {
 fn a_via_in_the_middle_of_a_pad_is_in_it() {
     let mut b = board(2);
     b.graphics = vec![
-        disc(TOP, 5.0, 5.0, 3.0),
-        disc(TOP, 5.0, 5.0, 0.6),
-        disc(BOTTOM, 5.0, 5.0, 0.6),
+        dot(TOP, 5.0, 5.0, 3.0),
+        dot(TOP, 5.0, 5.0, 0.6),
+        dot(BOTTOM, 5.0, 5.0, 0.6),
     ];
-    b.holes.push(Hole {
-        position: at(5.0, 5.0),
-        drill: Drill {
-            diameter: mm(0.3),
-            plated: true,
-            ..Drill::default()
-        },
-        ..Hole::default()
-    });
+    b.holes.push(round_hole(5.0, 5.0, 0.3, true));
     b.fabrication.holes = vec![HoleRecord {
         function: Some(HoleFunction::Via),
         ..HoleRecord::new(Owner::Hole(0))
@@ -357,21 +331,13 @@ fn artwork_gives_the_same_vias_in_pads() {
         ..LandRecord::new(Owner::Graphic(i))
     };
     b.graphics = vec![
-        disc(TOP, 2.0, 5.0, 1.0),
-        disc(TOP, 2.3, 5.0, 0.6),
-        disc(BOTTOM, 2.3, 5.0, 0.6),
-        disc(MASK, 2.0, 5.0, 1.0),
-        disc(TOP, 8.0, 5.0, 0.6),
+        dot(TOP, 2.0, 5.0, 1.0),
+        dot(TOP, 2.3, 5.0, 0.6),
+        dot(BOTTOM, 2.3, 5.0, 0.6),
+        dot(MASK, 2.0, 5.0, 1.0),
+        dot(TOP, 8.0, 5.0, 0.6),
     ];
-    let hole = |x| Hole {
-        position: at(x, 5.0),
-        drill: Drill {
-            diameter: mm(0.3),
-            plated: true,
-            ..Drill::default()
-        },
-        ..Hole::default()
-    };
+    let hole = |x| round_hole(x, 5.0, 0.3, true);
     b.holes = vec![hole(2.3), hole(8.0)];
     let s = protection(&b);
     // Nothing says what is a via and what a land.
@@ -424,17 +390,7 @@ fn fill_and_caps_have_a_volume_where_their_size_is_known() {
     for code in ["fill-volume", "fill-material", "cap-thickness"] {
         assert!(has_note(&s, code), "{code}");
     }
-    let entry = |layer, material, thickness| StackEntry {
-        layer,
-        material,
-        thickness: mm(thickness),
-        ..StackEntry::default()
-    };
-    b.stackup = vec![
-        entry(Some(TOP), StackMaterial::Copper, 0.05),
-        entry(None, StackMaterial::Dielectric, 0.9),
-        entry(Some(BOTTOM), StackMaterial::Copper, 0.05),
-    ];
+    b.stackup = stackup(0.05, 0.9);
     b.plating = Plating {
         hole_wall: Some(mm(0.05)),
         cap: Some(mm(0.02)),
@@ -463,18 +419,8 @@ fn fill_and_caps_have_a_volume_where_their_size_is_known() {
 
 /// A board of 1.2 mm with two foils of 0.1 mm, caps of 0.05 mm and one via of 0.4 mm in the middle.
 fn closed_via(protection: ViaProtection) -> Board {
-    let entry = |layer, material, thickness| StackEntry {
-        layer,
-        material,
-        thickness: mm(thickness),
-        ..StackEntry::default()
-    };
     let mut b = board(2);
-    b.stackup = vec![
-        entry(Some(TOP), StackMaterial::Copper, 0.1),
-        entry(None, StackMaterial::Dielectric, 1.0),
-        entry(Some(BOTTOM), StackMaterial::Copper, 0.1),
-    ];
+    b.stackup = stackup(0.1, 1.0);
     b.plating = Plating {
         hole_wall: Some(mm(0.02)),
         cap: Some(mm(0.05)),
@@ -592,13 +538,8 @@ fn a_back_drill_takes_fill_and_cap_away() {
         ..ViaProtection::default()
     });
     b.holes.push(Hole {
-        position: at(10.0, 5.0),
-        drill: Drill {
-            diameter: mm(0.7),
-            ..Drill::default()
-        },
         span: Some(LayerSpan::on(BOTTOM)),
-        ..Hole::default()
+        ..round_hole(10.0, 5.0, 0.7, false)
     });
     // The upper foil is left, with one cap in it.
     let s = protection(&b);
@@ -648,17 +589,7 @@ fn empty_boards_do_not_panic() {
 /// A filled via of 0.3 mm through a board of 1.2 mm between its faces.
 fn filled_via(capped: bool) -> Board {
     let mut b = board(2);
-    let entry = |layer, material, thickness| StackEntry {
-        layer,
-        material,
-        thickness: mm(thickness),
-        ..StackEntry::default()
-    };
-    b.stackup = vec![
-        entry(Some(TOP), StackMaterial::Copper, 0.1),
-        entry(None, StackMaterial::Dielectric, 1.0),
-        entry(Some(BOTTOM), StackMaterial::Copper, 0.1),
-    ];
+    b.stackup = stackup(0.1, 1.0);
     b.vias.push(via(
         10.0,
         ViaProtection {
@@ -709,13 +640,8 @@ fn no_fill_is_left_in_a_hole_drilled_away() {
         ..HoleRecord::new(Owner::Hole(0))
     });
     b.holes.push(Hole {
-        position: at(10.0, 5.0),
-        drill: Drill {
-            diameter: mm(0.7),
-            ..Drill::default()
-        },
         span: Some(LayerSpan::THROUGH),
-        ..Hole::default()
+        ..round_hole(10.0, 5.0, 0.7, false)
     });
     let s = protection(&b);
     assert_eq!((s.fills[0].unknown, s.fills[0].volume_mm3), (0, Some(0.0)));

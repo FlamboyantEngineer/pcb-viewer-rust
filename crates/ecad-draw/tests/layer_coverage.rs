@@ -8,27 +8,12 @@ use ecad_model::board::{Pad, PadShape, Track, Zone};
 use ecad_model::geometry::{Color, Contour, Point, Polygon, Shape, Size, mm};
 use ecad_model::layer::{Layer, LayerInfo, LayerSpan};
 
+#[path = "support/coverage.rs"]
+mod coverage;
+use coverage::coats;
+
 fn box_ring(x: f32, y: f32, w: f32, h: f32) -> Vec<Pt> {
     vec![[x, y], [x + w, y], [x + w, y + h], [x, y + h]]
-}
-
-/// Count actual painted triangles at a sample away from edges.
-fn coats(mesh: &Mesh2, at: Pt) -> Vec<Rgba> {
-    let cross = |a: Pt, b: Pt| (b[0] - a[0]) * (at[1] - a[1]) - (at[0] - a[0]) * (b[1] - a[1]);
-    mesh.indices
-        .as_chunks::<3>()
-        .0
-        .iter()
-        .filter_map(|tri| {
-            let [a, b, c] = tri.map(|i| mesh.positions[i as usize]);
-            let sides = [cross(a, b), cross(b, c), cross(c, a)];
-            if sides.iter().all(|d| *d > 0.0) || sides.iter().all(|d| *d < 0.0) {
-                Some(mesh.colors[tri[0] as usize])
-            } else {
-                None
-            }
-        })
-        .collect()
 }
 
 #[test]

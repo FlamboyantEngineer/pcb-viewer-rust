@@ -13,7 +13,10 @@ use ecad_model::layer::{Layer, LayerSpan};
 
 #[path = "support/coverage.rs"]
 mod coverage;
-use coverage::{coats, layer, square};
+#[path = "support/ink.rs"]
+mod ink;
+use coverage::coats;
+use ink::{layer, square};
 
 fn p(x: f64, y: f64) -> Point {
     Point::from_mm(x, y)

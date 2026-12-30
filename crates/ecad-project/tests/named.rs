@@ -303,6 +303,50 @@ fn a_part_is_compared_with_its_library() {
 }
 
 #[test]
+fn missing_via_lands_match_only_on_the_same_copper_layer() {
+    // PV-PRJ-9.2
+    let mut a = Board::new(4);
+    let mut via = Via::new(Point::ZERO, mm(0.6), mm(0.3));
+    via.layer_diameters = vec![(Layer::Copper(1), 0), (Layer::TOP_COPPER, mm(0.7))];
+    a.vias.push(via);
+    let mut b = a.clone();
+    b.vias[0].layer_diameters.reverse();
+    b.vias[0].layer_diameters[1].1 = mm(0.3);
+    assert_eq!(compare_footprints(&a, &b, 1000), []);
+    b.vias[0].layer_diameters[1].0 = Layer::Copper(2);
+    let changed = compare_footprints(&a, &b, 1000);
+    let via = Some(Owner::Via(0));
+    let owners: Vec<_> = changed.iter().map(|c| (c.left, c.right)).collect();
+    assert_eq!(owners, [(via, None), (None, via)]);
+}
+
+#[test]
+fn repeated_pad_numbers_pair_equal_pads_before_changed_ones() {
+    // PV-PRJ-9.1
+    let mut a = footprint();
+    for pad in &mut a.pads[3..] {
+        pad.number.clear();
+    }
+    let mut b = a.clone();
+    b.pads.reverse();
+    b.pads[1].position.x += mm(1.0);
+    b.pads[3].number = "7".to_owned();
+    let changed = compare_footprints(&a, &b, 1000);
+    let pads: Vec<_> = changed
+        .iter()
+        .map(|c| (c.pad.as_deref(), c.left, c.right))
+        .collect();
+    assert_eq!(
+        pads,
+        [
+            (Some("2"), Some(Owner::Pad(1)), None),
+            (Some(""), Some(Owner::Pad(3)), Some(Owner::Pad(1))),
+            (Some("7"), None, Some(Owner::Pad(3))),
+        ]
+    );
+}
+
+#[test]
 fn lines_across_the_whole_range_of_coordinates_are_compared() {
     // PV-PRJ-9.2
     let far = Point::new(i64::MAX / 2 + 9, 0);

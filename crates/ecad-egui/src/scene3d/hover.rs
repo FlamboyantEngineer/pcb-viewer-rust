@@ -601,6 +601,30 @@ mod tests {
     use pcb_scene3d::{Material, Scene};
     use std::collections::BTreeSet;
 
+    fn shown_body(body: Body, metal: Material, frames: usize) -> Scene3dView {
+        let scene = Scene {
+            materials: vec![metal],
+            meshes: vec![body],
+            ..Scene::default()
+        };
+        let part = Scene3dData::from_scene(&scene, &Board::default(), &mut NoModels);
+        let mut data = Scene3dData::default();
+        (data.append(&part, &Transform::IDENTITY, 1, 0)).unwrap();
+        let mut view = Scene3dView::new(Arc::new(data));
+        let ctx = Context::default();
+        for _ in 0..frames {
+            let input = egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(800.0, 600.0))),
+                ..egui::RawInput::default()
+            };
+            let mut out = ctx.run_ui(input, |ui| {
+                view.show(ui, &BTreeSet::new());
+            });
+            out.textures_delta.clear();
+        }
+        view
+    }
+
     /// PV-ASM-7.2
     #[test]
     fn a_pointer_over_many_holes_looks_at_the_edges_near_it_only() {
@@ -618,26 +642,7 @@ mod tests {
         }
         body.prism(&rings, -0.8, 0.8);
         let metal = Material::from_srgb_f32("metal", [0.7, 0.7, 0.75, 1.0], 0.9, 0.3);
-        let scene = Scene {
-            materials: vec![metal],
-            meshes: vec![body],
-            ..Scene::default()
-        };
-        let part = Scene3dData::from_scene(&scene, &Board::default(), &mut NoModels);
-        let mut data = Scene3dData::default();
-        (data.append(&part, &Transform::IDENTITY, 1, 0)).unwrap();
-        let mut view = Scene3dView::new(Arc::new(data));
-        let ctx = Context::default();
-        for _ in 0..2 {
-            let input = egui::RawInput {
-                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(800.0, 600.0))),
-                ..egui::RawInput::default()
-            };
-            let mut out = ctx.run_ui(input, |ui| {
-                view.show(ui, &BTreeSet::new());
-            });
-            out.textures_delta.clear();
-        }
+        let mut view = shown_body(body, metal, 2);
         let data = Arc::clone(&view.data);
         let topology = view.tools.finder.features.topology(&data, &data.meshes[0]);
         let topology = topology.topology;
@@ -670,24 +675,8 @@ mod tests {
         let mut body = Body::new("plate", 0);
         let ring = vec![[-50.0, -50.0], [50.0, -50.0], [50.0, 50.0], [-50.0, 50.0]];
         body.prism(&[ring], -0.8, 0.8);
-        let scene = Scene {
-            materials: vec![Material::from_srgb_f32("metal", [0.7; 4], 0.9, 0.3)],
-            meshes: vec![body],
-            ..Scene::default()
-        };
-        let part = Scene3dData::from_scene(&scene, &Board::default(), &mut NoModels);
-        let mut data = Scene3dData::default();
-        (data.append(&part, &Transform::IDENTITY, 1, 0)).unwrap();
-        let mut view = Scene3dView::new(Arc::new(data));
-        let ctx = Context::default();
-        let input = egui::RawInput {
-            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(800.0, 600.0))),
-            ..egui::RawInput::default()
-        };
-        let mut out = ctx.run_ui(input, |ui| {
-            view.show(ui, &BTreeSet::new());
-        });
-        out.textures_delta.clear();
+        let metal = Material::from_srgb_f32("metal", [0.7; 4], 0.9, 0.3);
+        let mut view = shown_body(body, metal, 1);
         // Rows of short lines on the left half, in an order that is not that of their numbers.
         let place = |i: u32| {
             let [x, y] = [i % 40, i / 40].map(f64::from);

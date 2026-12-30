@@ -1,7 +1,7 @@
 //! Helpers for checking which colours cover a point on a copper layer.
 
 use ecad_draw::tess::Mesh2;
-use ecad_draw::{DrawLayer, Item, LayerKind, Pt, Rgba};
+use ecad_draw::{Pt, Rgba};
 
 /// The colours of the triangles over `at`, one per coat.
 pub(super) fn coats(mesh: &Mesh2, at: Pt) -> Vec<Rgba> {
@@ -17,15 +17,4 @@ pub(super) fn coats(mesh: &Mesh2, at: Pt) -> Vec<Rgba> {
         })
         .map(|t| mesh.colors[t[0] as usize])
         .collect()
-}
-
-pub(super) fn layer(items: Vec<Item>) -> DrawLayer {
-    let red = Rgba::hex(0xff_0000);
-    let mut l = DrawLayer::new("top_copper", "c", LayerKind::Copper, red, true);
-    l.items = items;
-    l
-}
-
-pub(super) fn square(x: f32, y: f32, w: f32) -> Vec<Pt> {
-    vec![[x, y], [x + w, y], [x + w, y + w], [x, y + w]]
 }

@@ -15,24 +15,13 @@ use ecad_model::geometry::{
 };
 use ecad_model::layer::{Layer, LayerSpan, Side};
 
-/// Painted triangles of `mesh` under `at`, away from edges.
-fn coats(mesh: &Mesh2, at: Pt) -> usize {
-    let cross = |a: Pt, b: Pt| (b[0] - a[0]) * (at[1] - a[1]) - (at[0] - a[0]) * (b[1] - a[1]);
-    mesh.indices
-        .as_chunks::<3>()
-        .0
-        .iter()
-        .filter(|tri| {
-            let [a, b, c] = tri.map(|i| mesh.positions[i as usize]);
-            let sides = [cross(a, b), cross(b, c), cross(c, a)];
-            sides.iter().all(|d| *d > 0.0) || sides.iter().all(|d| *d < 0.0)
-        })
-        .count()
-}
+#[path = "support/coverage.rs"]
+mod coverage;
+use coverage::coats;
 
 fn copper_at(d: &Drawing, layer: Layer, at: Pt) -> bool {
     let mesh = Mesh2::board_layer(d.layer(&layer.key()).expect("layer drawn"));
-    coats(&mesh, at) > 0
+    !coats(&mesh, at).is_empty()
 }
 
 const PLANE: Layer = Layer::Copper(1);
@@ -155,11 +144,15 @@ fn an_island_zone_is_cut_out_of_the_outer_zone() {
     for (net, inside, outside) in [(gnd, false, true), (vcc, true, false)] {
         let [_, picked] = Mesh2::board_layer_split(layer, |i| i.net == Some(net));
         assert_eq!(
-            coats(&picked, [10.03, 10.02]) > 0,
+            !coats(&picked, [10.03, 10.02]).is_empty(),
             inside,
             "net {net} island"
         );
-        assert_eq!(coats(&picked, [2.03, 2.02]) > 0, outside, "net {net} ring");
+        assert_eq!(
+            !coats(&picked, [2.03, 2.02]).is_empty(),
+            outside,
+            "net {net} ring"
+        );
     }
 }
 
@@ -191,11 +184,15 @@ fn equal_priority_plane_islands_own_their_vias_in_both_orders() {
         for (net, inside) in [(host, false), (island, true)] {
             let [_, picked] = Mesh2::board_layer_split(layer, |i| i.net == Some(net));
             assert_eq!(
-                coats(&picked, [9.03, 9.02]) > 0,
+                !coats(&picked, [9.03, 9.02]).is_empty(),
                 inside,
                 "island, net {net}"
             );
-            assert_eq!(coats(&picked, [2.03, 2.02]) > 0, !inside, "host, net {net}");
+            assert_eq!(
+                !coats(&picked, [2.03, 2.02]).is_empty(),
+                !inside,
+                "host, net {net}"
+            );
         }
         b.zones.reverse();
     }
@@ -480,8 +477,15 @@ fn many_clear_runs_stay_local() {
     eprintln!("D4-6: {took:?}");
     assert!(took.as_secs_f32() < 20.0, "{took:?}");
     for (x, y) in [(0.0, 0.0), (57.0, 57.0), (30.0, 21.0)] {
-        assert!(coats(&mesh, [x + 0.23, y + 0.21]) > 0, "frame at {x},{y}");
-        assert_eq!(coats(&mesh, [x + 1.03, y + 1.02]), 0, "cleared at {x},{y}");
+        assert!(
+            !coats(&mesh, [x + 0.23, y + 0.21]).is_empty(),
+            "frame at {x},{y}"
+        );
+        assert_eq!(
+            coats(&mesh, [x + 1.03, y + 1.02]).len(),
+            0,
+            "cleared at {x},{y}"
+        );
     }
 }
 

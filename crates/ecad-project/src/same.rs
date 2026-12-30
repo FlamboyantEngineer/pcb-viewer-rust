@@ -1,9 +1,11 @@
 //! Whether two footprints are the same copper, holes and drawings.
 
+use std::collections::HashMap;
+
 use ecad_model::Owner;
-use ecad_model::board::{Board, Drill, Pad, PadKind};
-use ecad_model::geometry::{BBox, Contour, Coord, Point, Polygon};
-use ecad_model::layer::{Layer, Side};
+use ecad_model::board::{Board, Drill, KeepOut, Pad, PadKind, ViaMask, ViaProtection};
+use ecad_model::geometry::{BBox, Contour, Coord, Dash, Point, Polygon};
+use ecad_model::layer::{Layer, LayerSpan, Side};
 
 #[cfg(feature = "serde")]
 use serde::Serialize;
@@ -35,7 +37,18 @@ enum Look<'a> {
         paste: [bool; 2],
         plated: Option<bool>,
     },
-    Other(String),
+    Track(Layer, Coord),
+    Via(LayerSpan, [ViaMask; 2], ViaProtection),
+    Zone(Layer, Option<KeepOut>),
+    Graphic {
+        layer: Layer,
+        width: Coord,
+        dash: Dash,
+        filled: bool,
+        clear: bool,
+        keepout: Option<KeepOut>,
+    },
+    Hole(Option<LayerSpan>, bool),
 }
 
 /// An item with the lines around it on every layer, whatever they begin with and whichever way they go.
@@ -57,6 +70,13 @@ impl<'a> Item<'a> {
             bounds: lines.iter().flatten().flatten().copied().collect(),
             lines,
             margins: [None; 2],
+        }
+    }
+
+    fn number(&self) -> Option<&'a str> {
+        match self.look {
+            Look::Pad { number, .. } => Some(number),
+            _ => None,
         }
     }
 
@@ -133,36 +153,45 @@ fn pad<'a>(index: usize, pad: &'a Pad, layers: &[Layer]) -> Item<'a> {
 }
 
 /// All items but texts, pads first.
-fn items<'a>(footprint: &'a Board, layers: &[Layer]) -> Vec<Item<'a>> {
+fn items<'a>(footprint: &'a Board, layers: &[Layer]) -> impl Iterator<Item = Item<'a>> {
     let pads = footprint.pads.iter().enumerate();
-    let pads = pads.map(|(i, p)| pad(i, p, layers));
+    let pads = pads.map(move |(i, p)| pad(i, p, layers));
     let tracks = footprint.tracks.iter().enumerate().map(|(i, t)| {
-        let look = Look::Other(format!("{:?} {}", t.layer, t.width));
+        let look = Look::Track(t.layer, t.width);
         Item::new(Owner::Track(i), look, vec![t.shape.lines(CURVE)])
     });
-    let vias = footprint.vias.iter().enumerate().map(|(i, v)| {
-        let look = Look::Other(format!("{:?} {:?} {:?}", v.span, v.mask, v.protection));
-        let lands = layers.iter().filter_map(|&layer| v.land_on(layer));
-        let circles = lands.chain([v.drill]);
-        let circles = circles.map(|d| vec![ring(&Contour::circle(v.position, d / 2))]);
+    let vias = footprint.vias.iter().enumerate().map(move |(i, v)| {
+        let look = Look::Via(v.span, v.mask, v.protection);
+        // Keep an empty entry for a removed land so the layers still line up.
+        let lands = layers.iter().map(|&layer| v.land_on(layer));
+        let circle = |d| vec![ring(&Contour::circle(v.position, d / 2))];
+        let circles = lands
+            .chain([Some(v.drill)])
+            .map(|d| d.map(circle).unwrap_or_default());
         Item::new(Owner::Via(i), look, circles.collect())
     });
     let zones = footprint.zones.iter().enumerate().map(|(i, z)| {
-        let look = Look::Other(format!("{:?} {:?}", z.layer, z.keepout));
+        let look = Look::Zone(z.layer, z.keepout);
         let around = std::iter::once(&z.outline).chain(&z.holes).map(ring);
         Item::new(Owner::Zone(i), look, vec![around.collect()])
     });
     let graphics = footprint.graphics.iter().enumerate().map(|(i, g)| {
-        let style = (g.stroke.width, g.stroke.dash, g.filled, g.clear, g.keepout);
-        let look = Look::Other(format!("{:?} {style:?}", g.layer));
+        let look = Look::Graphic {
+            layer: g.layer,
+            width: g.stroke.width,
+            dash: g.stroke.dash,
+            filled: g.filled,
+            clear: g.clear,
+            keepout: g.keepout,
+        };
         Item::new(Owner::Graphic(i), look, vec![g.shape.lines(CURVE)])
     });
     let holes = footprint.holes.iter().enumerate().map(|(i, h)| {
-        let look = Look::Other(format!("{:?} {}", h.span, h.drill.plated));
+        let look = Look::Hole(h.span, h.drill.plated);
         Item::new(Owner::Hole(i), look, vec![hole(&h.drill, h.position, 0.0)])
     });
     let copper = pads.chain(tracks).chain(vias);
-    copper.chain(zones).chain(graphics).chain(holes).collect()
+    copper.chain(zones).chain(graphics).chain(holes)
 }
 
 /// What differs between two footprints, such as that of a library and that of a part that was taken
@@ -200,47 +229,45 @@ pub fn compare_footprints(left: &Board, right: &Board, tolerance: Coord) -> Vec<
     let tolerance = tolerance.max(0) as f64 + CURVE;
     let most = left.copper_layer_count.max(right.copper_layer_count);
     let layers = Board::new(most).copper_layers();
-    let lefts = items(left, &layers);
-    let mut rights: Vec<Option<Item<'_>>> = items(right, &layers).into_iter().map(Some).collect();
-    // Equal ones go together first, so that one that is missing does not look like changes of the others.
+    // Keep input order within a number, including pads with no number.
+    // Items other than pads share a separate list.
+    let mut by_number: HashMap<_, Vec<usize>> = HashMap::new();
+    let mut rights = Vec::new();
+    for item in items(right, &layers) {
+        by_number
+            .entry(item.number())
+            .or_default()
+            .push(rights.len());
+        rights.push(Some(item));
+    }
+    let mut take = |number: Option<&str>, matches: &dyn Fn(&Item<'_>) -> bool| {
+        let candidates = by_number.get(&number)?;
+        let &i = candidates
+            .iter()
+            .find(|&&i| rights[i].as_ref().is_some_and(matches))?;
+        rights[i].take().map(|item| item.owner)
+    };
+    // Pair equal items first. Only a number and an owner are needed after
+    // this pass, so keep just one left-hand outline at a time.
     let mut rest = Vec::new();
-    for item in lefts {
-        let same = |other: &&mut Option<Item<'_>>| {
-            other.as_ref().is_some_and(|o| item.is_same(o, tolerance))
-        };
-        match rights.iter_mut().find(same) {
-            Some(found) => *found = None,
-            None => rest.push(item),
+    for item in items(left, &layers) {
+        let number = item.number();
+        if take(number, &|other| item.is_same(other, tolerance)).is_none() {
+            rest.push((item.owner, number));
         }
     }
     let mut out = Vec::new();
-    for item in rest {
-        let Look::Pad { number, .. } = item.look else {
-            out.push(FootprintChange {
-                left: Some(item.owner),
-                right: None,
-                pad: None,
-            });
-            continue;
-        };
-        let named = |other: &&mut Option<Item<'_>>| {
-            let look = other.as_ref().map(|o| &o.look);
-            matches!(look, Some(Look::Pad { number: n, .. }) if *n == number)
-        };
-        let other = rights.iter_mut().find(named).and_then(Option::take);
+    for (owner, number) in rest {
         out.push(FootprintChange {
-            left: Some(item.owner),
-            right: other.map(|o| o.owner),
-            pad: Some(number.to_owned()),
+            left: Some(owner),
+            right: number.and_then(|n| take(Some(n), &|_| true)),
+            pad: number.map(str::to_owned),
         });
     }
     out.extend(rights.into_iter().flatten().map(|item| FootprintChange {
         left: None,
         right: Some(item.owner),
-        pad: match item.look {
-            Look::Pad { number, .. } => Some(number.to_owned()),
-            Look::Other(_) => None,
-        },
+        pad: item.number().map(str::to_owned),
     }));
     out
 }

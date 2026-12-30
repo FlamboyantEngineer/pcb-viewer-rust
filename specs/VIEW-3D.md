@@ -71,11 +71,14 @@ Sources: `scene3d.rs` and `scene3d/` in `crates/ecad-scene/src/` and in `crates/
   cut as closed bodies. `from_model` does so for one loaded model, whose meshes have the materials that they name. One
   that names none is gray, as on a board.
 - **2.15** `CpuMesh::id` names a mesh: the instance, the component and the number within it. The same
-  scene built again, filtered or loaded in steps gives the same names.
+  scene built again, filtered or loaded in steps gives the same names. Loading more meshes of the
+  current component continues after its last retained number, even when filtering left gaps.
+  If a saved mesh took the last possible number, new meshes use free numbers starting at zero.
 - **2.16** `Scene3dData::revision` changes with each build and stays through `filtered` and loading in
   steps. A host that knows two builds to be alike says so with `with_revision`.
 - **2.17** `append` puts another scene beside this one, moved and turned, with its own instance number. 0 and a
-  number that has an instance already are refused (`AssemblyError::InstanceTaken`).
+  number that has an instance already are refused (`AssemblyError::InstanceTaken`). A component offset
+  that would put a number out of range leaves the assembly unchanged (`AssemblyError::Range`).
 - **2.18** Values on the surfaces of a scene are in [FIELDS.md](FIELDS.md).
 - **2.19** `Scene3dData::instance_bounds` gives the box of an instance in the scene where it is now, and
   `instance_own_bounds` the one in its own frame, which no move changes. An instance without a mesh has none.

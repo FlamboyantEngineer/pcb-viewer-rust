@@ -44,10 +44,7 @@ fn press(h: &mut Harness, pos: Pos2, button: PointerButton) {
     }
 }
 
-/// PV-V2D-1.7: the pointer goes through what may not be picked, to what lies under it.
-#[test]
-fn owners_that_may_not_be_picked_are_transparent() {
-    // The first part is on the bottom, so the second one: pads at x 9 and 11, a track from 11.
+fn zoomed_board() -> (Board, Harness, DrawingView) {
     let b = board(4, 1);
     let mut h = Harness::new();
     let mut v = board_view(&b);
@@ -57,6 +54,14 @@ fn owners_that_may_not_be_picked_are_transparent() {
         scale: 60.0,
         mirrored: false,
     };
+    (b, h, v)
+}
+
+/// PV-V2D-1.7: the pointer goes through what may not be picked, to what lies under it.
+#[test]
+fn owners_that_may_not_be_picked_are_transparent() {
+    // The first part is on the bottom, so the second one: pads at x 9 and 11, a track from 11.
+    let (_, mut h, mut v) = zoomed_board();
     let at = WINDOW.center();
     h.hover(at.x, at.y);
     show(&mut h, &mut v, &[]);
@@ -278,15 +283,7 @@ fn shown_texts(h: &mut Harness, v: &mut DrawingView, overlays: &[Overlay]) -> Ve
 /// face looked at, and under the overlays.
 #[test]
 fn pad_labels_follow_zoom_side_visibility_and_the_window() {
-    let b = board(4, 1);
-    let mut h = Harness::new();
-    let mut v = board_view(&b);
-    show(&mut h, &mut v, &[]);
-    v.camera = Camera2d {
-        center: [11.0, 3.0],
-        scale: 60.0,
-        mirrored: false,
-    };
+    let (b, mut h, mut v) = zoomed_board();
     let count = |texts: &[String], what: &str| texts.iter().filter(|t| *t == what).count();
     let without = shown_texts(&mut h, &mut v, &[]);
     v.pad_labels = Some(Arc::new(ViewPadLabels::of(&b)));
