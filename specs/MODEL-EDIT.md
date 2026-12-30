@@ -57,6 +57,8 @@ Sources: `crates/pcb-scene3d/src/{edit,feature}.rs`, `edit/`, `step/{source,text
 - **2.8** With the feature `serde` all of an `Inventory` and of what is fetched can be saved and read. Names are in snake case
   (`missing_face`), and `name` of a plain enumeration gives the same. A surface or a curve has its name in `kind`. A feature is
   its text (`face #12`), which `Feature` parses.
+- **2.9** A body that an AP242 file has as triangles alone (PV-MOD-3.15) is a body of the kind `Triangles`. Its faces are listed and
+  recoloured, and not edited in parts; `ReplaceModel` works. A compressed file is edited unpacked.
 
 ## PV-REPAIR-3 Edits
 

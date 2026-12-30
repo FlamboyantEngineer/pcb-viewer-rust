@@ -1045,15 +1045,16 @@ pub enum ModelFormat {
 }
 
 impl ModelFormat {
-    /// Guesses the format from a file name's extension (case-insensitive): `step`/`stp`,
-    /// `igs`/`iges`, `wrl`/`vrml`, `gltf`/`glb`, `stl`, `obj`, and the gzip-compressed `stpz` (STEP) and
-    /// `wrz` (VRML) that KiCad also reads and `pcb-scene3d` inflates. Anything else
-    /// is `Unknown`.
+    /// Guesses the format from a file name's extension (case-insensitive): `step`/`stp`/`p21`,
+    /// `igs`/`iges`, `wrl`/`vrml`, `gltf`/`glb`, `stl`, `obj`, and the compressed `stpz`/`stepz` and `stpa` (STEP) and
+    /// `wrz` (VRML) that `pcb-scene3d` unpacks. A `gz` behind another extension is looked through, as in
+    /// `part.stp.gz`. Anything else is `Unknown`.
     pub fn from_path(path: &str) -> Self {
         let lower = path.to_ascii_lowercase();
-        let ext = lower.rsplit('.').next().unwrap_or("");
+        let name = lower.strip_suffix(".gz").unwrap_or(&lower);
+        let ext = name.rsplit('.').next().unwrap_or("");
         match ext {
-            "step" | "stp" | "stpz" => ModelFormat::Step,
+            "step" | "stp" | "p21" | "stpz" | "stepz" | "stpa" => ModelFormat::Step,
             "igs" | "iges" => ModelFormat::Iges,
             "wrl" | "vrml" | "wrz" => ModelFormat::Wrl,
             "gltf" | "glb" => ModelFormat::Gltf,
@@ -3732,7 +3733,13 @@ mod model_tests {
             ("b.glb", ModelFormat::Gltf),
             ("b.stl", ModelFormat::Stl),
             ("b.obj", ModelFormat::Obj),
-            ("b.stpz", ModelFormat::Step),
+            ("b.stpZ", ModelFormat::Step),
+            ("b.stepz", ModelFormat::Step),
+            ("b.stpA", ModelFormat::Step),
+            ("b.p21", ModelFormat::Step),
+            ("b.STP.gz", ModelFormat::Step),
+            ("b.gz", ModelFormat::Unknown),
+            ("b.stpx", ModelFormat::Unknown),
             ("b.WRZ", ModelFormat::Wrl),
             ("b", ModelFormat::Unknown),
         ] {

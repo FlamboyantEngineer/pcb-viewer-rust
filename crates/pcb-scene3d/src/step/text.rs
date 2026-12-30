@@ -383,6 +383,22 @@ impl<'a> Found<'a> {
         at.map_or("", |at| &self.text[self.spans[at].1.clone()])
     }
 
+    /// The text before the first entity.
+    pub(crate) fn head(&self) -> &'a str {
+        let first = self.spans.iter().map(|(_, span)| span.start).min();
+        &self.text[..first.unwrap_or(0)]
+    }
+
+    /// What says that one of these shapes is that of a product.
+    pub(crate) fn definitions_of(&self, shapes: &[u64]) -> BTreeSet<u64> {
+        let is_one = |statement: &str| {
+            kind_of(statement) == "SHAPE_DEFINITION_REPRESENTATION"
+                && matches!(outer_names(statement)[..], [_, shape] if shapes.contains(&shape))
+        };
+        let found = self.all().filter(|(_, statement)| is_one(statement));
+        found.map(|(id, _)| id).collect()
+    }
+
     /// The greatest id.
     pub(crate) fn last(&self) -> u64 {
         self.spans.last().map_or(0, |(id, _)| *id)
@@ -432,6 +448,7 @@ impl<'a> Found<'a> {
                 "ADVANCED_BREP_SHAPE_REPRESENTATION"
                     | "MANIFOLD_SURFACE_SHAPE_REPRESENTATION"
                     | "FACETED_BREP_SHAPE_REPRESENTATION"
+                    | "TESSELLATED_SHAPE_REPRESENTATION"
             )
         };
         let shapes = self.all().filter(move |(_, statement)| is_shape(statement));

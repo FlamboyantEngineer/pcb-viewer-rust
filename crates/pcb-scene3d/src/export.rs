@@ -1,4 +1,4 @@
-//! Boards and models as one STEP file (AP214) for CAD programs.
+//! Boards and models as one STEP file (AP214 or AP242) for CAD programs.
 //!
 //! [`StepAssembly`] puts parts at their places, as an assembly in which a part that is used often is there once.
 //! A STEP file goes in as it is, with its exact surfaces and colours. Other models go in as flat faces.
@@ -39,6 +39,41 @@ use crate::loaders::ModelError;
 
 pub use assembly::{GroupId, PartId, StepAssembly};
 pub use holes::{HoleFilter, HoleKind, hole_kind};
+
+/// The application protocol of ISO 10303 that a file is written for. The entities are the same, for all that is written
+/// here is in both.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Protocol {
+    /// AP214, automotive design, which every CAD program reads.
+    #[default]
+    Ap214,
+    /// AP242, managed model based 3D engineering, which took the place of AP203 and AP214.
+    Ap242,
+}
+
+impl Protocol {
+    /// What the header of a file has.
+    pub(crate) fn schema(self) -> &'static str {
+        match self {
+            Self::Ap214 => "AUTOMOTIVE_DESIGN { 1 0 10303 214 1 1 1 1 }",
+            Self::Ap242 => {
+                "AP242_MANAGED_MODEL_BASED_3D_ENGINEERING_MIM_LF { 1 0 10303 442 1 1 4 }"
+            }
+        }
+    }
+
+    /// Its name in the data, that of its schema there, and the year.
+    pub(crate) fn context(self) -> (&'static str, &'static str, u32) {
+        match self {
+            Self::Ap214 => ("automotive design", "automotive_design", 2000),
+            Self::Ap242 => (
+                "managed model based 3d engineering",
+                "ap242_managed_model_based_3d_engineering",
+                2014,
+            ),
+        }
+    }
+}
 
 /// How much copper a board has in the file.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]

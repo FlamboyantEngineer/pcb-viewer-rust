@@ -11,8 +11,8 @@ use super::EditError;
 use super::overlap::reaches;
 use super::reason::Obstacle;
 use crate::Material;
+use crate::archive::unpacked;
 use crate::feature::{Feature, FeatureRef, Revision};
-use crate::gzip::unpacked;
 use crate::loaders::{LoadedModel, ModelError, ReadOptions, read_bytes_with, sniff_format};
 use crate::math::{IDENTITY, Mat4, apply, cross, dot, sub};
 use crate::mesh::Mesh;
@@ -256,7 +256,10 @@ impl Model {
         let mut out = Inventory {
             revision: self.revision,
             format: self.format,
-            has_exact_geometry: self.source().is_some(),
+            has_exact_geometry: self.source().is_some_and(|s| {
+                let mut bodies = s.bodies().values();
+                bodies.any(|b| b.kind != BodyKind::Triangles)
+            }),
             mm_per_unit: 1.0,
             totals: self.totals()?,
             bodies: Vec::new(),
@@ -528,12 +531,16 @@ fn can_be_shown(model: &LoadedModel) -> bool {
 
 /// Whether every edge of a body has a face on both sides.
 pub(super) fn is_closed(source: &Source, body: u64) -> bool {
-    let shells = source.bodies().get(&body).map_or(&[][..], |b| &b.shells);
-    shells.iter().all(|shell| {
-        let uses = source.uses(*shell, &BTreeSet::new());
-        uses.values()
-            .all(|u| matches!(u[..], [(_, a), (_, b)] if a != b))
-    })
+    let Some(read) = source.bodies().get(&body) else {
+        return true;
+    };
+    // Triangles do not say which edges they share.
+    read.kind != BodyKind::Triangles
+        && read.shells.iter().all(|shell| {
+            let uses = source.uses(*shell, &BTreeSet::new());
+            uses.values()
+                .all(|u| matches!(u[..], [(_, a), (_, b)] if a != b))
+        })
 }
 
 /// The triangles of a body in its own coordinates, each with its face.

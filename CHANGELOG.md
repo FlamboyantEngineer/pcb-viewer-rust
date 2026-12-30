@@ -9,6 +9,13 @@ The 3D scenes, alignment and measuring are in the new crate `ecad-scene`, which 
 `ecad-egui` has the same types under their old paths, so no import changes. The tools of the 3D view have one
 protocol, and what it reports can grow without breaking a program.
 
+### AP242 and compressed STEP
+
+STEP files with the triangles of AP242 are read, also without exact surfaces. `pcb_scene3d::archive` unpacks `.stpZ` files (ZIP and
+gzip) and `.stpA` assemblies for all readers and writes `.stpZ`. `StepAssembly::protocol` writes AP242.
+`ModelFormat::from_path` takes `.p21`, `.stepz`, `.stpa` and names that end in `.gz`. `MODEL_EXTENSIONS` has twelve
+entries. See PV-MOD-9 in [MODELS.md](specs/MODELS.md).
+
 ### The diameter of one pick
 
 In Measure mode one pick of a round edge or wall shows its diameter and radius, whatever is measured. `MeasureState::radius` and

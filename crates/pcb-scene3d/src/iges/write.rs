@@ -1,4 +1,4 @@
-//! Writes shells as a STEP file (AP214): closed ones as solids, the others as surface models.
+//! Writes shells as a STEP file (AP214, or AP242 where it is asked for): closed ones as solids, the others as surface models.
 
 use std::collections::HashMap;
 use std::fmt::Write as _;
@@ -9,6 +9,7 @@ use super::entities::Face;
 use super::sew::{Edge, Shell};
 use super::spline::{Knots, Weighted, is_same, plain};
 use super::surface::Surface;
+use crate::export::Protocol;
 use crate::math::{cross, length, normalize};
 use crate::step::source::Frame;
 use crate::step::text::{exact, string};
@@ -45,6 +46,8 @@ pub(crate) struct Entities {
     pub text: String,
     /// The highest id.
     pub last: u64,
+    /// What it is written for.
+    pub protocol: Protocol,
 }
 
 impl Entities {
@@ -57,6 +60,16 @@ impl Entities {
     /// An entity with an id that its caller has counted in [`Self::last`].
     pub(crate) fn write(&mut self, id: u64, entity: &str) {
         let _ = writeln!(self.text, "#{id}={entity};");
+    }
+
+    /// What the products of the file are described by.
+    pub(crate) fn application(&mut self) -> u64 {
+        let (name, schema, year) = self.protocol.context();
+        let app = self.add(&format!("APPLICATION_CONTEXT('{name}')"));
+        self.add(&format!(
+            "APPLICATION_PROTOCOL_DEFINITION('international standard','{schema}',{year},#{app})"
+        ));
+        app
     }
 
     /// The context of shapes in millimetres and radians.
@@ -78,9 +91,10 @@ impl Entities {
         let head = format!(
             "ISO-10303-21;\nHEADER;\nFILE_DESCRIPTION(({}),'2;1');\n\
              FILE_NAME({},'1970-01-01T00:00:00',(''),(''),'pcb-scene3d','pcb-scene3d','');\n\
-             FILE_SCHEMA(('AUTOMOTIVE_DESIGN {{ 1 0 10303 214 1 1 1 1 }}'));\nENDSEC;\nDATA;\n",
+             FILE_SCHEMA(('{}'));\nENDSEC;\nDATA;\n",
             quoted(about),
-            quoted(name)
+            quoted(name),
+            self.protocol.schema()
         );
         // In place, for a board with all its copper takes hundreds of megabytes.
         let mut text = self.text;
@@ -391,10 +405,7 @@ pub(crate) fn write(
         known: HashMap::new(),
     };
     let title = quoted(name);
-    let app = w.add("APPLICATION_CONTEXT('automotive design')");
-    w.add(&format!(
-        "APPLICATION_PROTOCOL_DEFINITION('international standard','automotive_design',2000,#{app})"
-    ));
+    let app = w.out.application();
     let context = w.add(&format!("PRODUCT_CONTEXT('',#{app},'mechanical')"));
     let product = w.add(&format!("PRODUCT({title},{title},'',(#{context}))"));
     w.add(&format!(
