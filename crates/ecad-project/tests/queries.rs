@@ -413,6 +413,63 @@ fn a_generated_net_cannot_take_another_schematic_nets_name() {
 }
 
 #[test]
+fn a_bare_board_net_matches_the_original_name_even_when_the_row_has_an_alias() {
+    // PV-PRJ-4.2, 7.2: the board retains its old net after moving the pins.
+    let mut design = linked();
+    let generated = "Net-(R1-Pad2)";
+    let alias = "Net-(R2-Pad1)";
+    design.board.as_mut().unwrap().nets[3].name = generated.into();
+    let index = DesignIndex::new(&design, &Project::analyze(&design, None));
+    let mut matches = index
+        .net_rows()
+        .iter()
+        .filter(|r| r.name == alias || r.name == generated);
+    let row = matches.next().unwrap();
+    assert_eq!(matches.next(), None);
+    assert_eq!(row.schematic_name.as_deref(), Some(generated));
+    assert_eq!(row.board_names, [alias, generated]);
+    assert_eq!(index.board_nets(generated), [0, 3]);
+    assert_eq!(index.board_nets(alias), [0, 3]);
+}
+
+#[test]
+fn an_isolated_pin_name_is_reserved_even_though_it_is_not_a_wired_net() {
+    // PV-PRJ-4.2, 4.3: a stale board name must not produce two rows with one title.
+    let mut design = linked();
+    let isolated = "unconnected-(R3-Pad1)";
+    design.board.as_mut().unwrap().nets[0].name = isolated.into();
+    let rows = Project::analyze(&design, None).net_rows();
+    let mut matching = rows.iter().filter(|r| r.name == isolated);
+    assert_eq!(matching.next().unwrap().designators, ["R3"]);
+    assert_eq!(matching.next(), None);
+    let wired = rows.iter().find(|r| r.name == "Net-(R1-Pad2)").unwrap();
+    assert_eq!(wired.board_names, [isolated]);
+    assert_eq!(wired.designators, ["R1", "R2"]);
+}
+
+#[test]
+fn swapped_generated_names_do_not_merge_their_pins_or_board_selections() {
+    // PV-PRJ-4.2, 7.2: each schematic name is the other net's board name.
+    let mut design = linked();
+    let sheet = &mut design.schematic.as_mut().unwrap().sheets[0];
+    sheet.labels.clear();
+    sheet.symbols.push(symbol("R4", &[("1", at(0, 0))]));
+    let one = "Net-(R1-Pad1)";
+    let two = "Net-(R1-Pad2)";
+    let board = design.board.as_mut().unwrap();
+    board.nets[0].name = one.into();
+    board.nets[1].name = two.into();
+    let index = DesignIndex::new(&design, &Project::analyze(&design, None));
+    let row = |name: &str| index.net_rows().iter().find(|r| r.name == name).unwrap();
+    assert_eq!(row(one).designators, ["R1", "R4"]);
+    assert_eq!(row(two).designators, ["R1", "R2"]);
+    assert_eq!(index.board_nets(one), [1]);
+    assert_eq!(index.board_nets(two), [0]);
+    assert_eq!(index.shown_net(0), Some(two));
+    assert_eq!(index.shown_net(1), Some(one));
+}
+
+#[test]
 fn a_split_pin_keeps_board_names_in_first_seen_order_and_appears_once() {
     // PV-PRJ-4.1, 4.2
     let mut project = Project::analyze(&linked(), None);
@@ -679,6 +736,10 @@ fn texts_name_parts_pins_and_nets() {
         ],
     );
     check("see /Power now", &[]);
+    check(&format!("{}µC1", "-".repeat(4096)), &[("µC1", part("µC1"))]);
+    // The longest possible match can end inside a UTF-8 character.
+    check("/Power Supply/ENµ", &[]);
+    check("/Power Supply/Eµ C1", &[("C1", part("C1"))]);
     assert_eq!(DesignIndex::default().next_mention("U1"), None);
 }
 
@@ -961,6 +1022,34 @@ fn an_unknown_variant_is_an_error_and_says_what_there_is() {
     let text = "The design has no variant Lit. It has Lite, Prod. The parts are as drawn.";
     assert_eq!(found("Lit"), (None, vec![text.to_owned()]));
     assert_eq!(Project::analyze(&design, None).variant, None);
+}
+
+#[test]
+fn a_large_split_reports_each_board_net_in_first_seen_order_and_keeps_the_majority() {
+    // PV-PRJ-5.6: the second side gains a majority only after every side has appeared.
+    let mut project = Project::analyze(&linked(), None);
+    let seed = project
+        .pins
+        .iter()
+        .find(|p| p.schematic_net.as_deref() == Some("VCC"))
+        .unwrap();
+    let order = (0..256).rev();
+    project.pins = order
+        .clone()
+        .chain([254, 254])
+        .map(|side| {
+            let mut pin = seed.clone();
+            pin.board_net = Some(format!("P{side}"));
+            pin
+        })
+        .collect();
+    let checks = project.net_mismatches();
+    assert_eq!(checks.len(), 1);
+    let check = &checks[0];
+    let names = order.map(|side| format!("P{side}")).collect::<Vec<_>>();
+    assert_eq!(check.nets[0], "VCC");
+    assert_eq!(check.nets[1..], names);
+    assert_eq!(check.pins, (0..256).filter(|&i| i != 1).collect::<Vec<_>>());
 }
 
 #[test]

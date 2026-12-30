@@ -1,6 +1,6 @@
 //! Whether schematic and board connect the same pins.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 
 use ecad_model::Severity;
 
@@ -19,14 +19,24 @@ fn broken<'a>(
     nets: impl Fn(&'a PinRow) -> (Option<&'a String>, Option<&'a String>),
 ) -> BTreeMap<&'a str, Sides<'a>> {
     let mut out: BTreeMap<&str, Sides<'_>> = BTreeMap::new();
+    // Most nets agree. Index only the additional sides of a split or join,
+    // so finding each pin's group never scans every side of a large net.
+    let mut extra = HashMap::new();
     for (i, pin) in pins.iter().enumerate() {
         let (Some(net), Some(other)) = nets(pin) else {
             continue;
         };
         let sides = out.entry(net).or_default();
-        match sides.iter_mut().find(|(name, _)| name == other) {
-            Some((_, pins)) => pins.push(i),
+        match sides.first_mut() {
             None => sides.push((other, vec![i])),
+            Some((first, pins)) if *first == other.as_str() => pins.push(i),
+            Some(_) => {
+                let side = extra.entry((net, other)).or_insert_with(|| {
+                    sides.push((other, Vec::new()));
+                    sides.len() - 1
+                });
+                sides[*side].1.push(i);
+            }
         }
     }
     out.retain(|_, sides| sides.len() > 1);

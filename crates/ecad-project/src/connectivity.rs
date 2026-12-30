@@ -210,14 +210,19 @@ struct NetName {
 // Repeated contacts of the same port count as one spelling.
 fn port_aliases<'a>(
     rules: NetRules,
+    parent: &Sheet,
     pins: &'a [NetLabel],
     child: &'a Sheet,
 ) -> HashMap<&'a str, &'a str> {
     fn spellings<'a>(
+        sheet: &Sheet,
         labels: impl Iterator<Item = &'a NetLabel>,
     ) -> HashMap<String, Option<&'a str>> {
         let mut names = HashMap::new();
         for label in labels {
+            if sheet.masked(label.text.position) {
+                continue;
+            }
             let name = label.text.text.as_str();
             names
                 .entry(name.to_ascii_uppercase())
@@ -235,12 +240,13 @@ fn port_aliases<'a>(
         return HashMap::new();
     }
     let ports = spellings(
+        child,
         child
             .labels
             .iter()
             .filter(|l| l.kind == LabelKind::Hierarchical),
     );
-    spellings(pins.iter())
+    spellings(parent, pins.iter())
         .into_iter()
         .filter_map(|(key, entry)| {
             let entry = entry?;
@@ -533,7 +539,14 @@ fn nets_by(schematic: &Schematic, rules: NetRules, notes: &mut Notes) -> Vec<Sch
             .zip(&children)
             .map(|(s, child)| {
                 child
-                    .map(|id| port_aliases(rules, &s.pins, &schematic.sheets[instances[id].sheet]))
+                    .map(|id| {
+                        port_aliases(
+                            rules,
+                            sheet,
+                            &s.pins,
+                            &schematic.sheets[instances[id].sheet],
+                        )
+                    })
                     .unwrap_or_default()
             })
             .collect();
@@ -834,20 +847,25 @@ pub fn label_links(design: &Design, instance: usize, label: LabelRef) -> Vec<(us
             let Some(l) = sheet.labels.get(label) else {
                 return out;
             };
+            if sheet.masked(l.text.position) {
+                return out;
+            }
             let name = &l.text.text;
             match l.kind {
                 LabelKind::Hierarchical => {
                     if let (Some(parent), Some(sym)) = (inst.parent, inst.symbol)
-                        && let Some(ss) = schematic
+                        && let Some(parent_sheet) = schematic
                             .instances
                             .get(parent)
                             .and_then(|p| schematic.sheets.get(p.sheet))
-                            .and_then(|s| s.sheet_symbols.get(sym))
+                        && let Some(ss) = parent_sheet.sheet_symbols.get(sym)
                     {
-                        let aliases = port_aliases(rules, &ss.pins, sheet);
+                        let aliases = port_aliases(rules, parent_sheet, &ss.pins, sheet);
                         for (pi, p) in ss.pins.iter().enumerate() {
                             let entry = p.text.text.as_str();
-                            if aliases.get(entry).copied().unwrap_or(entry) == name {
+                            if aliases.get(entry).copied().unwrap_or(entry) == name
+                                && !parent_sheet.masked(p.text.position)
+                            {
                                 out.push((
                                     parent,
                                     LabelRef::SheetPin {
@@ -876,6 +894,7 @@ pub fn label_links(design: &Design, instance: usize, label: LabelRef) -> Vec<(us
                             if (ii, li) != (instance, label)
                                 && scope(ol.kind) == scope(l.kind)
                                 && &ol.text.text == name
+                                && !other_sheet.masked(ol.text.position)
                             {
                                 out.push((ii, LabelRef::Label { label: li }));
                             }
@@ -889,13 +908,19 @@ pub fn label_links(design: &Design, instance: usize, label: LabelRef) -> Vec<(us
             let Some(p) = sheet.sheet_symbols.get(si).and_then(|s| s.pins.get(pin)) else {
                 return out;
             };
+            if sheet.masked(p.text.position) {
+                return out;
+            }
             if let Some(child) = child_instance(schematic, instance, si) {
                 let target = &schematic.sheets[schematic.instances[child].sheet];
-                let aliases = port_aliases(rules, &sheet.sheet_symbols[si].pins, target);
+                let aliases = port_aliases(rules, sheet, &sheet.sheet_symbols[si].pins, target);
                 let entry = p.text.text.as_str();
                 let port = aliases.get(entry).copied().unwrap_or(entry);
                 for (li, l) in target.labels.iter().enumerate() {
-                    if l.kind == LabelKind::Hierarchical && l.text.text == port {
+                    if l.kind == LabelKind::Hierarchical
+                        && l.text.text == port
+                        && !target.masked(l.text.position)
+                    {
                         out.push((child, LabelRef::Label { label: li }));
                     }
                 }

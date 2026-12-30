@@ -26,7 +26,7 @@ Sources: `crates/ecad-project/src/connectivity.rs` and its neighbours. Tests:
 - **2.3** A hierarchical label joins the sheet entry of the same name on the sheet symbol that places
   the instance. The members of a bus entry join only through such a label.
 - **2.4** Names match exactly. With `NetRules::ports_ignore_case` (Altium) a sheet entry also matches a port
-  in another letter case when that match is unique.
+  in another letter case when that match is unique among the unmasked entries and ports at that sheet boundary.
 - **2.5** With `NetRules::ported_supply_is_local` (Altium) a supply wired to a port of a child sheet is local to that
   sheet.
 - **2.6** A hidden pin joins the global net in `hidden_net`. Without one, a hidden power input joins the
@@ -116,7 +116,8 @@ Sources: `crates/ecad-project/src/connectivity.rs` and its neighbours. Tests:
 
 - **5.1** `label_links` lists where a label, port or sheet entry of a design leads on other sheets.
   A global label also leads to the supplies of its name, and back.
-  It uses the rules of the design, as project analysis does.
+  It uses the rules of the design, as project analysis does. A masked label or entry gives no links
+  and is never a target.
 - **5.2** `child_instance` gives the sheet instance behind a sheet symbol.
 - **5.3** Each net lists its wires and labels with their sheet instance, so that a view can highlight
   it.

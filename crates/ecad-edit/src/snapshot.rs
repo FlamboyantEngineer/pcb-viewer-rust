@@ -55,7 +55,7 @@ pub struct Snapshot {
 #[cfg_attr(feature = "serde", serde(rename_all = "snake_case"))]
 #[non_exhaustive]
 pub enum Area {
-    /// Outline, stack-up, plating and finish. One item.
+    /// Outline, stack-up, plating, finish and jumpers. One item.
     Board,
     /// Parts.
     Components,
@@ -67,7 +67,7 @@ pub enum Area {
     Nets,
     /// Pads.
     Pads,
-    /// The rules. One item.
+    /// Rules, differential pairs and xSignals. One item.
     Rules,
     /// Texts.
     Texts,
@@ -238,6 +238,35 @@ impl Snapshot {
         self == other || self.content() == other.content()
     }
 
+    // Net indices are local to a reading. Keep rule order for tied priorities,
+    // but compare the members of each scope by name, including after a reorder.
+    fn rules_key(&self) -> u64 {
+        let net = |id| self.net(Some(id)).ok_or(id);
+        let pairs = self.board.diff_pairs.iter().map(|p| {
+            let members = (net(p.positive), net(p.negative));
+            hashed(&(&p.name, members, &p.classes, p.source))
+        });
+        let lengths: Vec<_> = self
+            .board
+            .length_rules
+            .iter()
+            .map(|rule| {
+                let mut members: Vec<_> = rule.nets.iter().copied().map(net).collect();
+                members.sort_unstable();
+                let mut signals: Vec<_> = rule.xsignals.iter().collect();
+                signals.sort_unstable();
+                let scope = (&rule.name, &rule.scope, signals, members);
+                let length = (rule.min, rule.target, rule.max, rule.tolerance);
+                let delay = (rule.min_delay_ps, rule.max_delay_ps);
+                let mode = (rule.kind, rule.within_pairs, rule.enabled, rule.priority);
+                hashed(&(scope, length, delay, mode))
+            })
+            .collect();
+        // Signal order is incidental, but the pins of each signal describe its path.
+        let signals = self.board.xsignals.iter().map(hashed);
+        hashed(&(&self.rules, lengths, sorted(pairs), sorted(signals)))
+    }
+
     /// [`Snapshot::content`] without some items.
     pub(crate) fn content_except(&self, except: &Except) -> Content {
         let b = &self.board;
@@ -255,8 +284,23 @@ impl Snapshot {
             hashed(&(place, self.net(e.net)))
         });
         let plating = (sorted(edges), &b.plating);
-        add(Area::Board, vec![hashed(&(shape, look, stack, plating))]);
-        add(Area::Rules, vec![hashed(&(&self.rules, &b.length_rules))]);
+        let jumpers = b.jumpers.iter().map(|jumper| {
+            let pads = jumper.pads.iter().map(|&id| {
+                let Some(pad) = b.pads.get(id) else {
+                    return hashed(&("missing", id));
+                };
+                // A moved part's placement is checked separately with a rounding allowance.
+                if let Some(part) = pad.component.filter(|i| except.parts.contains(i)) {
+                    let owner = id_at(&self.ids.components, part);
+                    return hashed(&(owner, &pad.number, self.net(pad.net)));
+                }
+                self.pad_key(id)
+            });
+            hashed(&(jumper.drawn, sorted(pads)))
+        });
+        let board = (shape, look, stack, plating, sorted(jumpers));
+        add(Area::Board, vec![hashed(&board)]);
+        add(Area::Rules, vec![self.rules_key()]);
         let nets = b.nets.iter().enumerate();
         let nets = nets.filter(|(i, _)| !except.nets.contains(i));
         let nets = nets.map(|(_, n)| hashed(&(&n.name, &n.class, &n.classes)));

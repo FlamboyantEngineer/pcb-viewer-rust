@@ -94,7 +94,9 @@ Sources: `crates/pcb-scene3d/src/nearest.rs`, `measure.rs` and `measure/` in `cr
   diameter and the radius in the color of the picks until the pick is dropped or the dimension is complete. The next pick goes
   on as it does without it, and a radius to keep is a dimension of the quantity `Radius`. Something that is not round, or
   `Ambiguous`, has none, and that is no problem to tell. Where a point was picked, a window of its own says with
-  `MeasureSession::click_on` which face or edge it is on.
+  `MeasureSession::click_on` which face or edge it is on. The radius follows the picked
+  part when it moves and goes away if the pick stops applying. Hiding a part hides its
+  picks and dimensions, including the radius, while keeping their values.
 - **4.5** `Measurement::text` writes the diameter and `radius_text` the radius, each with the digits that its own tolerance
   leaves. The picture has both.
 

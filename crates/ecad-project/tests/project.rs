@@ -6,7 +6,7 @@ use ecad_model::board::{Board, Component, Pad};
 use ecad_model::geometry::{Point, mm};
 use ecad_model::schematic::UnitBody;
 use ecad_model::schematic::{
-    LabelKind, LabelShape, NetLabel, Pin, SchSymbol, Schematic, Sheet, SheetSymbol,
+    LabelKind, LabelShape, NetLabel, Pin, SchArea, SchSymbol, Schematic, Sheet, SheetSymbol,
 };
 use ecad_model::{AlternatePart, Design, SourceFormat, Variant, VariantPart};
 use ecad_project::{Project, Reconciliation};
@@ -1230,11 +1230,29 @@ fn unannotated_placements_count_apart_and_duplicates_are_reported() {
     assert!(ambiguous.is_empty(), "{ambiguous:?}");
 }
 
+fn compile_mask(a: Point, b: Point, collapsed: bool) -> SchArea {
+    use ecad_model::geometry::{Contour, Fill, Polygon, Shape, Stroke};
+    use ecad_model::schematic::{SchAreaKind, SchGraphic};
+    SchArea {
+        kind: SchAreaKind::CompileMask,
+        graphic: SchGraphic {
+            shape: Shape::Rect {
+                min: a,
+                max: b,
+                corner_radius: 0,
+            },
+            stroke: Stroke::default(),
+            fill: Fill::None,
+        },
+        region: Polygon::simple(Contour::rect(a, b)),
+        parameters: BTreeMap::new(),
+        collapsed,
+    }
+}
+
 /// MD3: what lies inside an Altium compile mask is not compiled.
 #[test]
 fn compile_masked_symbols_wires_and_labels_are_left_out() {
-    use ecad_model::geometry::{Contour, Fill, Polygon, Shape, Stroke};
-    use ecad_model::schematic::{SchArea, SchAreaKind, SchGraphic};
     let mut s = sheet("root");
     s.symbols
         .push(resistor("R1", "10k", p(0.0, 0.0), p(10.0, 0.0)));
@@ -1249,21 +1267,7 @@ fn compile_masked_symbols_wires_and_labels_are_left_out() {
     s.labels
         .push(label(LabelKind::Local, "MASKED", p(48.0, 0.0)));
     let (a, b) = (p(40.0, -10.0), p(70.0, 10.0));
-    s.areas.push(SchArea {
-        kind: SchAreaKind::CompileMask,
-        graphic: SchGraphic {
-            shape: Shape::Rect {
-                min: a,
-                max: b,
-                corner_radius: 0,
-            },
-            stroke: Stroke::default(),
-            fill: Fill::None,
-        },
-        region: Polygon::simple(Contour::rect(a, b)),
-        parameters: BTreeMap::new(),
-        collapsed: false,
-    });
+    s.areas.push(compile_mask(a, b, false));
     let board = board_of(&[("R1", "1", "A"), ("R1", "2", "B")]);
     let project = Project::analyze(&kicad(vec![s], Some(board)), None);
     assert!(project.component("R2").is_none());
@@ -1326,27 +1330,11 @@ fn digitless_designators_match_between_schematic_and_board() {
 /// M4-3: a collapsed compile mask is Altium's "Collapsed and Disabled": it masks nothing.
 #[test]
 fn a_collapsed_compile_mask_compiles_what_it_covers() {
-    use ecad_model::geometry::{Contour, Fill, Polygon, Shape, Stroke};
-    use ecad_model::schematic::{SchArea, SchAreaKind, SchGraphic};
     let mut s = sheet("root");
     s.symbols
         .push(resistor("R1", "10k", p(0.0, 0.0), p(10.0, 0.0)));
     let (a, b) = (p(-10.0, -10.0), p(20.0, 10.0));
-    s.areas.push(SchArea {
-        kind: SchAreaKind::CompileMask,
-        graphic: SchGraphic {
-            shape: Shape::Rect {
-                min: a,
-                max: b,
-                corner_radius: 0,
-            },
-            stroke: Stroke::default(),
-            fill: Fill::None,
-        },
-        region: Polygon::simple(Contour::rect(a, b)),
-        parameters: BTreeMap::new(),
-        collapsed: true,
-    });
+    s.areas.push(compile_mask(a, b, true));
     let board = board_of(&[("R1", "1", "A"), ("R1", "2", "B")]);
     let project = Project::analyze(&kicad(vec![s], Some(board)), None);
     assert_eq!(
@@ -1831,6 +1819,49 @@ fn hierarchy_navigation_uses_the_same_unique_port_spelling_in_both_directions() 
     let sch = design.schematic.as_mut().unwrap();
     sch.sheets[1].labels[0].text.text = "OUT".into();
     assert_eq!(label_links(&design, 0, entry), [(1, port)]);
+}
+
+#[test]
+fn compile_masks_leave_only_active_port_spellings_for_connections_and_links() {
+    // PV-NET-1.4, 2.4, 5.1: OUT and Out are the only live spellings.
+    use ecad_project::{LabelRef, label_links};
+    let mut design = design();
+    design.source.format = SourceFormat::Altium;
+    let sheets = &mut design.schematic.as_mut().unwrap().sheets;
+    sheets[1].labels[0].text.text = "Out".into();
+    for sheet in &mut sheets[..2] {
+        sheet
+            .areas
+            .push(compile_mask(p(45., -1.), p(55., 1.), false));
+    }
+    for name in ["out", "Out"] {
+        sheets[0].sheet_symbols[0]
+            .pins
+            .push(label(LabelKind::SheetPin, name, p(50., 0.)));
+        sheets[1]
+            .labels
+            .push(label(LabelKind::Hierarchical, name, p(50., 0.)));
+    }
+    sheets[0]
+        .labels
+        .push(label(LabelKind::Global, "GND", p(50., 0.)));
+    let entry = LabelRef::SheetPin { sheet: 0, pin: 0 };
+    let port = LabelRef::Label { label: 0 };
+    assert_eq!(label_links(&design, 0, entry), [(1, port)]);
+    assert_eq!(label_links(&design, 1, port), [(0, entry)]);
+    assert_eq!(
+        label_links(&design, 0, LabelRef::SheetPin { sheet: 0, pin: 2 }),
+        []
+    );
+    assert_eq!(label_links(&design, 1, LabelRef::Label { label: 3 }), []);
+    let gnd = LabelRef::Label { label: 1 };
+    assert_eq!(label_links(&design, 0, gnd), []);
+    assert_eq!(label_links(&design, 1, gnd), [(2, gnd)]);
+    let project = Project::analyze(&design, None);
+    let out = net_of(&project, "R1", "2");
+    assert!(out.is_some());
+    assert_eq!(out, net_of(&project, "R2", "1"));
+    assert_ne!(out, net_of(&project, "R3", "1"));
 }
 
 /// AS5-4: `labels_name_nets_before_power` decides between a local label and a power port on

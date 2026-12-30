@@ -24,12 +24,15 @@ const SPOT_REACH: f32 = 12.0;
 const ARC: f64 = 46.0;
 
 type Found = Result<Option<Subject>, MeasureError>;
+// A point does not name its surface. Keep the feature found with the point,
+// since an unrestricted second search has a different reach for edges.
+type Pick = (Found, Option<FeatureId>);
 
 /// Measuring in a view: the dimensions, and what only a pointer and a screen need.
 #[derive(Default)]
 pub(super) struct Measuring {
     pub dimensions: Annotations,
-    last: Remembered<(PickKey, PickFilter, bool), Found>,
+    last: Remembered<(PickKey, PickFilter, bool), Pick>,
     clicks: PickClicks,
     /// Where the pointer is.
     pointer: Option<Pos2>,
@@ -206,7 +209,7 @@ impl Scene3dView {
         let Some((rect, shown)) = self.last_at(at) else {
             return Ok(None);
         };
-        self.subject_under(rect, &shown, at)
+        self.subject_under(rect, &shown, at).0
     }
 
     /// Brings picks and dimensions up to date with the scene and the settings.
@@ -215,7 +218,7 @@ impl Scene3dView {
         stage.refresh(session);
     }
 
-    fn subject_under(&mut self, rect: Rect, shown: &Filter, at: Pos2) -> Found {
+    fn subject_under(&mut self, rect: Rect, shown: &Filter, at: Pos2) -> Pick {
         let (filter, features) = suited(self.measure.filter, self.measure.quantity);
         let has_corners =
             (self.measure.filter, self.measure.quantity) == (PickFilter::Auto, Quantity::Clearance);
@@ -225,8 +228,9 @@ impl Scene3dView {
         if let Some(found) = self.tools.measuring.last.get(&key) {
             return found;
         }
+        let mut surface = None;
         let found = match filter {
-            PickFilter::Points => self.point_under(rect, shown, at),
+            PickFilter::Points => self.point_under(rect, shown, at, &mut surface),
             PickFilter::Bodies => Ok(self.body_under(rect, shown, at)),
             PickFilter::Axes => (self.feature_under(rect, shown, at, features))
                 .map(|f| {
@@ -247,9 +251,9 @@ impl Scene3dView {
                 .map_err(MeasureError::from),
         };
         if found == Err(MeasureError::Pending) {
-            return found;
+            return (found, None);
         }
-        self.tools.measuring.last.put(key, found)
+        self.tools.measuring.last.put(key, (found, surface))
     }
 
     /// The end of a straight edge that is meant by a point of the screen, if it can be seen there. An
@@ -304,7 +308,13 @@ impl Scene3dView {
     }
 
     /// A place of an edge that is near, or the point of the surface.
-    fn point_under(&mut self, rect: Rect, shown: &Filter, at: Pos2) -> Found {
+    fn point_under(
+        &mut self,
+        rect: Rect,
+        shown: &Filter,
+        at: Pos2,
+        surface: &mut Option<FeatureId>,
+    ) -> Found {
         let edge = self.feature_under(rect, shown, at, FeatureFilter::Edges)?;
         if let Some(edge) = edge {
             if matches!(edge.shape, Shape::Circle { .. }) {
@@ -315,7 +325,8 @@ impl Scene3dView {
                 return Ok(Some(Subject::Spot(edge.id, spot)));
             }
             if let Some(on) = self.place_on(&edge, at) {
-                return self.anchored(edge.id.mesh, on, Some(edge.id), false);
+                *surface = Some(edge.id);
+                return self.anchored(edge.id.mesh, on, *surface, false);
             }
         }
         let Some(hit) = self.solid(rect, shown, at) else {
@@ -328,8 +339,8 @@ impl Scene3dView {
         if let Err(AssemblyError::Pending) = face {
             return Err(MeasureError::Pending);
         }
-        let face = face.ok().flatten().map(|f| f.id);
-        self.anchored(mesh, hit.world, face, !hit.cut_face)
+        *surface = face.ok().flatten().map(|f| f.id);
+        self.anchored(mesh, hit.world, *surface, !hit.cut_face)
     }
 
     /// A point of the scene fixed to the instance of a mesh. It is on a feature, or else on the surface of
@@ -387,18 +398,12 @@ impl Scene3dView {
         let clicked = (pass.clicked_at()).filter(|at| clicks.take(*at, response));
         let at = pass.resting_at();
         self.tools.measuring.pointer = at;
-        let found = clicked
-            .or(at)
-            .map_or(Ok(None), |p| self.subject_under(pass.rect, &pass.filter, p));
+        let (found, surface) = clicked.or(at).map_or((Ok(None), None), |p| {
+            self.subject_under(pass.rect, &pass.filter, p)
+        });
         if clicked.is_some() && found == Err(MeasureError::Pending) {
             self.tools.measuring.clicks.forget();
         }
-        // A point does not name what it is on.
-        let surface =
-            (clicked.filter(|_| matches!(found, Ok(Some(Subject::Point(_)))))).and_then(|p| {
-                let on = self.feature_under(pass.rect, &pass.filter, p, FeatureFilter::All);
-                on.ok().flatten().map(|f| f.id)
-            });
         let (Some(session), mut stage) = self.measure_stage() else {
             return;
         };
@@ -409,14 +414,17 @@ impl Scene3dView {
         session.hover(&mut stage, found);
     }
 
+    fn shows_dimension(&self, query: &Query) -> bool {
+        query.subjects.iter().all(|s| self.shows_subject(s))
+    }
+
     /// Draws the dimensions, the picks and the value under way over the scene.
     pub(super) fn paint_measurements(&mut self, painter: &Painter, rect: Rect) {
         let look = self.look;
         let mut labels = Vec::new();
         for annotation in self.annotations() {
             // Between parts of which one is hidden it would end in nothing.
-            let subjects = &annotation.query.subjects;
-            if !subjects.iter().all(|s| self.shows_subject(s)) {
+            if !self.shows_dimension(&annotation.query) {
                 continue;
             }
             match (&annotation.result, &annotation.earlier) {
@@ -436,14 +444,24 @@ impl Scene3dView {
         let (picks, hovered) = (under_way.picks.to_vec(), under_way.hovered);
         let preview = under_way.preview.map(Result::<&_, _>::cloned);
         let radius = under_way.radius.cloned();
+        let mut all_shown = true;
         for pick in &picks {
-            self.paint_subject(painter, pick, look.picked);
+            if self.shows_subject(pick) {
+                self.paint_subject(painter, pick, look.picked);
+            } else {
+                all_shown = false;
+            }
         }
-        if let Some(radius) = radius {
+        if let Some(radius) = radius
+            && self.shows_dimension(&radius.query)
+        {
             self.paint_dimension(painter, rect, &radius, look.picked, &mut labels);
         }
         if let Some(hovered) = hovered {
             self.paint_subject(painter, &hovered, look.hovered);
+        }
+        if !all_shown {
+            return;
         }
         match (preview, self.tools.measuring.pointer) {
             (Some(Ok(measurement)), _) => {

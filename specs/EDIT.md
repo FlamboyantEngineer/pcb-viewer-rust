@@ -32,9 +32,12 @@ Sources: `crates/ecad-edit/src`. Tests: `crates/ecad-edit/tests/edit.rs`. Target
 ## PV-EDIT-2 What counts as a change of the design
 
 - **2.1** `Snapshot::content` leaves out the order of items, layer names, zone fills and routed lengths. Boards that differ
-  only there are the same, as after an autosave.
+  only there are the same, as after an autosave. Differential pairs and length rule scopes follow net names across
+  renumbering. The list of xSignals and the members of a rule scope can be reordered. The pins
+  of each xSignal keep their path order. A jumper follows the pads it joins across changes in their file order.
 - **2.2** `Content::differences` gives the areas that differ, such as `tracks` or `rules`, and how many items of each are
   gone and new. A changed item counts as both. The net ties of a component are part of it.
+  Differential pairs and xSignals count with the rules and jumpers with the board.
 - **2.3** A snapshot that was kept as JSON is the same board, when `serde_json` has its feature `float_roundtrip`.
 
 ## PV-EDIT-3 Merge
@@ -105,8 +108,8 @@ New copper and moved parts are checked against the board as it is now.
   takes with it what belongs to it. The rest is applied.
 - **5.8** `Report::board` is the board as it was read last: after the burst, after it was taken back, or as it is when
   nothing fitted. `Report::changed_after` names the areas that someone else changed after the burst, such as while the
-  tool's own check ran. Rounding by up to 100 nm of what the burst itself made is no change, and neither is a net that
-  the tool drops with the last item on it.
+  tool's own check ran. Rounding by up to 100 nm of what the burst itself made is no change, including
+  the position of a moved jumper's pads. A net that the tool drops with the last item on it is no change either.
 - **5.9** `preview` goes the same way as `run`, bonded nets, planning again and 5.7 included, and stops before the first
   check and the burst. Its report has what would be applied, left out and warned about.
 - **5.10** After a check of the tool, `Report::written` has the board from right after the burst, before the check. It tells

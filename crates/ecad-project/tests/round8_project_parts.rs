@@ -151,6 +151,26 @@ fn pins_of_one_number_on_two_nets_keep_both() {
     assert!(project.checks.is_empty(), "{:?}", project.checks);
 }
 
+#[test]
+fn a_split_pin_counts_once_per_net_even_when_the_pad_rows_interleave() {
+    // PV-PRJ-4.1, 4.2: equal names go together first, then the spare pad goes with X.
+    let mut s = sheet("root");
+    part(&mut s, "U1", &[("1", "X"), ("1", "Y")]);
+    let board = board_of(&[("U1", "1", "X"), ("U1", "1", "Y"), ("U1", "1", "Z")]);
+    let project = analyze(vec![s], Some(board));
+    assert_eq!(
+        pins(&project, "U1"),
+        [("1", "X", "X"), ("1", "Y", "Y"), ("1", "X", "Z")]
+    );
+    let rows = project.net_rows();
+    assert_eq!(rows.len(), 2);
+    assert_eq!(rows[0].board_names, ["X", "Z"]);
+    assert_eq!(rows[1].board_names, ["Y"]);
+    for row in rows {
+        assert_eq!(row.pins, [("U1".to_owned(), "1".to_owned())]);
+    }
+}
+
 /// PJ8-18, PV-PRJ-5.1: a schematic without parts is still a schematic.
 #[test]
 fn an_empty_schematic_reports_the_parts_of_the_board() {

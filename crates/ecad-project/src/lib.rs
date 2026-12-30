@@ -67,9 +67,6 @@ pub use index::{DesignIndex, Hit, Mention};
 pub use named::Named;
 pub use same::{FootprintChange, compare_footprints};
 
-/// Net name to the names of the nets it meets on the other side.
-type NetMap<'a> = BTreeMap<&'a str, Vec<&'a str>>;
-
 /// Whether a component was found in the schematic, the board, or both.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[cfg_attr(feature = "serde", derive(Serialize))]
@@ -572,27 +569,59 @@ impl Project {
             row: NetRow,
             boards: BTreeSet<&'a str>,
             designators: BTreeSet<&'a str>,
+            last: Option<&'a PinRow>,
         }
-        let named: HashMap<_, _> = self
+        // Aliases only need the first match and whether it is unique. A large
+        // joined net can otherwise require a scan for every board-only pad.
+        #[derive(Default)]
+        struct SchematicName<'a> {
+            generated: bool,
+            board: Option<&'a str>,
+            split: bool,
+        }
+        struct BoardName<'a> {
+            first: &'a str,
+            joined: bool,
+            same_name: bool,
+        }
+        let mut schematic: HashMap<_, _> = self
             .nets
             .iter()
-            .map(|n| (n.name.as_str(), n.named))
+            .map(|n| {
+                (
+                    n.name.as_str(),
+                    SchematicName {
+                        generated: !n.named,
+                        ..SchematicName::default()
+                    },
+                )
+            })
             .collect();
-        let (sch_to_board, board_to_sch) = self.net_maps();
-        let board_alias = |sch: &str| {
-            if *named.get(sch)? {
-                return None;
-            }
-            let [board] = sch_to_board.get(sch)?.as_slice() else {
-                return None;
+        let mut boards = HashMap::new();
+        for pin in &self.pins {
+            let Some(s) = pin.schematic_net.as_deref() else {
+                continue;
             };
-            if named.contains_key(board) {
+            // An isolated pin also reserves its name in the pin table.
+            let sch = schematic.entry(s).or_default();
+            if let Some(b) = pin.board_net.as_deref() {
+                sch.split |= *sch.board.get_or_insert(b) != b;
+                let board = boards.entry(b).or_insert(BoardName {
+                    first: s,
+                    joined: false,
+                    same_name: false,
+                });
+                board.joined |= board.first != s;
+                board.same_name |= s == b;
+            }
+        }
+        let board_alias = |sch: &str| {
+            let name = schematic.get(sch)?;
+            if !name.generated || name.split {
                 return None;
             }
-            board_to_sch
-                .get(board)
-                .is_some_and(|s| s.len() == 1)
-                .then_some(*board)
+            let board = name.board?;
+            (!schematic.contains_key(board) && !boards.get(board)?.joined).then_some(board)
         };
         let new_row = |key: &str, schematic_name: Option<&str>| Acc {
             row: NetRow {
@@ -607,25 +636,22 @@ impl Project {
             },
             boards: BTreeSet::new(),
             designators: BTreeSet::new(),
+            last: None,
         };
         // A board-only pad can sort before every symbol pin on the net.
-        let mut rows: BTreeMap<_, _> = self
-            .nets
-            .iter()
-            .map(|n| (n.name.as_str(), new_row(&n.name, Some(&n.name))))
+        let mut rows: BTreeMap<_, _> = schematic
+            .keys()
+            .map(|&name| (name, new_row(name, Some(name))))
             .collect();
         // A pin only on the board joins the schematic net shown under its board net's name, so
         // that one name is one row. When another schematic net has the name of this board net, the
         // pin joins the one that the board net belongs to.
         let shown_as_board = |board: &str| {
-            let nets = board_to_sch.get(board)?;
-            let first = *nets.first()?;
-            let own = nets.len() == 1 && board_alias(first).unwrap_or(first) == board;
-            let taken = named.contains_key(board) && !nets.contains(&board);
-            (own || taken).then_some(first)
+            let link = boards.get(board)?;
+            let taken = !link.same_name && schematic.contains_key(board);
+            (taken || board_alias(link.first) == Some(board)).then_some(link.first)
         };
         let mut listed = HashSet::new();
-        let mut last = None;
         for p in &self.pins {
             let board = p.board_net.as_deref();
             let sch = p
@@ -645,66 +671,40 @@ impl Project {
             if acc.designators.insert(&p.designator) {
                 acc.row.designators.push(p.designator.clone());
             }
-            // A pin whose pads are on several nets has a row for each of them.
-            let again = last.is_some_and(|l: &PinRow| {
+            // Other nets of the same pin can intervene between two of its pads.
+            let again = acc.last.is_some_and(|l| {
                 !p.number.is_empty()
+                    && l.component == p.component
                     && (&l.designator, &l.number) == (&p.designator, &p.number)
-                    && l.schematic_net == p.schematic_net
-                    && l.board_net != p.board_net
             });
-            last = Some(p);
-            if again && p.schematic_net.is_some() {
+            acc.last = Some(p);
+            if again {
                 continue;
             }
             acc.row.pins.push((p.designator.clone(), p.number.clone()));
         }
-        let mut out: Vec<NetRow> = rows.into_values().map(|a| a.row).collect();
-        let mut bare = self
-            .board_nets
-            .iter()
-            .filter(|b| listed.insert(b.as_str()))
-            .peekable();
-        if bare.peek().is_some() {
-            // A schematic net of this name is the same net: one name is one row.
-            let mut named: HashMap<&str, _> = out
-                .iter_mut()
-                .map(|r| (r.name.as_str(), &mut r.board_names))
-                .collect();
-            let mut extra = Vec::new();
-            for name in bare {
-                if let Some(boards) = named.get_mut(name.as_str()) {
-                    boards.push(name.clone());
-                } else {
-                    let mut row = new_row(name, None).row;
-                    row.board_names.push(name.clone());
-                    extra.push(row);
-                }
+        // A bare board net matches the original schematic name, even if the row
+        // displays the name of a different board net that carries the pins.
+        let mut extra = Vec::new();
+        for name in &self.board_nets {
+            if !listed.insert(name.as_str()) {
+                continue;
             }
-            out.extend(extra);
+            if let Some(acc) = rows.get_mut(name.as_str()) {
+                acc.row.board_names.push(name.clone());
+            } else {
+                let mut row = new_row(name, None).row;
+                row.board_names.push(name.clone());
+                extra.push(row);
+            }
         }
+        let mut out: Vec<NetRow> = rows.into_values().map(|a| a.row).chain(extra).collect();
         for r in &mut out {
             r.designators.sort_by(|a, b| natural_cmp(a, b));
             r.pins.sort_by(by_pin);
         }
         out.sort_by(|a, b| natural_cmp(&a.name, &b.name));
         out
-    }
-
-    /// Schematic net name to the board nets its pins carry, and board net name to the
-    /// schematic nets of its pins, both in first-seen order.
-    fn net_maps(&self) -> (NetMap<'_>, NetMap<'_>) {
-        let mut sch_to_board = NetMap::new();
-        let mut board_to_sch = NetMap::new();
-        let mut pairs: BTreeSet<(&str, &str)> = BTreeSet::new();
-        for p in &self.pins {
-            if let (Some(s), Some(b)) = (&p.schematic_net, &p.board_net)
-                && pairs.insert((s, b))
-            {
-                sch_to_board.entry(s).or_default().push(b);
-                board_to_sch.entry(b).or_default().push(s);
-            }
-        }
-        (sch_to_board, board_to_sch)
     }
 
     /// Gives the checks of a designator the parts that have it.

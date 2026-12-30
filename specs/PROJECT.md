@@ -48,10 +48,12 @@ Sources: `crates/ecad-project/src/`. Tests: `crates/ecad-project/tests/`.
   each net: equal names side by side, the others with the first net of the other side. Pins without a
   number have a row each.
 - **4.2** `net_rows` lists the nets with their pins, and the board's nets that no pin is on, in natural
-  order. A board net without common pins joins the schematic net of its name and keeps the schematic name regardless
-  of pin order. A pad without a symbol pin is on the net that its board net belongs to when another schematic net has
-  the name of that board net. A generated schematic name can be shown as its board name when the two map one to one
-  and no other schematic net uses that name. `net_mismatches` runs the net check of PV-PRJ-5 alone,
+  order. A numbered pin counts once per net of its part even when several pads put it on that net.
+  A board net without common pins joins the schematic net of its original name, even when the row shows
+  a board alias or a board-only pad comes first. A pad without a symbol pin is on the net that its board net
+  belongs to when another schematic net has the name of that board net. A generated schematic name can be
+  shown as its board name when their pins map one to one and no other schematic net or isolated pin uses
+  that name. `net_mismatches` runs the net check of PV-PRJ-5 alone,
   `nets_of` gives the nets of one part, and `component` finds a row by designator.
 - **4.3** With `NetRules::lone_pins_are_unconnected` (KiCad) an isolated pin on an annotated part gets an `unconnected-` net name in the pin
   table, with or without a no-connect marker, unless a wire or a supply flag is on it. It adds no
@@ -107,6 +109,7 @@ in `ecad_project::codes`.
 - **7.2** It gives the net of a drawn pin, wire or label and the shown name of a board net: the name of
   its schematic net, or its own. Of several schematic nets on one board net the first in the net list
   names it. An isolated pin names no board net. `board_nets` and `schematic_net` take either name.
+  Looking up a generated net by its original name or its displayed alias gives the same board IDs in board order.
   A board net that has the name of one schematic net and belongs to another is not among the board nets of the first.
 - **7.3** `DesignIndex::net_rows` keeps the rows of 4.2, so that they are built once.
 - **7.4** `next_mention` finds the first part, pin or net that a text names. Names are whole and spelled as

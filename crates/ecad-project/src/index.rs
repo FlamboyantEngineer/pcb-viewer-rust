@@ -109,12 +109,26 @@ impl DesignIndex {
             // An isolated pin has a name in the pin table but is no net. It does not rename the net of its pad.
             let net = row.schematic_name.as_ref();
             if let Some(&net) = net.and_then(|n| out.schematic_nets.get(n)) {
-                let ids = row.board_names.iter().filter_map(|b| out.board_nets.get(b));
-                out.on_board.insert(net, ids.copied().collect());
                 for name in &row.board_names {
-                    schematic_name.entry(name).or_insert(net);
+                    if let Some(&id) = out.board_nets.get(name) {
+                        out.on_board.entry(net).or_default().push(id);
+                        schematic_name.entry(name).or_insert(net);
+                    }
                 }
             }
+        }
+        // A pad with only an isolated pin does not assign a schematic name.
+        // Its board net can still match a real schematic net by name.
+        for (net, name) in out.names.iter().enumerate() {
+            if !schematic_name.contains_key(name.as_str())
+                && let Some(&id) = out.board_nets.get(name)
+            {
+                out.on_board.entry(net).or_default().push(id);
+            }
+        }
+        for ids in out.on_board.values_mut() {
+            ids.sort_unstable();
+            ids.dedup();
         }
         let nets = design.board.iter().flat_map(|b| &b.nets);
         out.shown = nets
@@ -225,16 +239,10 @@ impl DesignIndex {
     /// A board that is behind can have a net of this name that belongs to another schematic net. That one is not in the
     /// list.
     pub fn board_nets(&self, name: &str) -> Vec<NetId> {
-        let same_name = self.board_nets.get(name).copied();
         let Some(net) = self.schematic_net(name) else {
-            return same_name.into_iter().collect();
+            return self.board_nets.get(name).copied().into_iter().collect();
         };
-        let mut nets = self.on_board.get(&net).cloned().unwrap_or_default();
-        let own = self.names.get(net).map(String::as_str);
-        nets.extend(same_name.filter(|id| self.shown_net(*id) == own));
-        nets.sort_unstable();
-        nets.dedup();
-        nets
+        self.on_board.get(&net).cloned().unwrap_or_default()
     }
 
     /// The part and the net of an object of the board. A footprint hole identifies its part,
@@ -349,6 +357,9 @@ impl DesignIndex {
     /// assert_eq!(index.next_mention(text), Some((4..12, Mention::Pin(0, "5".into()))));
     /// ```
     pub fn next_mention(&self, text: &str) -> Option<(Range<usize>, Mention)> {
+        if self.longest == 0 {
+            return None;
+        }
         let mut in_word = false;
         for (start, c) in text.char_indices() {
             let begins = !in_word && (is_word(c) || "+-/#~".contains(c));
@@ -359,20 +370,15 @@ impl DesignIndex {
             let Some(tail) = text.get(start..) else {
                 continue;
             };
-            // Where a name can end: after each character up to a space, or further when a name with a space begins like
-            // this. No name is longer than the longest.
-            let word = tail.split(char::is_whitespace).next().unwrap_or(tail);
+            // Punctuation can start a name at every character. Bound the search
+            // by the longest name and cross a space only for a known prefix.
+            let prefix = &tail[..tail.floor_char_boundary(self.longest)];
+            let word = prefix.split(char::is_whitespace).next().unwrap_or(prefix);
             let spaced = self.spaced.get(word).copied().unwrap_or(0);
-            let most = word.len().min(self.longest).max(spaced);
-            let ends: Vec<usize> = tail
-                .char_indices()
-                .map(|(i, c)| i + c.len_utf8())
-                .take_while(|&n| n <= most)
-                .collect();
-            for n in ends.into_iter().rev() {
-                let (Some(name), Some(rest)) = (tail.get(..n), tail.get(n..)) else {
-                    continue;
-                };
+            let most = tail.floor_char_boundary(word.len().max(spaced));
+            for (i, c) in tail[..most].char_indices().rev() {
+                let n = i + c.len_utf8();
+                let (name, rest) = tail.split_at(n);
                 if rest.starts_with(is_word) {
                     continue;
                 }

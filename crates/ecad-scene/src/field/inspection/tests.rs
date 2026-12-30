@@ -173,6 +173,69 @@ fn a_translated_foil_keeps_its_exterior_and_both_section_probes() {
 }
 
 #[test]
+fn a_distant_section_keeps_its_height_and_width_with_another_cell_at_the_origin() {
+    // PV-FIELD-1.12, 50.4, 50.7. A world-space f32 misses this plane by more
+    // than the tolerance for a flat section and rounds both X edges to 32768.
+    use ecad_field::elements::{Connectivity, Element, ElementMesh};
+    let scene = Scene3dData::default();
+    let x = 32_768.001;
+    let z = 32_768.001_5;
+    let plane = Plane::across([0., 0., z], [0., 0., 1.]).unwrap();
+    let options = Options {
+        plane: Some(plane),
+        mode: Mode::Size,
+        ..Options::default()
+    };
+    let mut foil = box_at([x, 0., z]);
+    foil.size_mm = [0.001, 1., 0.001];
+    let cells = [box_at([0.; 3]), foil];
+    let mesh = CellMesh::new(scene.revision(), cells.to_vec()).unwrap();
+    let shown = Inspection::new(&scene, &mesh, &[TAG; 2], &options).unwrap();
+    let field = mesh
+        .field(scene.revision(), shown.info.clone(), shown.samples.clone())
+        .unwrap();
+    let plain = FieldPlane::cells(&scene, &field, shown.scale.clone(), &plane)
+        .unwrap()
+        .unwrap();
+
+    let nodes = cells
+        .into_iter()
+        .flat_map(|cell| {
+            // Hex nodes use the same winding on both rings.
+            let bottom = corners(&cell, 4).into_iter().rev();
+            bottom.chain(corners(&cell, 5))
+        })
+        .collect();
+    let elements = [0, 8].map(|base| Element {
+        region: TAG.body,
+        connectivity: Connectivity::Hex(std::array::from_fn(|i| base + i as u32)),
+    });
+    let mesh = ElementMesh::new(scene.revision(), nodes, elements.to_vec()).unwrap();
+    let mixed = ElementInspection::mesh(&scene, &mesh, &[TAG; 2], &options).unwrap();
+    for cut in [
+        Arc::new(plain),
+        Arc::clone(&shown.planes[0]),
+        Arc::clone(&mixed.planes[0]),
+    ] {
+        let bound = pick::bind_planes(&scene, &[cut]);
+        let hit = probe(&scene, &bound, [x, 0.1, z + 1.]).unwrap();
+        assert_eq!(hit.sample, Some(SampleId::Cell(1)));
+        assert!((hit.world[2] - z).abs() < 1e-8);
+        assert!((hit.world[0] - x).abs() < 1e-8);
+        assert!(probe(&scene, &bound, [x + 0.001, 0.1, z + 1.]).is_none());
+        assert_eq!(hit.reading, Reading::Value(1.));
+        assert!(
+            bound[0]
+                .part()
+                .samples
+                .samples()
+                .iter()
+                .all(|v| v == Reading::Value(1.))
+        );
+    }
+}
+
+#[test]
 fn mismatched_revisions_and_bad_side_ids_are_rejected_before_indexing() {
     let scene = Scene3dData::default();
     let mesh = CellMesh::new(scene.revision(), vec![box_at([0.; 3])]).unwrap();
