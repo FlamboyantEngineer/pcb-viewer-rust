@@ -171,7 +171,7 @@ fn find(names: &[&str], from: &str, path: &str) -> Option<usize> {
         .position(|n| n.eq_ignore_ascii_case(&there))
         .or_else(|| names.iter().position(|n| is_packed_form(n)))
         .or_else(|| {
-            let mut same = (0..names.len()).filter(|i| last(names[*i]) == last(path));
+            let mut same = (0..names.len()).filter(|i| last(names[*i]) == last(&path));
             same.next().filter(|_| same.next().is_none())
         })
 }
