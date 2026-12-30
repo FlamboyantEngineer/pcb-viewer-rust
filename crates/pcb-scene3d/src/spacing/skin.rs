@@ -474,6 +474,13 @@ impl Skin {
                     && self.is_off(lerp(from, to, f64::midpoint(*at, 1.0)))
             });
         }
+        // Both ends of a span across an opening can be inside the same rib.
+        // There is then no crossing to tell which side of the surface it lies on.
+        if met.is_empty() && long > DEPTH {
+            let (low, high) = self.bounds();
+            let inside = |p: V3| (0..3).all(|i| low[i] < p[i] && p[i] < high[i]);
+            return inside(from) && inside(to) && self.hides(lerp(from, to, 0.5), DEPTH);
+        }
         let mut before = (0.0, None);
         let ends = met.iter().map(|(at, out)| (*at, Some(*out)));
         for (at, out) in ends.chain([(1.0, None)]) {

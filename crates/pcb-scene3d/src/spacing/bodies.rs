@@ -119,7 +119,7 @@ pub struct BodySpacing {
     pub notes: Vec<(usize, SpacingNote)>,
 }
 
-/// The surfaces of boards within a box, by the board and whether narrow openings are closed.
+/// The surfaces within a box, by board and whether they are bridges across openings.
 type KeptSkins = RefCell<HashMap<(usize, bool), (Flat, Rc<Vec<Skin>>)>>;
 
 struct Placed<'a> {
@@ -421,7 +421,19 @@ impl<'a> Surroundings<'a> {
             notes.extend(own.into_iter().map(|n| (i, n)));
         }
 
+        let kept = KeptSkins::default();
+        let has_bodies = (0..self.bodies.len()).any(|i| !is_end(i));
         let mut creepage = self.on_boards(ends, SpacingFinder::creepage);
+        // Only a possible way can bound either search. A bridge across a slot on the bare
+        // board may go through a rib or another board in the assembly.
+        if self.options.bridged > 0.0 && (has_bodies || self.boards.len() > 1) {
+            creepage = creepage.filter(|path| {
+                let limit = path.length + SAME;
+                let boards = self.board_skins(ends, limit, false, &kept);
+                let air = self.air(ends, &is_end, limit, &boards);
+                air.all_free(&path.points)
+            });
+        }
         let limit = length_of(creepage.as_ref());
         let straight = ends[0].open.nearest_in(&ends[1].open, f64::INFINITY);
         // Ends that touch need no search.
@@ -432,10 +444,9 @@ impl<'a> Surroundings<'a> {
         let limit = length_of(creepage.as_ref());
         let straight = straight.map(|n| n.distance);
         let size = self.size(ends);
-        let kept = KeptSkins::default();
-        let search = |limit: f64, has_bodies: bool| {
+        let search = |limit: f64, include_bodies: bool| {
             deepen(straight?, limit, 16.0 * size, |most| {
-                match self.creepage(ends, &|i| is_end(i) || !has_bodies, most, &kept) {
+                match self.creepage(ends, &|i| is_end(i) || !include_bodies, most, &kept) {
                     // With all of the scene in reach, no longer way finds what does not hang together.
                     Err(Apart) if most > 2.0 * size => ControlFlow::Break(None),
                     Err(Apart) | Ok(None) => ControlFlow::Continue(()),
@@ -445,7 +456,7 @@ impl<'a> Surroundings<'a> {
         };
         // A way over the boards alone is still there with bodies on them, and keeps the search among those short. A
         // body can only close a gap that is bridged.
-        if self.options.bridged <= 0.0 && (0..self.bodies.len()).any(|i| !is_end(i)) {
+        if self.options.bridged <= 0.0 && has_bodies {
             creepage = search(limit, false).or(creepage);
         }
         creepage = search(length_of(creepage.as_ref()), true).or(creepage);
@@ -563,7 +574,7 @@ impl<'a> Surroundings<'a> {
         &self,
         ends: [&End; 2],
         limit: f64,
-        is_bridged: bool,
+        bridges: bool,
         kept: &KeptSkins,
     ) -> Vec<(usize, Rc<Vec<Skin>>)> {
         let mut found = Vec::new();
@@ -572,7 +583,7 @@ impl<'a> Surroundings<'a> {
             let Some(limits) = Self::limits(&placed.place, ends, limit, all) else {
                 continue;
             };
-            let known = kept.borrow().get(&(i, is_bridged)).cloned();
+            let known = kept.borrow().get(&(i, bridges)).cloned();
             if let Some((_, skins)) = known.filter(|(of, _)| is_same(of, &limits)) {
                 found.push((i, skins));
                 continue;
@@ -580,16 +591,18 @@ impl<'a> Surroundings<'a> {
             let copper = ends.iter().flat_map(|e| &e.copper);
             let copper: Vec<&Copper> = copper.filter(|(b, _)| *b == i).map(|(_, c)| c).collect();
             let within = (!is_same(&limits, &all)).then_some(limits);
-            let mut own = placed.finder.faces_within(within, &copper, is_bridged);
+            let mut own = placed.finder.faces_within(within, &copper, bridges);
             for t in &mut own {
                 *t = t.map(|p| apply(&placed.place, p));
             }
             let mut skins = Skin::pieces(&own);
-            // The box may cut it open. What is inside is known all the same.
-            skins.iter_mut().for_each(Skin::close);
+            if !bridges {
+                // The box may cut it open. What is inside is known all the same.
+                skins.iter_mut().for_each(Skin::close);
+            }
             let skins = Rc::new(skins);
             kept.borrow_mut()
-                .insert((i, is_bridged), (limits, Rc::clone(&skins)));
+                .insert((i, bridges), (limits, Rc::clone(&skins)));
             found.push((i, skins));
         }
         found
@@ -616,7 +629,7 @@ impl<'a> Surroundings<'a> {
         if near.is_empty() && !has_leads && is_one_board {
             return Err(Apart);
         }
-        let boards = self.board_skins(ends, limit, bridged > 0.0, kept);
+        let boards = self.board_skins(ends, limit, false, kept);
         let coat = |on: On| match on {
             On::Board { board } => (self.boards.get(board)).map_or(0.0, |b| b.finder.coat()),
             On::Body { .. } | On::Air => 0.0,
@@ -629,6 +642,13 @@ impl<'a> Surroundings<'a> {
             let own = self.bodies[body].skins().iter();
             let own = own.filter(|s| is_near(&s.bounds(), ends, limit));
             all.extend(own.map(|s| (On::Body { body }, s)));
+        }
+        // The bridge is a surface for the search only. Unlike the board itself it can be
+        // covered by a body, and it never blocks a way through the actual opening.
+        let solids = all.iter().map(|(_, s)| *s).collect();
+        let bridges = (bridged > 0.0).then(|| self.board_skins(ends, limit, true, kept));
+        for (_, skins) in bridges.iter().flatten() {
+            all.extend(skins.iter().map(|s| (On::Air, s)));
         }
         let coats: Vec<f64> = all.iter().map(|(on, _)| coat(*on)).collect();
         let reached = reached(&all, &coats, ends[0], reach);
@@ -647,11 +667,7 @@ impl<'a> Surroundings<'a> {
         });
         let land = Land {
             grounds: grounds.collect(),
-            solids: all
-                .iter()
-                .map(|(_, s)| *s)
-                .filter(|s| s.is_closed)
-                .collect(),
+            solids,
             ends: [&ends[0].open, &ends[1].open],
             end_bodies: [&ends[0].bodies, &ends[1].bodies].map(Clone::clone),
             reach,
@@ -737,6 +753,25 @@ impl<'a> Surroundings<'a> {
             .layer
     }
 
+    fn air<'b>(
+        &'b self,
+        ends: [&'b End; 2],
+        is_end: &dyn Fn(usize) -> bool,
+        limit: f64,
+        boards: &'b [(usize, Rc<Vec<Skin>>)],
+    ) -> Air<'b> {
+        let near = |i: &usize| !is_end(*i) && is_near(&self.bodies[*i].bounds, ends, limit);
+        let bodies = (0..self.bodies.len())
+            .filter(near)
+            .flat_map(|i| self.bodies[i].skins());
+        let bodies = bodies.filter(|s| is_near(&s.bounds(), ends, limit));
+        let solids = boards.iter().flat_map(|(_, s)| s.iter()).chain(bodies);
+        Air {
+            solids: solids.collect(),
+            ends: [&ends[0].open, &ends[1].open],
+        }
+    }
+
     fn clearance(
         &self,
         ends: [&End; 2],
@@ -744,26 +779,13 @@ impl<'a> Surroundings<'a> {
         limit: f64,
         kept: &KeptSkins,
     ) -> Option<BodyPath> {
-        let near = |i: &usize| !is_end(*i) && is_near(&self.bodies[*i].bounds, ends, limit);
-        let bodies = (0..self.bodies.len())
-            .filter(near)
-            .flat_map(|i| self.bodies[i].skins());
-        let bodies = bodies.filter(|s| is_near(&s.bounds(), ends, limit));
         let boards = self.board_skins(ends, limit, false, kept);
-        let solids = boards.iter().flat_map(|(_, s)| s.iter()).chain(bodies);
-        let air = Air {
-            solids: solids.collect(),
-            ends: [&ends[0].open, &ends[1].open],
-        };
+        let air = self.air(ends, is_end, limit, &boards);
         // Even a way between nets on one board can be blocked by another board.
         let alone = self
             .on_boards(ends, SpacingFinder::clearance)
             .filter(|path| path.length <= limit)
-            .filter(|path| {
-                path.points
-                    .array_windows()
-                    .all(|[p, q]| air.is_free(*p, *q))
-            })
+            .filter(|path| air.all_free(&path.points))
             .map(|path| BodyPath {
                 legs: vec![On::Air; path.legs.len()],
                 ..path

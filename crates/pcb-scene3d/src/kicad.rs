@@ -29,6 +29,7 @@ use ecad_model::Board;
 use ecad_model::board::{Component, ModelSource};
 pub use ecad_model::kicad::KicadPlaces;
 
+use crate::archive::normalized;
 use crate::loaders::{MODEL_EXTENSIONS, library_version, spellings};
 
 /// Most bytes of KiCad's settings that are read.
@@ -287,21 +288,6 @@ fn is_model(path: &str) -> bool {
 
 fn file_name(path: &str) -> &str {
     path.rsplit_once('/').map_or(path, |(_, name)| name)
-}
-
-/// `path` without `.`, `..` and empty segments. `None` when it leaves the top folder.
-fn normalized(path: &str) -> Option<String> {
-    let mut out: Vec<&str> = Vec::new();
-    for part in path.split('/') {
-        match part {
-            "" | "." => {}
-            ".." => {
-                out.pop()?;
-            }
-            part => out.push(part),
-        }
-    }
-    Some(out.join("/"))
 }
 
 /// The model files among the files of a project, by name.

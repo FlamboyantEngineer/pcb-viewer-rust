@@ -175,8 +175,10 @@ The module `archive`. Which container a file has is told by its contents, never 
   When none of these tells, the archive is not supported. Folders and what macOS adds are passed over.
 - **9.3** The files become one: the shape of a file stands where the product that names it stands, each time it is used. The name is
   that of a `DOCUMENT_FILE` or of the `APPLIED_EXTERNAL_IDENTIFICATION_ASSIGNMENT` on it. It is looked up beside
-  the file that has it, then in its compressed form, then in all folders when only one file is called so. A file that is not
-  in the archive is left out, and the rest is shown. Files outside of the archive are never read.
+  the file that has it, then in its compressed form, then in all folders when only one file is called so. Paths resolve
+  `.` and `..` inside the archive before matching. A missing listed root or an unresolved STEP reference in an assembly
+  of several files gives `Damaged` so that a partial assembly cannot be mistaken for the whole. Files outside the archive
+  are never read.
 - **9.4** A cut archive and a wrong checksum are `Damaged`. A password, another packing, ZIP64, a container within a container,
   and XML are `Unsupported`.
 - **9.5** `archive::pack_step` writes `.stpZ`: a ZIP archive with the one file `<name>.stp`, the form of ISO 10303-21:2016 and of

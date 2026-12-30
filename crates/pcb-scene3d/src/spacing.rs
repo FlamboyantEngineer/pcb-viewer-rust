@@ -53,6 +53,7 @@ use ecad_model::board::NetId;
 use ecad_model::layer::{Layer, Side};
 use ecad_model::plane::lacks_fill;
 use ecad_model::plane2d::{distance, ring_contains};
+use i_overlay::core::overlay_rule::OverlayRule;
 
 use crate::analysis::solids::{
     Rings, Slab, area_of, builder, by_net, is_closed, is_erased, metal, positive, ring_region,
@@ -65,7 +66,7 @@ use crate::levels::Levels;
 use crate::mesh::{Mesh, Xy, ring_area};
 use crate::nearest::{Soup, V3};
 use crate::regions::{Section, is_built};
-use crate::surface::{Region, around, bounds, clipped, overlaps};
+use crate::surface::{Region, around, bounds, clipped, combine, overlaps};
 use crate::sweep::Flat;
 use crate::{Builder, SceneOptions, copper};
 use plan::{End, Field, Space, Wall, bridged, edges, flat};
@@ -544,13 +545,13 @@ impl<'a> SpacingFinder<'a> {
         [open, all]
     }
 
-    /// The faces and walls of the board within a box, in the frame of its scene. With `is_bridged` the openings
-    /// that a creepage path crosses are closed.
+    /// The faces and walls of the board within a box, or just the spans across its narrow openings.
+    /// Spans can carry creepage but have no material and make no joint with a body in the opening.
     fn faces_within(
         &self,
         limits: Option<Flat>,
         copper: &[&Copper],
-        is_bridged: bool,
+        bridges: bool,
     ) -> Vec<[V3; 3]> {
         let mut found = Vec::new();
         let limits = limits.map(|[x0, y0, x1, y1]| {
@@ -558,11 +559,12 @@ impl<'a> SpacingFinder<'a> {
             vec![vec![ring]]
         });
         for side in 0..2 {
-            let mut area = if is_bridged {
-                let shapes = self.faces[side].iter();
-                shapes
+            let mut area = if bridges {
+                let filled = self.faces[side]
+                    .iter()
                     .map(|s| s.walls.iter().map(|w| w.ring.clone()).collect())
-                    .collect()
+                    .collect();
+                combine(&filled, &self.areas[side], OverlayRule::Difference)
             } else {
                 self.areas[side].clone()
             };
@@ -579,6 +581,9 @@ impl<'a> SpacingFinder<'a> {
                 area = clipped(area, &all, &own);
             }
             flat_triangles(&mut found, &area, z, side == 0);
+        }
+        if bridges {
+            return found;
         }
         let [top, bottom] = self.heights;
         for [a, b] in self.rims.iter().flat_map(|r| segments(r.ring())) {

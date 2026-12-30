@@ -176,6 +176,52 @@ fn the_files_of_an_assembly_are_one_model() {
     }
 }
 
+/// PV-MOD-9.3: a nested assembly can share a folder of parts with its siblings.
+#[test]
+fn a_relative_reference_wins_over_another_part_with_the_same_name() {
+    let ini = b"[root files]\nNames = \"./top/./whole.stp\"\n";
+    let whole = master(Way::Direct, "../parts/./", "pin.stp");
+    let pin = shape("pin", 2.0);
+    let packed = pack_step("pin", &pin).unwrap();
+    let other = shape("other", 9.0);
+    for (path, bytes) in [("parts/pin.stp", &pin), ("parts/pin.stpZ", &packed)] {
+        let archive = zip(&[
+            ("stpa.ini", ini),
+            ("top/whole.stp", &whole),
+            ("other/pin.stp", &other),
+            (path, bytes),
+        ]);
+        let list = parts(&archive).unwrap();
+        assert_eq!(list.len(), 1);
+        assert_eq!(list[0].name, "pin");
+        assert_eq!(starts(&list[0]), [10.0, 20.0]);
+    }
+}
+
+/// PV-MOD-9.3: the remaining parts would make an incomplete assembly look usable.
+#[test]
+fn missing_or_ambiguous_assembly_files_are_reported() {
+    let ini = b"[root files]\nNames = \"top/whole.stp\", \"visible.stp\"\n";
+    let visible = shape("visible", 3.0);
+    let pin = shape("pin", 2.0);
+    for reference in ["missing.stp", "pin.stp", "../../visible.stp"] {
+        let archive = zip(&[
+            ("stpa.ini", ini),
+            ("top/whole.stp", &master(Way::Direct, "", reference)),
+            ("visible.stp", &visible),
+            ("a/pin.stp", &pin),
+            ("b/pin.stp", &pin),
+        ]);
+        assert_eq!(
+            unpack(&archive, 1 << 20),
+            Err(ModelError::Damaged),
+            "{reference}"
+        );
+    }
+    let no_root = zip(&[("stpa.ini", ini), ("visible.stp", &visible)]);
+    assert_eq!(unpack(&no_root, 1 << 20), Err(ModelError::Damaged));
+}
+
 /// PV-MOD-9.3: such a file goes into an export with its product once.
 #[test]
 fn an_assembly_of_files_goes_into_another_one() {

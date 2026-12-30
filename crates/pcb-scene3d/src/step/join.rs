@@ -7,10 +7,12 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fmt::Write as _;
 
+use ecad_model::board::ModelFormat;
+
 use super::exchange::{self, Parameter};
 use super::text::Found;
 use super::{Index, args, as_ref, decode, refs};
-use crate::archive::is_packed;
+use crate::archive::{is_packed, normalized};
 use crate::loaders::ModelError;
 
 /// Ids that are left for what stands behind the files.
@@ -26,11 +28,12 @@ struct Reference {
 }
 
 /// Makes one STEP file of those of an archive. The first `roots` of the `names` are where to start; without any it
-/// is the one file that no other one names. A file that is named and not there is left out.
+/// is the one file that no other one names.
 ///
 /// # Errors
 ///
-/// [`ModelError::Unsupported`] when no root is given and there are several, and what a file is refused for.
+/// [`ModelError::Damaged`] for an unresolved STEP reference, [`ModelError::Unsupported`] when no root is given and
+/// there are several, and what a file is refused for.
 pub(crate) fn join(
     names: &[&str],
     roots: usize,
@@ -50,9 +53,15 @@ pub(crate) fn join(
         if is_packed(&bytes) {
             bytes = crate::archive::unpacked(&bytes)?.into_owned();
         }
-        let named = references(&decode(&bytes))?.into_iter();
-        let named = named.filter_map(|r| Some((r.shape, find(names, names[at], &r.path)?)));
-        let named: Vec<_> = named.filter(|(_, to)| *to != at).collect();
+        let mut named = Vec::new();
+        for Reference { shape, path } in references(&decode(&bytes))? {
+            if let Some(to) = find(names, names[at], &path).filter(|to| *to != at) {
+                named.push((shape, to));
+            } else if ModelFormat::from_path(&path) == ModelFormat::Step {
+                // A missing drawing can be incidental. A missing shape changes the assembly.
+                return Err(ModelError::Damaged);
+            }
+        }
         open.extend(named.iter().map(|(_, to)| *to));
         files.insert(at, (bytes, named));
     }
@@ -138,9 +147,8 @@ fn write(files: &Files, first: usize) -> Result<Vec<u8>, ModelError> {
 /// The file that a path in the file `from` means: the one there, or else the one with that name wherever it is.
 fn find(names: &[&str], from: &str, path: &str) -> Option<usize> {
     let path = path.replace('\\', "/");
-    let path = path.trim_start_matches("./");
     let folder = from.rfind('/').map_or("", |end| &from[..=end]);
-    let there = format!("{folder}{path}");
+    let there = normalized(&format!("{folder}{path}"))?;
     let is_packed_form = |name: &str| {
         // References name the plain file also where it is compressed.
         let plain = |n: &str| {
