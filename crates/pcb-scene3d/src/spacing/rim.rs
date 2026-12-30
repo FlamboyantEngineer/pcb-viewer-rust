@@ -48,6 +48,11 @@ impl Rim {
         }
     }
 
+    /// Its corners, with the board on their left.
+    pub fn ring(&self) -> &Vec<Xy> {
+        &self.ring
+    }
+
     pub fn length(&self) -> f64 {
         self.along.last().copied().unwrap_or(0.0)
     }

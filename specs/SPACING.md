@@ -1,9 +1,11 @@
 # Clearance and creepage between nets
 
-The shortest ways between the copper of two nets of a board, in 3D.
+The shortest ways between the copper of two nets of a board, in 3D, and on request with the packages on the board and with
+housings and other boards around it.
 
-Sources: `crates/pcb-scene3d/src/spacing.rs` and `spacing/`, `crates/ecad-egui/src/route.rs`. Tests:
-`crates/pcb-scene3d/tests/spacing.rs`, `crates/ecad-egui/tests/routes.rs`.
+Sources: `crates/pcb-scene3d/src/spacing.rs` and `spacing/`, `crates/ecad-scene/src/spacing.rs`,
+`crates/ecad-egui/src/route.rs`. Tests: `crates/pcb-scene3d/tests/spacing.rs` and `spacing_bodies.rs`,
+`crates/ecad-scene/tests/spacing.rs`, `crates/ecad-egui/tests/routes.rs`.
 
 ## PV-SPACE-1 Use
 
@@ -53,13 +55,52 @@ Sources: `crates/pcb-scene3d/src/spacing.rs` and `spacing/`, `crates/ecad-egui/s
 - **4.3** The label is beside the middle of the way. Labels make room for each other.
 - **4.4** In a 3D view a route lies on the board of its `instance` and goes along with it. One without a board there, or with a place
   that is not finite, is not drawn.
+- **4.5** `Route::in_scene` draws a way that was found in a scene, tied to the board of one instance.
+
+## PV-SPACE-5 With bodies
+
+- **5.1** `Surroundings` holds any number of boards, each at its place, and bodies as triangles. `between` takes two ends, each made
+  of nets and bodies, and gives a `BodySpacing` with the same three lengths. With one board and no body they are those of
+  `SpacingFinder`.
+- **5.2** A closed body is solid: air goes around it, and creepage over its surface. A sheet, which encloses nothing, stops air and
+  carries creepage.
+- **5.3** Surfaces no more than 0.05 mm apart touch, and creepage goes from one to the other there. With `bridged` it also
+  crosses gaps between bodies up to that width.
+- **5.4** What stands on a board is not glued to it. The joint is a way, as IEC 60664-1 has it for joints without cement, so a
+  package never makes creepage longer than on the bare board. A body that is sunk into another one takes away the surface
+  that it covers.
+- **5.5** The bodies of an end are part of it: a way begins anywhere on them. Metal of no end counts as bare surface, and
+  `BodyPath::over` names it, like copper of other nets.
+- **5.6** A length is that of a way that is really there, so it is never too short by more than the joints of 5.3. On a face
+  the way is straight, whatever triangles the face is divided into. On boards with the exact search to compare with, it is
+  no more than 0.05 % too long.
+- **5.7** `BodyPath::legs` tells for each line what it runs over: air, a board or a body.
+
+## PV-SPACE-6 In a scene
+
+- **6.1** `ecad_scene::spacing::spacing` looks in a scene. An end is a net of one of its boards, or a part as a whole, such as a
+  housing. It is `None` for an end that is not there, and for one end twice.
+- **6.2** `Included` says what else is there: `packages`, the components of the boards, and `others`, all bodies that are
+  no component. Both are off by default, which leaves the boards. What an end is made of is always there. Other boards
+  count with `others`.
+- **6.3** With `packages`, the metal of a component on a pad of a net belongs to the net, and so do all pieces of metal that
+  touch it. Metal between two nets, such as the wire of a fuse, belongs to neither.
+- **6.4** Metal is what the material says. When a model has none, the pieces on its pads except the largest count as
+  its leads, with `PartNote::AssumedLeads`.
+- **6.5** `PartNote::NoModel` names a component with pads and without a 3D model, and `NoLeads` one whose leads were not found
+  on a pad of a net asked for. Components that are not fitted are not there.
+- **6.6** Lengths and corners are in the millimetres of the scene, with every part where it is now.
 
 ## Known gaps
 
-- Solder mask, coatings, components and their leads are not there: what they add or bridge has to be judged apart.
+- Solder mask, coatings and potting are not there: what they add or bridge has to be judged apart.
+- A cemented or moulded joint, which a standard takes for solid insulation, counts as an open one.
+- Grooves in a body narrower than `bridged` are not crossed. Those of a board are.
+- A 3D model shows the outside of a package. Distances inside it, and those of a model that is simpler than the part, are
+  not those of the part.
 - Copper of other nets conducts. A standard counts the parts of a way before and after it; the length given is that of the whole
   way.
 - The result is geometry. Voltages, pollution degrees, material groups and the limits of a standard are the host's.
 - In 3D, a way is over the picture also where a component hides it.
 - Two nets at opposite corners of a board with hundreds of holes in between can take some seconds. Nets close to each other
-  take well under one.
+  take well under one. With hundreds of packages in the way it can take some seconds more.

@@ -50,7 +50,7 @@ Start with [CONVENTIONS.md](CONVENTIONS.md) when you write a reader or a rendere
 | [MATERIALS.md](MATERIALS.md) | Materials of solids and interfaces between them in the 3D view | `ecad-scene`, `ecad-egui` |
 | [SCENE.md](SCENE.md) | 3D scene and GLB | `pcb-scene3d` |
 | [ANALYSIS-GEOMETRY.md](ANALYSIS-GEOMETRY.md) | The board as closed solids, for analysis | `pcb-scene3d` |
-| [SPACING.md](SPACING.md) | Clearance and creepage between nets, through holes and over edges | `pcb-scene3d`, `ecad-egui` |
+| [SPACING.md](SPACING.md) | Clearance and creepage between nets, through holes and over edges, with packages and housings | `pcb-scene3d`, `ecad-scene`, `ecad-egui` |
 | [MODELS.md](MODELS.md) | STEP, IGES, VRML and STL loaders | `pcb-scene3d` |
 | [IGES.md](IGES.md) | IGES models written as STEP | `pcb-scene3d` |
 | [EXPORT.md](EXPORT.md) | Boards and models as one STEP file | `pcb-scene3d` |

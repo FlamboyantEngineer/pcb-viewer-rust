@@ -6,7 +6,8 @@
 //! opens it. The *gap* is the shortest straight distance between the copper of the two nets on any layers,
 //! through whatever is between them.
 //!
-//! Solder mask counts as absent, and so do components. Copper of other nets counts as bare surface;
+//! Solder mask counts as absent. [`SpacingFinder`] looks at the bare board, and [`Surroundings`] also at packages,
+//! housings and other boards. Copper of other nets counts as bare surface;
 //! [`SpacingPath::over`] names the nets that a creepage path runs over.
 //!
 //! ```
@@ -38,8 +39,12 @@
 //! assert!((spacing.creepage.unwrap().length - around).abs() < 0.01);
 //! ```
 
+mod air;
+mod bodies;
+mod over;
 mod plan;
 mod rim;
+mod skin;
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -55,9 +60,9 @@ use crate::analysis::solids::{
 };
 use crate::analysis::{AnalysisOptions, Origin};
 use crate::drills::{Bore, is_through};
-use crate::edges::{Band, SAME_LINE};
+use crate::edges::{Band, SAME_LINE, segments};
 use crate::levels::Levels;
-use crate::mesh::{Xy, ring_area};
+use crate::mesh::{Mesh, Xy, ring_area};
 use crate::nearest::{Soup, V3};
 use crate::regions::{Section, is_built};
 use crate::surface::{Region, around, bounds, clipped, overlaps};
@@ -65,6 +70,8 @@ use crate::sweep::Flat;
 use crate::{Builder, SceneOptions, copper};
 use plan::{End, Field, Space, Wall, bridged, edges, flat};
 use rim::{Crossing, Leg, Level, Rim, Stop, crossing, drop_of};
+
+pub use bodies::{BodyPath, BodySpacing, Conductor, On, SpacingEnd, Surroundings, pieces};
 
 /// How to look for the shortest ways.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -331,21 +338,26 @@ impl<'a> SpacingFinder<'a> {
         let [from, to] = nets.map(|net| self.copper(&b, net));
         let mut creepage = self.creepage(&from, &to);
         if let Some(path) = &mut creepage {
-            path.over = self.crossed(&b, path, nets);
-        }
-        let mut notes = self.notes.clone();
-        for (zone, z) in self.board.zones.iter().enumerate() {
-            if z.net.is_some_and(|n| nets.contains(&n)) && lacks_fill(self.board, z) {
-                notes.push(SpacingNote::ZoneWithoutFill { zone });
-            }
+            path.over = self.crossed(&b, path, &nets);
         }
         Some(Spacing {
             nets,
             gap: self.gap(&from, &to),
             clearance: self.clearance(&from, &to),
             creepage,
-            notes,
+            notes: self.notes_for(&nets),
         })
+    }
+
+    /// What is left out or assumed when these nets are asked for.
+    fn notes_for(&self, nets: &[NetId]) -> Vec<SpacingNote> {
+        let mut notes = self.notes.clone();
+        for (zone, z) in self.board.zones.iter().enumerate() {
+            if z.net.is_some_and(|n| nets.contains(&n)) && lacks_fill(self.board, z) {
+                notes.push(SpacingNote::ZoneWithoutFill { zone });
+            }
+        }
+        notes
     }
 
     /// A point of the scene in board millimetres.
@@ -470,6 +482,106 @@ impl<'a> SpacingFinder<'a> {
             slab_range(bore.span, stack, &self.slabs, is_all).is_some_and(|r| within(r, slab))
         });
         cut.map(|bore| vec![bore.ring.clone()]).collect()
+    }
+
+    /// The box around the board in the frame of its scene, turned inside out when it has no area.
+    fn outline(&self) -> Flat {
+        let rings = self.rims.iter().map(|r| r.edges.bounds());
+        let nothing = [
+            f64::INFINITY,
+            f64::INFINITY,
+            f64::NEG_INFINITY,
+            f64::NEG_INFINITY,
+        ];
+        rings.flatten().fold(nothing, |b, (low, high)| {
+            [
+                b[0].min(low[0]),
+                b[1].min(low[1]),
+                b[2].max(high[0]),
+                b[3].max(high[1]),
+            ]
+        })
+    }
+
+    /// The copper of a net as triangles in the frame of the board's scene: what is open to air or to the surface,
+    /// and all of it.
+    fn triangles_of(&self, copper: &Copper) -> [Vec<[V3; 3]>; 2] {
+        let mut open = Vec::new();
+        let mut all = Vec::new();
+        for side in 0..2 {
+            flat_triangles(
+                &mut open,
+                &copper.areas[side],
+                self.heights[side],
+                side == 0,
+            );
+        }
+        let [top, bottom] = self.heights;
+        let rims = edges(self.rims.iter().map(Rim::ring));
+        for sheet in &copper.sheets {
+            for z in [sheet.top, sheet.bottom] {
+                flat_triangles(&mut all, &sheet.region, z, true);
+            }
+            let (low, high) = (sheet.bottom.max(bottom), sheet.top.min(top));
+            if high - low <= SAME_LINE {
+                continue;
+            }
+            for [a, b] in sheet.region.iter().flatten().flat_map(|r| segments(r)) {
+                let middle = [0, 1].map(|i| f64::midpoint(a[i], b[i]));
+                if rims.is_within(flat(middle), SAME_LINE) {
+                    open.extend(panel(a, b, low, high));
+                }
+            }
+        }
+        all.extend_from_slice(&open);
+        [open, all]
+    }
+
+    /// The faces and walls of the board within a box, in the frame of its scene. With `is_bridged` the openings
+    /// that a creepage path crosses are closed.
+    fn faces_within(
+        &self,
+        limits: Option<Flat>,
+        copper: &[&Copper],
+        is_bridged: bool,
+    ) -> Vec<[V3; 3]> {
+        let mut found = Vec::new();
+        let limits = limits.map(|[x0, y0, x1, y1]| {
+            let ring: Vec<Xy> = crate::mesh::rectangle([x0, y0], [x1, y1]);
+            vec![vec![ring]]
+        });
+        for side in 0..2 {
+            let mut area = if is_bridged {
+                let shapes = self.faces[side].iter();
+                shapes
+                    .map(|s| s.walls.iter().map(|w| w.ring.clone()).collect())
+                    .collect()
+            } else {
+                self.areas[side].clone()
+            };
+            if let Some(limits) = &limits {
+                area = clipped(area, limits, &Region::new());
+            }
+            // The outlines of the copper become edges.
+            let own: Region = copper.iter().flat_map(|c| c.areas[side].clone()).collect();
+            let z = self.heights[side];
+            if !own.is_empty() {
+                let under = clipped(own.clone(), &area, &Region::new());
+                flat_triangles(&mut found, &under, z, side == 0);
+                let all = area.clone();
+                area = clipped(area, &all, &own);
+            }
+            flat_triangles(&mut found, &area, z, side == 0);
+        }
+        let [top, bottom] = self.heights;
+        for [a, b] in self.rims.iter().flat_map(|r| segments(r.ring())) {
+            let around = bounds(&[vec![a, b]]);
+            let limits = limits.as_ref().and_then(|l| bounds(&l[0]));
+            if limits.zip(around).is_none_or(|(l, a)| overlaps(&l, &a)) {
+                found.extend(panel(a, b, bottom, top));
+            }
+        }
+        found
     }
 
     fn gap(&self, from: &Copper, to: &Copper) -> Option<SpacingPath> {
@@ -768,7 +880,7 @@ impl<'a> SpacingFinder<'a> {
     }
 
     /// The other nets whose copper is under a creepage path.
-    fn crossed(&self, b: &Builder<'_>, path: &SpacingPath, nets: [NetId; 2]) -> Vec<Option<NetId>> {
+    fn crossed(&self, b: &Builder<'_>, path: &SpacingPath, nets: &[NetId]) -> Vec<Option<NetId>> {
         let is_other = |net: Option<NetId>| !net.is_some_and(|n| nets.contains(&n));
         let mut found = BTreeSet::new();
         let points: Vec<(Xy, f64)> = path
@@ -852,6 +964,25 @@ impl<'a> SpacingFinder<'a> {
         let pen = pen.max(0) as f64 / 1e6;
         Some([x0 - pen, y0 - pen, x1 + pen, y1 + pen])
     }
+}
+
+/// Adds a flat area as triangles that look up or down.
+fn flat_triangles(found: &mut Vec<[V3; 3]>, area: &Region, z: f64, up: bool) {
+    let mut mesh = Mesh::new("", 0);
+    crate::surface::face(&mut mesh, area, z, up);
+    let corner = |i: &u32| mesh.positions.get(*i as usize).map(|p| p.map(f64::from));
+    let triangles = mesh.indices.as_chunks::<3>().0.iter();
+    found.extend(triangles.filter_map(|[a, b, c]| {
+        // The height is exact, so that the face and the copper on it are one plane.
+        Some([corner(a)?, corner(b)?, corner(c)?].map(|[x, y, _]| [x, y, z]))
+    }));
+}
+
+/// An upright wall that looks to the right of the way from `a` to `b`.
+fn panel(a: Xy, b: Xy, low: f64, high: f64) -> [[V3; 3]; 2] {
+    let at = |p: Xy, z: f64| [p[0], p[1], z];
+    let [p, q, r, s] = [at(a, low), at(b, low), at(b, high), at(a, high)];
+    [[p, q, r], [p, r, s]]
 }
 
 /// The least distance from levels to rims, seen from above.
