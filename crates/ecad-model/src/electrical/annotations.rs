@@ -4,8 +4,8 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use serde::{Deserialize, Serialize};
 
-use super::text::{json, optional_word};
-use super::{EdgeBasis, META, Origin, PREFIX, Property, Value, is_key};
+use super::text::{check_size, json, optional_word};
+use super::{EdgeBasis, MAX_TEXT, META, Origin, PREFIX, Property, Value, is_key};
 
 /// Where a value was found.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -80,7 +80,9 @@ impl Meta {
     ///
     /// What is wrong with it, in words.
     pub fn parse(text: &str) -> Result<Self, String> {
-        json(text)
+        let meta = json(text)?;
+        check_size(&meta)?;
+        Ok(meta)
     }
 
     /// The JSON text for a design tool.
@@ -238,7 +240,7 @@ impl Annotations {
 }
 
 fn is_null(text: &str) -> bool {
-    text.trim_matches([' ', '\t', '\r', '\n']) == "null"
+    text.len() <= MAX_TEXT && text.trim_matches([' ', '\t', '\r', '\n']) == "null"
 }
 
 /// The values that do not go together, as the property to report, the one it is compared with and the reason.

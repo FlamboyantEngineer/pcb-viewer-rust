@@ -194,12 +194,12 @@ impl Electrical {
             of_name: names(gathered.nets.iter().map(|n| n.name)),
             of_board_name: names(gathered.board_nets.iter().map(|n| n.name)),
             library: gathered.library.iter().map(|s| library_values(s)).collect(),
-            other_faults: gathered.faults.clone(),
+            other_faults: gathered.faults,
             ..Self::default()
         };
-        for part in &gathered.parts {
+        for part in gathered.parts {
             let mut values = resolve(&part.sources, Target::Endpoint);
-            values.faults.extend(part.fault.clone());
+            values.faults.extend(part.fault);
             out.parts.push(ElectricalPart {
                 designator: part.designator.to_owned(),
                 fitted: part.fitted,
@@ -207,22 +207,22 @@ impl Electrical {
                 values,
             });
         }
-        for (i, pin) in gathered.pins.iter().enumerate() {
+        for (i, pin) in gathered.pins.into_iter().enumerate() {
             let mut values = resolve(&pin.sources, Target::Endpoint);
             values.faults.retain(is_of_pin);
             out.of_pin.extend(pin.symbol_pins.iter().map(|p| (*p, i)));
             out.of_pad.extend(pin.pads.iter().map(|p| (*p, i)));
             out.pins.push(ElectricalPin {
-                name: pin.name.clone(),
+                name: pin.name,
                 component: pin.component,
-                numbers: pin.numbers.clone(),
-                symbol_pins: pin.symbol_pins.clone(),
-                pads: pin.pads.clone(),
+                numbers: pin.numbers,
+                symbol_pins: pin.symbol_pins,
+                pads: pin.pads,
                 net: pin.net,
                 values,
             });
         }
-        for net in &gathered.nets {
+        for net in gathered.nets {
             let values = resolve(&net.sources, Target::Net);
             let ends = net.pins.iter().filter_map(|&i| out.pins.get(i));
             let fitted = |p: &&ElectricalPin| out.parts.get(p.component).is_some_and(|c| c.fitted);
@@ -236,8 +236,8 @@ impl Electrical {
             let electrical = Some(net_electrical(&values, &ends)).filter(|e| !e.is_empty());
             out.nets.push(ElectricalNet {
                 name: net.name.to_owned(),
-                board_nets: net.board_nets.clone(),
-                pins: net.pins.clone(),
+                board_nets: net.board_nets,
+                pins: net.pins,
                 values,
                 electrical: electrical.unwrap_or_default(),
             });
@@ -315,8 +315,10 @@ impl Electrical {
         let nets = self.nets.iter();
         let disputed = nets.clone().filter(|n| !n.electrical.conflicts.is_empty());
         let stated = |p: &&ElectricalPin| {
-            let mut all = p.values.values.values().flat_map(|c| &c.origins);
-            all.any(|o| o.level != Level::PinType)
+            p.values
+                .values
+                .values()
+                .any(|c| c.value.is_some() && c.origins.iter().any(|o| o.level != Level::PinType))
         };
         let on_board = (0..self.board_nets.len()).filter_map(|i| self.board_net(i));
         Coverage {

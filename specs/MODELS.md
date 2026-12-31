@@ -176,9 +176,10 @@ The module `archive`. Which container a file has is told by its contents, never 
   has under `[root files]`, or else with `ISO-10303.p21`, or else with the one file that no other one names.
   When none of these tells, the archive is not supported. Folders and what macOS adds are passed over.
 - **9.3** The files become one: the shape of a file stands where the product that names it stands, each time it is used. The name is
-  that of a `DOCUMENT_FILE` or of the `APPLIED_EXTERNAL_IDENTIFICATION_ASSIGNMENT` on it. It is looked up beside
+  that of a `DOCUMENT_FILE` or of the `APPLIED_EXTERNAL_IDENTIFICATION_ASSIGNMENT` on it, even when the file's own
+  identifier is empty. It is looked up beside
   the file that has it, then in its compressed form, then in all folders when only one file is called so. The search across folders
-  tries a compressed part after an exact name. Ambiguous matches, absent shape records and referenced parts
+  tries a compressed part after an exact name. Ambiguous matches, links to absent or non-shape records and referenced parts
   without shape representations give `Damaged`. A placed child that names a STEP document also needs a link
   to its shape. A document used only as metadata needs no shape. Paths resolve
   `.` and `..` inside the archive before matching. A missing listed root or an unresolved STEP reference in an assembly

@@ -176,6 +176,18 @@ fn a_compressed_part_shares_the_assembly_limit() {
     assert_eq!(unpack(&nested, usize::MAX), Err(ModelError::Unsupported));
 }
 
+/// PV-MOD-9.3
+#[test]
+fn an_external_identification_can_supply_the_only_filename() {
+    let whole = String::from_utf8(master(Way::Direct, "parts", "pin.stp")).unwrap();
+    let whole = whole.replace("DOCUMENT_FILE('pin.stp'", "DOCUMENT_FILE(''");
+    let pin = shape("pin", 2.0);
+    let packed = zip(&[("whole.stp", whole.as_bytes()), ("parts/pin.stp", &pin)]);
+    let list = parts(&packed).unwrap();
+    assert_eq!(list.len(), 1);
+    assert_eq!(starts(&list[0]), [10.0, 20.0]);
+}
+
 #[test]
 fn assembly_ids_must_fit_before_renumbering() {
     let whole = master(Way::Direct, "", "pin.stp");
@@ -298,18 +310,22 @@ fn the_relative_path_must_resolve_to_one_shape_source() {
     );
     for way in [Way::Direct, Way::Managed] {
         let text = String::from_utf8(master(way, "", "pin.stp")).unwrap();
-        for missing in [
-            "#23=PRODUCT_DEFINITION_SHAPE('','',#22);",
-            "#24=SHAPE_REPRESENTATION('',(#7),#5);",
-            "#25=SHAPE_DEFINITION_REPRESENTATION(#23,#24);",
+        for (original, replacement) in [
+            ("#23=PRODUCT_DEFINITION_SHAPE('','',#22);", ""),
+            ("#24=SHAPE_REPRESENTATION('',(#7),#5);", ""),
+            ("#25=SHAPE_DEFINITION_REPRESENTATION(#23,#24);", ""),
+            (
+                "#24=SHAPE_REPRESENTATION('',(#7),#5);",
+                "#24=CARTESIAN_POINT('',(1.,2.,3.));",
+            ),
         ] {
-            let broken = text.replace(missing, "");
+            let broken = text.replace(original, replacement);
             assert_ne!(broken, text);
             let packed = archive(broken.as_bytes(), &pin);
             assert_eq!(
                 unpack(&packed, 1 << 20),
                 Err(ModelError::Damaged),
-                "{missing}"
+                "{original} replaced with {replacement}"
             );
         }
         // A drawing alone need not supply geometry.

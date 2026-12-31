@@ -2,6 +2,9 @@
 
 use std::collections::BTreeSet;
 
+#[path = "support/coverage.rs"]
+mod coverage;
+
 use ecad_model::board::{Board, Drill, Graphic, Pad, PadKind, PadShape, Track, Via, Zone};
 use ecad_model::geometry::{Contour, Point, Shape, Size, Stroke, mm};
 use ecad_model::layer::{Layer, LayerSpan};
@@ -47,19 +50,12 @@ fn board() -> Board {
     }
 }
 
-// Whether a horizontal triangle of the mesh covers the point.
-fn covers(scene: &Scene, name: &str, [x, y]: [f32; 2]) -> bool {
-    let Some(mesh) = scene.meshes.iter().find(|m| m.name == name) else {
-        return false;
-    };
-    mesh.indices.as_chunks::<3>().0.iter().any(|tri| {
-        let [a, b, c] = tri.map(|idx| mesh.positions[idx as usize]);
-        let edge =
-            |p: [f32; 3], q: [f32; 3]| (q[0] - p[0]) * (y - p[1]) - (q[1] - p[1]) * (x - p[0]);
-        let d = [edge(a, b), edge(b, c), edge(c, a)];
-        let area = d.iter().sum::<f32>();
-        area.abs() > 1e-8 && d.iter().all(|v| *v * area.signum() >= -1e-7)
-    })
+fn covers(scene: &Scene, name: &str, at: [f32; 2]) -> bool {
+    scene
+        .meshes
+        .iter()
+        .find(|m| m.name == name)
+        .is_some_and(|m| coverage::covers(&m.positions, &m.indices, at))
 }
 
 fn names(scene: &Scene) -> Vec<&str> {
@@ -339,39 +335,38 @@ fn the_overlay_of_a_negative_plane_loses_what_other_nets_draw_on_it() {
     assert!(covers(&net, "inner_copper_1", [0.0, 0.5]));
 }
 
-#[test]
-fn equal_priority_plane_islands_keep_their_own_net_in_both_orders() {
+fn plane_with_island(priority: i32) -> Board {
     let mut b = board();
     b.copper_layer_count = 4;
     b.negative_planes.push(Layer::Copper(1));
-    b.zones.push(plane_zone(2, [2.0, -2.0], [6.0, 2.0], 0));
     b.zones.push(plane_zone(1, [-8.0, -4.0], [8.0, 4.0], 0));
+    b.zones
+        .push(plane_zone(2, [2.0, -2.0], [6.0, 2.0], priority));
+    b
+}
+
+fn assert_separate_nets(b: &Board) {
+    let host = build_net_overlay(b, &SceneOptions::default(), &NetFilter::all(1));
+    let island = build_net_overlay(b, &SceneOptions::default(), &NetFilter::all(2));
+    assert!(!covers(&host, "inner_copper_1", [4.0, 0.5]));
+    assert!(covers(&island, "inner_copper_1", [4.0, 0.5]));
+    assert!(covers(&host, "inner_copper_1", [-4.0, 0.5]));
+    assert!(!covers(&island, "inner_copper_1", [-4.0, 0.5]));
+}
+
+#[test]
+fn equal_priority_plane_islands_keep_their_own_net_in_both_orders() {
+    let mut b = plane_with_island(0);
     for _ in 0..2 {
-        let host = build_net_overlay(&b, &SceneOptions::default(), &NetFilter::all(1));
-        let island = build_net_overlay(&b, &SceneOptions::default(), &NetFilter::all(2));
-        assert!(!covers(&host, "inner_copper_1", [4.0, 0.5]));
-        assert!(covers(&island, "inner_copper_1", [4.0, 0.5]));
-        assert!(covers(&host, "inner_copper_1", [-4.0, 0.5]));
-        assert!(!covers(&island, "inner_copper_1", [-4.0, 0.5]));
+        assert_separate_nets(&b);
         b.zones.reverse();
     }
 }
 
 #[test]
 fn a_higher_priority_island_on_a_negative_plane_is_highlighted_for_its_own_net_only() {
-    // S3-3 (round 3): the plane net at a point is the net of the highest-priority zone there,
-    // as `ecad_draw::board::negative_plane` decides it.
-    let mut b = board();
-    b.copper_layer_count = 4;
-    b.negative_planes.push(Layer::Copper(1));
-    b.zones.push(plane_zone(1, [-8.0, -4.0], [8.0, 4.0], 0));
-    b.zones.push(plane_zone(2, [2.0, -2.0], [6.0, 2.0], 1));
-    let gnd = build_net_overlay(&b, &SceneOptions::default(), &NetFilter::all(1));
-    let vcc = build_net_overlay(&b, &SceneOptions::default(), &NetFilter::all(2));
-    assert!(!covers(&gnd, "inner_copper_1", [4.0, 0.5]));
-    assert!(covers(&vcc, "inner_copper_1", [4.0, 0.5]));
-    assert!(covers(&gnd, "inner_copper_1", [-4.0, 0.5]));
-    assert!(!covers(&vcc, "inner_copper_1", [-4.0, 0.5]));
+    let mut b = plane_with_island(1);
+    assert_separate_nets(&b);
     // A lower-priority island under a higher-priority plane zone belongs to the plane's net.
     b.zones[1].priority = -1;
     let gnd = build_net_overlay(&b, &SceneOptions::default(), &NetFilter::all(1));

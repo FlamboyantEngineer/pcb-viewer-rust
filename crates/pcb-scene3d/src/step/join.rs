@@ -227,9 +227,9 @@ fn references(file: &str) -> Result<Vec<Reference>, ModelError> {
         for r in *records {
             match r.name.as_str() {
                 "DOCUMENT_FILE" => {
-                    if let Some(path) = text(args(r).first()) {
-                        paths.entry(id).or_insert_with(|| path.to_owned());
-                    }
+                    // The external identification can supply the whole path, even for an empty id.
+                    let path = text(args(r).first()).unwrap_or_default();
+                    paths.entry(id).or_insert_with(|| path.to_owned());
                 }
                 "DOCUMENT_PRODUCT_EQUIVALENCE" => {
                     if let (Some(document), Some(version)) = (id_at(r, 2), id_at(r, 3)) {
@@ -285,6 +285,7 @@ fn references(file: &str) -> Result<Vec<Reference>, ModelError> {
             }
         }
     }
+    paths.retain(|_, path| !path.is_empty());
     let files_of = |document: u64| {
         let versions = versions.get(&document).into_iter().flatten();
         let within = versions.filter_map(|v| contents.get(v)).flatten().copied();
@@ -332,14 +333,18 @@ fn references(file: &str) -> Result<Vec<Reference>, ModelError> {
             continue;
         };
         let path = super::parts::decoded(path);
-        let Some(records) = index.records.get(&shape) else {
+        let records = index.records.get(&shape).copied().unwrap_or_default();
+        let mut representations = records
+            .iter()
+            .filter(|r| super::is_representation(r))
+            .peekable();
+        if representations.peek().is_none() {
             if ModelFormat::from_path(&path) == ModelFormat::Step {
                 return Err(ModelError::Damaged);
             }
             continue;
-        };
-        let items = records.iter().filter(|r| super::is_representation(r));
-        let mut items = items.flat_map(|r| listed(r, 1));
+        }
+        let mut items = representations.flat_map(|r| listed(r, 1));
         if items.all(|i| index.record(i, "AXIS2_PLACEMENT_3D").is_some()) {
             named.push(Reference { shape, path });
         }

@@ -148,12 +148,23 @@ pub fn blend<T: Value>(corners: &[(Reading<T>, f32)]) -> Reading<T> {
 pub(crate) fn parted<T: Copy + Default>(
     readings: impl IntoIterator<Item = Reading<T>>,
 ) -> (Vec<T>, Option<Vec<Validity>>) {
-    let (values, validity): (Vec<T>, Vec<Validity>) = readings
-        .into_iter()
-        .map(|r| (r.value().unwrap_or_default(), r.validity()))
-        .unzip();
-    let gaps = validity.iter().any(|v| *v != Validity::Valid);
-    (values, gaps.then_some(validity))
+    let readings = readings.into_iter();
+    let expected = readings.size_hint().0;
+    let (mut values, mut validity) = (Vec::with_capacity(expected), None);
+    for reading in readings {
+        let why = reading.validity();
+        // A dense field needs no parallel list. Fill its prefix only at the first gap.
+        if why != Validity::Valid && validity.is_none() {
+            let mut list = Vec::with_capacity(expected);
+            list.resize(values.len(), Validity::Valid);
+            validity = Some(list);
+        }
+        if let Some(list) = &mut validity {
+            list.push(why);
+        }
+        values.push(reading.value().unwrap_or_default());
+    }
+    (values, validity)
 }
 
 /// Names numbers that are stored once, for as long as something still has them. A renderer that keeps
@@ -198,7 +209,7 @@ enum Numbers<T> {
 #[cfg_attr(
     feature = "serde",
     serde(
-        try_from = "crate::json::RawSamples<T>",
+        try_from = "crate::json::RawSamples<Vec<T>>",
         bound(deserialize = "T: Value + serde::Deserialize<'de>")
     )
 )]
@@ -388,6 +399,30 @@ mod tests {
                 expected: 1,
                 got: 0
             }
+        );
+    }
+
+    #[test]
+    fn only_a_gap_needs_a_validity_list() {
+        let dense = [Reading::Value(0.0_f32), Reading::Value(1.0)];
+        assert_eq!(parted(dense), (vec![0.0, 1.0], None));
+        let tail = [
+            Reading::None(Validity::Masked),
+            Reading::Value(3.0),
+            Reading::None(Validity::Missing),
+        ];
+        let mixed = dense.into_iter().chain(tail);
+        let (values, validity) = parted(mixed);
+        assert_eq!(values, [0.0, 1.0, 0.0, 3.0, 0.0]);
+        assert_eq!(
+            validity,
+            Some(vec![
+                Validity::Valid,
+                Validity::Valid,
+                Validity::Masked,
+                Validity::Valid,
+                Validity::Missing
+            ])
         );
     }
 

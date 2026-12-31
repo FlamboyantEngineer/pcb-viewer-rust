@@ -11,7 +11,7 @@ use crate::loaders::{FailedModel, LoadedModel, ModelError, ModelKey, ModelLoader
 use crate::math::{IDENTITY, Mat4, apply, cross, dot, mul, normalize, rotate_x, rotate_z, sub};
 use crate::mesh::Mesh;
 use crate::refine::Pieces;
-use crate::{Material, SceneOptions, build_scene, linear_to_srgb, srgb_to_linear};
+use crate::{Material, SceneOptions, build_scene, finite_or, linear_to_srgb, srgb_to_linear};
 
 /// Most pixels along one side of a view.
 pub const MAX_SIZE: u32 = 4096;
@@ -145,14 +145,14 @@ struct Triangle {
     id: u32,
 }
 
-fn collect(out: &mut Vec<Triangle>, body: &Body) -> Result<(), PictureError> {
+fn collect(out: &mut Vec<Triangle>, body: &Body, limit: usize) -> Result<(), PictureError> {
     let color = body.color;
     let is_metal = body.metallic > 0.5;
     // A fully transparent model is not seen.
     if color[3].is_nan() || color[3] <= 0.0 {
         return Ok(());
     }
-    if out.len() + body.indices.len() / 3 > MAX_TRIANGLES {
+    if out.len() + body.indices.len() / 3 > limit {
         return Err(PictureError::Triangles);
     }
     for face in body.indices.as_chunks::<3>().0 {
@@ -202,7 +202,11 @@ pub fn render(
         for m in &node.models {
             let place = mul(&node.transform, &m.transform);
             if let Some(body) = &m.generated {
-                collect(&mut models, &Body::of(body, &scene.materials, &place))?;
+                collect(
+                    &mut models,
+                    &Body::of(body, &scene.materials, &place),
+                    MAX_TRIANGLES,
+                )?;
                 continue;
             }
             let part = board.components.get(node.component);
@@ -217,7 +221,7 @@ pub fn render(
                     for mesh in &file.meshes {
                         let mut body = Body::of(mesh, &file.materials, &place);
                         body.color[3] *= m.opacity;
-                        collect(&mut models, &body)?;
+                        collect(&mut models, &body, MAX_TRIANGLES)?;
                     }
                 }
                 Err(why) => failed.push(FailedModel {
@@ -231,7 +235,7 @@ pub fn render(
             && let Some(shown) = &node.placeholder
         {
             let body = Body::of(shown, &scene.materials, &node.transform);
-            collect(&mut models, &body)?;
+            collect(&mut models, &body, MAX_TRIANGLES)?;
         }
     }
     if models.is_empty() {
@@ -240,7 +244,8 @@ pub fn render(
     let mut around = Vec::new();
     if views.iter().any(|v| v.board) {
         for mesh in &scene.meshes {
-            collect(&mut around, &Body::of(mesh, &scene.materials, &IDENTITY))?;
+            let body = Body::of(mesh, &scene.materials, &IDENTITY);
+            collect(&mut around, &body, MAX_TRIANGLES - models.len())?;
         }
     }
     let mut picture = draw(&models, &around, views, size, options.background);
@@ -278,14 +283,25 @@ pub fn render_bodies<'a>(
     background: [u8; 4],
 ) -> Result<Picture, PictureError> {
     check_size(views, size)?;
+    let board = views.iter().any(|v| v.board);
+    let (models, around) = collect_bodies(bodies, board, MAX_TRIANGLES)?;
+    Ok(draw(&models, &around, views, size, background))
+}
+
+fn collect_bodies<'a>(
+    bodies: impl IntoIterator<Item = Body<'a>>,
+    board: bool,
+    limit: usize,
+) -> Result<(Vec<Triangle>, Vec<Triangle>), PictureError> {
     let (mut models, mut around) = (Vec::new(), Vec::new());
     for body in bodies {
-        let to = if body.is_around {
-            &mut around
+        let (to, other) = if body.is_around {
+            (&mut around, models.len())
         } else {
-            &mut models
+            (&mut models, around.len())
         };
-        collect(to, &body)?;
+        // Without a view of the board only one of the two lists will be drawn.
+        collect(to, &body, if board { limit - other } else { limit })?;
     }
     if models.is_empty() {
         // A board alone fills the picture.
@@ -294,7 +310,7 @@ pub fn render_bodies<'a>(
     if models.is_empty() {
         return Err(PictureError::NoModel(None));
     }
-    Ok(draw(&models, &around, views, size, background))
+    Ok((models, around))
 }
 
 fn check_size(views: &[View], size: u32) -> Result<(), PictureError> {
@@ -309,21 +325,19 @@ fn draw(
     size: u32,
     background: [u8; 4],
 ) -> Picture {
-    let width = size * views.len() as u32;
-    let mut canvas = Canvas {
-        left: 0,
-        size: size as usize,
-        width: width as usize,
-        colors: vec![linear(background); (width * size) as usize],
-        depth: vec![f64::MIN; (width * size) as usize],
-        ids: Vec::new(),
-    };
+    // Only the final bytes need room for all views at once.
+    let mut picture = Picture::blank(size, views.len());
+    let mut canvas = Canvas::new(size, background);
     for (i, view) in views.iter().enumerate() {
-        canvas.left = i * canvas.size;
+        if i > 0 {
+            canvas.colors.fill(linear(background));
+            canvas.depth.fill(f64::MIN);
+        }
         let around = if view.board { around } else { &[] };
         canvas.draw(view, models, around, None);
+        canvas.write(&mut picture, i);
     }
-    canvas.picture()
+    picture
 }
 
 /// How [`draw_pieces`] shows a face.
@@ -348,7 +362,7 @@ pub struct PiecesPicture {
 impl PiecesPicture {
     /// The place in [`Pieces::faces`] of what is seen at a pixel, from the top left corner.
     pub fn face_at(&self, x: u32, y: u32) -> Option<usize> {
-        if x >= self.picture.width {
+        if x >= self.picture.width || y >= self.picture.height {
             return None;
         }
         let at = (y as usize) * (self.picture.width as usize) + x as usize;
@@ -394,21 +408,28 @@ pub fn draw_pieces(
     if models.is_empty() {
         return Err(PictureError::NoModel(None));
     }
-    let count = (size as usize).pow(2);
-    let mut canvas = Canvas {
-        left: 0,
-        size: size as usize,
-        width: size as usize,
-        colors: vec![linear(BACKGROUND); count],
-        depth: vec![f64::MIN; count],
-        ids: vec![0; count],
-    };
+    let mut canvas = Canvas::new(size, BACKGROUND);
+    canvas.ids.resize(canvas.colors.len(), 0);
     canvas.draw(view, &models, &[], around);
     canvas.outline();
+    let mut picture = Picture::blank(size, 1);
+    canvas.write(&mut picture, 0);
     Ok(PiecesPicture {
-        picture: canvas.picture(),
+        picture,
         faces: canvas.ids,
     })
+}
+
+impl Picture {
+    fn blank(size: u32, views: usize) -> Self {
+        let width = size * views as u32;
+        Self {
+            width,
+            height: size,
+            rgba: vec![0; (width * size * 4) as usize],
+            failed: Vec::new(),
+        }
+    }
 }
 
 /// In linear light, multiplied with the opacity.
@@ -420,10 +441,7 @@ fn linear([r, g, b, alpha]: [u8; 4]) -> [f64; 4] {
 
 /// The picture while it is drawn: colours as [`linear`] gives them and the height nearest the eye.
 struct Canvas {
-    /// Where the view being drawn starts.
-    left: usize,
     size: usize,
-    width: usize,
     colors: Vec<[f64; 4]>,
     depth: Vec<f64>,
     /// What is seen at each pixel, when somebody asks.
@@ -431,29 +449,40 @@ struct Canvas {
 }
 
 impl Canvas {
-    fn picture(&self) -> Picture {
-        let rgba = self.colors.iter().flat_map(|c| {
+    fn new(size: u32, background: [u8; 4]) -> Self {
+        let count = (size * size) as usize;
+        Self {
+            size: size as usize,
+            colors: vec![linear(background); count],
+            depth: vec![f64::MIN; count],
+            ids: Vec::new(),
+        }
+    }
+
+    fn write(&self, picture: &mut Picture, view: usize) {
+        let rgba = |c: &[f64; 4]| {
             let [r, g, b, alpha] = *c;
             let byte = |v: f64| (v.clamp(0.0, 1.0) * 255.0).round() as u8;
             // Where nothing is there is no colour either.
             let part = if alpha > 0.0 { alpha } else { 1.0 };
             let [r, g, b] = [r, g, b].map(|v| byte(f64::from(linear_to_srgb((v / part) as f32))));
             [r, g, b, byte(alpha)]
-        });
-        Picture {
-            width: self.width as u32,
-            height: self.size as u32,
-            rgba: rgba.collect(),
-            failed: Vec::new(),
+        };
+        let rows = picture.rgba.chunks_exact_mut(picture.width as usize * 4);
+        for (row, pixels) in rows.zip(self.colors.chunks_exact(self.size)) {
+            let bytes = &mut row[view * self.size * 4..];
+            for (out, color) in bytes.as_chunks_mut::<4>().0.iter_mut().zip(pixels) {
+                *out = rgba(color);
+            }
         }
     }
 
     /// Darkens the pixels where one face ends and another one begins.
     fn outline(&mut self) {
         for at in 0..self.ids.len() {
-            let right = (at + 1) % self.width != 0;
+            let right = (at + 1) % self.size != 0;
             let beside = right.then(|| self.ids[at + 1]);
-            let below = self.ids.get(at + self.width).copied();
+            let below = self.ids.get(at + self.size).copied();
             let is_edge = |other: Option<u32>| other.is_some_and(|o| o != self.ids[at]);
             if is_edge(beside) || is_edge(below) {
                 let [r, g, b, alpha] = self.colors[at];
@@ -470,7 +499,8 @@ impl Canvas {
         focus: Option<[[f64; 3]; 2]>,
     ) {
         // Z points at the eye after the turn.
-        let camera = mul(&rotate_x(view.tilt), &rotate_z(view.turn));
+        let [tilt, turn] = [view.tilt, view.turn].map(|v| finite_or(v, 0.0));
+        let camera = mul(&rotate_x(tilt), &rotate_z(turn));
         let seen = |t: &Triangle| t.corners.map(|p| apply(&camera, p));
         let (mut low, mut high) = ([f64::MAX; 2], [f64::MIN; 2]);
         let corners = focus.map(|b| {
@@ -536,13 +566,19 @@ impl Canvas {
     /// Fills a triangle where nothing nearer has been drawn. One with an `alpha` is mixed with
     /// what lies behind it and hides nothing.
     fn fill(&mut self, p: &[[f64; 3]; 3], color: [f64; 3], alpha: Option<f64>, id: u32) {
-        let area = |a: [f64; 3], b: [f64; 3], x: f64, y: f64| {
-            (b[0] - a[0]) * (y - a[1]) - (b[1] - a[1]) * (x - a[0])
-        };
-        let whole = area(p[0], p[1], p[2][0], p[2][1]);
+        let whole = cross(sub(p[1], p[0]), sub(p[2], p[0]))[2];
         if whole.abs() < 1e-9 {
             return;
         }
+        // Evaluate a shared edge from the same endpoint on both triangles so rounding cannot
+        // leave a crack. Only the triangle whose top or left edge this is owns a pixel on it.
+        let edges = [(1, 2), (2, 0), (0, 1)].map(|(a, b)| {
+            let (a, b) = (p[a], p[b]);
+            let (dx, dy) = (b[0] - a[0], b[1] - a[1]);
+            let forward = dy < 0.0 || (dy == 0.0 && dx > 0.0);
+            let start = if forward { a } else { b };
+            (start, dx, dy, forward == (whole > 0.0))
+        });
         // The cast stops at 0 and at the largest number.
         let range = |k: usize| {
             let low = p[0][k].min(p[1][k]).min(p[2][k]).floor() as usize;
@@ -553,16 +589,18 @@ impl Canvas {
         for y in range(1) {
             for x in columns.clone() {
                 let (cx, cy) = (x as f64 + 0.5, y as f64 + 0.5);
-                let w = [
-                    area(p[1], p[2], cx, cy) / whole,
-                    area(p[2], p[0], cx, cy) / whole,
-                    area(p[0], p[1], cx, cy) / whole,
-                ];
-                if w.iter().any(|v| *v < 0.0) {
+                let w = edges.map(|(a, dx, dy, inclusive)| {
+                    let weight = (dx * (cy - a[1]) - dy * (cx - a[0])) / whole;
+                    (weight, inclusive)
+                });
+                if w.iter()
+                    .any(|&(v, inclusive)| v < 0.0 || (v == 0.0 && !inclusive))
+                {
                     continue;
                 }
+                let w = w.map(|(v, _)| v);
                 let z = w[0] * p[0][2] + w[1] * p[1][2] + w[2] * p[2][2];
-                let at = y * self.width + self.left + x;
+                let at = y * self.size + x;
                 if z <= self.depth[at] {
                     continue;
                 }
@@ -580,6 +618,32 @@ impl Canvas {
                     }
                 }
             }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// PV-SCN-6.4
+    #[test]
+    fn models_and_the_board_share_one_triangle_limit_when_drawn_together() {
+        let mesh = Mesh::block("part", [0.0; 3], [1.0; 3]);
+        let one = mesh.indices.len() / 3;
+        let model = Body::of(&mesh, &[], &IDENTITY);
+        let board = Body {
+            is_around: true,
+            ..model
+        };
+        for bodies in [[model, board], [board, model]] {
+            assert!(matches!(
+                collect_bodies(bodies, true, 2 * one - 1),
+                Err(PictureError::Triangles)
+            ));
+            let (models, around) = collect_bodies(bodies, true, 2 * one).unwrap();
+            assert_eq!((models.len(), around.len()), (one, one));
+            assert!(collect_bodies(bodies, false, one).is_ok());
         }
     }
 }

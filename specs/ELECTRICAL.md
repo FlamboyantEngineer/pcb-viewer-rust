@@ -30,7 +30,8 @@ Carries out KT-EM-1.1 to 1.5, EM-PC-06 and EM-PC-07.
 - **1.5** A spectrum keeps its bands in their order. A band without a level has none, and `Band::level()` answers 1 for it.
   An empty spectrum says that there are no bands.
 - **1.6** The text of a value or of its evidence has at most 65 536 bytes (`MAX_TEXT`) and a spectrum at most 256 bands
-  (`MAX_BANDS`). More is a fault like any other. `Value::check` refuses a value whose text could not be read again.
+  (`MAX_BANDS`). Both the input and canonical spelling must fit. `Value::check` refuses a value whose text could not be read
+  again, including extra band members that reuse the name of a known field.
 - **1.7** Evidence (`em.v1.<field>__meta`) goes with its value. Evidence without a value is a fault. Evidence that cannot be read
   is one too, and the value stays without it.
 - **1.8** Values of one object that do not go together are reported and kept: a high level below the low one, a high threshold
@@ -67,17 +68,21 @@ Carries out the envelopes of KT-EM-2.2 and AR-EM-3. `NetElectrical` is what the 
   its symbol when neither does. Statements for the net never do.
 - **3.3** `from` names the objects of each value, and `assumptions` what it rests on: several drivers or receivers, edges measured
   differently, a step from two levels, a guess, or a driver or receiver without a value that others state.
+  When the largest step overflows a double, the step stays unknown with the assumption `partly_unknown`.
 - **3.4** One pin in conflict leaves the property of the net unknown and lists it in `conflicts`, since its value could be the
   worst. Pins that state different target impedances are a conflict too. Impedances are never averaged.
 - **3.5** A receiver without a noise budget has the distance from the levels of all drivers to its thresholds, when all of them are
   known. When nothing is left, the net has no budget and the assumption `no_noise_margin`.
-- **3.6** The default of a class counts for a net where neither the net nor its pins state the property.
+- **3.6** The default of a class counts for a net where neither the net nor its pins state the property. A second pin
+  inheriting that default does not contribute it to the net. A default for an endpoint alone, such as an edge time, still
+  applies to each pin that lacks its own value.
 - **3.7** The spectrum has the bands of all drivers, each once, by frequency. Overlapping bands stay apart and are not added up.
   Above 256 the nearest are joined, by the ratio of their frequencies: the result covers all of them with the highest level and
-  has the assumption `bands_joined`.
+  has the assumption `bands_joined`. Ratios also apply below 1 Hz. A gap from DC has infinite ratio.
 - **3.8** The weight of a part as a source counts for the nets that it drives and its weight as a victim for those it listens to.
   A weight that a pin states counts always. The largest one counts.
-- **3.9** `NetElectrical::check` says whether values from elsewhere are possible ones, and `is_empty` whether there are any.
+- **3.9** `NetElectrical::check` says whether values from elsewhere are possible ones. `is_empty` is true when there are
+  neither values nor conflicts. Values count even when the request lacks a `from` entry.
 
 ## PV-EM-4 A whole design
 
@@ -93,7 +98,7 @@ Carries out KT-EM-2.1 to 2.4 on the side of the model, EM-PC-01, EM-PC-03, EM-PC
   class. What is stated on a bus is a default for each of its nets.
 - **4.4** A power symbol names a net as a label does: its own properties are those of the net, those of its library symbol are
   defaults, and it is no end of the net. All pins on a net with a power symbol, or with the name of a ground (PV-NET-6), are
-  supply pins as to their type.
+  supply pins as to their type. A power symbol suffices even when the net has no separate power label.
 - **4.5** `pin` answers for a drawn pin, `pad` for a pad of the board, `part` for a component, `net` for a name in the schematic,
   `board_net` and `board_net_named` for a net of the board, which may have another name. A pad without a pin has no values of
   its own, and a pin without a pad has them. A net of the board that joins several nets has the values of the one with its name,
@@ -106,7 +111,7 @@ Carries out KT-EM-2.1 to 2.4 on the side of the model, EM-PC-01, EM-PC-03, EM-PC
   the part or net.
 - **4.9** `basis` says whether there was a schematic, a symbol library or neither. Without a schematic no net has a value.
   Without a property nothing has one: the type of a pin alone does not count. `coverage` counts nets, pins and nets of the board
-  with and without values, conflicts and faults.
+  with and without values, conflicts and faults. A pin with only unresolved conflicts and its type has no value.
 - **4.10** A part that the variant does not fit, or that is not meant for the board, counts for no net, and its pins can still be
   asked for. When the variant fits another part, what the library says of the drawn one is left out and `other_part` is
   reported.

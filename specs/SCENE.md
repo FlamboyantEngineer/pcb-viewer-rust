@@ -111,13 +111,15 @@ Sources: `crates/pcb-scene3d/src/`. Tests: `crates/pcb-scene3d/tests/`, mainly `
 - **6.1** `picture::render` (feature `picture`) draws the models of a board from one or more directions,
   beside each other, without perspective. The models fill each view. The board is drawn around them
   where the view asks for it.
-- **6.2** What is nearer hides what is farther. See-through models are mixed with what is behind them;
-  hidden, fully transparent and unpopulated ones are left out. Both sides of a face are lit. A
+- **6.2** What is nearer hides what is farther. See-through models are mixed with what is behind them.
+  A pixel on the shared edge of adjacent triangles is mixed only once. Hidden, fully transparent
+  and unpopulated models are left out. Both sides of a face are lit. A
   metal is brighter where it reflects the light. A triangle
   with a corner that is not a finite number is left out.
 - **6.3** Each distinct file is loaded once. Without any model there is an error, with the reason the
   first file was refused for. Otherwise `Picture::failed` names the models that are missing in it, as in 5.6.
-- **6.4** A picture has at most 8 views of 4096 pixels, of at most 10 million triangles.
+- **6.4** A picture has at most 8 views of 4096 pixels and 10 million triangles. A view that
+  shows the board counts its triangles and those of the models together.
 - **6.5** `PictureOptions` has the options of the scene, by default without placeholders, and the background, by default a light
   gray. On a clear background the alpha of a pixel says how much is drawn there, and its colour is not multiplied with it.
 - **6.6** `picture::render_model` draws one model and `picture::render_bodies` what a host has. A body that others stand on

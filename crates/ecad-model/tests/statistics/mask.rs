@@ -417,9 +417,7 @@ fn mask_statistics_are_saved_as_json() {
     b.pads.push(pad(2.0, 2.0, 1.0, 0.05, Some(1)));
     b.pads.push(pad(4.0, 2.0, 1.0, 0.05, Some(2)));
     let s = of(&b);
-    let json = serde_json::to_string(&s).unwrap();
-    let back: MaskStatistics = serde_json::from_str(&json).unwrap();
-    assert_eq!(serde_json::to_string(&back).unwrap(), json);
+    crate::common::assert_json_round_trip(&s);
 }
 
 /// PV-STAT-17.7, 17.8: a pad over the edge of the board is compared with its opening as both are drawn.

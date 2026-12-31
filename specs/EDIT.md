@@ -38,6 +38,8 @@ Sources: `crates/ecad-edit/src`. Tests: `crates/ecad-edit/tests/edit.rs`. Target
 - **2.2** `Content::differences` gives the areas that differ, such as `tracks` or `rules`, and how many items of each are
   gone and new. A changed item counts as both. The net ties of a component are part of it.
   Differential pairs and xSignals count with the rules and jumpers with the board.
+  A pin function counts with its pad. A track or via that changes its owning component counts as changed
+  even if it stays in the same place.
 - **2.3** A snapshot that was kept as JSON is the same board, when `serde_json` has its feature `float_roundtrip`.
 
 ## PV-EDIT-3 Merge

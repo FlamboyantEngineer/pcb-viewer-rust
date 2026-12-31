@@ -24,6 +24,7 @@ pub struct DesignIndex {
     placements: HashMap<String, Vec<usize>>,
     of_symbol: HashMap<(usize, usize), usize>,
     pins: HashMap<usize, HashSet<String>>,
+    longest_pin: usize,
     /// Index into [`Project::nets`] by name.
     schematic_nets: HashMap<String, usize>,
     /// Names of [`Project::nets`].
@@ -81,6 +82,7 @@ impl DesignIndex {
         }
         for pin in &project.pins {
             if let Some(part) = pin.component {
+                out.longest_pin = out.longest_pin.max(pin.number.len());
                 out.pins.entry(part).or_default().insert(pin.number.clone());
             }
         }
@@ -375,27 +377,22 @@ impl DesignIndex {
             let prefix = &tail[..tail.floor_char_boundary(self.longest)];
             let word = prefix.split(char::is_whitespace).next().unwrap_or(prefix);
             let spaced = self.spaced.get(word).copied().unwrap_or(0);
-            let most = tail.floor_char_boundary(word.len().max(spaced));
-            for (i, c) in tail[..most].char_indices().rev() {
-                let n = i + c.len_utf8();
-                let (name, rest) = tail.split_at(n);
-                if rest.starts_with(is_word) {
-                    continue;
-                }
+            for (name, rest) in whole_names(tail, word.len().max(spaced)) {
+                let end = start + name.len();
                 if let Some(part) = self.component(name).filter(|_| annotated(name)) {
-                    let pins = self.pins.get(&part);
-                    let pin = pin_after(rest).filter(|(p, _)| pins.is_some_and(|x| x.contains(*p)));
+                    let pin = self
+                        .pins
+                        .get(&part)
+                        .and_then(|pins| pin_after(rest, pins, self.longest_pin));
                     return Some(match pin {
-                        Some((pin, len)) => {
-                            (start..start + n + len, Mention::Pin(part, pin.to_owned()))
-                        }
-                        None => (start..start + n, Mention::Part(part)),
+                        Some((pin, len)) => (start..end + len, Mention::Pin(part, pin.to_owned())),
+                        None => (start..end, Mention::Part(part)),
                     });
                 }
                 let board = self.board_nets.get(name).and_then(|&i| self.shown_net(i));
                 let schematic = self.schematic_nets.get_key_value(name);
                 if let Some(net) = schematic.map(|(k, _)| k.as_str()).or(board) {
-                    return Some((start..start + n, Mention::Net(net.to_owned())));
+                    return Some((start..end, Mention::Net(net.to_owned())));
                 }
             }
         }
@@ -407,12 +404,27 @@ fn is_word(c: char) -> bool {
     c.is_alphanumeric() || c == '_'
 }
 
+/// Candidate names and the text after them, longest first. A space or punctuation
+/// can be part of the number on a pad as well as the name of a net.
+fn whole_names(text: &str, longest: usize) -> impl Iterator<Item = (&str, &str)> {
+    let prefix = &text[..text.floor_char_boundary(longest)];
+    prefix.char_indices().rev().filter_map(move |(i, c)| {
+        let (name, rest) = text.split_at(i + c.len_utf8());
+        (!rest.starts_with(is_word)).then_some((name, rest))
+    })
+}
+
 /// The pin number that `rest` gives right after the name of a part, and the length up to its end.
-fn pin_after(rest: &str) -> Option<(&str, usize)> {
+fn pin_after<'a>(
+    rest: &'a str,
+    pins: &HashSet<String>,
+    longest: usize,
+) -> Option<(&'a str, usize)> {
     let lead = [":", ".", " pin ", " pad "].into_iter().find(|lead| {
         let start = rest.get(..lead.len());
         start.is_some_and(|s| s.eq_ignore_ascii_case(lead))
     })?;
-    let number = rest.get(lead.len()..)?.split(|c| !is_word(c)).next()?;
-    (!number.is_empty()).then_some((number, lead.len() + number.len()))
+    let tail = rest.get(lead.len()..)?;
+    let (number, _) = whole_names(tail, longest).find(|(name, _)| pins.contains(*name))?;
+    Some((number, lead.len() + number.len()))
 }

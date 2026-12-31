@@ -473,9 +473,10 @@ impl Scene3dView {
     }
 
     /// The components that are seen as selected in the last frame: of those given to
-    /// [`Self::show`], the ones that have a model on a layer that is shown.
+    /// [`Self::show`], the ones with a model that has some opacity on a layer that is shown.
     pub fn shown_selection(&self) -> BTreeSet<usize> {
         self.shown_meshes()
+            .filter(|m| m.has_pixels())
             .filter_map(|m| m.component)
             .filter(|part| self.picture.selected.contains(part))
             .collect()
@@ -517,7 +518,6 @@ impl Scene3dView {
         )
     }
 
-    /// Centres on a component.
     /// Centres on a component, from the side it is mounted on.
     /// [`Self::focus_components`] with one component.
     pub fn focus_component(&mut self, c: usize) {

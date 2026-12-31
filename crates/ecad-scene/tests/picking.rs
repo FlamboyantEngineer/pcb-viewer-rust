@@ -181,6 +181,25 @@ fn a_ray_meets_what_a_clip_leaves_and_its_cut_faces() -> Result<(), Failure> {
 
 /// PV-V3D-3.16
 #[test]
+fn a_distant_ray_cannot_pick_a_surface_just_above_the_cut() -> Result<(), Failure> {
+    let scene = board();
+    let top = scene.components.get(&1).ok_or("no part")?.1[2];
+    let z = f64::from(top) - 0.001;
+    let clip = Clip::new(Plane::across([0.0, 0.0, z], UP)?);
+    let mut caster = Raycaster::default();
+    for height in [20.0, 2000.0] {
+        let from = [-5.5, 0.5, height];
+        let hit = caster
+            .pick(&scene, &SceneState::default(), Some(&clip), from, DOWN)
+            .ok_or("no cut face")?;
+        assert_eq!((hit.component, hit.cut_face), (Some(1), true));
+        assert!((hit.world[2] - z).abs() < 1e-4);
+    }
+    Ok(())
+}
+
+/// PV-V3D-3.16
+#[test]
 fn a_hit_names_the_instance_where_it_is_now() -> Result<(), Failure> {
     let board = board();
     let mut scene = Scene3dData::default();

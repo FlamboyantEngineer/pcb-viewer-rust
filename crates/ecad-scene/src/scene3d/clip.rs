@@ -3,7 +3,7 @@
 use std::collections::BTreeSet;
 use std::sync::Arc;
 
-use ecad_field::geometry::dot;
+use ecad_field::geometry::{add, dot, scaled};
 use ecad_field::{FieldError, Plane, V3};
 
 use super::MeshId;
@@ -120,15 +120,9 @@ impl Clip {
         self.only.is_none()
     }
 
-    /// Whether the point at `distance` along a ray is taken away. Far along it rounding counts for
-    /// more.
+    /// Classify the hit in scene space, with the same tolerance however far away the camera is.
     pub(crate) fn removes_along(&self, origin: V3, dir: V3, distance: f64) -> bool {
-        let there = [0, 1, 2].map(|k| origin[k] + dir[k] * distance);
-        let slack = Self::slack(there) + distance.abs() * 1e-6;
-        self.planes().any(|plane| {
-            let height = plane.distance(origin) + dot(dir, plane.normal()) * distance;
-            height > slack
-        })
+        self.removes(add(origin, scaled(dir, distance)))
     }
 
     /// The planes as `clip.glsl` takes them. Without a clip nothing is taken away.

@@ -230,15 +230,23 @@ fn leads_shorten_both_ways_and_metal_on_the_way_is_named() {
     assert!(path.over.is_empty() || path.over == [Conductor::Body { body: shield }]);
 }
 
+fn between_blocks(a: Triangles, b: Triangles, insulator: Triangles) -> BodySpacing {
+    let mut all = Surroundings::new(&SpacingOptions::default());
+    let a = all.add_body(a, true);
+    let b = all.add_body(b, true);
+    all.add_body(insulator, false);
+    between(&all, &bodies(&[a]), &bodies(&[b]))
+}
+
 /// PV-SPACE-5.2
 #[test]
 fn air_goes_around_a_housing_wall_and_over_its_edge() {
     // A plate stands free between two metal blocks.
-    let mut all = Surroundings::new(&SpacingOptions::default());
-    let a = all.add_body(block([0.0, 0.0, 0.0], [2.0, 2.0, 2.0]), true);
-    let b = all.add_body(block([12.0, 0.0, 0.0], [14.0, 2.0, 2.0]), true);
-    all.add_body(block([6.0, -50.0, -30.0], [8.0, 50.0, 5.0]), false);
-    let found = between(&all, &bodies(&[a]), &bodies(&[b]));
+    let found = between_blocks(
+        block([0.0; 3], [2.0; 3]),
+        block([12.0, 0.0, 0.0], [14.0, 2.0, 2.0]),
+        block([6.0, -50.0, -30.0], [8.0, 50.0, 5.0]),
+    );
     close(length(found.gap.as_ref()), 10.0);
     close(
         length(found.clearance.as_ref()),
@@ -250,11 +258,11 @@ fn air_goes_around_a_housing_wall_and_over_its_edge() {
 /// PV-SPACE-5.2
 #[test]
 fn air_cannot_reach_buried_ends_even_when_the_line_crosses_no_face() {
-    let mut all = Surroundings::new(&SpacingOptions::default());
-    let a = all.add_body(block([-2.0, 0.0, 0.0], [-1.0, 1.0, 1.0]), true);
-    let b = all.add_body(block([1.0, 0.0, 0.0], [2.0, 1.0, 1.0]), true);
-    all.add_body(block([-3.0, -1.0, -1.0], [3.0, 2.0, 2.0]), false);
-    let found = between(&all, &bodies(&[a]), &bodies(&[b]));
+    let found = between_blocks(
+        block([-2.0, 0.0, 0.0], [-1.0, 1.0, 1.0]),
+        block([1.0, 0.0, 0.0], [2.0, 1.0, 1.0]),
+        block([-3.0, -1.0, -1.0], [3.0, 2.0, 2.0]),
+    );
     close(length(found.gap.as_ref()), 2.0);
     assert!(found.clearance.is_none(), "{found:?}");
     assert!(found.creepage.is_none(), "{found:?}");
@@ -271,11 +279,11 @@ fn a_way_around_a_round_post_follows_it() {
         .collect();
     let mut post = Mesh::new("", 0);
     post.prism(&[circle], -40.0, 40.0);
-    let mut all = Surroundings::new(&SpacingOptions::default());
-    let a = all.add_body(block([-7.0, -0.001, 0.0], [-6.0, 0.001, 0.1]), true);
-    let b = all.add_body(block([6.0, -0.001, 0.0], [7.0, 0.001, 0.1]), true);
-    all.add_body(triangles(&post), false);
-    let found = between(&all, &bodies(&[a]), &bodies(&[b]));
+    let found = between_blocks(
+        block([-7.0, -0.001, 0.0], [-6.0, 0.001, 0.1]),
+        block([6.0, -0.001, 0.0], [7.0, 0.001, 0.1]),
+        triangles(&post),
+    );
     // Two tangents from 6 mm and the arc between.
     let tangent = (36.0_f64 - 9.0).sqrt();
     let arc = 3.0 * (PI - 2.0 * (3.0_f64 / 6.0).acos());

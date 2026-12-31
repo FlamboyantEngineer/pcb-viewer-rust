@@ -66,10 +66,27 @@ impl Band {
             Some("f_min_hz is above f_max_hz")
         } else if self.level.is_some_and(|l| !l.is_finite() || l < 0.0) {
             Some("a level is a finite number, zero or more")
+        } else if self
+            .other
+            .keys()
+            .any(|k| matches!(k.as_str(), "f_min_hz" | "f_max_hz" | "level" | "kind"))
+        {
+            Some("an extra member has the name of a band field")
         } else {
             None
         }
     }
+}
+
+/// Both design properties and routing requests contain the same bands.
+pub(super) fn check_bands(bands: &[Band]) -> Result<(), String> {
+    if bands.len() > MAX_BANDS {
+        return Err(format!("a spectrum has at most {MAX_BANDS} ranges"));
+    }
+    if let Some(fault) = bands.iter().find_map(Band::fault) {
+        return Err(fault.to_owned());
+    }
+    text::check_size(bands)
 }
 
 /// Between which points of the step an edge time is measured.
@@ -185,10 +202,7 @@ impl Value {
             (ValueKind::Text, _) => Some("it takes text"),
             (ValueKind::EdgeBasis, _) => Some("it takes 10_90, 20_80 or other"),
             (ValueKind::Role, _) => Some("it takes a role such as driver"),
-            (ValueKind::Spectrum, Self::Spectrum(bands)) if bands.len() > MAX_BANDS => {
-                Some("a spectrum has at most 256 ranges")
-            }
-            (ValueKind::Spectrum, Self::Spectrum(bands)) => bands.iter().find_map(Band::fault),
+            (ValueKind::Spectrum, Self::Spectrum(bands)) => return check_bands(bands),
             (ValueKind::Spectrum, _) => Some("it takes a list of frequency ranges"),
             (ValueKind::Rails, Self::Rails(rails)) => rails
                 .values()
@@ -198,7 +212,7 @@ impl Value {
         };
         match fault {
             Some(fault) => Err(fault.to_owned()),
-            None if self.text().len() > MAX_TEXT => Err(text::too_long()),
+            None if matches!(self, Self::Text(_) | Self::Rails(_)) => text::check_size(self),
             None => Ok(()),
         }
     }

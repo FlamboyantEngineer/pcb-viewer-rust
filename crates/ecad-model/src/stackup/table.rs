@@ -59,7 +59,7 @@ pub fn length_text(v: Coord, mils: bool) -> String {
     let nm = v as f64;
     if mils {
         format!("{} mil", number((nm / 25_400.0 * 1e3).round() / 1e3))
-    } else if v.abs() < 1_000_000 {
+    } else if v.unsigned_abs() < 1_000_000 {
         format!("{} µm", number((nm / 100.0).round() / 10.0))
     } else {
         format!("{} mm", number(nm / 1e6))

@@ -521,6 +521,5 @@ fn pads_are_saved_as_json() {
     b.pads.push(smd(5.0, 5.0, PadShape::Rect, 0.2, 0.2));
     b.pads.push(smd(5.0, 6.0, PadShape::Rect, 0.2, 0.2));
     let s = measure(&b);
-    let text = serde_json::to_string(&s).unwrap();
-    assert_eq!(serde_json::from_str::<PadStatistics>(&text).unwrap(), s);
+    crate::common::assert_json_round_trip(&s);
 }

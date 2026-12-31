@@ -1,5 +1,6 @@
 //! Recognises power and ground rails by name.
 
+use crate::board::Net;
 use crate::nets::is_ground;
 
 /// Rail words that must be followed by nothing, a digit or a separator.
@@ -15,6 +16,17 @@ const RAIL_PREFIX: usize = 3;
 /// Rail words that take any suffix: VDDIO, VCCINT.
 const OPEN: [&str; 3] = ["VCC", "VDD", "VEE"];
 
+fn power_class(class: &str) -> bool {
+    let class = class.to_ascii_lowercase();
+    ["power", "pwr", "gnd", "ground", "supply"]
+        .iter()
+        .any(|w| class.contains(w))
+}
+
+pub(super) fn rail(net: &Net) -> bool {
+    net.all_classes().any(power_class) || is_power_net(&net.name, None)
+}
+
 /// Whether a net is a power or ground rail, from its name and net class.
 ///
 /// A net is a rail when its class name contains `power`, `pwr`, `gnd`, `ground` or `supply`,
@@ -27,16 +39,7 @@ const OPEN: [&str; 3] = ["VCC", "VDD", "VEE"];
 /// (`AVDD`, `IOVDD_1V8`, `DVDD18`), and as a later token (`LCD_VCC`, `IO_AVDD`), as do
 /// `VBUS`, `VBAT`, `VBATT`, `VSYS`, `VIN` and `PWR` (`USB_VBUS`, `SYS_PWR`).
 pub fn is_power_net(name: &str, class: Option<&str>) -> bool {
-    if let Some(class) = class {
-        let c = class.to_ascii_lowercase();
-        if ["power", "pwr", "gnd", "ground", "supply"]
-            .iter()
-            .any(|w| c.contains(w))
-        {
-            return true;
-        }
-    }
-    if is_ground(name) {
+    if class.is_some_and(power_class) || is_ground(name) {
         return true;
     }
     let base = name.rsplit('/').next().unwrap_or(name);
@@ -70,24 +73,19 @@ pub fn is_power_net(name: &str, class: Option<&str>) -> bool {
     }) {
         return true;
     }
-    let tokens: Vec<&str> = base.split(['_', ' ']).filter(|t| !t.is_empty()).collect();
+    let mut tokens = base.split(['_', ' ']).filter(|t| !t.is_empty());
+    // A voltage first (`3V3`, `P1.8VA_REG`, `5V0_USB`) or a `P`-prefixed voltage last
+    // (`USB_VID_P5V`).
+    if tokens.next().is_some_and(|t| is_voltage(t, true)) {
+        return true;
+    }
+    let last = tokens.clone().next_back();
     // A rail word as its own token: BATT_VDD, LCD_VCC, USB_VBUS, IO_AVDD, SYS_PWR.
     let rail_token = |t: &str| {
         OPEN.iter().any(|w| t.starts_with(w) || t.ends_with(w))
             || ["VBUS", "VBAT", "VBATT", "VSYS", "VIN", "PWR"].contains(&t)
     };
-    if tokens.iter().skip(1).any(|t| rail_token(t)) {
-        return true;
-    }
-    // A voltage first (`3V3`, `P1.8VA_REG`, `5V0_USB`) or a `P`-prefixed voltage last
-    // (`USB_VID_P5V`).
-    if tokens.first().is_some_and(|t| is_voltage(t, true)) {
-        return true;
-    }
-    tokens.len() > 1
-        && tokens
-            .last()
-            .is_some_and(|t| t.starts_with('P') && is_voltage(t, false))
+    tokens.any(rail_token) || last.is_some_and(|t| t.starts_with('P') && is_voltage(t, false))
 }
 
 /// `3V3`, `1V8`, `5V`, `12V`, `3.3V`, `5V0`, `V3P3`, `P3V3`, `3V3_AUX`, `5V_USB`, `12V0`.

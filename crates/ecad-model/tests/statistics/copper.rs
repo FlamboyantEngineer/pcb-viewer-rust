@@ -2,9 +2,7 @@
 //! (`specs/STATISTICS-COPPER.md`).
 use std::f64::consts::PI;
 
-use ecad_model::board::{
-    Drill, EdgeContour, Graphic, Hole, NetId, Pad, PadShape, PlatedEdge, Track, Via,
-};
+use ecad_model::board::{EdgeContour, Graphic, Hole, NetId, Pad, PadShape, PlatedEdge, Track, Via};
 use ecad_model::fabrication::{Evidence, HoleRecord, LandRecord};
 use ecad_model::geometry::{Point, Polygon, Shape, Size, Stroke, mm};
 use ecad_model::layer::{Layer, LayerSpan};
@@ -12,7 +10,7 @@ use ecad_model::statistics::copper::{CopperIslands, CopperLayer, CopperStatistic
 use ecad_model::statistics::{DetailOptions, Measurements, StatisticsOptions};
 use ecad_model::{Board, Owner};
 
-use crate::common::{TOP, at, near, rect};
+use crate::common::{TOP, at, near, rect, short_codes};
 
 /// A board of 20 mm by 10 mm with two copper layers.
 fn board() -> Board {
@@ -52,15 +50,7 @@ fn stroke(shape: Shape, width: f64, net: Option<NetId>) -> Graphic {
 }
 
 fn hole(x: f64, y: f64, plated: bool) -> Hole {
-    Hole {
-        position: at(x, y),
-        drill: Drill {
-            diameter: mm(0.5),
-            plated,
-            ..Drill::default()
-        },
-        ..Hole::default()
-    }
+    crate::common::round_hole(x, y, 0.5, plated)
 }
 
 fn statistics(board: &Board) -> CopperStatistics {
@@ -69,16 +59,6 @@ fn statistics(board: &Board) -> CopperStatistics {
 
 fn top(board: &Board) -> CopperLayer {
     statistics(board).layers.remove(0)
-}
-
-fn codes(statistics: &CopperStatistics) -> Vec<(&str, Option<u32>)> {
-    let notes = statistics.notes.iter();
-    notes
-        .map(|n| {
-            let code = n.code.strip_prefix("model.statistics.");
-            (code.expect("a code of the statistics"), n.count)
-        })
-        .collect()
 }
 
 #[track_caller]
@@ -244,7 +224,7 @@ fn islands_are_unknown_without_lands() {
     let s = statistics(&b);
     let layer = &s.layers[0];
     assert_eq!((&layer.islands, layer.undecided_regions), (&None, 2));
-    assert!(codes(&s).contains(&("lands-unknown", None)));
+    assert!(short_codes(&s.notes).contains(&("lands-unknown", None)));
 
     b.fabrication.lands.push(LandRecord::new(Owner::Graphic(1)));
     let layer = top(&b);
@@ -259,7 +239,7 @@ fn islands_are_unknown_without_lands() {
     let layer = &s.layers[0];
     assert_eq!(layer.islands.as_ref().map(|i| i.count), Some(1));
     assert_eq!(layer.undecided_regions, 1);
-    assert!(codes(&s).contains(&("island-unknown", Some(1))));
+    assert!(short_codes(&s.notes).contains(&("island-unknown", Some(1))));
 }
 
 /// PV-STAT-11.6: tracks are straight or curved, and a dot is neither.
@@ -287,7 +267,7 @@ fn tracks_have_segments_and_a_length() {
     assert_eq!(counts, (Some(1), Some(1)));
     close(layer.conductor_length_mm, 5.0 + PI);
     assert_eq!(layer.unnamed_strokes, 1);
-    assert_eq!(codes(&s), [("line-without-net", Some(1))]);
+    assert_eq!(short_codes(&s.notes), [("line-without-net", Some(1))]);
     assert_eq!(s.layers[1].straight_segments, Some(0));
 }
 
@@ -328,7 +308,7 @@ fn strokes_are_conductors() {
     let s = statistics(&b);
     assert_eq!(s.layers[0].straight_segments, Some(3));
     assert_eq!(s.layers[0].unnamed_strokes, 0);
-    assert_eq!(codes(&s), [("conductors-guessed", None)]);
+    assert_eq!(short_codes(&s.notes), [("conductors-guessed", None)]);
 }
 
 /// PV-STAT-11.8: lines side by side paint an area. Two that overlap, and tracks beside each other, do not.
@@ -344,7 +324,7 @@ fn painted_areas_are_no_conductors() {
     assert_eq!(counts, (Some(5), 4));
     close(layer.conductor_length_mm, 25.0);
     assert_eq!(layer.regions, Some(5));
-    assert!(codes(&s).contains(&("painted-area", Some(4))));
+    assert!(short_codes(&s.notes).contains(&("painted-area", Some(4))));
 }
 
 /// PV-STAT-11.7: a source that draws all copper as areas tells no conductor.
@@ -359,7 +339,7 @@ fn conductors_are_unknown_when_all_copper_is_areas() {
         (None, None)
     );
     assert_eq!(layer.conductor_length_mm, None);
-    assert!(codes(&s).contains(&("conductors-unknown", None)));
+    assert!(short_codes(&s.notes).contains(&("conductors-unknown", None)));
 }
 
 /// PV-STAT-11.1, 11.9: no outline gives no share, a plane without an edge gives nothing, and an empty layer gives 0.
@@ -386,7 +366,7 @@ fn what_cannot_be_measured_is_unknown() {
     let plane = &s.layers[1];
     assert_eq!((plane.copper_mm2, plane.boundary_mm), (None, None));
     assert_eq!((plane.regions, &plane.islands), (None, &None));
-    let codes = codes(&s);
+    let codes = short_codes(&s.notes);
     assert!(codes.contains(&("no-outline", None)) && codes.contains(&("endless-plane", None)));
 
     let nothing = statistics(&Board::default());
@@ -402,7 +382,5 @@ fn copper_statistics_are_saved_as_json() {
     b.pads.push(Pad::default());
     let s = statistics(&b);
     assert_eq!(s.layers[0].islands.as_ref().map(|i| i.count), Some(1));
-    let json = serde_json::to_string(&s).expect("JSON");
-    let read: CopperStatistics = serde_json::from_str(&json).expect("statistics");
-    assert_eq!(read, s);
+    crate::common::assert_json_round_trip(&s);
 }

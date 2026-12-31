@@ -208,6 +208,7 @@ files and `crates/ecad-model/tests`.
   had there, and `None` for a layer that was added since: a writer goes by it to tell a changed layer from a new one.
 - **11.2** Without a stack-up in the source it is `Stackup::standard` for the thickness and the number of copper layers, marked
   `assumed`, with every copper layer that the board has. A finish that the source only names is on both sides.
+  `Stackup::thickness` sums the layers before limiting the total to the range of `Coord`.
 - **11.3** `Stackup::issues` finds errors (structural layers without a thickness, a permittivity below 1, a loss tangent
   outside 0 to 1, a figure that is not a number, a coating between copper layers, two copper layers with nothing between
   them, no copper or more than the 256 layers that can be numbered) and warnings (a layer over 10 mm, an odd number of copper layers, a
@@ -230,8 +231,8 @@ files and `crates/ecad-model/tests`.
   that this version does not know is skipped when a board is read from JSON.
 - **11.7** `Stackup::insert` adds a layer like the nearest one of its kind, with a name that is free and no glass style, and
   numbers the copper again. `Stackup::add_copper_pair` adds two copper layers around the middle, each with a dielectric. The
-  board stays as thick when the dielectric in the middle is thick enough and not locked, and cores and prepregs keep
-  taking turns.
+  board stays as thick when the thickest dielectric in the middle is thick enough and unlocked, and cores and prepregs
+  keep taking turns. Adhesives and stiffeners keep their thickness.
 - **11.8** `StackupSupport` says what a file format stores of a layer of each material, of the finish, the plating and the build,
   how many copper layers it has and which layers can be added and removed. The crate that writes the format gives the
   value; the model has none for any format. `trimmed` gives a stack-up as it reads after it was written, `can_remove`

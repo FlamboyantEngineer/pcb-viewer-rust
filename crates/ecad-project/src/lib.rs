@@ -929,9 +929,10 @@ fn pins(
             for r in &c.symbols {
                 let inst = &sch.instances[r.instance];
                 let sym = &sch.sheets[inst.sheet].symbols[r.symbol];
-                // The same symbol again, on a sheet used twice whose source does not name its
-                // parts per use: the nets of the first use stand for the part.
-                let again = !symbols.insert((inst.sheet, r.symbol))
+                // A reused sheet without per-instance designators repeats the first placement
+                // of a unit. Different units can share a pad and disagree on its net.
+                let unit = sym.unit_in(&inst.path);
+                let again = !symbols.insert((inst.sheet, r.symbol, unit))
                     && !sym.instance_designators.contains_key(&inst.path);
                 for (pi, pin) in sym.pins_in(&inst.path).iter().enumerate() {
                     let id = PinRef {

@@ -111,6 +111,13 @@ pub(super) type MemberNames = HashMap<(usize, String), (Option<usize>, String)>;
 /// A member of an item, best first: (rank of the item, item, member).
 type Found = (usize, usize, usize);
 
+/// All labels on one bus share the same list of member nodes.
+#[derive(Default)]
+pub(super) struct NotedBus {
+    pub(super) labels: Vec<(usize, LabelRef)>,
+    pub(super) nodes: Vec<usize>,
+}
+
 /// The buses of all sheet instances.
 pub(super) struct Buses<'a> {
     sheets: &'a [Sheet],
@@ -407,16 +414,20 @@ impl<'a> Buses<'a> {
         }
     }
 
-    /// The net nodes of the members under each label, directive and sheet pin with properties of its own on a bus.
-    pub(super) fn noted(&self) -> impl Iterator<Item = ((usize, LabelRef), Vec<usize>)> {
-        let mut nodes: HashMap<usize, Vec<usize>> = HashMap::new();
-        for item in &self.items {
-            let of_sub = nodes.entry(item.sub).or_default();
-            of_sub.extend(&item.nodes);
+    /// Only a bus with an annotated label, directive or sheet pin needs its member nodes again.
+    pub(super) fn noted(&self) -> impl Iterator<Item = NotedBus> {
+        let mut buses = HashMap::<usize, NotedBus>::new();
+        for &(instance, label, sub) in &self.noted {
+            buses.entry(sub).or_default().labels.push((instance, label));
         }
-        let nodes_of = move |sub| nodes.get(&sub).cloned().unwrap_or_default();
-        let noted = self.noted.iter();
-        noted.map(move |&(instance, label, sub)| ((instance, label), nodes_of(sub)))
+        if !buses.is_empty() {
+            for item in &self.items {
+                if let Some(bus) = buses.get_mut(&item.sub) {
+                    bus.nodes.extend_from_slice(&item.nodes);
+                }
+            }
+        }
+        buses.into_values()
     }
 
     /// The first hierarchical bus label of each name in each instance.

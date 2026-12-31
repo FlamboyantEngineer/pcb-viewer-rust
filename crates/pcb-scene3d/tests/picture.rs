@@ -50,6 +50,77 @@ const TOP: View = View {
 };
 const BOTTOM: View = View { tilt: 180.0, ..TOP };
 
+/// PV-SCN-6.2: a flat sheet has the same opacity on either diagonal as beside it.
+#[test]
+fn a_transparent_sheet_blends_once_per_pixel_across_shared_edges() {
+    let positions = [
+        [-1.0, -1.0, 0.0],
+        [1.0, -1.0, 0.0],
+        [1.0, 1.0, 0.0],
+        [-1.0, 1.0, 0.0],
+    ];
+    for indices in [[0, 1, 2, 0, 2, 3], [0, 1, 2, 3, 2, 0], [0, 1, 3, 3, 2, 1]] {
+        let sheet = Body {
+            positions: &positions,
+            indices: &indices,
+            place: &pcb_scene3d::math::IDENTITY,
+            color: [1.0, 0.0, 0.0, 0.5],
+            metallic: 0.0,
+            is_around: false,
+        };
+        let picture = render_bodies([sheet], &[TOP], 40, [0; 4]).unwrap();
+        for y in 3..37 {
+            for x in 3..37 {
+                assert_eq!(
+                    picture.rgba[(y * 40 + x) * 4 + 3],
+                    128,
+                    "{indices:?} at ({x},{y})"
+                );
+            }
+        }
+    }
+}
+
+/// PV-SCN-6.1, PV-LIMIT-1.1
+#[test]
+fn side_by_side_views_match_separate_pictures() {
+    let b = board(vec![body(RED, 1.0, 0.0, 1.0), body(BLUE, 0.5, 1.0, 3.0)]);
+    let draw = |views: &[View]| {
+        render(
+            &b,
+            &mut EmbeddedModels,
+            views,
+            31,
+            &PictureOptions::default(),
+        )
+        .unwrap()
+    };
+    let views = [
+        TOP,
+        View {
+            turn: 35.0,
+            tilt: -65.0,
+            board: true,
+        },
+        BOTTOM,
+    ];
+    let together = draw(&views);
+    for (i, view) in views.iter().enumerate() {
+        let alone = draw(std::slice::from_ref(view));
+        let rows = together.rgba.chunks_exact(together.width as usize * 4);
+        let width = alone.width as usize * 4;
+        for (row, expected) in rows.zip(alone.rgba.chunks_exact(width)) {
+            assert_eq!(&row[i * width..(i + 1) * width], expected);
+        }
+    }
+    let invalid = View {
+        turn: f64::NAN,
+        tilt: f64::INFINITY,
+        ..TOP
+    };
+    assert_eq!(draw(&[invalid]), draw(&[TOP]));
+}
+
 fn at(p: &Picture, x: u32, y: u32) -> [u8; 3] {
     let i = ((y * p.width + x) * 4) as usize;
     [p.rgba[i], p.rgba[i + 1], p.rgba[i + 2]]

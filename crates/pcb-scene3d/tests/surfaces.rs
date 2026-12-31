@@ -1,5 +1,8 @@
 //! Synthetic boards for coating, plating and artwork geometry.
 
+#[path = "support/coverage.rs"]
+mod coverage;
+
 use ecad_model::board::{
     Board, BoardText, Graphic, Pad, PadKind, PadShape, TextFrame, Track, Via, Zone,
 };
@@ -49,19 +52,8 @@ fn rect(layer: Layer, half_width: f64, clear: bool) -> Graphic {
     }
 }
 
-// Intersect a perpendicular ray with horizontal triangles, excluding walls.
 fn covers(scene: &Scene, name: &str, x: f32) -> bool {
-    let Some(mesh) = scene.meshes.iter().find(|m| m.name == name) else {
-        return false;
-    };
-    mesh.indices.as_chunks::<3>().0.iter().any(|tri| {
-        let [a, b, c] = tri.map(|idx| mesh.positions[idx as usize]);
-        let edge =
-            |p: [f32; 3], q: [f32; 3]| (q[0] - p[0]) * (0.07 - p[1]) - (q[1] - p[1]) * (x - p[0]);
-        let d = [edge(a, b), edge(b, c), edge(c, a)];
-        let area = d.iter().sum::<f32>();
-        area.abs() > 1e-8 && d.iter().all(|v| *v * area.signum() >= -1e-7)
-    })
+    covers_xy(scene, name, [x, 0.07])
 }
 
 #[test]
@@ -330,31 +322,16 @@ fn mask_region_preserves_holes_and_applies_only_to_its_own_face() {
     }
 }
 
-// Like `covers`, at any point of the board plane.
-fn covers_xy(scene: &Scene, name: &str, [x, y]: [f32; 2]) -> bool {
-    let Some(mesh) = scene.meshes.iter().find(|m| m.name == name) else {
-        return false;
-    };
-    mesh.indices.as_chunks::<3>().0.iter().any(|tri| {
-        let [a, b, c] = tri.map(|idx| mesh.positions[idx as usize]);
-        let edge =
-            |p: [f32; 3], q: [f32; 3]| (q[0] - p[0]) * (y - p[1]) - (q[1] - p[1]) * (x - p[0]);
-        let d = [edge(a, b), edge(b, c), edge(c, a)];
-        let area = d.iter().sum::<f32>();
-        area.abs() > 1e-8 && d.iter().all(|v| *v * area.signum() >= -1e-7)
-    })
+fn covers_xy(scene: &Scene, name: &str, at: [f32; 2]) -> bool {
+    scene
+        .meshes
+        .iter()
+        .find(|m| m.name == name)
+        .is_some_and(|m| coverage::covers(&m.positions, &m.indices, at))
 }
 
-// Whether the 2D mesh paints `at`.
-fn paints(mesh: &ecad_draw::tess::Mesh2, [x, y]: [f32; 2]) -> bool {
-    mesh.indices.as_chunks::<3>().0.iter().any(|tri| {
-        let [a, b, c] = tri.map(|idx| mesh.positions[idx as usize]);
-        let edge =
-            |p: [f32; 2], q: [f32; 2]| (q[0] - p[0]) * (y - p[1]) - (q[1] - p[1]) * (x - p[0]);
-        let d = [edge(a, b), edge(b, c), edge(c, a)];
-        let area = d.iter().sum::<f32>();
-        area.abs() > 1e-8 && d.iter().all(|v| *v * area.signum() >= -1e-7)
-    })
+fn paints(mesh: &ecad_draw::tess::Mesh2, at: [f32; 2]) -> bool {
+    coverage::covers(&mesh.positions, &mesh.indices, at)
 }
 
 fn silk_text(text: &str, rotation: f64, mirrored: bool, knockout: bool) -> BoardText {

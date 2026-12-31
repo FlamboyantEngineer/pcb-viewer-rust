@@ -6,7 +6,7 @@ use ecad_model::{Design, SourceFormat};
 use ecad_project::Project;
 
 mod common;
-use common::{board_of, kicad, label, p, sheet};
+use common::{board_of, kicad, label, messages, p, sheet};
 
 /// Adds a part with one pin for each `(number, global net)`.
 fn part(sheet: &mut Sheet, des: &str, pins: &[(&str, &str)]) {
@@ -31,11 +31,6 @@ fn part(sheet: &mut Sheet, des: &str, pins: &[(&str, &str)]) {
 
 fn analyze(sheets: Vec<Sheet>, board: Option<Board>) -> Project {
     Project::analyze(&kicad(sheets, board), None)
-}
-
-fn messages(project: &Project, code: &str) -> Vec<String> {
-    let found = project.checks.iter().filter(|c| c.code == code);
-    found.map(|c| c.message.clone()).collect()
 }
 
 /// `(number, schematic net, board net)` of the pins of one part.

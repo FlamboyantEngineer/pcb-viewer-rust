@@ -725,6 +725,9 @@ fn texts_name_parts_pins_and_nets() {
             pad(4, "5", Some(0)),
             pad(4, "9", Some(1)),
             pad(4, "A1", None),
+            pad(4, "A1-2", None),
+            pad(4, "EP 1", None),
+            pad(4, "µ-3", None),
         ],
         ..Board::default()
     });
@@ -748,6 +751,12 @@ fn texts_name_parts_pins_and_nets() {
         &[("U1 pin 5", pin("5")), ("U1 PAD A1", pin("A1"))],
     );
     check("U1.5/U1:5", &[("U1.5", pin("5")), ("U1:5", pin("5"))]);
+    check(
+        "U1.A1-2, U1:EP 1",
+        &[("U1.A1-2", pin("A1-2")), ("U1:EP 1", pin("EP 1"))],
+    );
+    check("U1 pad µ-3", &[("U1 pad µ-3", pin("µ-3"))]);
+    check("U1 pin EP 12", &[("U1", part("U1"))]);
     check("U1 pin 55 is not there", &[("U1", part("U1"))]);
     // The longest name wins: this one is a net.
     check("U1.9", &[("U1.9", net("U1.9"))]);

@@ -16,6 +16,13 @@ fn properties(all: &[(&str, &str)]) -> BTreeMap<String, String> {
     named.collect()
 }
 
+fn fault_keys(read: &Annotations) -> Vec<(FaultKind, &str)> {
+    read.faults
+        .iter()
+        .map(|f| (f.kind, f.key.as_str()))
+        .collect()
+}
+
 fn source<'a>(level: Level, object: &str, properties: &'a BTreeMap<String, String>) -> Source<'a> {
     Source {
         origin: Origin {
@@ -203,13 +210,8 @@ fn zero_is_a_value_and_null_is_none() {
         read.values[&Property::Aggressiveness].value,
         Value::Number(0.0)
     );
-    let faults: Vec<_> = read
-        .faults
-        .iter()
-        .map(|f| (f.kind, f.key.as_str()))
-        .collect();
     assert_eq!(
-        faults,
+        fault_keys(&read),
         [(FaultKind::OrphanMeta, "em.v1.susceptibility__meta")]
     );
 }
@@ -257,6 +259,40 @@ fn text_that_would_lose_something_is_refused() {
 }
 
 #[test]
+fn underflow_checks_skip_strings_and_reject_tiny_decimals_without_an_exponent() {
+    let tiny = format!("0.{}1", "0".repeat(350));
+    assert!(
+        Value::parse(Property::VoltageLowV, &tiny)
+            .unwrap_err()
+            .contains("too small")
+    );
+    let evidence = r#"{"note":"µ \" 1e-900 \\","future":[0e-999,5e-324]}"#;
+    assert_eq!(
+        Meta::parse(evidence).unwrap().note.as_deref(),
+        Some("µ \" 1e-900 \\")
+    );
+    let invalid = evidence.replace("5e-324", "-1e-999");
+    assert!(Meta::parse(&invalid).unwrap_err().contains("too small"));
+}
+
+#[test]
+fn canonical_text_must_fit_and_band_extensions_cannot_hide_fields() {
+    let expanded = format!(r#"{{"future":[{}]}}"#, vec!["1e12"; 5000].join(","));
+    assert!(expanded.len() < MAX_TEXT);
+    assert!(Meta::parse(&expanded).unwrap_err().contains("65536"));
+    let padded_null = format!("{}null", " ".repeat(MAX_TEXT));
+    let read = Annotations::read(&properties(&[("voltage_low_v", &padded_null)]));
+    assert_eq!(read.faults[0].kind, FaultKind::Invalid);
+    let mut band = Band::new(0.0, 10.0);
+    band.other.insert("f_min_hz".into(), 1.into());
+    assert!(
+        Value::Spectrum(vec![band])
+            .check(Property::Spectrum)
+            .is_err()
+    );
+}
+
+#[test]
 fn keys_of_others_and_of_later_versions_stay_out() {
     // PV-EM-1.1
     let all = BTreeMap::from(
@@ -271,13 +307,8 @@ fn keys_of_others_and_of_later_versions_stay_out() {
         .map(|(k, v)| (k.to_owned(), v.to_owned())),
     );
     let read = Annotations::read(&all);
-    let faults: Vec<_> = read
-        .faults
-        .iter()
-        .map(|f| (f.kind, f.key.as_str()))
-        .collect();
     assert_eq!(
-        faults,
+        fault_keys(&read),
         [
             (FaultKind::UnknownProperty, "em.v1.Rise_time_s"),
             (FaultKind::UnknownProperty, "em.v1.future"),
@@ -400,6 +431,22 @@ fn values_of_two_objects_are_compared_too() {
         net_of(&[("U1 pin 1", &found)]).aggressor.voltage_swing_v,
         None
     );
+}
+
+#[test]
+fn a_weaker_fault_does_not_hide_an_inconsistent_pair_of_chosen_levels() {
+    let library = properties(&[("voltage_low_v", "3"), ("voltage_high_v", "1.5")]);
+    let placed = properties(&[("voltage_high_v", "1.8")]);
+    let values = resolve(
+        &[
+            source(Level::LibraryPin, "library", &library),
+            source(Level::Pin, "placed", &placed),
+        ],
+        Target::Endpoint,
+    );
+    assert_eq!(values.faults.len(), 2);
+    assert_eq!(values.faults[0].objects, ["library"]);
+    assert_eq!(values.faults[1].objects, ["library", "placed"]);
 }
 
 #[test]
@@ -568,6 +615,20 @@ fn one_pin_in_conflict_leaves_the_net_unknown() {
 }
 
 #[test]
+fn an_unrepresentable_step_cannot_leave_a_smaller_driver_as_the_worst_case() {
+    let large = pin(
+        "a",
+        &[("voltage_low_v", "-1e308"), ("voltage_high_v", "1e308")],
+    );
+    let small = pin("b", &[("voltage_swing_v", "3.3")]);
+    let net = net_of(&[("a", &large), ("b", &small)]);
+    assert_eq!(net.aggressor.voltage_swing_v, None);
+    assert!(!net.from.contains_key(&Property::VoltageSwingV));
+    assert!(net.assumptions.contains(&Assumption::PartlyUnknown));
+    assert_eq!(net.check(), Ok(()));
+}
+
+#[test]
 fn a_noise_budget_follows_from_levels_and_thresholds() {
     // PV-EM-3.5
     let driver = |low, high| {
@@ -632,6 +693,44 @@ fn a_class_default_gives_way_to_the_pins() {
 }
 
 #[test]
+fn a_net_spectrum_replaces_the_bands_but_keeps_the_pin_as_a_driver() {
+    let bands = properties(&[("spectrum", r#"[{"f_min_hz":1,"f_max_hz":2}]"#)]);
+    let empty = properties(&[("spectrum", "[]")]);
+    let label = source(Level::Net, "label", &empty);
+    let net = resolve(std::slice::from_ref(&label), Target::Net);
+    let driver = resolve(
+        &[label, source(Level::Pin, "pin", &bands)],
+        Target::Endpoint,
+    );
+    let all = net_electrical(
+        &net,
+        &[Endpoint {
+            name: "pin",
+            values: &driver,
+        }],
+    );
+    assert_eq!(all.drivers, ["pin"]);
+    assert_eq!(all.aggressor.spectrum, Some(vec![]));
+    assert_eq!(all.from[&Property::Spectrum], ["label"]);
+}
+
+#[test]
+fn requests_without_provenance_still_have_values() {
+    for text in [
+        r#"{"routing_priority":0}"#,
+        r#"{"aggressor":{"spectrum":[]}}"#,
+        r#"{"victim":{"input_capacitance_f":0}}"#,
+    ] {
+        let net: NetElectrical = serde_json::from_str(text).unwrap();
+        assert!(!net.is_empty(), "{text}");
+        assert_eq!(net.check(), Ok(()));
+    }
+    let wrong = r#"{"victim":{"susceptibility_spectrum":[{"f_min_hz":2,"f_max_hz":1}]}}"#;
+    let net: NetElectrical = serde_json::from_str(wrong).unwrap();
+    assert_eq!(net.check().unwrap_err().0, Property::SusceptibilitySpectrum);
+}
+
+#[test]
 fn pins_that_want_different_impedances_are_a_conflict() {
     // PV-EM-3.4
     let fifty = pin("a", &[("target_impedance_ohm", "50")]);
@@ -644,6 +743,20 @@ fn pins_that_want_different_impedances_are_a_conflict() {
     assert_eq!(net.target_impedance_ohm, None);
     assert_eq!(net.conflicts, [Property::TargetImpedanceOhm].into());
     assert!(net.from.is_empty());
+}
+
+#[test]
+fn the_closest_ratio_can_be_below_one_hertz() {
+    let slow = [0.0, 0.001, 0.1, 0.10001].map(|f| Band::new(f, f));
+    let fast = (1..=MAX_BANDS - 3).map(|i| Band::new(i as f64, i as f64));
+    let driver = |name, bands| pin(name, &[("spectrum", &Value::Spectrum(bands).text())]);
+    let a = driver("a", slow.to_vec());
+    let b = driver("b", fast.collect());
+    let net = net_of(&[("a", &a), ("b", &b)]);
+    let bands = net.aggressor.spectrum.unwrap();
+    assert_eq!(bands.len(), MAX_BANDS);
+    assert_eq!(bands[..2], slow[..2]);
+    assert_eq!((bands[2].f_min_hz, bands[2].f_max_hz), (0.1, 0.10001));
 }
 
 #[test]

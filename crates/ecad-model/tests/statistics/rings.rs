@@ -626,8 +626,7 @@ fn rings_are_saved_as_json() {
     let mut b = board(2);
     b.vias.push(Via::new(at(5.0, 5.0), mm(0.6), mm(0.4)));
     let s = measure(&b);
-    let text = serde_json::to_string(&s).unwrap();
-    assert_eq!(serde_json::from_str::<RingStatistics>(&text).unwrap(), s);
+    crate::common::assert_json_round_trip(&s);
 }
 
 /// PV-STAT-7.10, 15.17: a clearance of 8 mm is above a reach of 5 mm and exact at 8 mm, and a layer without copper has none.

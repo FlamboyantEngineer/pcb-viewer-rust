@@ -122,3 +122,27 @@ pub fn near(value: impl Into<Option<f64>>, expected: f64, margin: f64) {
     let is_near = (value - expected).abs() < margin;
     assert!(is_near, "{value} is not {expected}");
 }
+
+/// Check the decoded figures and their serialised form independently.
+#[cfg(feature = "serde")]
+#[track_caller]
+pub fn assert_json_round_trip<T>(value: &T)
+where
+    T: serde::Serialize + serde::de::DeserializeOwned + std::fmt::Debug + PartialEq,
+{
+    let json = serde_json::to_string(value).unwrap();
+    let back: T = serde_json::from_str(&json).unwrap();
+    assert_eq!(&back, value);
+    assert_eq!(serde_json::to_string(&back).unwrap(), json);
+}
+
+/// Codes without the shared namespace.
+pub fn short_codes(notes: &[Diagnostic]) -> Vec<(&str, Option<u32>)> {
+    let notes = notes.iter();
+    notes
+        .map(|n| {
+            let code = n.code.strip_prefix("model.statistics.");
+            (code.expect("a code of the statistics"), n.count)
+        })
+        .collect()
+}
