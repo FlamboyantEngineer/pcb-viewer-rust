@@ -1148,7 +1148,7 @@ mod tests {
         let green = egui::Color32::GREEN;
         let face = HighlightedSurface {
             mesh: one,
-            triangles: [0, 1, 2].into(),
+            triangles: Some([0, 1, 2].into()),
             look: HighlightedMesh {
                 color: green,
                 presence: 1.0,
@@ -1201,6 +1201,19 @@ mod tests {
         assert_eq!(ghosts(&mut view), [(one, 0.25)]);
         both.join(MeshHighlight::default());
         assert_eq!(both.through.to_bits(), 0.25_f32.to_bits());
+        let tint = HighlightedSurface {
+            mesh: other,
+            triangles: None,
+            look: HighlightedMesh {
+                color: green,
+                presence: 0.5,
+            },
+        };
+        let mut tinted = both.clone();
+        tinted.surfaces.push(tint);
+        view.set_highlight(Some(Arc::new(tinted)));
+        assert_eq!(ghosts(&mut view), [(one, 0.25), (other, 0.125)]);
+        view.set_highlight(Some(Arc::new(both)));
         // As lines a part lights up whole, and a face has none of its own.
         view.wireframe = true;
         let lines = (other, Pass::Translucent, [1.0, 0.0, 0.0], None);

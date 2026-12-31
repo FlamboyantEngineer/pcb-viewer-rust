@@ -79,7 +79,8 @@ impl Lab {
                 label: label.to_owned(),
                 anchor,
                 color,
-                enabled: true,
+                // Dots are for points. A solid and a face are highlighted.
+                enabled: matches!(anchor, SetupAnchor::World(_) | SetupAnchor::Local { .. }),
                 selected: true,
             });
             view.placement = None;
@@ -88,9 +89,9 @@ impl Lab {
         let marked = view
             .setup
             .iter()
-            .find(|m| m.enabled && m.selected)
+            .find(|m| m.selected)
             .map(|m| (m.anchor, m.color));
-        let highlight = marked.and_then(|(anchor, color)| view.setup_highlight(anchor, color));
+        let highlight = marked.and_then(|(anchor, color)| view.setup_highlight(anchor, color, 1.0));
         view.set_highlight(highlight.map(Into::into));
     }
 }
