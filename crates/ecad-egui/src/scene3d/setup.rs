@@ -1,5 +1,7 @@
 //! Markers for the host's setup, separate from measured values and from board review.
 
+use std::sync::Arc;
+
 use ecad_field::V3;
 use ecad_scene::internal::own_region;
 use egui::{Align2, Color32, Pos2, Stroke, vec2};
@@ -7,7 +9,8 @@ use egui::{Align2, Color32, Pos2, Stroke, vec2};
 use super::fields::NEAR;
 use super::view::Pass;
 use super::{
-    FeatureFilter, Filter, HighlightedMesh, MeshHighlight, Scene3dEvents, Scene3dView, marks,
+    FeatureFilter, Filter, HighlightedMesh, HighlightedSurface, MeshHighlight, Scene3dEvents,
+    Scene3dView, marks,
 };
 use crate::assembly::{FeatureId, FeatureKind};
 use crate::material::RegionId;
@@ -22,6 +25,11 @@ pub enum Placement {
     Surface,
     /// The solid or board layer that owns the mesh.
     Solid,
+    /// The component that owns the mesh, all of its bodies. The anchor is that of [`Self::Solid`], whose
+    /// region names the component. A body that is of none is picked alone.
+    Component,
+    /// The instance, whose number and frame the anchor of [`Self::Point`] has.
+    Instance,
 }
 
 /// A location in millimetres. Save the revision of the geometry with it, and the version
@@ -158,9 +166,32 @@ impl Scene3dView {
         true
     }
 
-    /// A highlight of the solid or layer under a marker. Pass it to [`Self::set_highlight`].
-    /// A stale reference gives no highlight.
-    pub fn setup_highlight(&self, anchor: SetupAnchor, color: Color32) -> Option<MeshHighlight> {
+    /// A highlight of what a marker is on: the solid or layer of [`SetupAnchor::Solid`] and the face
+    /// of [`SetupAnchor::Surface`], with the coats of a board that lie on it. A point gives none, and
+    /// neither does a stale reference. Pass it to [`Self::set_highlight`], those of several markers
+    /// joined with [`MeshHighlight::join`].
+    pub fn setup_highlight(
+        &mut self,
+        anchor: SetupAnchor,
+        color: Color32,
+    ) -> Option<MeshHighlight> {
+        let look = HighlightedMesh {
+            color,
+            presence: 1.0,
+        };
+        if let SetupAnchor::Surface { face, .. } = anchor {
+            anchor.resolve(self)?;
+            let surfaces = self.face_triangles(face).iter();
+            let surfaces = surfaces.map(|(mesh, triangles)| HighlightedSurface {
+                mesh: *mesh,
+                triangles: Arc::clone(triangles),
+                look,
+            });
+            return Some(MeshHighlight {
+                surfaces: surfaces.collect(),
+                ..MeshHighlight::default()
+            });
+        }
         let SetupAnchor::Solid {
             region, revision, ..
         } = anchor
@@ -177,13 +208,7 @@ impl Scene3dView {
             .iter()
             .filter(|m| m.has_pixels() && own_region(m) == region)
         {
-            highlight.meshes.insert(
-                m.id,
-                HighlightedMesh {
-                    color,
-                    presence: 1.0,
-                },
-            );
+            highlight.meshes.insert(m.id, look);
         }
         (!highlight.meshes.is_empty()).then_some(highlight)
     }
@@ -202,12 +227,12 @@ impl Scene3dView {
             .inverse()
             .point(hit.world);
         Some(match placement {
-            Placement::Point => SetupAnchor::Local {
+            Placement::Point | Placement::Instance => SetupAnchor::Local {
                 instance,
                 revision,
                 point,
             },
-            Placement::Solid => SetupAnchor::Solid {
+            Placement::Solid | Placement::Component => SetupAnchor::Solid {
                 region: own_region(self.data.mesh(mesh)?),
                 revision,
                 point,
@@ -266,6 +291,7 @@ impl Scene3dView {
                 && let Some(anchor) = self.propose(pass, at, placement)
             {
                 markers.preview = Some(at);
+                self.picture.pointed = self.pointed_by(placement, anchor).map(Arc::new);
                 ev.preview = Some(anchor);
                 ev.candidate = clicked.map(|_| anchor);
             }
@@ -323,7 +349,7 @@ mod tests {
     use std::sync::Arc;
 
     use ecad_field::{Plane, Transform};
-    use egui::{Event, Key, Modifiers};
+    use egui::{Event, Key, Modifiers, pos2};
     use pcb_scene3d::{Material, mesh::Mesh};
 
     use super::*;
@@ -422,6 +448,73 @@ mod tests {
         assert_eq!(view.camera, previous);
         view.set_data(Arc::default());
         assert_eq!(frame(&mut h, &mut view).unresolved.len(), 3);
+    }
+
+    /// What is highlighted of the scene: whole meshes, and triangles of a mesh.
+    fn lit(of: &MeshHighlight) -> (usize, Vec<usize>) {
+        let faces = of.surfaces.iter().map(|s| s.triangles.len() / 3);
+        (of.meshes.len(), faces.collect())
+    }
+
+    /// PV-V3D-10.2
+    #[test]
+    fn a_solid_lights_up_whole_and_a_surface_only_its_face() {
+        let mut h = Harness::new();
+        let (mut view, p) = top(&mut h);
+        h.hover(p.x, p.y);
+        let mut picked = |view: &mut Scene3dView, placement| {
+            view.placement = Some(placement);
+            frame(&mut h, view).preview.unwrap()
+        };
+        let solid = picked(&mut view, Placement::Solid);
+        let surface = picked(&mut view, Placement::Surface);
+        let point = picked(&mut view, Placement::Point);
+        let mut all = view.setup_highlight(solid, Color32::RED).unwrap();
+        assert_eq!(lit(&all), (1, vec![]));
+        let face = view.setup_highlight(surface, Color32::BLUE).unwrap();
+        // The two triangles of the top of a block, all at its height.
+        assert_eq!(lit(&face), (0, vec![2]));
+        let shown = &face.surfaces[0];
+        assert_eq!(shown.look.color, Color32::BLUE);
+        let mesh = view.data.mesh(shown.mesh).unwrap();
+        let heights = (shown.triangles.iter()).map(|i| mesh.vertices[*i as usize * 6 + 2]);
+        assert!(heights.clone().all(|z| (z - 3.0).abs() < 1e-6));
+        // The same list again, so that a frame uploads nothing.
+        let again = view.setup_highlight(surface, Color32::BLUE).unwrap();
+        assert!(Arc::ptr_eq(&again.surfaces[0].triangles, &shown.triangles));
+        assert_eq!(view.setup_highlight(point, Color32::RED), None);
+        all.join(face);
+        assert_eq!(lit(&all), (1, vec![2]));
+        // A changed part has no such face any more.
+        view.set_data(block(13));
+        for stale in [solid, surface] {
+            assert_eq!(view.setup_highlight(stale, Color32::RED), None);
+        }
+    }
+
+    /// PV-V3D-10.3
+    #[test]
+    fn what_a_click_would_pick_lights_up_under_the_pointer() {
+        let mut h = Harness::new();
+        let (mut view, p) = top(&mut h);
+        view.set_assembly_editing(false);
+        let mut lit = |view: &mut Scene3dView, placement, at: Pos2| {
+            view.placement = placement;
+            h.hover(at.x, at.y);
+            frame(&mut h, view);
+            let lit = view.picture.pointed.as_ref()?;
+            let faces = lit.surfaces.iter().map(|s| s.1.len() / 3);
+            Some((lit.meshes.len(), faces.sum::<usize>()))
+        };
+        assert_eq!(lit(&mut view, None, p), None);
+        assert_eq!(lit(&mut view, Some(Placement::Solid), p), Some((1, 0)));
+        assert_eq!(lit(&mut view, Some(Placement::Surface), p), Some((0, 2)));
+        assert_eq!(lit(&mut view, Some(Placement::Point), p), None);
+        assert_eq!(lit(&mut view, Some(Placement::Instance), p), Some((1, 0)));
+        assert_eq!(lit(&mut view, Some(Placement::Component), p), Some((1, 0)));
+        let beside = pos2(2.0, 2.0);
+        assert_eq!(lit(&mut view, Some(Placement::Solid), beside), None);
+        assert_eq!(view.highlight(), None, "the host's own stays as it is");
     }
 
     /// PV-V3D-10.2

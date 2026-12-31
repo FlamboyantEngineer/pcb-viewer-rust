@@ -1,6 +1,7 @@
 //! The faces and edges of copies of a model and of boards without some of their layers.
 
 use ecad_egui::assembly::Features;
+use ecad_egui::scene3d::SetupAnchor;
 use ecad_field::geometry::scaled;
 
 use super::*;
@@ -36,6 +37,39 @@ fn a_face_of_a_board_keeps_its_height_without_its_copper_and_mask() {
         };
         for up in [1.0, -1.0] {
             assert_eq!(all.iter().filter(|f| is_level(f, up)).count(), 1);
+        }
+    }
+}
+
+/// PV-V3D-10.2
+#[test]
+fn a_lit_face_of_a_board_takes_its_mask_and_copper_along() {
+    let scene = Arc::new(board());
+    let all = Features::default().all(&scene, 0).unwrap();
+    for up in [1.0, -1.0] {
+        let is_level =
+            |f: &&Feature| matches!(f.shape, Shape::Plane { normal, .. } if normal[2] * up > 0.999);
+        let anchor = SetupAnchor::Surface {
+            face: all.iter().find(is_level).unwrap().id,
+            point: [0.0; 3],
+        };
+        let mut view = Scene3dView::new(Arc::clone(&scene));
+        let lit = view.setup_highlight(anchor, egui::Color32::RED).unwrap();
+        assert!(
+            lit.meshes.is_empty(),
+            "the rest of the board keeps its look"
+        );
+        let mut found = Vec::new();
+        for part in &lit.surfaces {
+            let mesh = scene.mesh(part.mesh).unwrap();
+            found.push(mesh.surface);
+            for i in &*part.triangles {
+                let at = mesh.positions().nth(*i as usize).unwrap();
+                assert!(at[2] * up as f32 > 0.7, "{} at {at:?}", mesh.name);
+            }
+        }
+        for surface in [Surface::Laminate, Surface::Mask, Surface::CoveredCopper] {
+            assert!(found.contains(&surface), "{surface:?} in {found:?}");
         }
     }
 }

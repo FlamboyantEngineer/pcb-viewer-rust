@@ -85,11 +85,12 @@ impl Lab {
             view.placement = None;
             ui.ctx().request_repaint();
         }
-        let highlight = view
+        let marked = view
             .setup
             .iter()
             .find(|m| m.enabled && m.selected)
-            .and_then(|m| view.setup_highlight(m.anchor, m.color));
+            .map(|m| (m.anchor, m.color));
+        let highlight = marked.and_then(|(anchor, color)| view.setup_highlight(anchor, color));
         view.set_highlight(highlight.map(Into::into));
     }
 }
