@@ -41,6 +41,8 @@ fn altium_saved_port_keeps_one_outline_after_hierarchy_resolution() {
         }],
         length: Some(mm(10.0)),
         parameters: [("HarnessType".into(), "Bus".into())].into(),
+        uid: None,
+        custom: std::collections::BTreeMap::new(),
     };
     let sheet = Sheet {
         labels: vec![label],
@@ -99,6 +101,8 @@ fn altium_saved_directive_draws_the_caption_without_hidden_parameters() {
             }],
             length: Some(mm(3.5)),
             parameters: [("ClassName".into(), "Group".into())].into(),
+            uid: None,
+            custom: std::collections::BTreeMap::new(),
         }],
         ..Sheet::default()
     };
@@ -173,6 +177,8 @@ fn sheet_pin_keeps_its_own_artwork_and_right_aligned_name() {
             graphics: vec![terminal],
             length: Some(mm(3.81)),
             parameters: std::collections::BTreeMap::new(),
+            uid: None,
+            custom: std::collections::BTreeMap::new(),
         }],
         ..Default::default()
     };

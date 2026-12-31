@@ -1,0 +1,1785 @@
+{
+  "version": 1,
+  "revision": "46cc3643ba0f7cb7",
+  "variant": null,
+  "basis": "schematic",
+  "parts": [
+    {
+      "designator": "Q1",
+      "fitted": true,
+      "symbols": [
+        {
+          "instance": 1,
+          "symbol": 0
+        }
+      ],
+      "values": {
+        "values": {},
+        "faults": []
+      }
+    },
+    {
+      "designator": "Q2",
+      "fitted": true,
+      "symbols": [
+        {
+          "instance": 2,
+          "symbol": 0
+        }
+      ],
+      "values": {
+        "values": {},
+        "faults": []
+      }
+    },
+    {
+      "designator": "R1",
+      "fitted": true,
+      "symbols": [
+        {
+          "instance": 0,
+          "symbol": 3
+        }
+      ],
+      "values": {
+        "values": {},
+        "faults": []
+      }
+    },
+    {
+      "designator": "U1",
+      "fitted": true,
+      "symbols": [
+        {
+          "instance": 0,
+          "symbol": 0
+        }
+      ],
+      "values": {
+        "values": {
+          "supply_voltage_v": {
+            "value": {
+              "value": 3.3
+            },
+            "origins": [
+              {
+                "level": "symbol",
+                "object": "U1",
+                "sheet": "/",
+                "uid": "0000-U1"
+              }
+            ],
+            "replaced": [
+              [
+                {
+                  "level": "library_symbol",
+                  "object": "library symbol lab:Driver"
+                },
+                {
+                  "value": 5
+                }
+              ]
+            ]
+          },
+          "source_impedance_ohm": {
+            "value": {
+              "value": 33
+            },
+            "origins": [
+              {
+                "level": "library_symbol",
+                "object": "library symbol lab:Driver"
+              }
+            ]
+          },
+          "operating_mode": {
+            "value": {
+              "value": "pwm"
+            },
+            "origins": [
+              {
+                "level": "symbol",
+                "object": "U1",
+                "sheet": "/",
+                "uid": "0000-U1"
+              }
+            ]
+          }
+        },
+        "faults": [
+          {
+            "kind": "unknown_property",
+            "key": "em.v1.future_field",
+            "message": "this property is not known",
+            "objects": [
+              "library symbol lab:Driver"
+            ],
+            "origins": [
+              {
+                "level": "library_symbol",
+                "object": "library symbol lab:Driver"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "designator": "U2",
+      "fitted": true,
+      "symbols": [
+        {
+          "instance": 0,
+          "symbol": 1
+        }
+      ],
+      "values": {
+        "values": {},
+        "faults": []
+      }
+    },
+    {
+      "designator": "U3",
+      "fitted": true,
+      "symbols": [
+        {
+          "instance": 0,
+          "symbol": 2
+        }
+      ],
+      "values": {
+        "values": {},
+        "faults": []
+      }
+    }
+  ],
+  "pins": [
+    {
+      "name": "Q1 pin 1",
+      "component": 0,
+      "numbers": [
+        "1"
+      ],
+      "symbol_pins": [
+        {
+          "instance": 1,
+          "symbol": 0,
+          "pin": 0
+        }
+      ],
+      "pads": [
+        11
+      ],
+      "net": 4,
+      "values": {
+        "values": {
+          "spectrum": {
+            "value": {
+              "value": []
+            },
+            "origins": [
+              {
+                "level": "pin",
+                "object": "Q1 pin 1",
+                "sheet": "/ch-a",
+                "uid": "0000-Q1",
+                "pin": "1"
+              }
+            ]
+          },
+          "current_swing_a": {
+            "value": {
+              "value": 1.5
+            },
+            "origins": [
+              {
+                "level": "pin",
+                "object": "Q1 pin 1",
+                "sheet": "/ch-a",
+                "uid": "0000-Q1",
+                "pin": "1"
+              }
+            ]
+          },
+          "target_impedance_ohm": {
+            "value": {
+              "value": 50
+            },
+            "origins": [
+              {
+                "level": "class_default",
+                "object": "directive of class POWER",
+                "sheet": "/ch-a",
+                "uid": "0000-CLASS"
+              }
+            ]
+          },
+          "role": {
+            "value": {
+              "value": "driver"
+            },
+            "origins": [
+              {
+                "level": "pin_type",
+                "object": "type of the pin"
+              }
+            ]
+          },
+          "aggressiveness": {
+            "value": {
+              "value": 2
+            },
+            "origins": [
+              {
+                "level": "class_default",
+                "object": "directive of class POWER",
+                "sheet": "/ch-a",
+                "uid": "0000-CLASS"
+              }
+            ]
+          }
+        },
+        "faults": []
+      }
+    },
+    {
+      "name": "Q2 pin 1",
+      "component": 1,
+      "numbers": [
+        "1"
+      ],
+      "symbol_pins": [
+        {
+          "instance": 2,
+          "symbol": 0,
+          "pin": 0
+        }
+      ],
+      "pads": [
+        12
+      ],
+      "net": 5,
+      "values": {
+        "values": {
+          "spectrum": {
+            "value": {
+              "value": []
+            },
+            "origins": [
+              {
+                "level": "pin",
+                "object": "Q2 pin 1",
+                "sheet": "/ch-b",
+                "uid": "0000-Q1",
+                "pin": "1"
+              }
+            ]
+          },
+          "current_swing_a": {
+            "value": {
+              "value": 1.5
+            },
+            "origins": [
+              {
+                "level": "pin",
+                "object": "Q2 pin 1",
+                "sheet": "/ch-b",
+                "uid": "0000-Q1",
+                "pin": "1"
+              }
+            ]
+          },
+          "target_impedance_ohm": {
+            "value": {
+              "value": 50
+            },
+            "origins": [
+              {
+                "level": "class_default",
+                "object": "directive of class POWER",
+                "sheet": "/ch-b",
+                "uid": "0000-CLASS"
+              }
+            ]
+          },
+          "role": {
+            "value": {
+              "value": "driver"
+            },
+            "origins": [
+              {
+                "level": "pin_type",
+                "object": "type of the pin"
+              }
+            ]
+          },
+          "aggressiveness": {
+            "value": {
+              "value": 2
+            },
+            "origins": [
+              {
+                "level": "class_default",
+                "object": "directive of class POWER",
+                "sheet": "/ch-b",
+                "uid": "0000-CLASS"
+              }
+            ]
+          }
+        },
+        "faults": []
+      }
+    },
+    {
+      "name": "R1 pin 1",
+      "component": 2,
+      "numbers": [
+        "1"
+      ],
+      "symbol_pins": [
+        {
+          "instance": 0,
+          "symbol": 3,
+          "pin": 0
+        }
+      ],
+      "pads": [
+        9
+      ],
+      "net": 3,
+      "values": {
+        "values": {
+          "susceptibility_spectrum": {
+            "value": {
+              "value": [
+                {
+                  "f_min_hz": 0,
+                  "f_max_hz": 0
+                },
+                {
+                  "f_min_hz": 1000,
+                  "f_max_hz": 2000
+                }
+              ]
+            },
+            "origins": [
+              {
+                "level": "pin",
+                "object": "R1 pin 1",
+                "sheet": "/",
+                "uid": "0000-R1",
+                "pin": "1"
+              }
+            ]
+          }
+        },
+        "faults": []
+      }
+    },
+    {
+      "name": "R1 pin 2",
+      "component": 2,
+      "numbers": [
+        "2"
+      ],
+      "symbol_pins": [
+        {
+          "instance": 0,
+          "symbol": 3,
+          "pin": 1
+        }
+      ],
+      "pads": [
+        10
+      ],
+      "net": 1,
+      "values": {
+        "values": {
+          "role": {
+            "value": {
+              "value": "ground"
+            },
+            "origins": [
+              {
+                "level": "pin_type",
+                "object": "type of the pin"
+              }
+            ]
+          }
+        },
+        "faults": []
+      }
+    },
+    {
+      "name": "U1 pin 1",
+      "component": 3,
+      "numbers": [
+        "1"
+      ],
+      "symbol_pins": [
+        {
+          "instance": 0,
+          "symbol": 0,
+          "pin": 0
+        }
+      ],
+      "pads": [
+        0
+      ],
+      "net": 6,
+      "values": {
+        "values": {
+          "spectrum": {
+            "value": {
+              "value": [
+                {
+                  "f_min_hz": 20000,
+                  "f_max_hz": 20000,
+                  "kind": "switching"
+                },
+                {
+                  "f_min_hz": 10000000,
+                  "f_max_hz": 350000000,
+                  "kind": "edge"
+                },
+                {
+                  "f_min_hz": 80000000,
+                  "f_max_hz": 80000000,
+                  "level": 0.25,
+                  "kind": "tone"
+                }
+              ]
+            },
+            "origins": [
+              {
+                "level": "net",
+                "object": "global label PWM",
+                "sheet": "/",
+                "uid": "0000-PWM-0"
+              }
+            ],
+            "replaced": [
+              [
+                {
+                  "level": "library_pin",
+                  "object": "library symbol lab:Driver pin 1",
+                  "pin": "1"
+                },
+                {
+                  "value": [
+                    {
+                      "f_min_hz": 0,
+                      "f_max_hz": 1000000
+                    }
+                  ]
+                }
+              ]
+            ]
+          },
+          "repetition_frequency_hz": {
+            "value": {
+              "value": 20000
+            },
+            "origins": [
+              {
+                "level": "net",
+                "object": "global label PWM",
+                "sheet": "/",
+                "uid": "0000-PWM-0"
+              }
+            ]
+          },
+          "rise_time_s": {
+            "value": {
+              "value": 2e-9,
+              "meta": {
+                "source_kind": "estimate",
+                "confidence": "low",
+                "note": "from the edge of a similar part"
+              }
+            },
+            "origins": [
+              {
+                "level": "pin",
+                "object": "U1 pin 1",
+                "sheet": "/",
+                "uid": "0000-U1",
+                "pin": "1"
+              }
+            ],
+            "replaced": [
+              [
+                {
+                  "level": "library_pin",
+                  "object": "library symbol lab:Driver pin 1",
+                  "pin": "1"
+                },
+                {
+                  "value": 5e-9,
+                  "meta": {
+                    "source_kind": "datasheet",
+                    "source_ref": "lab-driver.pdf rev B, table 6",
+                    "confidence": "high",
+                    "conditions": {
+                      "supply_v": 3.3
+                    }
+                  }
+                }
+              ]
+            ]
+          },
+          "fall_time_s": {
+            "value": {
+              "value": 4e-9
+            },
+            "origins": [
+              {
+                "level": "library_pin",
+                "object": "library symbol lab:Driver pin 1",
+                "pin": "1"
+              }
+            ]
+          },
+          "edge_time_basis": {
+            "value": {
+              "value": "10_90"
+            },
+            "origins": [
+              {
+                "level": "library_pin",
+                "object": "library symbol lab:Driver pin 1",
+                "pin": "1"
+              }
+            ]
+          },
+          "voltage_low_v": {
+            "value": {
+              "value": 0
+            },
+            "origins": [
+              {
+                "level": "library_pin",
+                "object": "library symbol lab:Driver pin 1",
+                "pin": "1"
+              }
+            ]
+          },
+          "voltage_high_v": {
+            "value": {
+              "value": 3.3
+            },
+            "origins": [
+              {
+                "level": "library_pin",
+                "object": "library symbol lab:Driver pin 1",
+                "pin": "1"
+              }
+            ]
+          },
+          "supply_voltage_v": {
+            "value": {
+              "value": 3.3
+            },
+            "origins": [
+              {
+                "level": "symbol",
+                "object": "U1",
+                "sheet": "/",
+                "uid": "0000-U1"
+              }
+            ],
+            "replaced": [
+              [
+                {
+                  "level": "library_symbol",
+                  "object": "library symbol lab:Driver"
+                },
+                {
+                  "value": 5
+                }
+              ]
+            ]
+          },
+          "source_impedance_ohm": {
+            "value": {
+              "value": 33
+            },
+            "origins": [
+              {
+                "level": "library_symbol",
+                "object": "library symbol lab:Driver"
+              }
+            ]
+          },
+          "operating_mode": {
+            "value": {
+              "value": "pwm"
+            },
+            "origins": [
+              {
+                "level": "symbol",
+                "object": "U1",
+                "sheet": "/",
+                "uid": "0000-U1"
+              }
+            ]
+          },
+          "role": {
+            "value": {
+              "value": "driver"
+            },
+            "origins": [
+              {
+                "level": "library_pin",
+                "object": "library symbol lab:Driver pin 1",
+                "pin": "1"
+              }
+            ],
+            "replaced": [
+              [
+                {
+                  "level": "pin_type",
+                  "object": "type of the pin"
+                },
+                {
+                  "value": "driver"
+                }
+              ]
+            ]
+          }
+        },
+        "faults": []
+      }
+    },
+    {
+      "name": "U1 pin 2",
+      "component": 3,
+      "numbers": [
+        "2"
+      ],
+      "symbol_pins": [
+        {
+          "instance": 0,
+          "symbol": 0,
+          "pin": 1
+        }
+      ],
+      "pads": [
+        1
+      ],
+      "net": 0,
+      "values": {
+        "values": {
+          "voltage_swing_v": {
+            "value": {
+              "value": 3.3
+            },
+            "origins": [
+              {
+                "level": "pin",
+                "object": "U1 pin 2",
+                "sheet": "/",
+                "uid": "0000-U1",
+                "pin": "2"
+              }
+            ]
+          },
+          "supply_voltage_v": {
+            "value": {
+              "value": 3.3
+            },
+            "origins": [
+              {
+                "level": "symbol",
+                "object": "U1",
+                "sheet": "/",
+                "uid": "0000-U1"
+              }
+            ],
+            "replaced": [
+              [
+                {
+                  "level": "library_symbol",
+                  "object": "library symbol lab:Driver"
+                },
+                {
+                  "value": 5
+                }
+              ]
+            ]
+          },
+          "source_impedance_ohm": {
+            "value": {
+              "value": 33
+            },
+            "origins": [
+              {
+                "level": "library_symbol",
+                "object": "library symbol lab:Driver"
+              }
+            ]
+          },
+          "operating_mode": {
+            "value": {
+              "value": "pwm"
+            },
+            "origins": [
+              {
+                "level": "symbol",
+                "object": "U1",
+                "sheet": "/",
+                "uid": "0000-U1"
+              }
+            ]
+          },
+          "role": {
+            "value": {
+              "value": "driver"
+            },
+            "origins": [
+              {
+                "level": "pin_type",
+                "object": "type of the pin"
+              }
+            ]
+          }
+        },
+        "faults": []
+      }
+    },
+    {
+      "name": "U1 pin 3",
+      "component": 3,
+      "numbers": [
+        "3"
+      ],
+      "symbol_pins": [
+        {
+          "instance": 0,
+          "symbol": 0,
+          "pin": 2
+        }
+      ],
+      "pads": [
+        2
+      ],
+      "net": 2,
+      "values": {
+        "values": {
+          "supply_voltage_v": {
+            "value": {
+              "value": 3.3
+            },
+            "origins": [
+              {
+                "level": "symbol",
+                "object": "U1",
+                "sheet": "/",
+                "uid": "0000-U1"
+              }
+            ],
+            "replaced": [
+              [
+                {
+                  "level": "library_symbol",
+                  "object": "library symbol lab:Driver"
+                },
+                {
+                  "value": 5
+                }
+              ]
+            ]
+          },
+          "source_impedance_ohm": {
+            "value": {
+              "value": 33
+            },
+            "origins": [
+              {
+                "level": "library_symbol",
+                "object": "library symbol lab:Driver"
+              }
+            ]
+          },
+          "input_capacitance_f": {
+            "value": {
+              "value": 0
+            },
+            "origins": [
+              {
+                "level": "pin",
+                "object": "U1 pin 3",
+                "sheet": "/",
+                "uid": "0000-U1",
+                "pin": "3"
+              }
+            ]
+          },
+          "operating_mode": {
+            "value": {
+              "value": "pwm"
+            },
+            "origins": [
+              {
+                "level": "symbol",
+                "object": "U1",
+                "sheet": "/",
+                "uid": "0000-U1"
+              }
+            ]
+          },
+          "role": {
+            "value": {
+              "value": "receiver"
+            },
+            "origins": [
+              {
+                "level": "pin_type",
+                "object": "type of the pin"
+              }
+            ]
+          },
+          "routing_priority": {
+            "origins": [
+              {
+                "level": "net",
+                "object": "global label MODE",
+                "sheet": "/",
+                "uid": "0000-MODE-0"
+              },
+              {
+                "level": "net",
+                "object": "global label MODE",
+                "sheet": "/",
+                "uid": "0000-MODE-1"
+              }
+            ]
+          }
+        },
+        "faults": []
+      }
+    },
+    {
+      "name": "U1 pin 4",
+      "component": 3,
+      "numbers": [
+        "4"
+      ],
+      "symbol_pins": [
+        {
+          "instance": 0,
+          "symbol": 0,
+          "pin": 3
+        }
+      ],
+      "pads": [
+        3
+      ],
+      "net": 1,
+      "values": {
+        "values": {
+          "supply_voltage_v": {
+            "value": {
+              "value": 3.3
+            },
+            "origins": [
+              {
+                "level": "symbol",
+                "object": "U1",
+                "sheet": "/",
+                "uid": "0000-U1"
+              }
+            ],
+            "replaced": [
+              [
+                {
+                  "level": "library_symbol",
+                  "object": "library symbol lab:Driver"
+                },
+                {
+                  "value": 5
+                }
+              ]
+            ]
+          },
+          "operating_mode": {
+            "value": {
+              "value": "pwm"
+            },
+            "origins": [
+              {
+                "level": "symbol",
+                "object": "U1",
+                "sheet": "/",
+                "uid": "0000-U1"
+              }
+            ]
+          },
+          "role": {
+            "value": {
+              "value": "ground"
+            },
+            "origins": [
+              {
+                "level": "pin_type",
+                "object": "type of the pin"
+              }
+            ]
+          }
+        },
+        "faults": []
+      }
+    },
+    {
+      "name": "U2 pin 1",
+      "component": 4,
+      "numbers": [
+        "1"
+      ],
+      "symbol_pins": [
+        {
+          "instance": 0,
+          "symbol": 1,
+          "pin": 0
+        }
+      ],
+      "pads": [
+        4
+      ],
+      "net": 6,
+      "values": {
+        "values": {
+          "spectrum": {
+            "value": {
+              "value": [
+                {
+                  "f_min_hz": 20000,
+                  "f_max_hz": 20000,
+                  "kind": "switching"
+                },
+                {
+                  "f_min_hz": 10000000,
+                  "f_max_hz": 350000000,
+                  "kind": "edge"
+                },
+                {
+                  "f_min_hz": 80000000,
+                  "f_max_hz": 80000000,
+                  "level": 0.25,
+                  "kind": "tone"
+                }
+              ]
+            },
+            "origins": [
+              {
+                "level": "net",
+                "object": "global label PWM",
+                "sheet": "/",
+                "uid": "0000-PWM-0"
+              }
+            ]
+          },
+          "repetition_frequency_hz": {
+            "value": {
+              "value": 20000
+            },
+            "origins": [
+              {
+                "level": "net",
+                "object": "global label PWM",
+                "sheet": "/",
+                "uid": "0000-PWM-0"
+              }
+            ]
+          },
+          "load_impedance_ohm": {
+            "value": {
+              "value": 100000
+            },
+            "origins": [
+              {
+                "level": "library_pin",
+                "object": "library symbol lab:Load pin 1",
+                "pin": "1"
+              }
+            ]
+          },
+          "allowable_noise_v": {
+            "value": {
+              "value": 0.4
+            },
+            "origins": [
+              {
+                "level": "library_pin",
+                "object": "library symbol lab:Load pin 1",
+                "pin": "1"
+              }
+            ]
+          },
+          "role": {
+            "value": {
+              "value": "receiver"
+            },
+            "origins": [
+              {
+                "level": "pin_type",
+                "object": "type of the pin"
+              }
+            ]
+          }
+        },
+        "faults": []
+      }
+    },
+    {
+      "name": "U2 pin 2",
+      "component": 4,
+      "numbers": [
+        "2"
+      ],
+      "symbol_pins": [
+        {
+          "instance": 0,
+          "symbol": 1,
+          "pin": 1
+        }
+      ],
+      "pads": [
+        5
+      ],
+      "net": 1,
+      "values": {
+        "values": {
+          "role": {
+            "value": {
+              "value": "ground"
+            },
+            "origins": [
+              {
+                "level": "pin_type",
+                "object": "type of the pin"
+              }
+            ]
+          }
+        },
+        "faults": []
+      }
+    },
+    {
+      "name": "U2 pin 3",
+      "component": 4,
+      "numbers": [
+        "3"
+      ],
+      "symbol_pins": [
+        {
+          "instance": 0,
+          "symbol": 1,
+          "pin": 2
+        }
+      ],
+      "values": {
+        "values": {},
+        "faults": []
+      }
+    },
+    {
+      "name": "U3 pin 1",
+      "component": 5,
+      "numbers": [
+        "1"
+      ],
+      "symbol_pins": [
+        {
+          "instance": 0,
+          "symbol": 2,
+          "pin": 0
+        }
+      ],
+      "pads": [
+        6
+      ],
+      "net": 6,
+      "values": {
+        "values": {
+          "spectrum": {
+            "value": {
+              "value": [
+                {
+                  "f_min_hz": 20000,
+                  "f_max_hz": 20000,
+                  "kind": "switching"
+                },
+                {
+                  "f_min_hz": 10000000,
+                  "f_max_hz": 350000000,
+                  "kind": "edge"
+                },
+                {
+                  "f_min_hz": 80000000,
+                  "f_max_hz": 80000000,
+                  "level": 0.25,
+                  "kind": "tone"
+                }
+              ]
+            },
+            "origins": [
+              {
+                "level": "net",
+                "object": "global label PWM",
+                "sheet": "/",
+                "uid": "0000-PWM-0"
+              }
+            ]
+          },
+          "repetition_frequency_hz": {
+            "value": {
+              "value": 20000
+            },
+            "origins": [
+              {
+                "level": "net",
+                "object": "global label PWM",
+                "sheet": "/",
+                "uid": "0000-PWM-0"
+              }
+            ]
+          },
+          "load_impedance_ohm": {
+            "value": {
+              "value": 100000
+            },
+            "origins": [
+              {
+                "level": "library_pin",
+                "object": "library symbol lab:Load pin 1",
+                "pin": "1"
+              }
+            ]
+          },
+          "allowable_noise_v": {
+            "value": {
+              "value": 0.05
+            },
+            "origins": [
+              {
+                "level": "pin",
+                "object": "U3 pin 1",
+                "sheet": "/",
+                "uid": "0000-U3",
+                "pin": "1"
+              }
+            ],
+            "replaced": [
+              [
+                {
+                  "level": "library_pin",
+                  "object": "library symbol lab:Load pin 1",
+                  "pin": "1"
+                },
+                {
+                  "value": 0.4
+                }
+              ]
+            ]
+          },
+          "role": {
+            "value": {
+              "value": "receiver"
+            },
+            "origins": [
+              {
+                "level": "pin_type",
+                "object": "type of the pin"
+              }
+            ]
+          }
+        },
+        "faults": []
+      }
+    },
+    {
+      "name": "U3 pin 2",
+      "component": 5,
+      "numbers": [
+        "2"
+      ],
+      "symbol_pins": [
+        {
+          "instance": 0,
+          "symbol": 2,
+          "pin": 1
+        }
+      ],
+      "pads": [
+        7
+      ],
+      "net": 0,
+      "values": {
+        "values": {
+          "voltage_swing_v": {
+            "value": {
+              "value": 5
+            },
+            "origins": [
+              {
+                "level": "pin",
+                "object": "U3 pin 2",
+                "sheet": "/",
+                "uid": "0000-U3",
+                "pin": "2"
+              }
+            ]
+          },
+          "role": {
+            "value": {
+              "value": "driver"
+            },
+            "origins": [
+              {
+                "level": "pin_type",
+                "object": "type of the pin"
+              }
+            ]
+          }
+        },
+        "faults": [
+          {
+            "kind": "invalid",
+            "key": "em.v1.rise_time_s",
+            "message": "expected ident at line 1 column 3",
+            "objects": [
+              "U3 pin 2"
+            ],
+            "origins": [
+              {
+                "level": "pin",
+                "object": "U3 pin 2",
+                "sheet": "/",
+                "uid": "0000-U3",
+                "pin": "2"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "name": "U3 pin 3",
+      "component": 5,
+      "numbers": [
+        "3"
+      ],
+      "symbol_pins": [
+        {
+          "instance": 0,
+          "symbol": 2,
+          "pin": 2
+        }
+      ],
+      "pads": [
+        8
+      ],
+      "net": 3,
+      "values": {
+        "values": {
+          "role": {
+            "value": {
+              "value": "receiver"
+            },
+            "origins": [
+              {
+                "level": "pin_type",
+                "object": "type of the pin"
+              }
+            ]
+          },
+          "susceptibility": {
+            "value": {
+              "value": 0
+            },
+            "origins": [
+              {
+                "level": "pin",
+                "object": "U3 pin 3",
+                "sheet": "/",
+                "uid": "0000-U3",
+                "pin": "3"
+              }
+            ]
+          }
+        },
+        "faults": []
+      }
+    }
+  ],
+  "nets": [
+    {
+      "name": "FAULT",
+      "board_nets": [
+        1
+      ],
+      "pins": [
+        5,
+        12
+      ],
+      "values": {
+        "values": {},
+        "faults": []
+      },
+      "electrical": {
+        "aggressor": {
+          "voltage_swing_v": 5.0,
+          "source_impedance_ohm": 33.0
+        },
+        "victim": {},
+        "drivers": [
+          "U1 pin 2",
+          "U3 pin 2"
+        ],
+        "from": {
+          "voltage_swing_v": [
+            "U3 pin 2"
+          ],
+          "source_impedance_ohm": [
+            "U1 pin 2"
+          ]
+        },
+        "assumptions": [
+          "several_drivers",
+          "role_from_pin_type",
+          "partly_unknown"
+        ]
+      }
+    },
+    {
+      "name": "GND",
+      "board_nets": [
+        3
+      ],
+      "pins": [
+        3,
+        7,
+        9
+      ],
+      "values": {
+        "values": {},
+        "faults": []
+      },
+      "electrical": {
+        "aggressor": {},
+        "victim": {}
+      }
+    },
+    {
+      "name": "MODE",
+      "board_nets": [
+        2
+      ],
+      "pins": [
+        6
+      ],
+      "values": {
+        "values": {
+          "routing_priority": {
+            "origins": [
+              {
+                "level": "net",
+                "object": "global label MODE",
+                "sheet": "/",
+                "uid": "0000-MODE-0"
+              },
+              {
+                "level": "net",
+                "object": "global label MODE",
+                "sheet": "/",
+                "uid": "0000-MODE-1"
+              }
+            ]
+          }
+        },
+        "faults": [
+          {
+            "kind": "conflict",
+            "key": "em.v1.routing_priority",
+            "message": "objects of the same rank state different values",
+            "objects": [
+              "global label MODE",
+              "global label MODE"
+            ],
+            "origins": [
+              {
+                "level": "net",
+                "object": "global label MODE",
+                "sheet": "/",
+                "uid": "0000-MODE-0"
+              },
+              {
+                "level": "net",
+                "object": "global label MODE",
+                "sheet": "/",
+                "uid": "0000-MODE-1"
+              }
+            ]
+          }
+        ]
+      },
+      "electrical": {
+        "aggressor": {},
+        "victim": {
+          "input_capacitance_f": 0.0
+        },
+        "receivers": [
+          "U1 pin 3"
+        ],
+        "from": {
+          "input_capacitance_f": [
+            "U1 pin 3"
+          ]
+        },
+        "assumptions": [
+          "role_from_pin_type"
+        ],
+        "conflicts": [
+          "routing_priority"
+        ]
+      }
+    },
+    {
+      "name": "Net-(U3-SENSE)",
+      "board_nets": [
+        4
+      ],
+      "pins": [
+        2,
+        13
+      ],
+      "values": {
+        "values": {},
+        "faults": []
+      },
+      "electrical": {
+        "aggressor": {},
+        "victim": {
+          "susceptibility_spectrum": [
+            {
+              "f_min_hz": 0,
+              "f_max_hz": 0
+            },
+            {
+              "f_min_hz": 1000,
+              "f_max_hz": 2000
+            }
+          ]
+        },
+        "susceptibility": 0.0,
+        "receivers": [
+          "R1 pin 1",
+          "U3 pin 3"
+        ],
+        "from": {
+          "susceptibility_spectrum": [
+            "R1 pin 1"
+          ],
+          "susceptibility": [
+            "U3 pin 3"
+          ]
+        },
+        "assumptions": [
+          "several_receivers",
+          "role_from_values",
+          "role_from_pin_type",
+          "partly_unknown"
+        ]
+      }
+    },
+    {
+      "name": "OUT1",
+      "board_nets": [
+        5
+      ],
+      "pins": [
+        0
+      ],
+      "values": {
+        "values": {
+          "target_impedance_ohm": {
+            "value": {
+              "value": 50
+            },
+            "origins": [
+              {
+                "level": "class_default",
+                "object": "directive of class POWER",
+                "sheet": "/ch-a",
+                "uid": "0000-CLASS"
+              }
+            ]
+          },
+          "aggressiveness": {
+            "value": {
+              "value": 2
+            },
+            "origins": [
+              {
+                "level": "class_default",
+                "object": "directive of class POWER",
+                "sheet": "/ch-a",
+                "uid": "0000-CLASS"
+              }
+            ]
+          }
+        },
+        "faults": []
+      },
+      "electrical": {
+        "aggressor": {
+          "current_swing_a": 1.5,
+          "spectrum": []
+        },
+        "victim": {},
+        "target_impedance_ohm": 50.0,
+        "aggressiveness": 2.0,
+        "drivers": [
+          "Q1 pin 1"
+        ],
+        "from": {
+          "spectrum": [
+            "Q1 pin 1"
+          ],
+          "current_swing_a": [
+            "Q1 pin 1"
+          ],
+          "target_impedance_ohm": [
+            "directive of class POWER"
+          ],
+          "aggressiveness": [
+            "directive of class POWER"
+          ]
+        },
+        "assumptions": [
+          "role_from_pin_type"
+        ]
+      }
+    },
+    {
+      "name": "OUT2",
+      "board_nets": [
+        6
+      ],
+      "pins": [
+        1
+      ],
+      "values": {
+        "values": {
+          "target_impedance_ohm": {
+            "value": {
+              "value": 50
+            },
+            "origins": [
+              {
+                "level": "class_default",
+                "object": "directive of class POWER",
+                "sheet": "/ch-b",
+                "uid": "0000-CLASS"
+              }
+            ]
+          },
+          "aggressiveness": {
+            "value": {
+              "value": 2
+            },
+            "origins": [
+              {
+                "level": "class_default",
+                "object": "directive of class POWER",
+                "sheet": "/ch-b",
+                "uid": "0000-CLASS"
+              }
+            ]
+          }
+        },
+        "faults": []
+      },
+      "electrical": {
+        "aggressor": {
+          "current_swing_a": 1.5,
+          "spectrum": []
+        },
+        "victim": {},
+        "target_impedance_ohm": 50.0,
+        "aggressiveness": 2.0,
+        "drivers": [
+          "Q2 pin 1"
+        ],
+        "from": {
+          "spectrum": [
+            "Q2 pin 1"
+          ],
+          "current_swing_a": [
+            "Q2 pin 1"
+          ],
+          "target_impedance_ohm": [
+            "directive of class POWER"
+          ],
+          "aggressiveness": [
+            "directive of class POWER"
+          ]
+        },
+        "assumptions": [
+          "role_from_pin_type"
+        ]
+      }
+    },
+    {
+      "name": "PWM",
+      "board_nets": [
+        0
+      ],
+      "pins": [
+        4,
+        8,
+        11
+      ],
+      "values": {
+        "values": {
+          "spectrum": {
+            "value": {
+              "value": [
+                {
+                  "f_min_hz": 20000,
+                  "f_max_hz": 20000,
+                  "kind": "switching"
+                },
+                {
+                  "f_min_hz": 10000000,
+                  "f_max_hz": 350000000,
+                  "kind": "edge"
+                },
+                {
+                  "f_min_hz": 80000000,
+                  "f_max_hz": 80000000,
+                  "level": 0.25,
+                  "kind": "tone"
+                }
+              ]
+            },
+            "origins": [
+              {
+                "level": "net",
+                "object": "global label PWM",
+                "sheet": "/",
+                "uid": "0000-PWM-0"
+              }
+            ]
+          },
+          "repetition_frequency_hz": {
+            "value": {
+              "value": 20000
+            },
+            "origins": [
+              {
+                "level": "net",
+                "object": "global label PWM",
+                "sheet": "/",
+                "uid": "0000-PWM-0"
+              }
+            ]
+          }
+        },
+        "faults": []
+      },
+      "electrical": {
+        "aggressor": {
+          "voltage_swing_v": 3.3,
+          "rise_time_s": 2e-9,
+          "fall_time_s": 4e-9,
+          "edge_time_basis": "10_90",
+          "source_impedance_ohm": 33.0,
+          "repetition_frequency_hz": 20000.0,
+          "spectrum": [
+            {
+              "f_min_hz": 20000,
+              "f_max_hz": 20000,
+              "kind": "switching"
+            },
+            {
+              "f_min_hz": 10000000,
+              "f_max_hz": 350000000,
+              "kind": "edge"
+            },
+            {
+              "f_min_hz": 80000000,
+              "f_max_hz": 80000000,
+              "level": 0.25,
+              "kind": "tone"
+            }
+          ]
+        },
+        "victim": {
+          "load_impedance_ohm": 100000.0,
+          "allowable_noise_v": 0.05
+        },
+        "drivers": [
+          "U1 pin 1"
+        ],
+        "receivers": [
+          "U2 pin 1",
+          "U3 pin 1"
+        ],
+        "from": {
+          "spectrum": [
+            "global label PWM"
+          ],
+          "repetition_frequency_hz": [
+            "global label PWM"
+          ],
+          "rise_time_s": [
+            "U1 pin 1"
+          ],
+          "fall_time_s": [
+            "U1 pin 1"
+          ],
+          "voltage_swing_v": [
+            "U1 pin 1"
+          ],
+          "source_impedance_ohm": [
+            "U1 pin 1"
+          ],
+          "load_impedance_ohm": [
+            "U2 pin 1",
+            "U3 pin 1"
+          ],
+          "allowable_noise_v": [
+            "U3 pin 1"
+          ]
+        },
+        "assumptions": [
+          "several_receivers",
+          "swing_from_levels",
+          "role_from_pin_type",
+          "estimated"
+        ]
+      }
+    }
+  ],
+  "board_nets": [
+    6,
+    0,
+    2,
+    1,
+    3,
+    4,
+    5
+  ],
+  "coverage": {
+    "nets": 7,
+    "nets_with_values": 6,
+    "nets_with_conflicts": 1,
+    "pins": 14,
+    "pins_with_values": 11,
+    "board_nets": 7,
+    "board_nets_with_values": 6,
+    "faults": 3
+  }
+}

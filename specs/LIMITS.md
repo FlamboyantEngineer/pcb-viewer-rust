@@ -9,6 +9,9 @@ panics. Constants named here are in the code of the crate given.
 | Bus names (`ecad-project`) | 4096 members, 4096 aliases and groups opened, 1 MiB of members, depth 8; 2 097 152 members of all buses | the rest is not expanded, `BUS_MEMBER_LIMIT` |
 | Bus ranges (`ecad-project`) | 1024 steps, bounds of 32 digits, 1 MiB of members | a plain net name |
 | Sheet paths in net names (`ecad-project`) | 4096 bytes each, 64 MiB together | number of the sheet, `SHEET_PATH_LIMIT` |
+| Text of an electrical property or its evidence (`ecad-model`) | 65 536 bytes | not read, fault `invalid`; the text stays |
+| Spectrum of one object (`ecad-model`) | 256 bands | not read, fault `invalid`; the text stays |
+| Spectrum of a net (`ecad-model`) | 256 bands | the nearest are joined, `bands_joined` |
 | Track lengths (`ecad-model`) | 64 pads per net, 32 for stubs | net skipped, or stubs left out |
 | Arcs and Bézier curves (`ecad-model`, used by all) | 720 chords each | coarser curve |
 | Track lengths (`ecad-model`) | 32 tracks and 32 vias of one size joined at one point, 64 stretches of a track tried in a pad | the nearest are used, `joints_limited` |

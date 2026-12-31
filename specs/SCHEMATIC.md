@@ -68,6 +68,9 @@ Sources: `crates/ecad-model/src/schematic.rs`. Tests: the test module in that fi
 - **3.10** `SchSymbol::local_to_sheet` and `direction_to_sheet` apply 3.1 to a point and a direction of the library symbol;
   `sheet_to_local` and `direction_to_local` are their inverses.
 - **3.11** `alternate_footprints` lists the other footprints that a part can have, in the order of the source.
+- **3.12** `SchSymbol::custom` and `Pin::custom` hold properties that the tool keeps without drawing them (KiCad 11
+  `custom_property`), as text by name: `own` those of the placed object, `library` those of the library symbol or pin as the design
+  holds it. A symbol of a library has only the latter. What they mean is in [ELECTRICAL.md](ELECTRICAL.md).
 
 ## PV-SCH-4 Pins
 
@@ -108,6 +111,8 @@ Sources: `crates/ecad-model/src/schematic.rs`. Tests: the test module in that fi
 - **5.6** `bus_aliases` maps a name to its members.
 - **5.7** `HarnessConnector` joins a trunk to single wires: `position` meets the trunk, each entry's
   position a wire.
+- **5.8** `NetLabel::uid` is the id of the source tool, and `NetLabel::custom` holds properties as in 3.12, for labels, directives
+  and sheet entries.
 
 ## PV-SCH-6 Sheet symbols
 

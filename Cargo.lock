@@ -614,6 +614,7 @@ version = "0.1.0"
 dependencies = [
  "ecad-model",
  "serde",
+ "serde_json",
 ]
 
 [[package]]

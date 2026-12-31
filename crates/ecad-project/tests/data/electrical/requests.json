@@ -1,0 +1,210 @@
+{
+  "FAULT": {
+    "aggressor": {
+      "voltage_swing_v": 5.0,
+      "source_impedance_ohm": 33.0
+    },
+    "victim": {},
+    "drivers": [
+      "U1 pin 2",
+      "U3 pin 2"
+    ],
+    "from": {
+      "voltage_swing_v": [
+        "U3 pin 2"
+      ],
+      "source_impedance_ohm": [
+        "U1 pin 2"
+      ]
+    },
+    "assumptions": [
+      "several_drivers",
+      "role_from_pin_type",
+      "partly_unknown"
+    ]
+  },
+  "MODE": {
+    "aggressor": {},
+    "victim": {
+      "input_capacitance_f": 0.0
+    },
+    "receivers": [
+      "U1 pin 3"
+    ],
+    "from": {
+      "input_capacitance_f": [
+        "U1 pin 3"
+      ]
+    },
+    "assumptions": [
+      "role_from_pin_type"
+    ],
+    "conflicts": [
+      "routing_priority"
+    ]
+  },
+  "Net-(U3-SENSE)": {
+    "aggressor": {},
+    "victim": {
+      "susceptibility_spectrum": [
+        {
+          "f_min_hz": 0,
+          "f_max_hz": 0
+        },
+        {
+          "f_min_hz": 1000,
+          "f_max_hz": 2000
+        }
+      ]
+    },
+    "susceptibility": 0.0,
+    "receivers": [
+      "R1 pin 1",
+      "U3 pin 3"
+    ],
+    "from": {
+      "susceptibility_spectrum": [
+        "R1 pin 1"
+      ],
+      "susceptibility": [
+        "U3 pin 3"
+      ]
+    },
+    "assumptions": [
+      "several_receivers",
+      "role_from_values",
+      "role_from_pin_type",
+      "partly_unknown"
+    ]
+  },
+  "OUT1": {
+    "aggressor": {
+      "current_swing_a": 1.5,
+      "spectrum": []
+    },
+    "victim": {},
+    "target_impedance_ohm": 50.0,
+    "aggressiveness": 2.0,
+    "drivers": [
+      "Q1 pin 1"
+    ],
+    "from": {
+      "spectrum": [
+        "Q1 pin 1"
+      ],
+      "current_swing_a": [
+        "Q1 pin 1"
+      ],
+      "target_impedance_ohm": [
+        "directive of class POWER"
+      ],
+      "aggressiveness": [
+        "directive of class POWER"
+      ]
+    },
+    "assumptions": [
+      "role_from_pin_type"
+    ]
+  },
+  "OUT2": {
+    "aggressor": {
+      "current_swing_a": 1.5,
+      "spectrum": []
+    },
+    "victim": {},
+    "target_impedance_ohm": 50.0,
+    "aggressiveness": 2.0,
+    "drivers": [
+      "Q2 pin 1"
+    ],
+    "from": {
+      "spectrum": [
+        "Q2 pin 1"
+      ],
+      "current_swing_a": [
+        "Q2 pin 1"
+      ],
+      "target_impedance_ohm": [
+        "directive of class POWER"
+      ],
+      "aggressiveness": [
+        "directive of class POWER"
+      ]
+    },
+    "assumptions": [
+      "role_from_pin_type"
+    ]
+  },
+  "PWM": {
+    "aggressor": {
+      "voltage_swing_v": 3.3,
+      "rise_time_s": 2e-9,
+      "fall_time_s": 4e-9,
+      "edge_time_basis": "10_90",
+      "source_impedance_ohm": 33.0,
+      "repetition_frequency_hz": 20000.0,
+      "spectrum": [
+        {
+          "f_min_hz": 20000,
+          "f_max_hz": 20000,
+          "kind": "switching"
+        },
+        {
+          "f_min_hz": 10000000,
+          "f_max_hz": 350000000,
+          "kind": "edge"
+        },
+        {
+          "f_min_hz": 80000000,
+          "f_max_hz": 80000000,
+          "level": 0.25,
+          "kind": "tone"
+        }
+      ]
+    },
+    "victim": {
+      "load_impedance_ohm": 100000.0,
+      "allowable_noise_v": 0.05
+    },
+    "drivers": [
+      "U1 pin 1"
+    ],
+    "receivers": [
+      "U2 pin 1",
+      "U3 pin 1"
+    ],
+    "from": {
+      "spectrum": [
+        "global label PWM"
+      ],
+      "repetition_frequency_hz": [
+        "global label PWM"
+      ],
+      "rise_time_s": [
+        "U1 pin 1"
+      ],
+      "fall_time_s": [
+        "U1 pin 1"
+      ],
+      "voltage_swing_v": [
+        "U1 pin 1"
+      ],
+      "source_impedance_ohm": [
+        "U1 pin 1"
+      ],
+      "load_impedance_ohm": [
+        "U2 pin 1",
+        "U3 pin 1"
+      ],
+      "allowable_noise_v": [
+        "U3 pin 1"
+      ]
+    },
+    "assumptions": [
+      "several_receivers",
+      "swing_from_levels",
+      "role_from_pin_type",
+      "estimated"
+    ]
+  }
+}

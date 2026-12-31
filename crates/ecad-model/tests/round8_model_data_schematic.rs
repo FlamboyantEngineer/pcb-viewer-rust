@@ -192,6 +192,8 @@ fn port(kind: LabelKind, shape: LabelShape, rotation: f64) -> NetLabel {
         graphics: vec![line(Point::ZERO, Point::new(1, 1))],
         length: Some(mil(90.0)),
         parameters: BTreeMap::new(),
+        uid: None,
+        custom: BTreeMap::new(),
     }
 }
 

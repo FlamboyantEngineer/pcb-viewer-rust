@@ -17,9 +17,13 @@ serde = ["dep:serde"]
 # Copper, mask and silkscreen areas, drill list and build of a board (`statistics`).
 statistics = ["dep:i_overlay"]
 
+# Electrical facts of pins and nets, with where they come from (`electrical`).
+electrical = ["serde", "dep:serde_json"]
+
 [dependencies]
 i_overlay = { workspace = true, optional = true }
 serde = { workspace = true, optional = true }
+serde_json = { workspace = true, optional = true }
 
 [dev-dependencies]
 serde_json = { workspace = true }

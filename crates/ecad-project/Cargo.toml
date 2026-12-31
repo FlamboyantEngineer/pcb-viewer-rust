@@ -14,10 +14,15 @@ categories = ["algorithms"]
 [features]
 default = ["serde"]
 serde = ["dep:serde", "ecad-model/serde"]
+# Electrical properties of parts, pins and nets over a whole design (`electrical`).
+electrical = ["serde", "ecad-model/electrical"]
 
 [dependencies]
 ecad-model = { workspace = true }
 serde = { workspace = true, optional = true }
+
+[dev-dependencies]
+serde_json = { workspace = true }
 
 [lints]
 workspace = true

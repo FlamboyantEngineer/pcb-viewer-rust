@@ -9,6 +9,15 @@ The 3D scenes, alignment and measuring are in the new crate `ecad-scene`, which 
 `ecad-egui` has the same types under their old paths, so no import changes. The tools of the 3D view have one
 protocol, and what it reports can grow without breaking a program.
 
+### Electrical properties
+
+`ecad_model::electrical` (feature `electrical`) reads spectra, edge times, swings, impedances and noise budgets that a design keeps
+under `em.v1.` keys, and chooses between library, placed part, pin and net. `ecad_project::electrical::Electrical` (feature
+`electrical`) does it for a whole design and gives a `NetElectrical` for each net. See [ELECTRICAL.md](specs/ELECTRICAL.md).
+
+`SchSymbol::custom`, `Pin::custom`, `NetLabel::custom` and `NetLabel::uid` are new. A `Pin` or `NetLabel` with every field written out
+needs them, and `NetLabel::new` sets them.
+
 ### AP242 and compressed STEP
 
 STEP files with the triangles of AP242 are read, also without exact surfaces. `pcb_scene3d::archive` unpacks `.stpZ` files (ZIP and

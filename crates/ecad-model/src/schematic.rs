@@ -1213,6 +1213,24 @@ pub struct SchSymbol {
         serde(default, skip_serializing_if = "BTreeMap::is_empty")
     )]
     pub instance_states: BTreeMap<String, PartStates>,
+    /// Properties that the tool keeps on the symbol apart from its fields (KiCad 11 `custom_property`).
+    #[cfg_attr(
+        feature = "serde",
+        serde(default, skip_serializing_if = "Option::is_none")
+    )]
+    pub custom: Option<Box<CustomProperties>>,
+}
+
+/// Properties that a tool keeps on an object without drawing them, such as KiCad 11's `custom_property`: text by name.
+/// They are not the fields that a user sees on the sheet.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
+#[cfg_attr(feature = "serde", serde(default))]
+pub struct CustomProperties {
+    /// Those of the object itself. On an item of a symbol library they are in [`CustomProperties::library`].
+    pub own: BTreeMap<String, String>,
+    /// Those of the library symbol or pin it was placed from, as the design holds it.
+    pub library: BTreeMap<String, String>,
 }
 
 /// The fitting states of one placed part, as drawn.
@@ -1634,6 +1652,12 @@ pub struct Pin {
         serde(default, skip_serializing_if = "Option::is_none")
     )]
     pub stack: Option<Box<PinStack>>,
+    /// Properties that the tool keeps on the pin (KiCad 11 `custom_property`).
+    #[cfg_attr(
+        feature = "serde",
+        serde(default, skip_serializing_if = "Option::is_none")
+    )]
+    pub custom: Option<Box<CustomProperties>>,
 }
 
 /// The numbers of a KiCad stacked pin such as `[1,2,5-6]`, and how the sheet shows them.
@@ -1844,6 +1868,18 @@ pub struct NetLabel {
         serde(default, skip_serializing_if = "BTreeMap::is_empty")
     )]
     pub parameters: BTreeMap<String, String>,
+    /// Stable identifier from the source file, if any.
+    #[cfg_attr(
+        feature = "serde",
+        serde(default, skip_serializing_if = "Option::is_none")
+    )]
+    pub uid: Option<String>,
+    /// Properties that the tool keeps on the label apart from its fields (KiCad 11 `custom_property`).
+    #[cfg_attr(
+        feature = "serde",
+        serde(default, skip_serializing_if = "BTreeMap::is_empty")
+    )]
+    pub custom: BTreeMap<String, String>,
 }
 
 impl NetLabel {
@@ -1856,6 +1892,8 @@ impl NetLabel {
             graphics: Vec::new(),
             length: None,
             parameters: BTreeMap::new(),
+            uid: None,
+            custom: BTreeMap::new(),
         }
     }
 
