@@ -15,7 +15,7 @@ use ecad_model::{Design, VariantPart};
 
 use super::Basis;
 use crate::connectivity::{self, Notes};
-use crate::{DesignIndex, LabelRef, PinRef, Project, SymbolRef, label_links, natural_cmp};
+use crate::{DesignIndex, LabelRef, PinRef, Project, SymbolRef, natural_cmp};
 
 /// The roles that the type of a pin can give, as properties.
 pub(super) struct PinTypes(Vec<(Role, BTreeMap<String, String>)>);
@@ -357,11 +357,9 @@ impl<'a> Gathered<'a> {
     fn add_nets(&mut self, sheets: &Sheets<'a>, project: &'a Project) {
         let mut joined = HashSet::new();
         let mut net_of_pin = HashMap::new();
-        let mut net_of_label = HashMap::new();
         for (i, net) in project.nets.iter().enumerate() {
             let mut sources = Vec::new();
             for &(instance, label) in &net.labels {
-                net_of_label.insert((instance, label), i);
                 if let Some((label, path)) = sheets.label(instance, label) {
                     of_label(label, path, false, &mut sources);
                 }
@@ -386,7 +384,6 @@ impl<'a> Gathered<'a> {
         }
         let stated = |l: &NetLabel| is_stated(&l.custom);
         let mut loose = Vec::new();
-        let mut entries = Vec::new();
         for (ii, instance) in sheets.instances.iter().enumerate() {
             let Some(sheet) = sheets.schematic.sheets.get(instance.sheet) else {
                 continue;
@@ -394,17 +391,18 @@ impl<'a> Gathered<'a> {
             let live = |l: &NetLabel| stated(l) && !sheet.masked(l.text.position);
             for (li, label) in sheet.labels.iter().enumerate() {
                 if live(label) && !joined.contains(&(ii, li)) {
-                    loose.push((ii, li, label, instance.path.as_str()));
+                    let at = LabelRef::Label { label: li };
+                    loose.push(((ii, at), label, instance.path.as_str()));
                 }
             }
             for (si, symbol) in sheet.sheet_symbols.iter().enumerate() {
                 for (pi, pin) in symbol.pins.iter().enumerate().filter(|(_, p)| live(p)) {
                     let at = LabelRef::SheetPin { sheet: si, pin: pi };
-                    entries.push((ii, at, pin, instance.path.as_str()));
+                    loose.push(((ii, at), pin, instance.path.as_str()));
                 }
             }
         }
-        // The nets of a bus are looked for only when something is stated for one.
+        // Buses and the nets of sheet pins are looked for only when something is stated for one.
         let mut notes = Notes::default();
         if !loose.is_empty() {
             let placed = connectivity::placed(sheets.design).map(|(schematic, _)| schematic);
@@ -412,25 +410,17 @@ impl<'a> Gathered<'a> {
                 connectivity::nets_of(sheets.design, &schematic, &mut notes);
             }
         }
-        for (ii, li, label, path) in loose {
-            let members = notes.on_buses.get(&(ii, li)).into_iter().flatten();
+        for (at, label, path) in loose {
+            let members = notes.on_buses.get(&at).into_iter().flatten();
             let nets: Vec<_> = members.filter_map(|p| net_of_pin.get(p)).collect();
             for &&net in &nets {
                 self.state(net, label, path, true);
             }
-            if nets.is_empty() {
-                self.report_loose(label, path);
-            }
-        }
-        for (ii, at, pin, path) in entries {
-            let links = label_links(sheets.design, ii, at);
-            let net = links.into_iter().find_map(|(instance, link)| match link {
-                LabelRef::Label { label } => net_of_label.get(&(instance, label)).copied(),
-                LabelRef::SheetPin { .. } => None,
-            });
-            match net {
-                Some(net) => self.state(net, pin, path, false),
-                None => self.report_loose(pin, path),
+            let entry = notes.entries.get(&at).and_then(|p| net_of_pin.get(p));
+            match entry {
+                Some(&net) if nets.is_empty() => self.state(net, label, path, false),
+                None if nets.is_empty() => self.report_loose(label, path),
+                _ => {}
             }
         }
     }
@@ -560,7 +550,8 @@ impl<'a> Gathered<'a> {
         self.share_nets();
     }
 
-    /// What holds for a net holds for its pins, in its rank. The type of a pin counts where something is stated for it
+    /// What holds for a net holds for its pins, in its rank. Of several objects that state the same a pin names one, since
+    /// a supply can have thousands of both. The type of a pin counts where something is stated for it
     /// or its net; anywhere else it would be a value in a design that has none.
     fn share_nets(&mut self) {
         let stated = |end: &End<'_>| end.sources.iter().any(|s| s.origin.level != Level::PinType);
@@ -570,14 +561,15 @@ impl<'a> Gathered<'a> {
                 !net.sources.is_empty() || ends.any(stated)
             })
             .collect();
+        let shared: Vec<_> = self.nets.iter().map(|n| distinct(&n.sources)).collect();
         for end in &mut self.pins {
             let on_known = end.net.and_then(|n| known.get(n)).copied();
             if !on_known.unwrap_or_else(|| stated(end)) {
                 end.sources.clear();
             }
-            if let Some(net) = end.net.and_then(|n| self.nets.get(n)) {
-                end.sources.extend(net.sources.iter().cloned());
-            }
+            let of_net = end.net.and_then(|n| shared.get(n));
+            let of_net = of_net.into_iter().flatten();
+            end.sources.extend(of_net.map(|s| (*s).clone()));
         }
     }
 
@@ -630,6 +622,20 @@ impl<'a> Gathered<'a> {
             }
         }
     }
+}
+
+/// The first object, by name, of each rank and text.
+fn distinct<'s, 'a>(sources: &'s [Source<'a>]) -> Vec<&'s Source<'a>> {
+    let mut first: BTreeMap<_, &Source<'_>> = BTreeMap::new();
+    for source in sources {
+        let texts = source.properties.iter().filter(|(k, _)| is_key(k));
+        let known = first.entry((source.origin.level, texts.collect::<Vec<_>>()));
+        let known = known.or_insert(source);
+        if source.origin < known.origin {
+            *known = source;
+        }
+    }
+    first.into_values().collect()
 }
 
 /// Puts `i` in the set of the first one with its key.

@@ -1,6 +1,6 @@
 //! The hash of the inputs.
 
-use ecad_model::electrical::{Source, VERSION, is_key};
+use ecad_model::electrical::{Fault, Source, VERSION, is_key};
 
 use super::Basis;
 use super::gather::Gathered;
@@ -34,6 +34,21 @@ impl Digest {
         self.number(all.len());
         for &n in all {
             self.number(n);
+        }
+    }
+
+    fn faults(&mut self, faults: &[Fault]) {
+        self.number(faults.len());
+        for fault in faults {
+            self.text(&fault.key);
+            self.number(fault.objects.len());
+            for object in &fault.objects {
+                self.text(object);
+            }
+            for origin in &fault.origins {
+                self.text(&origin.sheet);
+                self.text(origin.uid.as_deref().unwrap_or_default());
+            }
         }
     }
 
@@ -72,7 +87,7 @@ pub(super) fn of(gathered: &Gathered<'_>) -> String {
     for part in &gathered.parts {
         to.text(part.designator);
         to.number(usize::from(part.fitted));
-        to.number(usize::from(part.fault.is_some()));
+        to.faults(part.fault.as_slice());
         to.number(part.symbols.len());
         for symbol in part.symbols {
             to.numbers(&[symbol.instance, symbol.symbol]);
@@ -105,13 +120,7 @@ pub(super) fn of(gathered: &Gathered<'_>) -> String {
         to.text(net.name);
         to.optional(net.net);
     }
-    to.number(gathered.faults.len());
-    for fault in &gathered.faults {
-        to.text(&fault.key);
-        for object in &fault.objects {
-            to.text(object);
-        }
-    }
+    to.faults(&gathered.faults);
     // A library has nothing but its symbols, whose values all come from these sources.
     to.number(gathered.library.len());
     for symbol in &gathered.library {

@@ -3,7 +3,7 @@
 
 use std::collections::BTreeMap;
 
-use ecad_model::electrical::{FaultKind, Level, Property, Role, Value};
+use ecad_model::electrical::{FaultKind, Level, Property, Resolved, Role, Value};
 use ecad_model::geometry::Point;
 use ecad_model::schematic::{
     CustomProperties, LabelKind, NetLabel, Pin, PinElectrical, SchSymbol, Sheet, SheetSymbol,
@@ -732,4 +732,152 @@ fn the_order_in_the_file_changes_no_value() {
     s.symbols.reverse();
     let second = analyze(&kicad(vec![s], None));
     assert_eq!(first.requests(), second.requests());
+}
+
+#[test]
+fn a_sheet_entry_speaks_for_its_net_without_a_port_or_an_instance_list() {
+    // PV-EM-4.2: the net on the parent sheet is the one of the entry, whatever the child has.
+    let mut design = channels(true);
+    let schematic = design.schematic.as_mut().unwrap();
+    let root = &mut schematic.sheets[0];
+    root.sheet_symbols[0].pins[0].custom = properties(&[("routing_priority", "7")]);
+    let mut listed = design.clone();
+    listed.schematic.as_mut().unwrap().instances.clear();
+    assert_eq!(analyze(&listed).requests(), analyze(&design).requests());
+    assert_eq!(kinds(&analyze(&listed)), []);
+
+    let schematic = design.schematic.as_mut().unwrap();
+    schematic.sheets[1].labels.clear();
+    let at = schematic.sheets[0].sheet_symbols[0].pins[0].text.position;
+    let load = pin("1", PinElectrical::Input, at);
+    schematic.sheets[0].symbols.push(part("U9", vec![load]));
+    let found = analyze(&design);
+    assert_eq!(kinds(&found), []);
+    let net = found.net("/OUT0").unwrap();
+    assert_eq!(net.electrical.routing_priority, Some(7.0));
+}
+
+#[test]
+fn a_sheet_entry_of_a_bus_states_a_default_for_its_nets() {
+    // PV-EM-4.3
+    let mut root = sheet("root");
+    let mut entry = label(LabelKind::SheetPin, "D[0..1]", p(0.0, 0.0));
+    entry.custom = properties(&[("target_impedance_ohm", "50")]);
+    root.sheet_symbols.push(SheetSymbol {
+        name: "ch".into(),
+        file_name: "child.sch".into(),
+        uid: Some("a".into()),
+        pins: vec![entry],
+        ..SheetSymbol::default()
+    });
+    let mut child = sheet("child");
+    child
+        .labels
+        .push(label(LabelKind::Hierarchical, "D[0..1]", p(0.0, 50.0)));
+    for (i, name) in ["D0", "D1", "D2"].into_iter().enumerate() {
+        let at = p(10.0 * i as f64, 0.0);
+        let output = pin("1", PinElectrical::Output, at);
+        child.symbols.push(part(&format!("U{i}"), vec![output]));
+        child.labels.push(label(LabelKind::Local, name, at));
+    }
+    let found = analyze(&kicad(vec![root, child], None));
+    assert_eq!(kinds(&found), []);
+    let targets: Vec<_> = (found.pins.iter())
+        .map(|p| {
+            let net = &found.nets[p.net.unwrap()];
+            net.electrical.target_impedance_ohm
+        })
+        .collect();
+    assert_eq!(targets, [Some(50.0), Some(50.0), None]);
+}
+
+#[test]
+fn class_defaults_for_pins_that_disagree_are_reported_once() {
+    // PV-EM-2.2, 4.8
+    let mut s = pair();
+    for (x, time) in [(3.0, "3e-9"), (6.0, "4e-9")] {
+        let mut l = stating(
+            LabelKind::Directive,
+            "",
+            p(x, 0.0),
+            &[("fall_time_s", time)],
+        );
+        l.parameters.insert("Netclass".into(), "FAST".into());
+        s.labels.push(l);
+    }
+    let found = analyze(&kicad(vec![s], None));
+    let net = &found.nets[0].electrical;
+    assert_eq!(net.aggressor.fall_time_s, None);
+    assert!(net.conflicts.contains(&Property::FallTimeS));
+    assert_eq!(kinds(&found), [(Place::Net(0), FaultKind::Conflict)]);
+}
+
+#[test]
+fn what_is_wrong_in_the_library_is_reported_once_for_a_part_of_units() {
+    // PV-EM-4.8
+    let unit = |unit: u32, x: f64| {
+        let mut shared = pin("9", PinElectrical::Input, p(x, 10.0));
+        shared.custom = Some(custom(&[], &[("rise_time_s", "0")]));
+        SchSymbol {
+            unit,
+            unit_count: 2,
+            custom: Some(custom(&[], &[("future", "1")])),
+            ..part("U1", vec![shared])
+        }
+    };
+    let mut s = sheet("root");
+    s.symbols = vec![unit(1, 0.0), unit(2, 50.0)];
+    for x in [0.0, 50.0] {
+        s.labels.push(label(LabelKind::Local, "EN", p(x, 10.0)));
+    }
+    assert_eq!(
+        kinds(&analyze(&kicad(vec![s], None))),
+        [
+            (Place::Part(0), FaultKind::UnknownProperty),
+            (Place::Pin(0), FaultKind::Invalid)
+        ]
+    );
+}
+
+#[test]
+fn a_revision_names_the_part_that_the_variant_fits() {
+    // PV-EM-4.11: the fault names it.
+    let fitted = |lib_id: &str| {
+        let mut design = kicad(vec![pair()], None);
+        let mut other = Variant::new("other");
+        other.part_mut("U1").alternate = Some(AlternatePart {
+            lib_id: lib_id.into(),
+            ..AlternatePart::default()
+        });
+        design.variants = vec![other];
+        Electrical::analyze(&design, &Project::analyze(&design, Some("other")))
+    };
+    let (a, b) = (fitted("lab:A"), fitted("lab:B"));
+    assert_ne!(a.parts, b.parts);
+    assert_ne!(a.revision, b.revision);
+}
+
+#[test]
+fn a_pin_names_one_of_the_objects_that_state_the_same_for_its_net() {
+    // PV-EM-4.2: with one entry for each pin and label a large supply would take their product.
+    let mut s = sheet("root");
+    for i in 0..4 {
+        let at = p(5.0 * f64::from(i), 0.0);
+        let input = pin("1", PinElectrical::PowerIn, at);
+        s.symbols.push(part(&format!("U{i}"), vec![input.clone()]));
+        let mut supply = part(&format!("#PWR{i}"), vec![input]);
+        supply.power = true;
+        supply.value = "VCC".into();
+        let budget = if i == 3 { "0.1" } else { "0.05" };
+        supply.custom = Some(custom(&[("allowable_noise_v", budget)], &[]));
+        s.symbols.push(supply);
+        s.labels.push(label(LabelKind::Power, "VCC", at));
+    }
+    let found = analyze(&kicad(vec![s], None));
+    let origins = |values: &Resolved| values.values[&Property::AllowableNoiseV].origins.len();
+    assert_eq!(origins(&found.nets[0].values), 4);
+    // Those that differ are both there, so the pin is in conflict too.
+    assert_eq!(found.pins.len(), 4);
+    assert!(found.pins.iter().all(|p| origins(&p.values) == 2));
+    assert_eq!(kinds(&found), [(Place::Net(0), FaultKind::Conflict)]);
 }

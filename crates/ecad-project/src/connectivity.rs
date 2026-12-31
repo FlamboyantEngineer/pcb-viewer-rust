@@ -133,9 +133,11 @@ pub(super) struct Notes {
     pub(super) bus_cut: bool,
     /// Whether sheet paths in net names were shortened.
     pub(super) path_cut: bool,
-    /// For each label or directive with properties of its own on a bus, as (instance, label): a pin on each net of the
-    /// bus.
-    pub(super) on_buses: BTreeMap<(usize, usize), Vec<PinRef>>,
+    /// For each label, directive or sheet pin with properties of its own on a bus, by its instance: a pin on each net of
+    /// the bus.
+    pub(super) on_buses: BTreeMap<(usize, LabelRef), Vec<PinRef>>,
+    /// For each sheet pin with properties of its own, by its instance: a pin on its net.
+    pub(super) entries: BTreeMap<(usize, LabelRef), PinRef>,
 }
 
 /// Longest sheet path in a net name, in bytes. A longer one is replaced by the number of the
@@ -282,6 +284,7 @@ fn nets_by(schematic: &Schematic, rules: NetRules, notes: &mut Notes) -> Vec<Sch
     // Hierarchical labels by (instance, name), and sheet pins by (child instance, name).
     let mut hier_labels: HashMap<(usize, String), usize> = HashMap::new();
     let mut sheet_pins: Vec<((usize, String), usize)> = Vec::new();
+    let mut noted_entries = Vec::new();
     let mut pin_nodes: Vec<(PinRef, usize)> = Vec::new();
     let mut wire_nodes: Vec<((usize, usize), usize)> = Vec::new();
     let mut label_nodes: Vec<((usize, usize), usize)> = Vec::new();
@@ -553,13 +556,16 @@ fn nets_by(schematic: &Schematic, rules: NetRules, notes: &mut Notes) -> Vec<Sch
                     .unwrap_or_default()
             })
             .collect();
-        for ((s, &child), aliases) in sheet.sheet_symbols.iter().zip(&children).zip(&ports) {
-            for p in s
-                .pins
-                .iter()
-                .filter(|p| !masked(p.text.position) && !harness::is_port(p, &contacts))
+        let entries = sheet.sheet_symbols.iter().enumerate();
+        for (((si, s), &child), aliases) in entries.zip(&children).zip(&ports) {
+            let pins = s.pins.iter().enumerate();
+            for (pi, p) in
+                pins.filter(|(_, p)| !masked(p.text.position) && !harness::is_port(p, &contacts))
             {
                 let n = lines.anchor(p.text.position, &mut uf);
+                if !p.custom.is_empty() {
+                    noted_entries.push(((ii, LabelRef::SheetPin { sheet: si, pin: pi }), n));
+                }
                 if let Some(child) = child {
                     let name = p.text.text.as_str();
                     let port = aliases.get(name).copied().unwrap_or(name);
@@ -667,6 +673,11 @@ fn nets_by(schematic: &Schematic, rules: NetRules, notes: &mut Notes) -> Vec<Sch
         roots.dedup();
         let pins = roots.iter().filter_map(|root| groups.get(root)?.first());
         notes.on_buses.entry(label).or_default().extend(pins);
+    }
+    for (entry, node) in noted_entries {
+        if let Some(pin) = groups.get(&uf.find(node)).and_then(|pins| pins.first()) {
+            notes.entries.insert(entry, *pin);
+        }
     }
     let mut wires_of: HashMap<usize, Vec<(usize, usize)>> = HashMap::new();
     for (w, n) in wire_nodes {

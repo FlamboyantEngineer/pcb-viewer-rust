@@ -47,7 +47,7 @@ Carries out KT-EM-2.2. `resolve` is pure and its answer does not depend on the o
   them. A level of 1 and a missing one are equal.
 - **2.3** For a whole net count the spectra, the repetition frequency, the noise budget, the target impedances, the operating mode
   and the three weights. A label that states anything else has the fault `wrong_scope`. A class default can state it: it then
-  holds for the pins on the net.
+  holds for the pins on the net, and defaults that disagree are a conflict of the net.
 - **2.4** The values in force are compared as in 1.8, so that a level of the library and one of the placed pin are too.
 - **2.5** The type of a pin in the schematic is the weakest source and gives only its role: output, open collector and open emitter
   drive, an input receives, bidirectional and three-state do both, power pins are supplies, and other types say nothing.
@@ -86,7 +86,8 @@ Carries out KT-EM-2.1 to 2.4 on the side of the model, EM-PC-01, EM-PC-03, EM-PC
 - **4.1** `Electrical::analyze` takes a design and its `Project` and uses the nets, parts and pins of that analysis. It has the
   values of each part, pin and net, and gives the same answer each time, in the order of the project.
 - **4.2** Labels, directives and sheet entries state for the net they are on, whether it has a name or not. Joined labels are all
-  sources of their net. One that is on no net with a pin has the fault `unattached`.
+  sources of their net. One that is on no net with a pin has the fault `unattached`. The net lists all of them, and a pin one of those that
+  state the same.
 - **4.3** A directive that assigns a net class (`Netclass`, `Net Class Name` or `ClassName` with a value) states class defaults, and
   any other directive annotates its net. The defaults hold for the net that the directive is on and not for other nets of the
   class. What is stated on a bus is a default for each of its nets.

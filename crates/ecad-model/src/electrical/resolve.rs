@@ -139,6 +139,17 @@ fn is_supply(stated: &Stated<'_>) -> bool {
     }
 }
 
+/// The fault of objects of one rank that state different values.
+fn conflict(property: Property, same: &[(&Origin, Annotated)]) -> Option<Fault> {
+    let (_, first) = same.first()?;
+    let agree = same.iter().all(|(_, v)| v.value.same(&first.value));
+    (!agree).then(|| {
+        let why = "objects of the same rank state different values";
+        let origins = same.iter().map(|(o, _)| (*o).clone()).collect();
+        Fault::new(FaultKind::Conflict, property.key(), why, origins)
+    })
+}
+
 /// Takes each property from the strongest object that states a valid value. Objects of the same rank that state
 /// different values are a [conflict](FaultKind::Conflict), and the property stays unknown. The order of `sources` does
 /// not matter.
@@ -150,9 +161,13 @@ pub fn resolve(sources: &[Source<'_>], target: Target) -> Resolved {
     let mut order: Vec<_> = sources.iter().collect();
     order.sort_by(|a, b| {
         let strongest = b.origin.level.cmp(&a.origin.level);
-        strongest.then_with(|| a.origin.cmp(&b.origin))
+        strongest
+            .then_with(|| a.origin.cmp(&b.origin))
+            .then_with(|| a.properties.cmp(b.properties))
     });
-    let mut stated = Stated::new();
+    // The library symbol of a part with several units is one object.
+    order.dedup_by(|a, b| a.origin == b.origin && a.properties == b.properties);
+    let (mut stated, mut of_pins) = (Stated::new(), Stated::new());
     for source in order {
         let origin = &source.origin;
         let read = Annotations::read(source.properties);
@@ -170,7 +185,11 @@ pub fn resolve(sources: &[Source<'_>], target: Target) -> Resolved {
                     out.faults.push(fault);
                 }
                 // A default for a class of nets can also be one for the pins on them.
-                if origin.level == Level::Net || target == Target::Net {
+                if origin.level == Level::Net {
+                    continue;
+                }
+                if target == Target::Net {
+                    of_pins.entry(property).or_default().push((origin, value));
                     continue;
                 }
             }
@@ -182,6 +201,10 @@ pub fn resolve(sources: &[Source<'_>], target: Target) -> Resolved {
             values.retain(|(o, _)| property.of_part() || !o.level.of_symbol());
         }
     }
+    // Defaults of a class for its pins have no value here, but where they disagree it is a fault of the net.
+    let disputed = of_pins.iter();
+    let disputed = disputed.filter_map(|(property, values)| conflict(*property, values));
+    out.faults.extend(disputed);
     for (property, values) in stated {
         let Some((first, best)) = values.first().cloned() else {
             continue;
@@ -189,13 +212,10 @@ pub fn resolve(sources: &[Source<'_>], target: Target) -> Resolved {
         let (same, weaker): (Vec<_>, Vec<_>) = values
             .into_iter()
             .partition(|(o, _)| o.level == first.level);
-        let agree = same.iter().all(|(_, v)| v.value.same(&best.value));
-        let origins: Vec<_> = same.into_iter().map(|(o, _)| o.clone()).collect();
-        if !agree {
-            let why = "objects of the same rank state different values";
-            let fault = Fault::new(FaultKind::Conflict, property.key(), why, origins.clone());
-            out.faults.push(fault);
-        }
+        let conflict = conflict(property, &same);
+        let agree = conflict.is_none();
+        out.faults.extend(conflict);
+        let origins = same.into_iter().map(|(o, _)| o.clone()).collect();
         let chosen = Chosen {
             value: agree.then_some(best),
             origins,

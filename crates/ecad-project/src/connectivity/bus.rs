@@ -4,7 +4,7 @@ use std::cmp::Reverse;
 use std::rc::Rc;
 
 use super::segments::{Lines, wholly_masked};
-use super::{HashMap, HashSet, LabelKind, Point, Sets, Sheet, Wire, cmp_joined};
+use super::{HashMap, HashSet, LabelKind, LabelRef, Point, Sets, Sheet, Wire, cmp_joined};
 
 /// Driver strength of a bus item, in KiCad's order (higher wins); hierarchical labels and
 /// above are strong drivers.
@@ -124,8 +124,8 @@ pub(super) struct Buses<'a> {
     /// Members of a bus without a label that meet a plain label of their name, as
     /// (item, member).
     taps: Vec<(usize, usize)>,
-    /// Labels and directives with properties of their own on a bus, as (instance, label, bus subgraph).
-    noted: Vec<(usize, usize, usize)>,
+    /// Labels, directives and sheet pins with properties of their own on a bus, as (instance, label, bus subgraph).
+    noted: Vec<(usize, LabelRef, usize)>,
     /// Members that may still be placed.
     budget: usize,
     /// Whether a limit left members out.
@@ -184,6 +184,8 @@ impl<'a> Buses<'a> {
         let (sheet, ii, masked) = (place.sheet, place.instance, place.masked);
         // Bus names on the sheet: labels and sheet pins.
         let mut named: Vec<(Point, &'a str, u8, Option<Port<'a>>)> = Vec::new();
+        // Places in `named` of the sheet pins with properties of their own.
+        let mut stated: HashMap<usize, LabelRef> = HashMap::new();
         for l in sheet.labels.iter().filter(|l| l.harness_type().is_none()) {
             let name = l.text.text.as_str();
             let kind = match l.kind {
@@ -196,16 +198,21 @@ impl<'a> Buses<'a> {
             named.push((l.text.position, name, kind, None));
         }
         let children = place.children.iter().zip(place.ports);
-        for (s, (child, ports)) in sheet.sheet_symbols.iter().zip(children) {
-            for p in s.pins.iter().filter(|p| p.harness_type().is_none()) {
+        for (si, (s, (child, ports))) in sheet.sheet_symbols.iter().zip(children).enumerate() {
+            let pins = s.pins.iter().enumerate();
+            for (pi, p) in pins.filter(|(_, p)| p.harness_type().is_none()) {
                 let name = p.text.text.as_str();
+                if !p.custom.is_empty() {
+                    stated.insert(named.len(), LabelRef::SheetPin { sheet: si, pin: pi });
+                }
                 let child = child.map(|c| (c, ports.get(name).copied().unwrap_or(name)));
                 named.push((p.text.position, name, BUS_SHEET_PIN, child));
             }
         }
         let first = self.items.len();
         let mut at: Vec<Point> = Vec::new();
-        for (p, name, kind, child) in named {
+        let mut entries: Vec<(LabelRef, usize)> = Vec::new();
+        for (slot, (p, name, kind, child)) in named.into_iter().enumerate() {
             let Some(bus) = self.bus(place.own, name) else {
                 continue;
             };
@@ -217,6 +224,9 @@ impl<'a> Buses<'a> {
                 continue;
             };
             self.budget = left;
+            if let Some(&entry) = stated.get(&slot) {
+                entries.push((entry, at.len()));
+            }
             at.push(p);
             self.items.push(BusItem {
                 instance: ii,
@@ -263,9 +273,13 @@ impl<'a> Buses<'a> {
                 _ => by_name.get(l.text.text.as_str()).or(wired),
             };
             if let Some(&i) = on {
-                self.noted.push((ii, li, items[i].sub));
+                let label = LabelRef::Label { label: li };
+                self.noted.push((ii, label, items[i].sub));
             }
         }
+        let entries = entries.into_iter();
+        self.noted
+            .extend(entries.map(|(entry, i)| (ii, entry, items[i].sub)));
         self.subs += items.len();
         let mut of_sub: HashMap<usize, Vec<usize>> = HashMap::new();
         for (i, item) in items.iter().enumerate() {
@@ -393,8 +407,8 @@ impl<'a> Buses<'a> {
         }
     }
 
-    /// The net nodes of the members under each label and directive with properties of its own on a bus.
-    pub(super) fn noted(&self) -> impl Iterator<Item = ((usize, usize), Vec<usize>)> {
+    /// The net nodes of the members under each label, directive and sheet pin with properties of its own on a bus.
+    pub(super) fn noted(&self) -> impl Iterator<Item = ((usize, LabelRef), Vec<usize>)> {
         let mut nodes: HashMap<usize, Vec<usize>> = HashMap::new();
         for item in &self.items {
             let of_sub = nodes.entry(item.sub).or_default();
