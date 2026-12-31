@@ -53,7 +53,8 @@ impl std::hash::Hash for LayerStyle {
             self.others_brightness,
             self.others_opacity,
         ] {
-            v.to_bits().hash(state);
+            // Both signs of zero compare equal in a saved style.
+            (v + 0.0).to_bits().hash(state);
         }
         self.nets_on_top.hash(state);
     }
@@ -246,6 +247,21 @@ mod tests {
         out
     }
 
+    fn layer_index(v: &DrawingView, key: &str) -> usize {
+        v.drawing
+            .layers
+            .iter()
+            .position(|layer| layer.key == key)
+            .unwrap()
+    }
+
+    fn layer_buffers(v: &DrawingView) -> Vec<Option<*const u32>> {
+        v.meshes
+            .iter()
+            .map(|m| m.as_ref().map(|m| m.batches[0].mesh.mesh.indices.as_ptr()))
+            .collect()
+    }
+
     fn colours(shapes: &[Shape]) -> HashSet<Color32> {
         shapes
             .iter()
@@ -335,23 +351,13 @@ mod tests {
         let (mut v, nets) = view(Side::Top);
         shapes(&mut v, &net(nets[0]));
         for key in ["top_copper", "bottom_copper"] {
-            let i = v
-                .drawing()
-                .layers
-                .iter()
-                .position(|l| l.key == key)
-                .unwrap();
+            let i = layer_index(&v, key);
             let coat = v.meshes[i].as_ref().unwrap().nets.get(nets[0]).unwrap();
             assert!(area(coat) > 1.5, "{key}: pad land drawn in the net's coat");
         }
         // Net 1 (the pour) is not on the bottom.
         shapes(&mut v, &net(nets[1]));
-        let i = v
-            .drawing()
-            .layers
-            .iter()
-            .position(|l| l.key == "bottom_copper")
-            .unwrap();
+        let i = layer_index(&v, "bottom_copper");
         let m = v.meshes[i].as_ref().unwrap();
         assert!(m.nets.has(nets[1]) && m.nets.get(nets[1]).is_none());
     }
@@ -362,12 +368,7 @@ mod tests {
     fn a_net_coat_is_the_nets_copper_over_the_dimmed_layer() {
         let (mut v, nets) = view(Side::Top);
         shapes(&mut v, &Highlight::default());
-        let i = v
-            .drawing()
-            .layers
-            .iter()
-            .position(|l| l.key == "top_copper")
-            .unwrap();
+        let i = layer_index(&v, "top_copper");
         let base = v.meshes[i].as_ref().unwrap().batches[0]
             .mesh
             .mesh
@@ -403,7 +404,7 @@ mod tests {
     fn a_hidden_prepared_layer_waits_until_reshown_to_build_new_net_coats() {
         let (mut v, nets) = view(Side::Top);
         let key = "bottom_copper";
-        let index = v.drawing.layers.iter().position(|l| l.key == key).unwrap();
+        let index = layer_index(&v, key);
         v.visible.insert(key.into(), true);
         shapes(&mut v, &Highlight::default());
         v.visible.insert(key.into(), false);
@@ -425,14 +426,7 @@ mod tests {
     fn switching_nets_reuses_layer_meshes_and_clearing_restores_the_plain_view() {
         let (mut v, nets) = view(Side::Top);
         let plain = shapes(&mut v, &Highlight::default());
-        let base: Vec<usize> = v
-            .meshes
-            .iter()
-            .map(|m| {
-                m.as_ref()
-                    .map_or(0, |m| m.batches[0].mesh.mesh.indices.as_ptr() as usize)
-            })
-            .collect();
+        let base = layer_buffers(&v);
         let none = Highlight::default();
         let mut keys = HashSet::new();
         egui::__run_test_ui(|ui| {
@@ -447,15 +441,7 @@ mod tests {
         for m in v.meshes.iter().flatten() {
             assert!(m.nets.has(nets[0]) && m.nets.has(nets[1]));
         }
-        let after: Vec<usize> = v
-            .meshes
-            .iter()
-            .map(|m| {
-                m.as_ref()
-                    .map_or(0, |m| m.batches[0].mesh.mesh.indices.as_ptr() as usize)
-            })
-            .collect();
-        assert_eq!(base, after);
+        assert_eq!(base, layer_buffers(&v));
         assert_eq!(first, shapes(&mut v, &net(nets[0])));
         assert_eq!(plain, shapes(&mut v, &Highlight::default()));
     }
@@ -465,12 +451,7 @@ mod tests {
         let (mut v, nets) = view(Side::Top);
         let top = layer_colour(&v, "top_copper");
         let bottom = layer_colour(&v, "bottom_copper");
-        let i = v
-            .drawing()
-            .layers
-            .iter()
-            .position(|l| l.key == "top_copper")
-            .unwrap();
+        let i = layer_index(&v, "top_copper");
         let coat = |v: &DrawingView, n: usize| {
             let t = v.meshes[i].as_ref().unwrap().nets.get(n).unwrap();
             (t.mesh.indices.as_ptr(), area(t))
@@ -520,6 +501,19 @@ mod tests {
                     .as_ref()
                     .is_some_and(|(_, s)| !s.is_empty())
             );
+        });
+    }
+
+    #[test]
+    fn equal_layer_styles_have_the_same_view_key() {
+        let (mut v, _) = view(Side::Top);
+        egui::__run_test_ui(|ui| {
+            let mut with_opacity = |opacity| {
+                v.style.copper_opacity = opacity;
+                v.view_key(ui, rect(), &Highlight::default())
+            };
+            assert_eq!(with_opacity(0.0), with_opacity(-0.0));
+            assert_ne!(with_opacity(0.0), with_opacity(1.0));
         });
     }
 

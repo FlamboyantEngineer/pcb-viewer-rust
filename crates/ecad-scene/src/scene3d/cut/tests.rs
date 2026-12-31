@@ -246,12 +246,7 @@ fn only_the_named_bodies_of_a_list_are_cut() {
 
 /// A tube with two lids, 8 mm high.
 fn tube(triangles: usize) -> Scene3dData {
-    let round: Vec<[f64; 2]> = (0..50_u8)
-        .map(|k| {
-            let (sin, cos) = (f64::from(k) * std::f64::consts::TAU / 50.0).sin_cos();
-            [2.0 * cos, 2.0 * sin]
-        })
-        .collect();
+    let round = pcb_scene3d::mesh::circle([0.0; 2], 2.0, 50);
     let mut mesh = Mesh::new("tube", 0);
     let rows = triangles / 100;
     let step = 8.0 / rows as f64;

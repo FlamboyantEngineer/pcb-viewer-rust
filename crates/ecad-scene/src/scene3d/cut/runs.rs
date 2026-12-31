@@ -74,12 +74,7 @@ mod tests {
 
     /// A tube of 1000 rings of 100 triangles.
     fn tube() -> CpuMesh {
-        let round: Vec<[f64; 2]> = (0..50_u8)
-            .map(|k| {
-                let (sin, cos) = (f64::from(k) * std::f64::consts::TAU / 50.0).sin_cos();
-                [2.0 * cos, 2.0 * sin]
-            })
-            .collect();
+        let round = pcb_scene3d::mesh::circle([0.0; 2], 2.0, 50);
         let mut mesh = Mesh::new("tube", 0);
         for k in 0..1000_u16 {
             let z = f64::from(k) * 0.01;

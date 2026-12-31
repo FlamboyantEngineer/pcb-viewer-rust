@@ -1,11 +1,11 @@
 //! Round 8: signals through several parts, pair skew and the delay model.
 
 use ecad_model::board::{
-    Board, Component, DiffPair, Net, Pad, PinLength, PinRef, ValueSource, XSignal,
+    Board, Component, DiffPair, LengthRule, Net, Pad, PinLength, PinRef, ValueSource, XSignal,
 };
 use ecad_model::geometry::{Coord, mm};
 use ecad_model::layer::{StackEntry, StackMaterial};
-use ecad_model::length::{LengthOptions, compute, compute_nets, diff_pair_lengths};
+use ecad_model::length::{LengthOptions, RowKind, compute, compute_nets, diff_pair_lengths, rows};
 
 #[path = "support/length.rs"]
 mod length;
@@ -18,8 +18,15 @@ fn pin(designator: &str, number: &str) -> PinRef {
     }
 }
 
-#[test]
-fn a_signal_that_returns_to_its_part_is_measured_outside_it() {
+fn signal(pins: Vec<PinRef>) -> XSignal {
+    XSignal {
+        name: "X".into(),
+        pins,
+        classes: Vec::new(),
+    }
+}
+
+fn series_part() -> Board {
     let mut b = base();
     b.nets.push(Net::new("FB"));
     pad(&mut b, 0, p(0.0, 0.0), TOP, (1.0, 1.0));
@@ -32,21 +39,22 @@ fn a_signal_that_returns_to_its_part_is_measured_outside_it() {
     line(&mut b, TOP, 0.2, p(0.0, 0.0), p(10.0, 0.0));
     line(&mut b, TOP, 0.2, p(0.0, 3.0), p(10.0, 3.0));
     b.tracks[1].net = Some(1);
-    let signal = |pins: &[PinRef]| XSignal {
-        name: "X".into(),
-        pins: pins.to_vec(),
-        classes: Vec::new(),
-    };
+    b
+}
+
+#[test]
+fn a_signal_that_returns_to_its_part_is_measured_outside_it() {
+    let mut b = series_part();
     b.xsignals = vec![
-        signal(&[
+        signal(vec![
             pin("U1", "1"),
             pin("R1", "1"),
             pin("R1", "2"),
             pin("U1", "2"),
         ]),
-        signal(&[pin("U1", "1"), pin("U1", "2")]),
+        signal(vec![pin("U1", "1"), pin("U1", "2")]),
         // A signal may still start at a series part.
-        signal(&[pin("R1", "1"), pin("R1", "2"), pin("U1", "2")]),
+        signal(vec![pin("R1", "1"), pin("R1", "2"), pin("U1", "2")]),
     ];
     let found = compute(&b).xsignals;
     assert!(found[0].complete);
@@ -56,6 +64,26 @@ fn a_signal_that_returns_to_its_part_is_measured_outside_it() {
     assert_eq!((found[2].complete, found[2].length), (true, mm(10.0)));
     b.tracks.clear();
     assert!(compute(&b).xsignals.iter().all(|x| !x.complete));
+}
+
+/// PV-LEN-4.4
+#[test]
+fn a_signal_and_its_rule_include_the_net_across_the_last_series_part() {
+    let mut b = series_part();
+    b.xsignals
+        .push(signal(vec![pin("U1", "1"), pin("R1", "1"), pin("R1", "2")]));
+    b.length_rules.push(LengthRule {
+        nets: vec![0],
+        xsignals: vec!["X".into()],
+        ..LengthRule::default()
+    });
+    b.update_lengths();
+    for kind in [RowKind::Signals, RowKind::Rules] {
+        let row = rows(&b, kind).next().expect("one row");
+        assert_eq!(row.nets(&b), [0, 1]);
+        assert!(row.any_net(&b, |n| n == 1));
+        assert!(row.matches(&b, "fb"));
+    }
 }
 
 #[test]
@@ -84,11 +112,7 @@ fn a_signal_with_many_pins_is_searched_quickly() {
             pad: i.to_string(),
         });
     }
-    b.xsignals.push(XSignal {
-        name: "X".into(),
-        pins,
-        classes: Vec::new(),
-    });
+    b.xsignals.push(signal(pins));
     let started = std::time::Instant::now();
     assert!(!compute(&b).xsignals[0].complete);
     let elapsed = started.elapsed();
@@ -115,6 +139,25 @@ fn paired_tracks() -> Board {
         source: ValueSource::File,
     });
     b
+}
+
+/// PV-LEN-4.4
+#[test]
+fn length_search_checks_secondary_classes_on_each_net() {
+    let mut b = paired_tracks();
+    b.nets[1].class = Some("Signal".into());
+    b.nets[1].classes = vec!["Signal".into(), "Matched Bus".into()];
+    b.update_lengths();
+    let pair = rows(&b, RowKind::Pairs).next().unwrap();
+    assert!(pair.matches(&b, "matched bus"));
+    let paths: Vec<_> = rows(&b, RowKind::Paths).collect();
+    assert_eq!(paths.len(), 2);
+    for path in paths {
+        assert_eq!(
+            path.matches(&b, "matched bus"),
+            path.any_net(&b, |id| id == 1)
+        );
+    }
 }
 
 /// PV-LEN-1.1

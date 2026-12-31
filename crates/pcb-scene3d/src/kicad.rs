@@ -26,7 +26,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use ecad_model::Board;
-use ecad_model::board::{Component, ModelSource};
+use ecad_model::board::{Component, ModelFormat, ModelSource};
 pub use ecad_model::kicad::KicadPlaces;
 
 use crate::archive::normalized;
@@ -280,7 +280,10 @@ pub fn split_variable(path: &str) -> (Option<&str>, &str) {
 }
 
 fn is_model(path: &str) -> bool {
-    let extension = path.rsplit_once('.').map_or("", |(_, e)| e);
+    let Some((_, extension)) = ModelFormat::split_name(path) else {
+        return false;
+    };
+    let extension = extension.split_once('.').map_or(extension, |(ext, _)| ext);
     MODEL_EXTENSIONS
         .iter()
         .any(|e| e.eq_ignore_ascii_case(extension))
@@ -436,7 +439,7 @@ impl<'a> ModelResolver<'a> {
         };
         // Once for all spellings: it asks the file system.
         let folders: Vec<PathBuf> = real(&folders).collect();
-        let stem = path.rsplit_once('.').map_or(&*path, |(stem, _)| stem);
+        let stem = ModelFormat::split_name(&path).map_or(&*path, |(stem, _)| stem);
         let mut out: Vec<ModelFile> = Vec::new();
         for file in spellings(relative) {
             let project = self
@@ -446,7 +449,7 @@ impl<'a> ModelResolver<'a> {
             let library = inside(folders.iter(), &file).map(ModelPlace::Library);
             for place in project.into_iter().chain(library) {
                 if !out.iter().any(|known| known.place == place) {
-                    let extension = file.rsplit_once('.').map_or("", |(_, e)| e);
+                    let extension = ModelFormat::split_name(&file).map_or("", |(_, e)| e);
                     let name = format!("{stem}.{extension}");
                     out.push(ModelFile { name, place });
                 }

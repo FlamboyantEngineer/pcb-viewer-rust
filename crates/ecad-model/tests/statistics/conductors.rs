@@ -472,14 +472,19 @@ fn tally(c: &Completeness) -> (MinimumState, usize, usize, usize) {
     (c.state, c.measured, c.beyond_reach, c.unknown)
 }
 
+fn gaps(layer: &ConductorLayer) -> [&Spread; 3] {
+    let clearance = layer.net_clearance.as_ref().expect("known nets");
+    [&layer.gap, &layer.piece_gap, clearance]
+}
+
 /// PV-STAT-7.10, 7.11: a gap of 8 mm is above a reach of 5 mm, and exact within 10 mm.
 #[test]
 fn a_gap_beyond_the_reach_is_a_lower_bound() {
     let b = squares(&[(2.0, 0), (11.0, 1)]);
     let near = reaching(&b, 5.0);
     let layer = &near.layers[0];
-    let clearance = layer.net_clearance.as_ref().expect("known nets");
-    for spread in [&layer.gap, &layer.piece_gap, clearance] {
+    let found = gaps(layer);
+    for spread in found {
         assert_eq!((&spread.least_um, &spread.spread_um), (&None, &None));
         let found = spread.completeness;
         assert_eq!(found.state, MinimumState::LowerBound);
@@ -487,6 +492,7 @@ fn a_gap_beyond_the_reach_is_a_lower_bound() {
         assert!(!found.is_complete() && found.beyond_reach > 0);
     }
     assert_eq!(layer.piece_gap.completeness.beyond_reach, 2);
+    let [_, _, clearance] = found;
     assert_eq!(clearance.completeness.beyond_reach, clearance.beyond_reach);
     // The bottom has no copper, which takes nothing from what is known of the top.
     let limits = &near.limit_completeness;
@@ -494,8 +500,7 @@ fn a_gap_beyond_the_reach_is_a_lower_bound() {
 
     let far = reaching(&b, 10.0);
     let layer = &far.layers[0];
-    let clearance = layer.net_clearance.as_ref().expect("known nets");
-    for spread in [&layer.gap, &layer.piece_gap, clearance] {
+    for spread in gaps(layer) {
         assert_eq!(least(spread).value, 8000.0);
         assert_eq!(spread.completeness.state, MinimumState::Exact);
         assert_eq!(spread.completeness.reach_mm, Some(10.0));
@@ -507,35 +512,23 @@ fn a_gap_beyond_the_reach_is_a_lower_bound() {
 /// PV-STAT-7.11: every measurement has a value of exactly the reach, and none of 1 µm more.
 #[test]
 fn a_value_of_exactly_the_reach_is_measured() {
+    fn with_hole(layer: &ConductorLayer) -> impl Iterator<Item = &Spread> {
+        gaps(layer).into_iter().chain([&layer.to_unplated_hole])
+    }
+
     // Sums like 8.1 + 5 are not exact in binary.
     for x in [2.0, 2.1, 7.3] {
         let mut b = squares(&[(x, 0), (x + 6.0, 1)]);
         b.graphics
             .push(area(TOP, rect(1.0, 0.0, 28.0, 4.0), Some(0)));
-        let mut unplated = hole(x + 0.5, 15.5, 1.0, false);
-        unplated.drill.diameter = mm(1.0);
-        b.holes.push(unplated);
+        b.holes.push(hole(x + 0.5, 15.5, 1.0, false));
         let s = reaching(&b, 5.0);
-        let layer = &s.layers[0];
-        let clearance = layer.net_clearance.as_ref().expect("known nets");
-        for spread in [
-            &layer.gap,
-            &layer.piece_gap,
-            clearance,
-            &layer.to_unplated_hole,
-        ] {
+        for spread in with_hole(&s.layers[0]) {
             assert_eq!(least(spread).value, 5000.0, "{x}");
             assert_eq!(spread.completeness.state, MinimumState::Exact);
         }
         let s = reaching(&b, 4.999);
-        let layer = &s.layers[0];
-        let clearance = layer.net_clearance.as_ref().expect("known nets");
-        for spread in [
-            &layer.gap,
-            &layer.piece_gap,
-            clearance,
-            &layer.to_unplated_hole,
-        ] {
+        for spread in with_hole(&s.layers[0]) {
             assert_eq!(spread.least_um, None, "{x}");
             assert_eq!(spread.completeness.state, MinimumState::LowerBound);
         }
@@ -544,9 +537,7 @@ fn a_value_of_exactly_the_reach_is_measured() {
     let mut b = squares(&[(2.1, 0), (33.4, 1)]);
     b.outlines = vec![rect(0.0, 0.0, 500.0, 400.0)];
     let s = reaching(&b, 30.3);
-    let layer = &s.layers[0];
-    let clearance = layer.net_clearance.as_ref().expect("known nets");
-    let found = [&layer.gap, &layer.piece_gap, clearance];
+    let found = gaps(&s.layers[0]);
     assert!(
         found
             .iter()

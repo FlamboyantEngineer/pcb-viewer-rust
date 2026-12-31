@@ -1679,13 +1679,7 @@ fn the_section_view_has_the_mouse_the_unit_and_the_words_of_the_host() {
     assert!(!drag(egui::PointerButton::Primary));
     assert!(drag(egui::PointerButton::Middle));
     let scale = flat.camera.scale;
-    h.event(egui::Event::Key {
-        key: egui::Key::Plus,
-        physical_key: None,
-        pressed: true,
-        repeat: false,
-        modifiers: egui::Modifiers::NONE,
-    });
+    h.key(egui::Key::Plus, true);
     read(&mut h, &mut flat);
     assert!(flat.camera.scale > scale, "the keys of the other views");
 }

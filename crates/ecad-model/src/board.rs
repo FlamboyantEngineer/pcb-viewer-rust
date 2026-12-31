@@ -1045,21 +1045,46 @@ pub enum ModelFormat {
 }
 
 impl ModelFormat {
+    /// Split a model path at its extension, keeping a gzip suffix with the format.
+    /// For example, `dir/part.STP.gz` gives `("dir/part", "STP.gz")`. The extension
+    /// need not be a supported format.
+    pub fn split_name(path: &str) -> Option<(&str, &str)> {
+        let split = |s: &str| {
+            s.rfind(['.', '/', '\\'])
+                .filter(|&i| s.as_bytes()[i] == b'.')
+        };
+        let mut dot = split(path)?;
+        if path[dot + 1..].eq_ignore_ascii_case("gz")
+            && let Some(inner) = split(&path[..dot])
+        {
+            dot = inner;
+        }
+        Some((&path[..dot], &path[dot + 1..]))
+    }
+
     /// Guesses the format from a file name's extension (case-insensitive): `step`/`stp`/`p21`,
     /// `igs`/`iges`, `wrl`/`vrml`, `gltf`/`glb`, `stl`, `obj`, and the compressed `stpz`/`stepz` and `stpa` (STEP) and
     /// `wrz` (VRML) that `pcb-scene3d` unpacks. A `gz` behind another extension is looked through, as in
     /// `part.stp.gz`. Anything else is `Unknown`.
     pub fn from_path(path: &str) -> Self {
-        let lower = path.to_ascii_lowercase();
-        let name = lower.strip_suffix(".gz").unwrap_or(&lower);
-        let ext = name.rsplit('.').next().unwrap_or("");
-        match ext {
-            "step" | "stp" | "p21" | "stpz" | "stepz" | "stpa" => ModelFormat::Step,
-            "igs" | "iges" => ModelFormat::Iges,
-            "wrl" | "vrml" | "wrz" => ModelFormat::Wrl,
-            "gltf" | "glb" => ModelFormat::Gltf,
-            "stl" => ModelFormat::Stl,
-            "obj" => ModelFormat::Obj,
+        let Some((_, ext)) = Self::split_name(path) else {
+            return Self::Unknown;
+        };
+        let ext = ext.split_once('.').map_or(ext, |(kind, _)| kind);
+        // Discovery asks about every path. Only the suffix needs folding, at most five bytes for "stepz".
+        let mut lower = [0; 5];
+        let Some(suffix) = lower.get_mut(..ext.len()) else {
+            return Self::Unknown;
+        };
+        suffix.copy_from_slice(ext.as_bytes());
+        suffix.make_ascii_lowercase();
+        match &*suffix {
+            b"step" | b"stp" | b"p21" | b"stpz" | b"stepz" | b"stpa" => ModelFormat::Step,
+            b"igs" | b"iges" => ModelFormat::Iges,
+            b"wrl" | b"vrml" | b"wrz" => ModelFormat::Wrl,
+            b"gltf" | b"glb" => ModelFormat::Gltf,
+            b"stl" => ModelFormat::Stl,
+            b"obj" => ModelFormat::Obj,
             _ => ModelFormat::Unknown,
         }
     }
@@ -3723,6 +3748,13 @@ mod model_tests {
     /// S3-15: compressed model files name the format they hold.
     #[test]
     fn model_formats_name_only_what_loaders_read() {
+        for (path, split) in [
+            ("parts.v1/μ.stp.GZ", Some(("parts.v1/μ", "stp.GZ"))),
+            ("parts.v1/model.gz", Some(("parts.v1/model", "gz"))),
+            (r"parts.v1\model", None),
+        ] {
+            assert_eq!(ModelFormat::split_name(path), split);
+        }
         for (path, format) in [
             ("a/b.STEP", ModelFormat::Step),
             ("b.stp", ModelFormat::Step),
@@ -3738,6 +3770,11 @@ mod model_tests {
             ("b.stpA", ModelFormat::Step),
             ("b.p21", ModelFormat::Step),
             ("b.STP.gz", ModelFormat::Step),
+            ("models/μ.stepZ.GZ", ModelFormat::Step),
+            ("step", ModelFormat::Unknown),
+            ("STEP.GZ", ModelFormat::Unknown),
+            ("parts.stp/pin.gz", ModelFormat::Unknown),
+            ("parts.stp/pin", ModelFormat::Unknown),
             ("b.gz", ModelFormat::Unknown),
             ("b.stpx", ModelFormat::Unknown),
             ("b.WRZ", ModelFormat::Wrl),

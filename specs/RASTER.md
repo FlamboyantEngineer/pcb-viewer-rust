@@ -31,8 +31,9 @@ Sources: `crates/ecad-raster/src/`. Tests: the test modules in those files.
   sets others with `BoardRenderer::with_limits` and `Frame::for_board_within`. More is `image_too_large` or
   `too_many_images`, before anything is drawn. Only pictures count as images, not the layer pairs of
   a check without them. Courtyard checks count one map per distinct layer, keep-out checks one per
-  distinct combination of layer and copper kind; the report picture adds one frame to the total
-  unless `no_images` is set.
+  distinct combination of layer and copper kind. Edge checks keep one copper map at a time and
+  comparisons keep two masks. Each of these checks adds one report picture to both the pixel
+  and image counts unless `no_images` is set.
 
 ## PV-RAST-2 Images
 

@@ -50,18 +50,28 @@ pub fn is_packed(bytes: &[u8]) -> bool {
 /// assembly, [`ModelError::TooLarge`] when its files have more than `limit` bytes together, and [`ModelError::Unsupported`]
 /// for a container in a container, a password, a packing other than DEFLATE, an archive that does not say which of its files
 /// to show, and one that starts with an XML file.
+/// A STEP assembly can itself name compressed parts. They share its byte limit.
 pub fn unpack(bytes: &[u8], limit: usize) -> Result<Cow<'_, [u8]>, ModelError> {
-    let inner = if is_gzip(bytes) {
-        gunzip(bytes, limit)?
-    } else if is_zip(bytes) {
-        model_in(bytes, limit)?
-    } else {
+    if !is_packed(bytes) {
         return Ok(Cow::Borrowed(bytes));
+    }
+    let mut left = limit;
+    unpack_file(bytes, &mut left, true).map(Cow::Owned)
+}
+
+/// Assemblies may include a compressed part, but never another assembly of files.
+fn unpack_file(bytes: &[u8], left: &mut usize, assembly: bool) -> Result<Vec<u8>, ModelError> {
+    let inner = if is_gzip(bytes) {
+        let inner = gunzip(bytes, *left)?;
+        *left -= inner.len();
+        inner
+    } else {
+        model_in(bytes, left, assembly)?
     };
     if is_packed(&inner) {
         return Err(ModelError::Unsupported);
     }
-    Ok(Cow::Owned(inner))
+    Ok(inner)
 }
 
 /// [`unpack`] with the limit of all readers here.
@@ -154,10 +164,6 @@ impl Entry {
     fn file(&self) -> &str {
         self.name.rsplit('/').next().unwrap_or_default()
     }
-
-    fn is_at_top(&self) -> bool {
-        !self.name.contains('/')
-    }
 }
 
 /// `path` without `.`, `..` and empty segments. `None` when it leaves the top folder.
@@ -230,7 +236,7 @@ fn entry(bytes: &[u8]) -> Option<(Entry, usize)> {
 struct Archive<'a> {
     bytes: &'a [u8],
     /// How many bytes may still be unpacked.
-    left: usize,
+    left: &'a mut usize,
 }
 
 impl Archive<'_> {
@@ -238,8 +244,11 @@ impl Archive<'_> {
         if entry.flags & 1 == 1 || !matches!(entry.method, 0 | DEFLATE) {
             return Err(ModelError::Unsupported);
         }
-        if entry.size > self.left {
+        if entry.size > *self.left {
             return Err(TOO_LARGE);
+        }
+        if entry.method == 0 && entry.packed != entry.size {
+            return Err(ModelError::Damaged);
         }
         let packed = self.contents(entry).ok_or(ModelError::Damaged)?;
         let data = if entry.method == 0 {
@@ -251,7 +260,7 @@ impl Archive<'_> {
         if data.len() != entry.size || crc32(&data) != entry.crc {
             return Err(ModelError::Damaged);
         }
-        self.left -= data.len();
+        *self.left -= data.len();
         Ok(data)
     }
 
@@ -261,17 +270,17 @@ impl Archive<'_> {
             return None;
         }
         // The lengths here can differ from those of the directory.
-        let names = u16_at(header, 26)?.checked_add(u16_at(header, 28)?)?;
-        header
-            .get(LOCAL + usize::from(names)..)?
-            .get(..entry.packed)
+        let names = usize::from(u16_at(header, 26)?) + usize::from(u16_at(header, 28)?);
+        header.get(LOCAL + names..)?.get(..entry.packed)
     }
 }
 
 /// The model of an archive.
-fn model_in(bytes: &[u8], limit: usize) -> Result<Vec<u8>, ModelError> {
+fn model_in(bytes: &[u8], left: &mut usize, assembly: bool) -> Result<Vec<u8>, ModelError> {
+    #[cfg(feature = "step")]
+    let limit = *left;
     let entries = directory(bytes)?;
-    let mut archive = Archive { bytes, left: limit };
+    let mut archive = Archive { bytes, left };
     let is_xml = |e: &Entry| {
         let kind = e.file().rsplit_once('.').map_or("", |(_, kind)| kind);
         kind.eq_ignore_ascii_case("stpx") || kind.eq_ignore_ascii_case("xml")
@@ -291,6 +300,7 @@ fn model_in(bytes: &[u8], limit: usize) -> Result<Vec<u8>, ModelError> {
             [one] => archive.read(one),
             _ => Err(ModelError::Unsupported),
         },
+        _ if !assembly => Err(ModelError::Unsupported),
         #[cfg(feature = "step")]
         _ => {
             let is_step = |e: &&Entry| ModelFormat::from_path(&e.name) == ModelFormat::Step;
@@ -298,7 +308,14 @@ fn model_in(bytes: &[u8], limit: usize) -> Result<Vec<u8>, ModelError> {
             let others = models.into_iter().filter(is_step);
             files.extend(others.filter(|m| roots.iter().all(|r| r.name != m.name)));
             let names: Vec<&str> = files.iter().map(|e| e.name.as_str()).collect();
-            crate::step::join(&names, roots.len(), |at| archive.read(files[at]))
+            crate::step::join(&names, roots.len(), limit, |at| {
+                let part = archive.read(files[at])?;
+                if is_packed(&part) {
+                    unpack_file(&part, archive.left, false)
+                } else {
+                    Ok(part)
+                }
+            })
         }
         #[cfg(not(feature = "step"))]
         _ => Err(ModelError::Unsupported),
@@ -308,11 +325,15 @@ fn model_in(bytes: &[u8], limit: usize) -> Result<Vec<u8>, ModelError> {
 /// The files that an archive says to start with: those that `stpa.ini` lists, or the one with the name that
 /// ISO 10303-21 has for it. None when it does not say.
 fn roots<'a>(archive: &mut Archive, entries: &'a [Entry]) -> Result<Vec<&'a Entry>, ModelError> {
-    let at_top = |name: &str| {
-        let mut top = entries.iter().filter(|e| e.is_at_top());
-        top.find(|e| e.name.eq_ignore_ascii_case(name))
+    let unique = |name: &str| {
+        let mut matches = entries.iter().filter(|e| e.name.eq_ignore_ascii_case(name));
+        let first = matches.next();
+        if matches.next().is_some() {
+            return Err(ModelError::Damaged);
+        }
+        Ok(first)
     };
-    if let Some(list) = at_top("stpa.ini") {
+    if let Some(list) = unique("stpa.ini")? {
         let text = archive.read(list)?;
         let named = listed_roots(&String::from_utf8_lossy(&text));
         if !named.is_empty() {
@@ -321,15 +342,15 @@ fn roots<'a>(archive: &mut Archive, entries: &'a [Entry]) -> Result<Vec<&'a Entr
                 .iter()
                 .map(|name| {
                     let name = normalized(name).ok_or(ModelError::Damaged)?;
-                    entries
-                        .iter()
-                        .find(|e| e.name.eq_ignore_ascii_case(&name))
-                        .ok_or(ModelError::Damaged)
+                    unique(&name)?.ok_or(ModelError::Damaged)
                 })
                 .collect();
         }
     }
-    let standard = at_top("ISO-10303.p21").or_else(|| at_top("ISO10303.p21"));
+    let standard = match unique("ISO-10303.p21")? {
+        Some(entry) => Some(entry),
+        None => unique("ISO10303.p21")?,
+    };
     Ok(standard.into_iter().collect())
 }
 
@@ -355,49 +376,13 @@ fn listed_roots(text: &str) -> Vec<String> {
 }
 
 #[cfg(test)]
-pub(crate) mod tests {
-    use super::*;
+#[path = "../tests/support/archive.rs"]
+mod fixture;
 
-    /// An archive of files, stored or packed.
-    pub(crate) fn zip(files: &[(&str, &[u8])], is_stored: bool) -> Vec<u8> {
-        let mut out = Vec::new();
-        let mut directory = Vec::new();
-        for (name, data) in files {
-            let packed = if is_stored {
-                data.to_vec()
-            } else {
-                miniz_oxide::deflate::compress_to_vec(data, 6)
-            };
-            let mut about = Vec::new();
-            for field in [20, 0, if is_stored { 0 } else { 8 }, 0, 0x21_u16] {
-                about.extend(field.to_le_bytes());
-            }
-            for field in [crc32(data), packed.len() as u32, data.len() as u32] {
-                about.extend(field.to_le_bytes());
-            }
-            about.extend((name.len() as u16).to_le_bytes());
-            about.extend([0; 2]);
-            directory.extend(b"PK\x01\x02\x14\x00");
-            directory.extend(&about);
-            directory.extend([0; 10]);
-            directory.extend((out.len() as u32).to_le_bytes());
-            directory.extend(name.as_bytes());
-            out.extend(b"PK\x03\x04");
-            out.extend(&about);
-            out.extend(name.as_bytes());
-            out.extend(packed);
-        }
-        let start = out.len() as u32;
-        out.extend(&directory);
-        out.extend(b"PK\x05\x06\0\0\0\0");
-        for _ in 0..2 {
-            out.extend((files.len() as u16).to_le_bytes());
-        }
-        out.extend((directory.len() as u32).to_le_bytes());
-        out.extend(start.to_le_bytes());
-        out.extend([0; 2]);
-        out
-    }
+#[cfg(test)]
+mod tests {
+    use super::fixture::zip;
+    use super::*;
 
     const STEP: &[u8] = b"ISO-10303-21;\nHEADER;\nENDSEC;\nDATA;\nENDSEC;\nEND-ISO-10303-21;\n";
 

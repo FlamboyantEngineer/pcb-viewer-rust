@@ -2,7 +2,7 @@
 
 use ecad_field::Transform;
 use ecad_model::Board;
-use ecad_model::board::{Component, Model3d, Net, Pad, PadKind, PadShape};
+use ecad_model::board::{Component, Model3d, ModelSet, Net, Pad, PadKind, PadShape};
 use ecad_model::geometry::{Contour, Point, Size, mm};
 use ecad_model::layer::{Layer, LayerSpan, StackEntry, StackMaterial};
 use ecad_scene::assembly::Pose;
@@ -228,6 +228,35 @@ fn a_component_without_a_model_or_a_lead_on_its_pad_is_noted() {
     };
     let creepage = found.creepage.expect("over the board");
     assert!(creepage.length > 6.0 && (creepage.over == [over] || creepage.over.is_empty()));
+}
+
+/// PV-SPACE-6.5
+#[test]
+fn a_missing_analysis_model_is_reported_even_without_pads() {
+    let mut board = board();
+    let mount = Component {
+        analysis_models: vec![Model3d::from_path("missing.stl")],
+        ..Component::default()
+    };
+    board.components.push(mount.clone());
+    board.components.push(Component {
+        do_not_populate: true,
+        ..mount
+    });
+    let options = SceneOptions {
+        models: ModelSet::Analysis,
+        ..SceneOptions::default()
+    };
+    let scene = Scene3dData::build(&board, &options, &mut files());
+    let found = find(&scene, &[(0, &board)], [net(0, 0), net(0, 1)], PACKAGES);
+    assert!(found.parts.contains(&PartNote::NoModel {
+        instance: 0,
+        component: 1
+    }));
+    assert!(!found.parts.contains(&PartNote::NoModel {
+        instance: 0,
+        component: 2
+    }));
 }
 
 /// A lid of `metallic` material over the whole board, 6 mm above its middle.

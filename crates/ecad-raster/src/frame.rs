@@ -130,10 +130,20 @@ impl Limits {
     /// Checks that `count` planes of `frame` are within the limits. Only pictures count against
     /// [`Limits::images`].
     pub(crate) fn check(&self, frame: &Frame, count: usize, pictures: bool) -> Result<()> {
-        if let Some(most) = self.images.filter(|most| pictures && count > *most) {
+        self.check_planes(frame, count, if pictures { count } else { 0 })
+    }
+
+    /// The retained maps and an optional report picture share the pixel budget.
+    pub(crate) fn check_maps(&self, frame: &Frame, maps: usize, no_images: bool) -> Result<()> {
+        let pictures = usize::from(!no_images);
+        self.check_planes(frame, maps + pictures, pictures)
+    }
+
+    fn check_planes(&self, frame: &Frame, count: usize, pictures: usize) -> Result<()> {
+        if let Some(most) = self.images.filter(|most| pictures > *most) {
             return Err(Error::new(
                 ErrorCode::TooManyImages,
-                format!("{count} pictures are more than the {most} of one request"),
+                format!("{pictures} pictures are more than the {most} of one request"),
             ));
         }
         if (frame.len() as u64).saturating_mul(count as u64) > self.total_pixels {

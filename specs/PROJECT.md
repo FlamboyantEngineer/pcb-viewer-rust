@@ -144,4 +144,5 @@ in `ecad_project::codes`.
 - **9.2** What counts is where copper, openings, holes and lines are, on every copper layer, within a tolerance. Order, where an
   outline begins, its direction and half turns of a slot do not. A via land removed on one copper layer
   differs from a land removed on another layer. Expansions of mask and paste count when both sides
-  give them. Texts, 3D models and the fills of zones are not compared. Coordinates can be as far apart as their type allows.
+  give them. A paste ratio counts by the opening it produces on each side, including both axes of a rectangular pad.
+  Texts, 3D models and the fills of zones are not compared. Coordinates can be as far apart as their type allows.

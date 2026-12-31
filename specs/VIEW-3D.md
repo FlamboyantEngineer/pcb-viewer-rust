@@ -113,7 +113,7 @@ Sources: `scene3d.rs` and `scene3d/` in `crates/ecad-scene/src/` and in `crates/
   pointer comes before the board under it. A part
   behind a shown part of the board is not picked; a fully transparent mesh never is.
   Around a field a part is picked only when its surroundings let it be seen (PV-FIELD-4.3).
-  Bare copper hides parts too when no laminate is shown. Of parts at the same place the last one,
+  Bare copper hides parts even where the ray misses the visible laminate. Of parts at the same place the last one,
   which is the one seen, is picked; the order of parts does not depend on how they were loaded.
 - **3.5** `project` gives the screen position of a scene point; `Scene3dData::from_board` and
   `to_board` convert between board and scene.
@@ -153,11 +153,13 @@ Sources: `scene3d.rs` and `scene3d/` in `crates/ecad-scene/src/` and in `crates/
   turn ends and `is_turning` tells of one. Who pans or zooms meanwhile keeps that, and only the direction goes on.
 - **3.15** `OrbitCamera::{eye, direction, basis}` say where the camera is and which way it looks. `fit_aspect` and
   `fit_points` frame a box or some points in a view of any shape, without a view. `Scene3dView::ray` is the ray under a
-  point of the screen, and `ray_box` tells where it enters and leaves a box. In a parallel projection the ray begins
+  point of the screen, and `ray_box` tells where it enters and leaves a box, including along a face.
+  In a parallel projection the ray begins
   behind the camera, so that nothing lies before its start.
 - **3.16** `ecad_scene::Raycaster::pick` finds without a view what 3.4 says of a click, for any ray and the
   layers, switches and looks of a `SceneState`: a part that is seen before the board, what is behind something hidden, what a
-  `Clip` leaves and its cut faces. The view uses the same rules. The `Hit` has the triangle too, by which
+  `Clip` leaves and its cut faces. The direction can have any finite nonzero magnitude. A zero direction or
+  one with a nonfinite coordinate gives no hit. The view uses the same rules. The `Hit` has the triangle too, by which
   `Features::face_at` gives the face for measuring and aligning. A cut face and the colours of materials have none.
 - **3.17** The cube and its axes have the projection of the view. In perspective their far edges are shorter, by as
   much as the camera's field of view (from 36 degrees on, that of 36) gives a cube that fills the picture. In a

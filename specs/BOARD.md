@@ -90,9 +90,10 @@ files and `crates/ecad-model/tests`.
 - **4.5** `height` is the body height, when the source states one.
 - **4.6** `models` may hold several 3D models. A source is a path with its variables left in, the
   bytes of an embedded file (shared between placements), or an extruded outline.
-- **4.7** `ModelFormat::from_path` reads the extension without regard to case: `step`, `stp`, `p21`,
-  `stpz`, `stepz`, `stpa`;
-  `igs`, `iges`; `wrl`, `vrml`, `wrz`; `gltf`, `glb`; `stl`; `obj`. A `.gz` at the end is passed over. Everything else is `Unknown`. What can be drawn
+- **4.7** `ModelFormat::from_path` recognises `step`, `stp`, `p21`, `stpz`, `stepz`, `stpa`, `igs`, `iges`, `wrl`,
+  `vrml`, `wrz`, `gltf`, `glb`, `stl` and `obj` extensions without regard to case. A final `.gz` is passed over.
+  `ModelFormat::split_name` keeps a trailing `.gz` with the format extension when renaming a model.
+  Other names, including bare `step` and `step.gz`, give `Unknown`. What can be drawn
   is in [MODELS.md](MODELS.md).
 - **4.8** `models` are the simplified models that show the part. `analysis_models` are detailed ones of
   the same part for analysis, such as one with its lead frame and die, in the same frame. `models_of`

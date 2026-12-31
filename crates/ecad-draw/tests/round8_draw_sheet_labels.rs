@@ -2,9 +2,13 @@
 
 use ecad_draw::font::StrokeStyle;
 use ecad_draw::sheet::{SheetTheme, label_outline, sheet_drawing};
-use ecad_draw::{Anchor, Bounds, Item, Prim, line_width};
-use ecad_model::geometry::{HAlign, Point, Text, TextMetrics, TextStyle, VAlign, mm};
+use ecad_draw::{Bounds, Item, Prim, line_width};
+use ecad_model::geometry::{Point, Text, TextMetrics, TextStyle, mm};
 use ecad_model::schematic::{LabelKind, LabelShape, NetLabel, Pin, SchSymbol, Sheet};
+
+#[path = "support/stroke.rs"]
+mod stroke;
+use stroke::stroke_style;
 
 fn label(kind: LabelKind, text: &str, height: f64) -> NetLabel {
     NetLabel {
@@ -118,20 +122,8 @@ fn a_pen_of_one_nanometre_is_the_default_pen() {
         assert!(pen(0) > 0.1, "{}", pen(0));
         assert_eq!(pen(1).to_bits(), pen(0).to_bits());
         let style = |thickness: f32| StrokeStyle {
-            height: 1.0,
-            width: 1.0,
-            thickness,
             bold,
-            italic: false,
-            mirrored: false,
-            rotation: 0.0,
-            anchor: Anchor {
-                h: HAlign::Left,
-                v: VAlign::Bottom,
-            },
-            metrics: TextMetrics::KiCad,
-            fit: 0.0,
-            line_spacing: 1.0,
+            ..stroke_style(1.0, thickness)
         };
         assert_eq!(style(1e-6).pen().to_bits(), style(0.0).pen().to_bits());
         assert_eq!(style(0.01).pen().to_bits(), 0.01f32.to_bits());

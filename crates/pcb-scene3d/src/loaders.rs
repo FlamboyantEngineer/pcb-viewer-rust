@@ -483,12 +483,10 @@ pub fn missing_models(
 /// `path` and the same name with the other [`MODEL_EXTENSIONS`], in lower and in upper case.
 /// `path` has forward slashes.
 pub fn spellings(path: &str) -> Vec<String> {
-    let name = path.rfind('/').map_or(0, |i| i + 1);
-    let stem = match path[name..].rfind('.') {
-        // A name that starts with its only dot has no extension.
-        Some(dot) if dot > 0 => &path[..name + dot],
-        _ => path,
-    };
+    // A name that starts with its only dot has no extension.
+    let stem = ModelFormat::split_name(path)
+        .filter(|(stem, _)| !stem.is_empty() && !stem.ends_with('/'))
+        .map_or(path, |(stem, _)| stem);
     let mut out = vec![path.to_owned()];
     for extension in MODEL_EXTENSIONS {
         for extension in [extension.to_owned(), extension.to_ascii_uppercase()] {

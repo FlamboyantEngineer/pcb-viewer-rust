@@ -354,6 +354,68 @@ fn a_bad_value_is_refused_by_the_name_of_its_field() {
     );
 }
 
+/// PV-RAST-1.8: a host can ask for measurements alone, even for single-picture reports.
+#[test]
+fn a_zero_image_limit_allows_only_reports_without_pictures() {
+    use crate::raster::FLATTENED;
+    let board = busy_board();
+    let on = BoardRenderer::new(&board).with_limits(Limits {
+        images: Some(0),
+        ..Limits::default()
+    });
+    let checks = requests(&FrameSpec {
+        max_width: 200,
+        ..FrameSpec::default()
+    });
+    let before = FLATTENED.get();
+    for request in &checks {
+        assert_eq!(
+            on.check(request).unwrap_err().code,
+            ErrorCode::TooManyImages
+        );
+    }
+    assert_eq!(FLATTENED.get(), before);
+    for mut request in checks {
+        match &mut request {
+            Request::ReturnPath(r) => r.no_images = true,
+            Request::Crosstalk(r) => r.no_images = true,
+            Request::Edge(r) => r.no_images = true,
+            Request::Courtyards(r) => r.no_images = true,
+            Request::Keepouts(r) => r.no_images = true,
+            Request::Compare(r) => r.no_images = true,
+        }
+        assert_eq!(on.check(&request).unwrap().images, []);
+    }
+}
+
+/// PV-RAST-1.8: the edge map is reused across layers, while comparison retains both masks.
+#[test]
+fn edge_and_compare_charge_the_maps_and_the_report_picture() {
+    use crate::raster::FLATTENED;
+    let board = busy_board();
+    let checks = requests(&FrameSpec {
+        window: Some([0.0, 0.0, 10.0, 10.0]),
+        max_width: 100,
+        max_height: 100,
+        ..FrameSpec::default()
+    });
+    for (request, planes) in [(&checks[2], 2), (&checks[5], 3)] {
+        let run = |total_pixels| {
+            BoardRenderer::new(&board)
+                .with_limits(Limits {
+                    total_pixels,
+                    ..Limits::default()
+                })
+                .check(request)
+        };
+        let before = FLATTENED.get();
+        let pixels = planes * 10_000;
+        assert_eq!(run(pixels - 1).unwrap_err().code, ErrorCode::ImageTooLarge);
+        assert_eq!(FLATTENED.get(), before);
+        assert_eq!(run(pixels).unwrap().images.len(), 1);
+    }
+}
+
 /// PV-RAST-1.3: the picture shares the pixel budget with the retained copper maps.
 #[test]
 fn courtyard_and_keepout_planes_are_bounded_before_drawing() {

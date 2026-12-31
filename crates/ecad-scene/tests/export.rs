@@ -54,6 +54,16 @@ fn board() -> Scene3dData {
     Scene3dData::build(&board, &SceneOptions::default(), &mut NoModels)
 }
 
+fn without_blue(instance: u32) -> SceneState {
+    let mut state = SceneState::default();
+    let look = InstanceLook {
+        hidden_components: BTreeSet::from([1]),
+        ..InstanceLook::default()
+    };
+    state.instances.insert(instance, look);
+    state
+}
+
 /// PV-V3D-9.1, PV-V3D-9.2
 #[test]
 fn copies_share_their_vertices_and_what_is_hidden_is_not_in_the_file() {
@@ -96,15 +106,7 @@ fn copies_share_their_vertices_and_what_is_hidden_is_not_in_the_file() {
             .map_or(0, Vec::len)
     };
     let all = count(&SceneState::default());
-    let hidden_components = BTreeSet::from([1]);
-    let mut state = SceneState::default();
-    state.instances.insert(
-        3,
-        InstanceLook {
-            hidden_components,
-            ..InstanceLook::default()
-        },
-    );
+    let mut state = without_blue(3);
     assert_eq!(count(&state), all - 1);
     state.show_components = false;
     assert_eq!(
@@ -132,15 +134,7 @@ fn a_scene_is_drawn_as_its_state_shows_it() {
     let blue = |p: &[u8; 4]| p[2] > 100 && p[0] < 80 && p[1] < 80;
     let all = SceneState::default();
     assert!(has(&all, TOP, red) && has(&all, TOP, blue));
-    let hidden_components = BTreeSet::from([1]);
-    let mut state = SceneState::default();
-    state.instances.insert(
-        0,
-        InstanceLook {
-            hidden_components,
-            ..InstanceLook::default()
-        },
-    );
+    let mut state = without_blue(0);
     assert!(has(&state, TOP, red) && !has(&state, TOP, blue));
     let corner = |view| draw(&all, view).unwrap().rgba[..4] == BACKGROUND;
     assert!(

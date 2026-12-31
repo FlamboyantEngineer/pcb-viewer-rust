@@ -7,6 +7,10 @@ use std::fmt::Write as _;
 use std::ops::Range;
 
 use super::parts::statements;
+use crate::loaders::ModelError;
+
+/// Reserve the remaining ids for relationships and products that the assembly adds.
+pub(crate) const HIGHEST: u64 = u64::MAX / 2;
 
 /// What becomes of a name in a statement.
 pub(crate) enum Name {
@@ -366,6 +370,8 @@ impl<'a> Draft<'a> {
 /// The entities of a file that is taken into another one as it is.
 pub(crate) struct Found<'a> {
     text: &'a str,
+    pub(super) head: &'a str,
+    pub(super) schema: Option<super::exchange::Schema>,
     spans: Vec<(u64, Range<usize>)>,
 }
 
@@ -373,9 +379,16 @@ impl<'a> Found<'a> {
     /// `None` for a file without a data section, or that gives two entities one id.
     pub(crate) fn read(text: &'a str) -> Option<Self> {
         let mut spans = statements(text)?.spans;
+        let head = &text[..spans.first()?.1.start];
+        let schema = super::exchange::schema(head);
         spans.sort_unstable_by_key(|(id, _)| *id);
         let is_double = spans.array_windows::<2>().any(|[a, b]| a.0 == b.0);
-        (!is_double && !spans.is_empty()).then_some(Self { text, spans })
+        (!is_double).then_some(Self {
+            text,
+            head,
+            schema,
+            spans,
+        })
     }
 
     fn statement(&self, id: u64) -> &'a str {
@@ -383,10 +396,10 @@ impl<'a> Found<'a> {
         at.map_or("", |at| &self.text[self.spans[at].1.clone()])
     }
 
-    /// The text before the first entity.
-    pub(crate) fn head(&self) -> &'a str {
-        let first = self.spans.iter().map(|(_, span)| span.start).min();
-        &self.text[..first.unwrap_or(0)]
+    /// The newer schema, if it must be carried through to a containing file.
+    pub(crate) fn ap242_schema(&self) -> Option<&'a str> {
+        let schema = self.schema.as_ref()?;
+        schema.is_ap242.then(|| &self.head[schema.span.clone()])
     }
 
     /// What says that one of these shapes is that of a product.
@@ -399,9 +412,13 @@ impl<'a> Found<'a> {
         found.map(|(id, _)| id).collect()
     }
 
-    /// The greatest id.
-    pub(crate) fn last(&self) -> u64 {
-        self.spans.last().map_or(0, |(id, _)| *id)
+    /// Check the whole range before shifting any of the ids.
+    pub(crate) fn shifted_end(&self, shift: u64) -> Result<u64, ModelError> {
+        let last = self.spans.last().map_or(0, |(id, _)| *id);
+        shift
+            .checked_add(last)
+            .filter(|end| *end <= HIGHEST)
+            .ok_or(ModelError::TooLarge("ids"))
     }
 
     fn all(&self) -> impl Iterator<Item = (u64, &'a str)> {
@@ -429,7 +446,9 @@ impl<'a> Found<'a> {
                         let kind = kind_of(self.statement(*id));
                         kind.starts_with("PRODUCT_DEFINITION") && kind != "PRODUCT_DEFINITION_SHAPE"
                     };
-                    if let Some(definition) = definition.filter(is_product) {
+                    if let Some(definition) = definition.filter(is_product)
+                        && !self.statement(shape).is_empty()
+                    {
                         shapes.entry(definition).or_insert(shape);
                     }
                 }
@@ -449,6 +468,7 @@ impl<'a> Found<'a> {
                     | "MANIFOLD_SURFACE_SHAPE_REPRESENTATION"
                     | "FACETED_BREP_SHAPE_REPRESENTATION"
                     | "TESSELLATED_SHAPE_REPRESENTATION"
+                    | "TESSELLATED_SHAPE_REPRESENTATION_WITH_ACCURACY_PARAMETERS"
             )
         };
         let shapes = self.all().filter(move |(_, statement)| is_shape(statement));

@@ -82,10 +82,50 @@ struct Reader<'a> {
     at: usize,
 }
 
+/// The arguments of `FILE_SCHEMA`, ignoring mentions inside comments and quoted file names.
+pub(super) struct Schema {
+    pub span: std::ops::Range<usize>,
+    pub is_ap242: bool,
+}
+
+pub(super) fn schema(header: &str) -> Option<Schema> {
+    let mut reader = Reader {
+        text: header.as_bytes(),
+        at: 0,
+    };
+    reader.through(b"FILE_SCHEMA")?;
+    let start = reader.at;
+    let args = reader.list(MAX_NESTING)?;
+    let names = match args.as_slice() {
+        [Parameter::List(names)] => names.as_slice(),
+        other => other,
+    };
+    let is_ap242 = names.iter().any(|name| {
+        matches!(name, Parameter::String(s)
+            if s.trim_start().get(..6).is_some_and(|start| start.eq_ignore_ascii_case("AP242_")))
+    });
+    Some(Schema {
+        span: start..reader.at,
+        is_ap242,
+    })
+}
+
+/// A named data section declares the schemas it uses a second time.
+pub(super) fn data_arguments(file: &str, after_schema: usize) -> Option<std::ops::Range<usize>> {
+    let mut reader = Reader {
+        text: file.as_bytes(),
+        at: after_schema,
+    };
+    reader.through(b"DATA")?;
+    let start = reader.at;
+    reader.list(MAX_NESTING)?;
+    Some(start..reader.at)
+}
+
 impl<'a> Reader<'a> {
     /// The entities of all data sections, from behind the first keyword of the file.
     fn data(&mut self) -> Option<Vec<EntityInstance>> {
-        self.header()?;
+        self.through(b"DATA")?;
         let mut out = Vec::new();
         loop {
             if self.peek()? == b'(' {
@@ -110,15 +150,15 @@ impl<'a> Reader<'a> {
         u32::try_from(ends).unwrap_or(u32::MAX).saturating_add(1)
     }
 
-    /// Skips the header, anchor and reference sections, up to and with the keyword `DATA`.
-    fn header(&mut self) -> Option<()> {
+    /// Steps through the header up to and including a keyword.
+    fn through(&mut self, keyword: &[u8]) -> Option<()> {
         loop {
             match self.peek()? {
                 b'\'' => {
                     self.string()?;
                 }
                 b if is_word(b) => {
-                    if self.run(is_word) == b"DATA" {
+                    if self.run(is_word) == keyword {
                         return Some(());
                     }
                 }

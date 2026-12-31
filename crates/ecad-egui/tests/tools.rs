@@ -19,7 +19,7 @@ use ecad_egui::measure::{
 use ecad_egui::scene3d::{Scene3dData, Scene3dEvents, Scene3dView};
 use ecad_egui::{HandlesOf, InstanceLook, NoHandles, PlaneEvent, PlaneGrip, PlaneHandle};
 use ecad_field::Plane;
-use egui::{Event, Key, Modifiers, Pos2, vec2};
+use egui::{Key, Pos2, vec2};
 use pcb_scene3d::Material;
 use pcb_scene3d::mesh::Mesh;
 use shown::Shown;
@@ -225,13 +225,7 @@ fn escape_in_a_text_field_keeps_the_picks_of_a_measurement() {
     let mut text = String::new();
     for frame in 0..3 {
         if frame == 2 {
-            shown.harness.event(Event::Key {
-                key: Key::Escape,
-                physical_key: None,
-                pressed: true,
-                repeat: false,
-                modifiers: Modifiers::NONE,
-            });
+            shown.harness.key(Key::Escape, true);
         }
         shown.harness.frame_only(|ui| {
             let field = ui.text_edit_singleline(&mut text);

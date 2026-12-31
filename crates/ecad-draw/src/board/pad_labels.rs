@@ -3,11 +3,11 @@
 use std::collections::HashMap;
 
 use ecad_model::Board;
-use ecad_model::board::{Pad, PadCopper, PadShape};
+use ecad_model::board::{Pad, PadCopper, PadShape, StackRegion};
 use ecad_model::geometry::{HAlign, Point, VAlign};
 use ecad_model::layer::{Layer, Side};
 
-use super::{BoardOptions, pad_prims};
+use super::{BoardOptions, is_negative_plane, pad_prims, regions};
 use crate::{
     Anchor, Bounds, DrawLayer, Item, LayerKind, Prim, Pt, dist_to_polyline, len, point_in_ring, pt,
 };
@@ -56,6 +56,9 @@ pub struct PadLabelLine<'a> {
 /// The labels of the pads with copper on `layer`. A pad inside a larger one of the same number
 /// and part, such as a thermal via in an exposed pad, has none of its own.
 pub fn pad_labels(board: &Board, layer: Layer) -> Vec<PadLabel<'_>> {
+    if is_negative_plane(board, layer) {
+        return Vec::new();
+    }
     let lands: Vec<(usize, &Pad, PadCopper)> = board
         .pads
         .iter()
@@ -67,18 +70,33 @@ pub fn pad_labels(board: &Board, layer: Layer) -> Vec<PadLabel<'_>> {
     for (k, (_, p, _)) in lands.iter().enumerate() {
         alike.entry((p.component, &p.number)).or_default().push(k);
     }
+    let gaps: Vec<_> = regions::missing(board, layer)
+        .map(StackRegion::flattened)
+        .collect();
+    // An exposed pad may surround many thermal vias. Flatten its copper once for all of them.
+    let mut outlines = HashMap::new();
     lands
         .iter()
-        .enumerate()
-        .filter(|(k, (_, p, c))| {
-            let same = &alike[&(p.component, p.number.as_str())];
-            !same.iter().any(|&o| {
-                let (_, other, land) = &lands[o];
-                o != *k && area(land) > area(c) && holds(other, land, pt(p.position))
-            })
-        })
-        .filter_map(|(_, (i, p, c))| {
+        .filter_map(|(i, p, c)| {
             let (center, room) = middle(p, c)?;
+            if gaps
+                .iter()
+                .any(|r| r.contains_point(regions::point(center)))
+            {
+                return None;
+            }
+            let same = &alike[&(p.component, p.number.as_str())];
+            if same.iter().any(|&o| {
+                let (_, other, land) = &lands[o];
+                area(land) > area(c)
+                    && outlines
+                        .entry(o)
+                        .or_insert_with(|| shapes(other, land))
+                        .iter()
+                        .any(|rings| inside(rings, center))
+            }) {
+                return None;
+            }
             Some(PadLabel {
                 pad: *i,
                 center,
@@ -157,8 +175,10 @@ impl<'a> PadLabel<'a> {
                 return None;
             }
             // The advance of a monospaced face, with some air at the ends.
-            let size = (side / (0.66 * text.chars().count() as f32)).min(height);
-            (size > 0.0 && size >= smallest).then_some(size.min(largest))
+            let size = (side / (0.66 * text.chars().count() as f32))
+                .min(height)
+                .min(largest);
+            (size > 0.0 && size >= smallest).then_some(size)
         };
         let Some(size) = fit(self.number, side * 0.85) else {
             return Vec::new();
@@ -194,10 +214,6 @@ fn shapes(pad: &Pad, copper: &PadCopper) -> Vec<Vec<Vec<Pt>>> {
 
 fn inside(rings: &[Vec<Pt>], p: Pt) -> bool {
     rings.iter().filter(|r| point_in_ring(r, p)).count() % 2 == 1
-}
-
-fn holds(pad: &Pad, copper: &PadCopper, p: Pt) -> bool {
-    shapes(pad, copper).iter().any(|rings| inside(rings, p))
 }
 
 /// The middle of a pad's copper and the room around it.

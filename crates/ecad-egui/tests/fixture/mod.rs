@@ -288,15 +288,9 @@ impl Harness {
     }
 
     pub fn click(&mut self, x: f32, y: f32) {
-        let pos = egui::pos2(x, y);
-        self.events.push(egui::Event::PointerMoved(pos));
+        self.hover(x, y);
         for pressed in [true, false] {
-            self.events.push(egui::Event::PointerButton {
-                pos,
-                button: egui::PointerButton::Primary,
-                pressed,
-                modifiers: egui::Modifiers::NONE,
-            });
+            self.primary(x, y, pressed);
         }
     }
 
@@ -306,6 +300,17 @@ impl Harness {
             pos: egui::pos2(x, y),
             button: egui::PointerButton::Primary,
             pressed,
+            modifiers: egui::Modifiers::NONE,
+        });
+    }
+
+    /// One key transition without modifiers.
+    pub fn key(&mut self, key: egui::Key, pressed: bool) {
+        self.event(egui::Event::Key {
+            key,
+            physical_key: None,
+            pressed,
+            repeat: false,
             modifiers: egui::Modifiers::NONE,
         });
     }

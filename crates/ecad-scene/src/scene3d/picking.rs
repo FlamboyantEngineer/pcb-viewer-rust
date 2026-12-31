@@ -12,10 +12,8 @@ use super::{Clip, CpuMesh, ray_box};
 
 /// The corners of one of a mesh's triangles, in the mesh's own frame.
 pub fn face(mesh: &CpuMesh, indices: [u32; 3]) -> Option<[[f32; 3]; 3]> {
-    let vertex = |index: u32| {
-        let i = index as usize * 6;
-        mesh.vertices.get(i..i + 3)?.first_chunk().copied()
-    };
+    let vertices = mesh.vertices.as_chunks::<6>().0;
+    let vertex = |index: u32| vertices.get(index as usize)?.first_chunk().copied();
     let [a, b, c] = indices;
     Some([vertex(a)?, vertex(b)?, vertex(c)?])
 }
@@ -130,7 +128,12 @@ impl Picker {
     ) -> Option<Struck> {
         let there = |distance: f64| clip.is_none_or(|c| !c.removes_along(origin, dir, distance));
         let single = |v: V3| v.map(|x| x as f32);
-        ray_box(single(origin), single(dir), &padded(&mesh.bounds))?;
+        let (near, _) = ray_box(single(origin), single(dir), &padded(&mesh.bounds))?;
+        // Avoid indexing a board behind a component. Leave room for the
+        // single-precision box intersection at a distant camera.
+        if f64::from(near) > limit + 8.0 * slack(limit) {
+            return None;
+        }
         let back = Transform::new(mesh.transform.map(f64::from))
             .ok()?
             .inverse();

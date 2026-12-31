@@ -66,12 +66,12 @@ fn scene() -> Scene3dData {
 /// The same as an instance that can be moved.
 fn instance() -> Scene3dData {
     let mut all = Scene3dData::default();
-    let here = [
-        1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0,
-    ];
-    let here = Transform::new(here).unwrap();
-    all.append(&scene(), &here, 1, 0).unwrap();
+    all.append(&scene(), &Transform::IDENTITY, 1, 0).unwrap();
     all
+}
+
+fn places() -> impl Iterator<Item = CubePlace> {
+    (0..27i8).filter_map(|k| CubePlace::new(k % 3 - 1, k / 3 % 3 - 1, k / 9 - 1))
 }
 
 fn with_cube(scene: Scene3dData) -> Scene3dView {
@@ -389,10 +389,7 @@ fn a_double_click_on_the_cube_goes_where_the_first_click_asked() {
     let mut seen = 0;
     // Frames of 1/60 s between the two, within the time of a double click and after it.
     for gap in [6, 12, 20] {
-        for k in 0..27i8 {
-            let Some(place) = CubePlace::new(k % 3 - 1, k / 3 % 3 - 1, k / 9 - 1) else {
-                continue;
-            };
+        for place in places() {
             let mut s = Shown::new();
             let Some(at) = s.view.view_cube_position(place) else {
                 continue;
@@ -448,10 +445,7 @@ fn the_cube_is_in_perspective_when_the_view_is() {
 fn a_click_takes_the_place_that_is_drawn_there_in_both_projections() {
     for projection in [Projection::Perspective, Projection::Parallel] {
         let mut seen = 0;
-        for k in 0..27i8 {
-            let Some(place) = CubePlace::new(k % 3 - 1, k / 3 % 3 - 1, k / 9 - 1) else {
-                continue;
-            };
+        for place in places() {
             let mut s = Shown::new();
             s.view.camera.projection = projection;
             s.frame();
@@ -475,13 +469,7 @@ fn the_view_with_its_cube_is_one_stop_of_the_keyboard() {
     let mut stops = BTreeSet::new();
     for _ in 0..5 {
         for pressed in [true, false] {
-            s.harness.event(Event::Key {
-                key: Key::Tab,
-                physical_key: None,
-                pressed,
-                repeat: false,
-                modifiers: Modifiers::NONE,
-            });
+            s.harness.key(Key::Tab, pressed);
         }
         s.frames(2);
         let focused = s.harness.ctx.memory(egui::Memory::focused);

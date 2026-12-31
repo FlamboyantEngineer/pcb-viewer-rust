@@ -1437,19 +1437,14 @@ fn stitches(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::raster::tests::slot_board;
+    use crate::raster::tests::{frame_spec_20, slot_board};
     use ecad_model::board::Via;
     use ecad_model::geometry::{Point, mm};
     use ecad_model::layer::LayerSpan;
 
     fn request() -> ReturnPathRequest {
         ReturnPathRequest {
-            frame: FrameSpec {
-                px_per_mm: Some(20.0),
-                max_width: 2000,
-                max_height: 2000,
-                ..FrameSpec::default()
-            },
+            frame: frame_spec_20(),
             nets: BTreeSet::from([1]),
             ..ReturnPathRequest::default()
         }

@@ -6,6 +6,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use ecad_field::V3;
+use ecad_field::geometry::around;
 use ecad_model::Board;
 use ecad_model::board::NetId;
 use ecad_model::layer::Layer;
@@ -338,13 +339,27 @@ pub fn spacing(
         }
     }
 
-    // The meshes of each body.
+    // An explicit endpoint counts even when other bodies of its kind are off.
+    let as_end = |instance, component| {
+        let part = SceneEnd::Part {
+            instance,
+            component,
+        };
+        ends.iter().position(|e| *e == part)
+    };
     let mut bodies: BTreeMap<(u32, Option<usize>), Vec<&CpuMesh>> = BTreeMap::new();
     for mesh in &scene.meshes {
-        let is_there = mesh.has_pixels() && mesh.layer != SceneLayer::NotFitted;
-        if is_there && (mesh.id.component.is_some() || mesh.is_model()) {
-            let of = (mesh.id.instance, mesh.id.component);
-            bodies.entry(of).or_default().push(mesh);
+        let (instance, component) = (mesh.id.instance, mesh.id.component);
+        if !mesh.has_pixels() || mesh.layer == SceneLayer::NotFitted {
+            continue;
+        }
+        let wanted = match component {
+            Some(_) => included.packages && is_wanted(instance),
+            None if mesh.is_model() => included.others,
+            None => continue,
+        };
+        if wanted || as_end(instance, component).is_some() {
+            bodies.entry((instance, component)).or_default().push(mesh);
         }
     }
     let mut parts = BTreeSet::new();
@@ -352,7 +367,7 @@ pub fn spacing(
         for (instance, board) in boards.iter().filter(|(i, _)| is_wanted(*i)) {
             let with_pads = board.pads.iter().filter_map(|p| p.component);
             let with_models = board.components.iter().enumerate();
-            let with_models = with_models.filter(|(_, c)| !c.models.is_empty());
+            let with_models = with_models.filter(|(_, c)| c.all_models().next().is_some());
             let expected: BTreeSet<usize> = with_pads.chain(with_models.map(|(i, _)| i)).collect();
             let missing = expected.into_iter().filter(|c| {
                 let is_fitted = board.components.get(*c).is_some_and(|c| !c.do_not_populate);
@@ -366,38 +381,21 @@ pub fn spacing(
     }
 
     for ((instance, component), meshes) in bodies {
-        let as_end = ends.iter().position(|e| {
-            *e == SceneEnd::Part {
-                instance,
-                component,
-            }
-        });
-        let is_included = if component.is_some() {
-            included.packages && is_wanted(instance)
-        } else {
-            included.others
-        };
-        if as_end.is_none() && !is_included {
-            continue;
-        }
+        let end = as_end(instance, component);
         let mut add = |all: &mut Surroundings<'_>, own: Vec<[V3; 3]>, conducts: bool| {
             names.bodies.push((instance, component));
             all.add_body(own, conducts)
         };
-        if let Some(end) = as_end {
-            for mesh in meshes {
-                let body = add(&mut all, triangles(mesh), is_metal(mesh));
-                made[end].bodies.push(body);
-            }
-            continue;
-        }
-        let board = component.and_then(|component| {
+        let board = component.filter(|_| end.is_none()).and_then(|component| {
             let (number, asked) = requested.remove(&(instance, component))?;
             Some((number, component, asked))
         });
         let Some((board, component, asked)) = board else {
             for mesh in meshes {
-                add(&mut all, triangles(mesh), is_metal(mesh));
+                let body = add(&mut all, triangles(mesh), is_metal(mesh));
+                if let Some(end) = end {
+                    made[end].bodies.push(body);
+                }
             }
             continue;
         };
@@ -413,7 +411,17 @@ pub fn spacing(
                 own.push((triangles, false));
             }
         }
-        let largest = (0..own.len()).max_by(|a, b| size(&own[*a].0).total_cmp(&size(&own[*b].0)));
+        // Only unlabelled models need a guess. Measure the package body once,
+        // even when it is compared with hundreds of much smaller pins.
+        let largest = if says_metal {
+            None
+        } else {
+            own.iter()
+                .enumerate()
+                .map(|(i, (triangles, _))| (i, size(triangles)))
+                .max_by(|a, b| a.1.total_cmp(&b.1))
+                .map(|(i, _)| i)
+        };
         let mut leads = Vec::new();
         for (i, (triangles, is_lead)) in own.into_iter().enumerate() {
             let may_lead = is_lead || !says_metal && Some(i) != largest;
@@ -473,13 +481,6 @@ pub fn spacing(
 
 /// The volume of the box around triangles.
 fn size(triangles: &[[V3; 3]]) -> f64 {
-    let mut low = [f64::INFINITY; 3];
-    let mut high = [f64::NEG_INFINITY; 3];
-    for p in triangles.iter().flatten() {
-        for i in 0..3 {
-            low[i] = low[i].min(p[i]);
-            high[i] = high[i].max(p[i]);
-        }
-    }
+    let [low, high] = around(triangles.iter().flatten().copied());
     (0..3).map(|i| (high[i] - low[i]).max(0.0)).product()
 }

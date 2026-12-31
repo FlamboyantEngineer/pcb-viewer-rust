@@ -13,7 +13,7 @@ use super::{Canvas, NetRef, distinct, most};
 use crate::capture::{check_choice, check_net_choice, copper_or};
 use crate::raster::{ItemKind, board_mask_in, ink_of, layer_mask_in, net_map_in};
 use crate::renderer::BoardRenderer;
-use crate::{Error, ErrorCode, Frame, FrameSpec, Image, Limits, Mask, NetMap, Result};
+use crate::{Error, ErrorCode, Frame, FrameSpec, Image, Mask, NetMap, Result};
 
 /// What to check under courtyards.
 #[derive(Debug, Clone, PartialEq, Default)]
@@ -268,20 +268,13 @@ fn parts(board: &Board) -> HashMap<usize, (Vec<&Graphic>, BTreeSet<usize>)> {
     out
 }
 
-/// The maps and the optional single picture share the pixel limit. The maps are no pictures, so
-/// they do not count against the limit on the number of those.
-fn check_map_count(limits: &Limits, frame: &Frame, maps: usize, no_images: bool) -> Result<()> {
-    limits.check(frame, maps + usize::from(!no_images), false)
-}
-
 /// Finds copper (tracks and vias by default) of other nets under each component's
 /// courtyard, on every copper layer: traces under a crystal, an inductor, a connector.
 ///
 /// # Errors
 ///
 /// Fails on an unknown net or part, an empty list (`invalid_request`), a frame that cannot be
-/// made, or more than [`Limits::total_pixels`] across the layer maps
-/// and the picture.
+/// made, or more maps and pictures than [`crate::Limits`] allow.
 pub fn courtyards(board: &Board, request: &CourtyardRequest) -> Result<CourtyardReport> {
     courtyards_in(&BoardRenderer::new(board), request)
 }
@@ -310,7 +303,8 @@ pub(super) fn courtyards_in(
         .clone()
         .unwrap_or_else(|| vec![ItemKind::Track, ItemKind::Via]);
     let layers = distinct(copper_or(board, request.layers.as_ref()));
-    check_map_count(&on.limits, &frame, layers.len(), request.no_images)?;
+    on.limits
+        .check_maps(&frame, layers.len(), request.no_images)?;
     let d = on.layers();
     let maps: Vec<(Layer, NetMap)> = layers
         .iter()
@@ -496,7 +490,7 @@ pub struct KeepoutReport {
 ///
 /// # Errors
 ///
-/// Fails on a frame that cannot be made, or more than [`Limits::total_pixels`]
+/// Fails on a frame that cannot be made or a request exceeding [`crate::Limits`]
 /// across the distinct maps of forbidden copper and the picture.
 pub fn keepouts(board: &Board, request: &KeepoutRequest) -> Result<KeepoutReport> {
     keepouts_in(&BoardRenderer::new(board), request)
@@ -527,7 +521,8 @@ pub(super) fn keepouts_in(
         .iter()
         .flat_map(|(_, _, layer, rule, _)| forbidden(&copper, layer, *rule))
         .collect();
-    check_map_count(&on.limits, &frame, planes.len(), request.no_images)?;
+    on.limits
+        .check_maps(&frame, planes.len(), request.no_images)?;
     let d = on.layers();
     let mut maps: HashMap<(Layer, ItemKind), NetMap> = HashMap::new();
     let mut acc: BTreeMap<HitKey, Acc> = BTreeMap::new();
@@ -616,19 +611,10 @@ pub(super) fn keepouts_in(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::net_map;
-    use crate::raster::tests::slot_board;
+    use crate::raster::tests::{frame_spec_20, slot_board};
+    use crate::{Limits, net_map};
     use ecad_model::board::{Component, Zone};
     use ecad_model::geometry::{Contour, Point, Shape, Stroke, mm};
-
-    fn frame() -> FrameSpec {
-        FrameSpec {
-            px_per_mm: Some(20.0),
-            max_width: 2000,
-            max_height: 2000,
-            ..FrameSpec::default()
-        }
-    }
 
     #[test]
     fn a_report_picture_uses_one_of_four_full_size_planes() {
@@ -643,11 +629,15 @@ mod tests {
         )
         .unwrap();
         assert_eq!(frame.len() as u64 * 4, limits.total_pixels);
-        assert!(check_map_count(&limits, &crate::raster::tests::frame_10(), 8, false).is_ok());
-        assert!(check_map_count(&limits, &frame, 4, true).is_ok());
-        assert!(check_map_count(&limits, &frame, 3, false).is_ok());
+        assert!(
+            limits
+                .check_maps(&crate::raster::tests::frame_10(), 8, false)
+                .is_ok()
+        );
+        assert!(limits.check_maps(&frame, 4, true).is_ok());
+        assert!(limits.check_maps(&frame, 3, false).is_ok());
         assert_eq!(
-            check_map_count(&limits, &frame, 4, false).unwrap_err().code,
+            limits.check_maps(&frame, 4, false).unwrap_err().code,
             "image_too_large"
         );
     }
@@ -714,7 +704,7 @@ mod tests {
             });
         }
         let mut request = CourtyardRequest {
-            frame: frame(),
+            frame: frame_spec_20(),
             ..CourtyardRequest::default()
         };
         let mut r = courtyards(&b, &request).unwrap();
@@ -743,7 +733,7 @@ mod tests {
             ..Zone::new(Layer::TOP_COPPER, c)
         });
         let mut request = KeepoutRequest {
-            frame: frame(),
+            frame: frame_spec_20(),
             ..KeepoutRequest::default()
         };
         let mut r = keepouts(&b, &request).unwrap();
@@ -829,7 +819,7 @@ mod tests {
         };
         fence(&mut b, 400);
         let request = KeepoutRequest {
-            frame: frame(),
+            frame: frame_spec_20(),
             no_images: true,
             ..KeepoutRequest::default()
         };

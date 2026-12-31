@@ -90,7 +90,8 @@ Sources: `crates/pcb-scene3d/src/spacing.rs` and `spacing/`, `crates/ecad-scene/
   touch it. Metal between two nets, such as the wire of a fuse, belongs to neither.
 - **6.4** Metal is what the material says. When a model has none, the pieces on its pads except the largest count as
   its leads, with `PartNote::AssumedLeads`.
-- **6.5** `PartNote::NoModel` names a component that has pads or names a 3D model and shows none, and `NoLeads` one whose
+- **6.5** `PartNote::NoModel` names a component that has pads or names a 3D model for rendering or analysis and
+  shows none, and `NoLeads` one whose
   leads were not found on a pad of a net asked for. Components that are not fitted are not there.
 - **6.6** Lengths and corners are in the millimetres of the scene, with every part where it is now.
 

@@ -2,11 +2,15 @@
 //! (PV-FONT-1.6). The tests compare outlines as sets of corners, so they do not depend on
 //! where an outline starts or which way it runs.
 
-use ecad_draw::font::{StrokeFont, StrokeStyle, layout, line_width};
+use ecad_draw::font::{StrokeFont, layout, line_width};
 use ecad_draw::sheet::{SheetTheme, sheet_drawing, sheet_drawing_in};
-use ecad_draw::{Anchor, Prim, wrap_words};
-use ecad_model::geometry::{HAlign, Point, Size, Text, TextMetrics, TextStyle, VAlign, mm};
+use ecad_draw::{Prim, wrap_words};
+use ecad_model::geometry::{HAlign, Point, Size, Text, TextStyle, VAlign, mm};
 use ecad_model::schematic::{LabelKind, LabelShape, NetLabel, Sheet};
+
+#[path = "support/stroke.rs"]
+mod stroke;
+use stroke::stroke_style;
 
 fn near(a: [f32; 2], b: [f32; 2]) -> bool {
     (a[0] - b[0]).abs() < 2e-4 && (a[1] - b[1]).abs() < 2e-4
@@ -39,25 +43,6 @@ fn global(shape: LabelShape, rotation: f64) -> NetLabel {
                 visible: true,
             },
         )
-    }
-}
-
-fn stroke_style(height: f32, thickness: f32) -> StrokeStyle {
-    StrokeStyle {
-        height,
-        width: height,
-        thickness,
-        bold: false,
-        italic: false,
-        mirrored: false,
-        rotation: 0.0,
-        anchor: Anchor {
-            h: HAlign::Left,
-            v: VAlign::Bottom,
-        },
-        metrics: TextMetrics::KiCad,
-        fit: 0.0,
-        line_spacing: 1.0,
     }
 }
 

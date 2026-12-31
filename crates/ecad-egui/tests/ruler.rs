@@ -9,6 +9,7 @@ use ecad_egui::{
     DrawingView, Highlight, NavigationScheme, Ruler, RulerPrompt, ViewEvents, translate,
 };
 use ecad_model::Board;
+use ecad_model::geometry::mm;
 use ecad_model::layer::Side;
 use egui::{Event, Key, Modifiers, PointerButton, Pos2, Rect, pos2, vec2};
 use fixture::{Harness, arc, board, p, written};
@@ -204,13 +205,7 @@ fn escape_drops_the_pick_and_is_the_host_s_after_that() {
     let mut shown = Shown::new(Ruler::Distance);
     shown.click([3.0, 3.0]);
     let escape = |shown: &mut Shown| {
-        shown.harness.event(Event::Key {
-            key: Key::Escape,
-            physical_key: None,
-            pressed: true,
-            repeat: false,
-            modifiers: Modifiers::NONE,
-        });
+        shown.harness.key(Key::Escape, true);
         let mut is_left = false;
         let view = &mut shown.view;
         shown.harness.shapes(|ui| {
@@ -225,6 +220,18 @@ fn escape_drops_the_pick_and_is_the_host_s_after_that() {
         Some(RulerPrompt::FirstPoint)
     );
     assert!(escape(&mut shown) && shown.view.is_measuring());
+    shown.click([9.0, 3.0]);
+    assert_eq!(
+        shown.view.ruler_state().unwrap().prompt,
+        RulerPrompt::SecondPoint
+    );
+    shown.view.ruler = Ruler::Clearance;
+    assert!(escape(&mut shown), "the other ruler had the pick");
+    shown.view.ruler = Ruler::Distance;
+    assert_eq!(
+        shown.view.ruler_state().unwrap().prompt,
+        RulerPrompt::FirstPoint
+    );
 }
 
 /// PV-V2D-5.1
@@ -270,6 +277,28 @@ fn dimensions_stay_with_the_board_and_go_with_what_moved() {
     shown.view.set_drawing(arc(moved));
     shown.frame();
     assert_eq!(shown.lengths(), ["2 mm"]);
+}
+
+/// PV-V2D-5.6
+#[test]
+fn retained_clearances_follow_small_shifts_but_require_the_same_objects() {
+    let mut shown = Shown::new(Ruler::Clearance);
+    shown.click([3.2, 3.2]);
+    let id = shown.click([5.2, 3.2]).unwrap();
+    let update = |shown: &mut Shown| {
+        let drawing = board_drawing(&shown.board, &options(Side::Top));
+        shown.view.set_drawing(arc(drawing));
+    };
+    shown.board.pads[1].position = p(5.0008, 3.0);
+    update(&mut shown);
+    let kept = &shown.view.dimensions()[0];
+    assert_eq!(kept.id, id);
+    assert!((kept.length - 0.9008).abs() < 2e-6, "{kept:?}");
+    // The same gap remains at x = 3.5, but the other edge of the pad moved.
+    shown.board.pads[0].position = p(3.1, 3.0);
+    shown.board.pads[0].size.width = mm(0.8);
+    update(&mut shown);
+    assert_eq!(shown.view.dimensions(), []);
 }
 
 /// PV-V2D-5.7
