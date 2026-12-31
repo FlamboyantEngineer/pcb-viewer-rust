@@ -973,6 +973,66 @@ impl Features {
         feature.is_none_or(|f| f.triangles.is_empty()) || meshes.any(&mut is_seen)
     }
 
+    /// The triangles of a face as corners in the buffers of their meshes, to draw the surface in another
+    /// look. A flat face of a board comes with the copper, mask and print on it, which hide it.
+    #[doc(hidden)]
+    pub fn surface(&mut self, scene: &Scene3dData, id: FeatureId) -> Vec<(MeshId, Vec<u32>)> {
+        /// How far the coats of a board are from its face at most, over or under it, in millimetres. The
+        /// face is said to be as high as its coats.
+        const COATS: f64 = 0.2;
+        let instance = id.mesh.instance;
+        if let FeaturePart::Supplied(number) = id.part {
+            let feature = self.given_one(scene, instance, number);
+            let mut out: BTreeMap<MeshId, Vec<u32>> = BTreeMap::new();
+            for (mesh, triangle) in feature.into_iter().flat_map(|f| &f.triangles) {
+                let mesh = MeshId { instance, ..*mesh };
+                let corners = scene.mesh(mesh).map(|m| m.indices.as_chunks::<3>().0);
+                let corners = corners.and_then(|t| t.get(*triangle as usize));
+                out.entry(mesh)
+                    .or_default()
+                    .extend(corners.into_iter().flatten());
+            }
+            return out.into_iter().collect();
+        }
+        let (FeaturePart::Face(face), Some(mesh)) = (id.part, scene.mesh(id.mesh)) else {
+            return Vec::new();
+        };
+        let found = self.topology(scene, mesh);
+        let triangles = mesh.indices.as_chunks::<3>().0.iter();
+        let own = triangles.zip(&found.topology.face_of);
+        let own = own.filter(|(_, of)| **of == face).flat_map(|(t, _)| *t);
+        let mut out = vec![(id.mesh, own.collect())];
+        let is_board = id.mesh.component.is_none() && mesh.surface.is_laminate();
+        let Some(Shape::Plane { point, normal }) = found.shape(id.part).filter(|_| is_board) else {
+            return out;
+        };
+        let coats = scene.meshes.iter().filter(|m| {
+            m.id.instance == instance && m.id.component.is_none() && !is_body(m) && m.has_pixels()
+        });
+        for coat in coats {
+            let place = scene.place_in_instance(coat);
+            let vertices = coat.vertices.as_chunks::<6>().0;
+            let is_on = |i: &u32| {
+                vertices.get(*i as usize).is_some_and(|v| {
+                    let [x, y, z, a, b, c] = v.map(f64::from);
+                    let height = dot(sub(place.point([x, y, z]), point), normal);
+                    let facing = dot(place.direction([a, b, c]), normal);
+                    (-COATS..COATS).contains(&height) && facing >= ALIKE
+                })
+            };
+            let triangles = coat.indices.as_chunks::<3>().0.iter();
+            let on: Vec<u32> = triangles
+                .filter(|t| t.iter().all(is_on))
+                .flatten()
+                .copied()
+                .collect();
+            if !on.is_empty() {
+                out.push((coat.id, on));
+            }
+        }
+        out
+    }
+
     /// What to paint of a feature.
     #[doc(hidden)]
     pub fn drawn(&mut self, scene: &Scene3dData, id: FeatureId) -> Drawn {

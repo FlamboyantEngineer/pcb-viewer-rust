@@ -12,6 +12,7 @@ use egui::{Color32, PointerButton, Pos2, Rect, Response, Sense, Ui, pos2};
 use super::draw::{Eye, Frame};
 use super::look::{Look, NET_COLOR};
 use super::painting::Painting;
+use super::pointed::Pointed;
 use super::tool::Tools;
 use super::{
     AssemblyEvent, AssemblySettings, Clip, CpuMesh, Filter, Hit, LayerVisibility, Looks,
@@ -190,6 +191,8 @@ pub(super) struct Picture {
     pub last: (Rect, [f32; 16]),
     pub cuts: cut::Cuts,
     pub painting: Painting,
+    /// What lights up under the pointer.
+    pub pointed: Option<Arc<Pointed>>,
     /// The components that the last frame was asked to highlight.
     pub selected: Arc<BTreeSet<usize>>,
     /// What is under a point, so that a resting pointer is picked once.
@@ -205,6 +208,7 @@ impl Default for Picture {
             last: (Rect::NOTHING, [0.0; 16]),
             cuts: cut::Cuts::default(),
             painting: Painting::default(),
+            pointed: None,
             selected: Arc::default(),
             last_pick: Remembered::default(),
             #[cfg(test)]
@@ -303,6 +307,9 @@ pub struct Scene3dView {
     /// Which geometry clicks propose to the host. Align and Measure take priority.
     /// Clear it to end placement. Escape also clears it.
     pub placement: Option<setup::Placement>,
+    /// Light up what a click would select while the pointer is over it, in the hover colour of
+    /// [`Self::look`]. On at first. What `placement` would pick lights up in any case.
+    pub highlight_hovered: bool,
     /// Probes that stay on the picture.
     pub pins: Vec<Pin>,
     /// The samples that stand out ([`FieldLayer::hotspots`](crate::FieldLayer::hotspots)), marked
@@ -366,6 +373,7 @@ impl Scene3dView {
             setup: Vec::new(),
             show_selected_setup_through_parts: false,
             placement: None,
+            highlight_hovered: true,
             pins: Vec::new(),
             hotspots: Vec::new(),
             routes: Vec::new(),
@@ -727,9 +735,11 @@ impl Scene3dView {
         }
         self.picture.last = (pass.rect, self.view_proj(pass.rect.aspect_ratio()));
         self.begin_work(pass.ui.ctx());
+        self.picture.pointed = None;
         let taken = self.setup_pointer(pass, markers, ev);
         if !taken && !pass.is_captured && !self.is_choosing() {
             self.scene_pointer(pass, ev);
+            self.picture.pointed = self.pointed_part(pass, ev).map(Arc::new);
         }
         self.tool_pointer(pass, taken);
         self.end_work(pass.ui.ctx());

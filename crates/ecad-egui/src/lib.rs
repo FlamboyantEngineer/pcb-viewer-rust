@@ -105,9 +105,10 @@ pub use material::{MaterialMap, MaterialView, material_legend, material_sign};
 pub use navigation::{Gesture, GestureInput, Gestures, NavigationScheme, ViewKind};
 pub use route::Route;
 pub use scene3d::{
-    Clip, GpuMemory, HighlightedMesh, MemoryModels, MeshHighlight, MeshId, NET_FADE,
-    NetHighlighter, NetOverlay, OrbitCamera, PlaneEvent, PlaneGrip, PlaneHandle, Projection,
-    Scene3dData, Scene3dEvents, Scene3dLook, Scene3dView, SceneWord, Uploads, ViewPreset,
+    Clip, GpuMemory, HighlightedMesh, HighlightedSurface, MemoryModels, MeshHighlight, MeshId,
+    NET_FADE, NetHighlighter, NetOverlay, OrbitCamera, PlaneEvent, PlaneGrip, PlaneHandle,
+    Projection, Scene3dData, Scene3dEvents, Scene3dLook, Scene3dView, SceneWord, Uploads,
+    ViewPreset,
 };
 pub use scene3d::{CubeArrow, CubeNames, CubePlace, ViewCube};
 pub use scene3d::{

@@ -91,6 +91,7 @@ impl PairLook {
         MeshHighlight {
             meshes: meshes.collect(),
             rest: self.others,
+            ..MeshHighlight::default()
         }
     }
 

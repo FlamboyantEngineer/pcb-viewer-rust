@@ -10,6 +10,7 @@ use super::camera::PARALLEL_BACK;
 use super::clip::Clip;
 use super::cut::CutFrame;
 use super::materials::MaterialFrame;
+use super::pointed::Pointed;
 use super::{
     Filter, Looks, MeshHighlight, PickKey, Projection, Remembered, Scene3dData, Scene3dView,
 };
@@ -59,6 +60,11 @@ pub(super) struct Setting {
 }
 
 impl Fields {
+    /// Whether there are values on surfaces or planes of the scene.
+    pub fn is_shown(&self) -> bool {
+        !(self.layers.is_empty() && self.planes.is_empty())
+    }
+
     pub fn scene_changed(&mut self) {
         self.changed();
     }
@@ -122,6 +128,8 @@ pub(super) struct FieldFrame {
     pub materials: Option<Arc<MaterialFrame>>,
     /// [`Scene3dView::set_highlight`].
     pub highlight: Option<Arc<MeshHighlight>>,
+    /// What lights up under the pointer.
+    pub pointed: Option<Arc<Pointed>>,
     /// [`Scene3dView::set_instance_looks`].
     pub looks: Looks,
 }
@@ -137,6 +145,7 @@ impl FieldFrame {
             density: 1.0,
             materials: None,
             highlight: None,
+            pointed: None,
             looks: Looks::default(),
         }
     }
@@ -415,6 +424,7 @@ impl Scene3dView {
         let plain = FieldFrame {
             density,
             highlight: self.given.highlight.clone(),
+            pointed: self.picture.pointed.clone(),
             looks: self.given.looks.clone(),
             ..FieldFrame::plain(self.picture.cuts.frame.clone())
         };

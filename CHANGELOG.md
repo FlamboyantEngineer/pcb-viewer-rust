@@ -9,6 +9,14 @@ The 3D scenes, alignment and measuring are in the new crate `ecad-scene`, which 
 `ecad-egui` has the same types under their old paths, so no import changes. The tools of the 3D view have one
 protocol, and what it reports can grow without breaking a program.
 
+### What is under the pointer lights up
+
+`Scene3dView` lights up the component, the body or the instance that a click would select, and what `placement`
+would pick. `Placement::Component` and `Placement::Instance` are new. It is on at first: set `highlight_hovered` to `false` in a view where a click selects nothing.
+`setup_highlight` also gives the face of a `SetupAnchor::Surface`, `MeshHighlight::surfaces` shows single faces in a colour and
+`MeshHighlight::join` puts highlights together. `setup_highlight` takes `&mut self` now, and a `MeshHighlight` with every field
+written out needs the new one. See PV-V3D-4.18 and 10.2 in [VIEW-3D.md](specs/VIEW-3D.md).
+
 ### The diameter of one pick
 
 In Measure mode one pick of a round edge or wall shows its diameter and radius, whatever is measured. `MeasureState::radius` and

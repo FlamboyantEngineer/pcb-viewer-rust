@@ -213,6 +213,12 @@ Sources: `scene3d.rs` and `scene3d/` in `crates/ecad-scene/src/` and in `crates/
   ask `ecad_egui::translate` for each `ViewWord`, which has the words of a `SceneWord` too where a panel repeats one. A number is a
   part of its word, for the sake of plurals. Reasons that a host gave with its data are shown as they are. What a tool waits for (`MeasurePrompt`, `AlignStep`) and why
   it refused something is an enum with a `Display` in English.
+- **4.18** What a click would select lights up while the pointer rests on it, in `Scene3dLook::hovered` over the
+  colours that are there: all bodies of a component, or a body that is none, such as a housing. While an assembly
+  is edited it is the instance, and while materials are shown the region. A board does not light up outside of
+  assembly editing, and neither does the only part of a scene. Nothing does while the colours are those of field
+  values. `highlight_hovered` turns it off. The measuring and alignment tools show the faces and edges that they
+  pick instead, and `placement` what it would pick (PV-V3D-10.3).
 
 ## PV-V3D-5 Models in the background
 
@@ -330,11 +336,16 @@ Sources: `scene3d.rs` and `scene3d/` in `crates/ecad-scene/src/` and in `crates/
   to every point. A selective cut applies to the meshes of the target only. The last marker drawn
   under the pointer wins and `setup_clicked` gives its ID. `focus_setup` can centre a marker
   behind another part. The host can pass the result of `setup_highlight` to `set_highlight`
-  to show a picked solid in a colour of its own.
-- **10.3** With `placement` set to `Point`, `Surface` or `Solid`, the pointer previews a pick on
+  to show what a marker is on in a colour of its own: the whole solid or layer of a `Solid`, and only the
+  face of a `Surface`. A flat face of a board takes the copper, mask and print on it along, so that they
+  do not hide it. The rest of the mesh keeps its look, and what is in front hides the face as it hides
+  the mesh. `MeshHighlight::join` puts those of several markers in one highlight.
+- **10.3** With `placement` set to `Point`, `Surface`, `Solid`, `Component` or `Instance`, the pointer previews a pick on
   the physical scene, ignoring field samples. A primary click gives a `candidate` in that frame
   only. No setup item, selection or pose changes. A miss and a temporary cut face give no candidate.
-  A free point needs explicit world coordinates from the host. Escape clears placement and sets
+  The solid, face,
+  component or instance that a click would pick lights up as in PV-V3D-4.18, over what `set_highlight` shows and also over
+  field values. A point lights up nothing but its ring. A free point needs explicit world coordinates from the host. Escape clears placement and sets
   `cancelled`. The host may clear placement itself, or keep it for another pick. Camera controls,
   the view cube, Measure and Align retain their interactions. Existing board overlays are independent.
 
