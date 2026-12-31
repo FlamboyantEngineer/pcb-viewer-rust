@@ -645,25 +645,34 @@ pub(super) fn marked<'a>(frame: &Frame<'a>) -> Vec<Draw<'a>> {
             is_cap: false,
         })
     };
-    let ghosts = frame.data.meshes.iter().filter_map(|mesh| {
-        let (color, opacity) = frame.fields.through(mesh)?;
+    let meshes = frame.data.meshes.iter().filter(|m| frame.filter.has(m));
+    let ghosts = meshes.flat_map(|mesh| frame.fields.through(mesh).map(move |ghost| (mesh, ghost)));
+    let mut faces = 0.0;
+    let ghosts = ghosts.map(move |(mesh, (color, opacity, indices))| {
         let [r, g, b, _] = color.to_normalized_gamma_f32();
         let shading = Shading::Painted {
             sign: Sign::Plain as i32,
             period: 0.0,
         };
         let clip = Clip::equations(frame.fields.cut.of(mesh));
-        frame.filter.has(mesh).then(|| Draw {
+        let mut setting = Setting::of(shading, clip, mesh);
+        if indices.is_some() {
+            // Faces that touch lie in one plane. Each is pulled over those before it, so that all are seen.
+            let (own, on) = (setting.offset, ON_A_SURFACE);
+            setting.offset = (own.0 + faces * on.0, own.1 + faces * on.1);
+            faces += 1.0;
+        }
+        Draw {
             mesh,
-            indices: None,
+            indices,
             pass: Pass::Opaque,
             shading,
             color: [r, g, b],
             opacity,
-            setting: Setting::of(shading, clip, mesh),
+            setting,
             body: mesh,
             is_cap: false,
-        })
+        }
     });
     ghosts.chain(marks.filter_map(draw)).collect()
 }
@@ -1155,7 +1164,7 @@ mod tests {
             },
         };
         view.set_highlight(Some(Arc::new(MeshHighlight {
-            surfaces: vec![face],
+            surfaces: vec![face.clone()],
             ..MeshHighlight::default()
         })));
         view.picture.pointed = Some(Arc::new(Pointed {
@@ -1179,7 +1188,7 @@ mod tests {
         let lit = (one, Pass::Opaque, [0.0, 1.0, 0.0], Some(3));
         let pointed = (other, Pass::Translucent, [1.0, 0.0, 0.0], None);
         assert_eq!(found(&mut view), (4, vec![lit, pointed]));
-        // Only the named meshes are seen through others, and only when that is asked for.
+        // What is named is seen through others only when that is asked for.
         let ghosts = |view: &mut Scene3dView| {
             with_frame(view, |frame| {
                 let all = marked(frame);
@@ -1213,6 +1222,28 @@ mod tests {
         tinted.surfaces.push(tint);
         view.set_highlight(Some(Arc::new(tinted)));
         assert_eq!(ghosts(&mut view), [(one, 0.25), (other, 0.125)]);
+        // A face is seen by itself, as when it lies on another part.
+        let touching = HighlightedSurface {
+            mesh: other,
+            ..face.clone()
+        };
+        view.set_highlight(Some(Arc::new(MeshHighlight {
+            surfaces: vec![face, touching],
+            through: 0.25,
+            ..MeshHighlight::default()
+        })));
+        assert_eq!(ghosts(&mut view), [(one, 0.25), (other, 0.25)]);
+        let corners = with_frame(&mut view, |frame| {
+            let all = marked(frame);
+            let offsets: Vec<_> = all.iter().map(|d| d.setting.offset).collect();
+            assert_eq!(offsets, [(0.0, 0.0), ON_A_SURFACE]);
+            let all: Vec<_> = all
+                .iter()
+                .map(|d| d.indices.as_ref().map(|i| i.len()))
+                .collect();
+            all
+        });
+        assert_eq!(corners, [Some(3), Some(3)]);
         view.set_highlight(Some(Arc::new(both)));
         // As lines a part lights up whole, and a face has none of its own.
         view.wireframe = true;
