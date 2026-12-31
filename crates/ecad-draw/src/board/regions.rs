@@ -2,6 +2,8 @@
 
 use ecad_model::{
     Board,
+    board::StackRegion,
+    geometry::Point,
     layer::{Layer, Side},
 };
 use i_overlay::core::{fill_rule::FillRule, overlay_rule::OverlayRule};
@@ -89,24 +91,31 @@ pub(super) fn laminates(
     fills
 }
 
-/// Clip tracks, circles and filled artwork at absent layers. Point objects such as
-/// annotation anchors, dots (strokes without length) and via lands belong to the stack
-/// at their centre.
-pub(super) fn clip(board: &Board, layer: Layer, dl: &mut DrawLayer) {
-    // A board may describe only its flex tail. A foil missing from every
-    // explicit region still exists on the rest of the primary stack.
-    if dl.items.is_empty()
-        || (!layer.is_copper() && !board.stack_regions.iter().any(|r| r.contains_layer(layer)))
-    {
-        return;
-    }
-    for region in board.stack_regions.iter().filter(|r| {
+/// A foil may be missing from a flex tail and present elsewhere on the primary stack.
+pub(super) fn missing(board: &Board, layer: Layer) -> impl Iterator<Item = &StackRegion> {
+    board.stack_regions.iter().filter(move |r| {
         r.top > r.bottom
             && !r.contains_layer(layer)
             && r.layers
                 .iter()
                 .any(|entry| entry.layer.is_some_and(Layer::is_copper))
-    }) {
+    })
+}
+
+pub(super) fn point([x, y]: Pt) -> Point {
+    Point::from_mm(f64::from(x), f64::from(y))
+}
+
+/// Clip tracks, circles and filled artwork at absent layers. Point objects such as
+/// annotation anchors, dots (strokes without length) and via lands belong to the stack
+/// at their centre.
+pub(super) fn clip(board: &Board, layer: Layer, dl: &mut DrawLayer) {
+    if dl.items.is_empty()
+        || (!layer.is_copper() && !board.stack_regions.iter().any(|r| r.contains_layer(layer)))
+    {
+        return;
+    }
+    for region in missing(board, layer) {
         let mut flat = None;
         let outline = region_rings(&region.polygon);
         let bounds = Bounds::from(region.polygon.outline.bbox());
@@ -165,13 +174,9 @@ pub(super) fn clip(board: &Board, layer: Layer, dl: &mut DrawLayer) {
                         Prim::Text { position, .. } => *position,
                         _ => continue,
                     };
-                    let p = ecad_model::geometry::Point::from_mm(
-                        f64::from(center[0]),
-                        f64::from(center[1]),
-                    );
                     if !flat
                         .get_or_insert_with(|| region.flattened())
-                        .contains_point(p)
+                        .contains_point(point(center))
                     {
                         items.push(item);
                     }

@@ -731,15 +731,20 @@ pub fn board_mask(board: &Board, frame: &Frame) -> Mask {
 }
 
 pub(crate) fn board_mask_in(board: &Board, frame: &Frame) -> Mask {
+    board_area_mask(board_area(board), frame)
+}
+
+pub(crate) fn board_area_mask(area: Vec<Vec<Vec<Pt>>>, frame: &Frame) -> Mask {
     // Shapes are disjoint, so drawing over is a union.
     let fill = |rings| Prim::Fill { rings };
-    let shapes: Vec<Prim> = board_area(board).into_iter().map(fill).collect();
+    let shapes: Vec<Prim> = area.into_iter().map(fill).collect();
     inked(ink_of(frame, &shapes).as_ref())
 }
 
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+    use crate::FrameSpec;
     use ecad_draw::Bounds;
     use ecad_model::board::{BoardText, Net, Track, Zone};
     use ecad_model::geometry::{
@@ -778,6 +783,15 @@ pub(crate) mod tests {
             )
         });
         b
+    }
+
+    pub(crate) fn frame_spec_20() -> FrameSpec {
+        FrameSpec {
+            px_per_mm: Some(20.0),
+            max_width: 2000,
+            max_height: 2000,
+            ..FrameSpec::default()
+        }
     }
 
     pub(crate) fn frame_10() -> Frame {
@@ -962,7 +976,6 @@ pub(crate) mod tests {
     #[cfg(feature = "liberation-fonts")]
     #[test]
     fn masks_include_kicad_outline_text() {
-        use crate::FrameSpec;
         use crate::checks::{EdgeRequest, edge};
         use ecad_model::board::TextFrame;
         use ecad_model::geometry::Size;
@@ -980,12 +993,7 @@ pub(crate) mod tests {
         let report = edge(
             &kicad,
             &EdgeRequest {
-                frame: FrameSpec {
-                    px_per_mm: Some(20.0),
-                    max_width: 2000,
-                    max_height: 2000,
-                    ..FrameSpec::default()
-                },
+                frame: frame_spec_20(),
                 ..EdgeRequest::default()
             },
         )

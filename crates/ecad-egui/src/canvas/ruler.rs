@@ -247,8 +247,11 @@ impl DrawingView {
         if !self.measuring.is_on {
             return None;
         }
-        if self.measuring.first.is_some()
-            && !is_typing
+        if self.first_pick().is_none() {
+            // A pick from another ruler cannot consume Escape or come back
+            // after another switch of mode.
+            self.measuring.first = None;
+        } else if !is_typing
             && !was_typing
             && ui.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape))
         {
@@ -347,14 +350,25 @@ impl DrawingView {
         measuring.known = None;
         measuring.hovered = None;
         measuring.first = measuring.first.filter(|pick| self.is_there(pick));
-        measuring.dimensions.retain(|dimension| {
+        measuring.dimensions.retain_mut(|dimension| {
+            if !dimension.picks.iter().all(|pick| self.is_there(pick)) {
+                return false;
+            }
             let [Pick::Object(a, _), Pick::Object(b, _)] = &dimension.picks else {
-                return dimension.picks.iter().all(|pick| self.is_there(pick));
+                return true;
             };
-            let gap = self.drawing.gap(&self.item_bounds, a, b);
-            gap.is_some_and(|gap| {
-                is_near(gap.from, dimension.from) && is_near(gap.to, dimension.to)
-            })
+            let Some(gap) = self.drawing.gap(&self.item_bounds, a, b) else {
+                return false;
+            };
+            if !is_near(gap.from, dimension.from) || !is_near(gap.to, dimension.to) {
+                return false;
+            }
+            // A shift within the retention tolerance can still open or close a gap.
+            dimension.from = gap.from;
+            dimension.to = gap.to;
+            dimension.length = gap.distance;
+            dimension.tolerance = gap.tolerance;
+            true
         });
         self.measuring = measuring;
     }

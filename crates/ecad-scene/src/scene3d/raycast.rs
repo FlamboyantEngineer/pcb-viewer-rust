@@ -1,7 +1,7 @@
 //! What a ray meets first: a component, a body or the board.
 
 use ecad_field::V3;
-use ecad_field::geometry::{add, scaled};
+use ecad_field::geometry::{add, scaled, unit};
 
 use super::cut::{CutFrame, Cuts};
 use super::layers::{Filter, Looks};
@@ -108,6 +108,10 @@ impl Raycaster {
         origin: V3,
         dir: V3,
     ) -> Option<Hit> {
+        // Picking tolerances are in millimetres. Scale before taking the norm so
+        // even a very large or very small direction has a representable length.
+        let scale = dir.into_iter().map(f64::abs).fold(0.0, f64::max);
+        let dir = unit(dir.map(|v| v / scale))?;
         let shown = Filter::of(state);
         if self.looks != shown.looks {
             self.looks = shown.looks.clone();
@@ -146,7 +150,8 @@ pub struct Seen<'a> {
 fn hides_components(m: &CpuMesh) -> bool {
     let body = m.surface == Surface::Model && matches!(m.layer_id(), None | Some("board"));
     m.component.is_none()
-        && (matches!(&*m.name, "board_faces" | "board_edges")
+        && (m.surface.is_laminate()
+            || matches!(&*m.name, "board_faces" | "board_edges")
             || matches!(m.surface, Surface::Mask | Surface::CoveredCopper)
             || m.surface.is_copper()
             || body)
@@ -207,10 +212,8 @@ pub fn pick(
     }
     // Only now, as most rays meet no component at all.
     let opaque = |i: &usize, m: &CpuMesh| (how.is_opaque)(*i, m);
-    let board = || scene().filter(|(i, m, _)| hides_components(m) && opaque(i, m));
-    // The copper lies on the laminate, which hides the same parts with fewer triangles.
-    let laminate = board().any(|(_, m, _)| m.surface.is_laminate());
-    let board = board().filter(|(_, m, _)| !(laminate && m.surface.is_copper()));
+    // A visible laminate may be on another board or have an opening here.
+    let board = scene().filter(|(i, m, _)| hides_components(m) && opaque(i, m));
     let faces = caps().filter(|(i, m, _)| m.component.is_none() && opaque(i, m));
     let before = distance - slack(distance);
     if picker.hides(faces.chain(board).map(surface), origin, dir, before) {
@@ -322,6 +325,47 @@ mod tests {
             let bare = d.filtered(|m| m.component.is_some());
             assert_eq!(bare.pick_component([0.5, 0.0, 2.0], down, &all), Some(1));
         }
+    }
+
+    /// PV-V3D-3.4
+    #[test]
+    fn copper_can_hide_a_part_where_the_laminate_does_not() {
+        let mut scene = Scene3dData::default();
+        let identity = m32(&IDENTITY);
+        for (name, left, right) in [("laminate", -1.0, 0.0), ("copper", 0.0, 1.0)] {
+            let material = pcb_scene3d::Material::from_srgb_f32(name, [1.0; 4], 0.0, 0.5);
+            scene.push(
+                &rectangle(name, left, right, 0.0),
+                &[material],
+                identity,
+                None,
+            );
+        }
+        scene.push(&rectangle("part", -1.0, 1.0, -1.0), &[], identity, Some(2));
+        let at = |x, show_copper| {
+            let state = SceneState {
+                show_copper,
+                ..SceneState::default()
+            };
+            scene.pick_component([x, 0.0, 2.0], [0.0, 0.0, -1.0], &state)
+        };
+        assert_eq!(at(0.5, true), None);
+        assert_eq!(at(0.5, false), Some(2));
+        assert_eq!(at(-0.5, false), None);
+        let mut caster = Raycaster::default();
+        let hit = caster.pick(
+            &scene,
+            &SceneState::default(),
+            None,
+            [0.5, 0.0, -2.0],
+            [0.0, 0.0, 1.0],
+        );
+        assert_eq!(hit.and_then(|h| h.component), Some(2));
+        assert_eq!(
+            caster.picker.indexed(),
+            1,
+            "no index for copper behind the part"
+        );
     }
 
     #[test]

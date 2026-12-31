@@ -4,11 +4,26 @@
 use std::collections::BTreeSet;
 
 use ecad_egui::assembly::{Feature, FeatureId};
-use ecad_egui::{Overlay3d, PlaneEvent, Scene3dEvents, Scene3dView};
+use ecad_egui::{Overlay3d, PlaneEvent, Scene3dData, Scene3dEvents, Scene3dView};
 use ecad_field::V3;
+use ecad_model::Board;
 use egui::{CursorIcon, Event, FullOutput, Key, Modifiers, PointerButton, Pos2, Shape};
+use pcb_scene3d::loaders::NoModels;
+use pcb_scene3d::mesh::Mesh;
+use pcb_scene3d::{Material, Scene};
 
 use crate::fixture::Harness;
+
+/// A metal solid on the board layer for measurements and gestures.
+pub fn solid(mesh: Mesh) -> Scene3dData {
+    let metal = Material::from_srgb_f32("metal", [0.7, 0.7, 0.75, 1.0], 0.9, 0.3);
+    let scene = Scene {
+        materials: vec![metal],
+        meshes: vec![mesh],
+        ..Scene::default()
+    };
+    Scene3dData::from_scene(&scene, &Board::default(), &mut NoModels)
+}
 
 /// A view in a window of its own. Each test file adds the steps of its subject.
 pub struct Shown {
@@ -94,13 +109,7 @@ impl Shown {
 
     pub fn key(&mut self, key: Key) -> Scene3dEvents {
         for pressed in [true, false] {
-            self.harness.event(Event::Key {
-                key,
-                physical_key: None,
-                pressed,
-                repeat: false,
-                modifiers: Modifiers::NONE,
-            });
+            self.harness.key(key, pressed);
         }
         self.frame()
     }

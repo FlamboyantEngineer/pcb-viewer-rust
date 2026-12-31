@@ -4,7 +4,7 @@
 //! face has triangles over the points of a `COORDINATES_LIST`. A body that is also there with exact surfaces is
 //! left to these.
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 use truck_meshalgo::prelude::*;
 
@@ -83,6 +83,13 @@ impl Index<'_> {
     /// than [`MAX_ITEMS`].
     pub(super) fn tessellated(&self) -> Option<BTreeMap<u64, Vec<Face>>> {
         let mut out = BTreeMap::new();
+        // A file of exact surfaces alone needs neither the face index nor a walk of its representations.
+        if !self
+            .all()
+            .any(|r| is_group(r) || numbers_at(&r.name).is_some())
+        {
+            return Some(out);
+        }
         let mut notes = HashSet::new();
         let mut surfaces = HashSet::new();
         for r in self.all() {
@@ -101,7 +108,7 @@ impl Index<'_> {
             notes,
             path: Vec::new(),
             faces: Vec::new(),
-            left: MAX_ITEMS,
+            left: MAX_ITEMS + 1,
         };
         for r in self.all().filter(|r| is_representation(r)) {
             let mut items = Vec::new();
@@ -186,6 +193,9 @@ impl Index<'_> {
             let children = args(r).iter().find(|p| matches!(p, Parameter::List(_)));
             for child in list(children).iter().filter_map(as_ref) {
                 self.collect(child, at, walk);
+                if walk.left == 0 {
+                    return;
+                }
             }
         }
         walk.path.pop();
@@ -197,12 +207,7 @@ impl Index<'_> {
         let (r, at) = self.triangulated(face.id)?;
         let a = args(r);
         let points = self.record(as_ref(a.get(1)?)?, "COORDINATES_LIST")?;
-        let points = list(args(points).get(2)).iter().map(|p| {
-            // One that cannot be read keeps its number, and makes the model fail where it is used.
-            let p = triple(p).unwrap_or([f64::NAN; 3]);
-            Point3::from(apply(&face.place, p))
-        });
-        let positions: Vec<Point3> = points.collect();
+        let points = list(args(points).get(2));
         let normals = list(a.get(3)).iter().map(|n| {
             let n = triple(n).unwrap_or([0.0; 3]);
             Vector3::from(direction(&face.place, n))
@@ -221,7 +226,7 @@ impl Index<'_> {
                 count => (n < count).then_some(n),
             };
             let vertex = StandardVertex { pos, uv: None, nor };
-            (pos < positions.len()).then_some(vertex)
+            (pos < points.len()).then_some(vertex)
         };
         let mut faces: Vec<[StandardVertex; 3]> = Vec::new();
         let mut add = |corners: [&Parameter; 3]| {
@@ -256,6 +261,18 @@ impl Index<'_> {
                 }
             }
         }
+        // The same coordinate list can serve thousands of faces. Copying it into each
+        // mesh also puts unrelated points into the bounds of that face.
+        let mut used = HashMap::new();
+        let mut positions = Vec::new();
+        for vertex in faces.iter_mut().flatten() {
+            let point = vertex.pos;
+            vertex.pos = *used.entry(point).or_insert_with(|| {
+                let p = triple(&points[point]).unwrap_or([f64::NAN; 3]);
+                positions.push(Point3::from(apply(&face.place, p)));
+                positions.len() - 1
+            });
+        }
         let attributes = StandardAttributes {
             positions,
             normals,
@@ -267,5 +284,31 @@ impl Index<'_> {
     /// What kind of record a face of triangles is.
     pub(super) fn triangulated_name(&self, id: u64) -> &str {
         self.triangulated(id).map_or("", |(r, _)| r.name.as_str())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::exchange;
+    use super::*;
+
+    #[test]
+    fn only_referenced_coordinates_belong_to_each_face() {
+        let source = "ISO-10303-21;HEADER;ENDSEC;DATA;
+            #1=COORDINATES_LIST('',5,((0.,0.,0.),(90.,1.,1.),(2.,0.,0.),(0.,2.,0.),(2.,2.,0.)));
+            #2=TRIANGULATED_FACE('',#1,4,(),$,(5,4,1,3),((1,2,3),(1,3,4)));
+            ENDSEC;END-ISO-10303-21;";
+        let entities = exchange::read(source).unwrap();
+        let index = Index::new(&entities);
+        let mesh = index
+            .triangles(Face {
+                id: 2,
+                place: IDENTITY,
+            })
+            .unwrap();
+        assert_eq!(mesh.positions().len(), 4);
+        assert!(mesh.positions().iter().all(|p| p.x <= 2.0));
+        let triangles = mesh.faces().triangle_iter().map(|t| t.map(|v| v.pos));
+        assert_eq!(triangles.collect::<Vec<_>>(), [[0, 1, 2], [0, 2, 3]]);
     }
 }

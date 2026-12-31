@@ -203,11 +203,13 @@ Sources: `crates/ecad-draw/src/`. Tests: `crates/ecad-draw/tests/`, mainly `draw
 
 - **7.1** `board::pad_labels(board, layer)` places the number and net of each pad with copper on a layer:
   in the middle of that copper, turned and offset with the pad. In free-form copper and trapezoids it
-  is the point farthest from the edges.
-- **7.2** A pad without a number has no label, nor has one that lies in a larger pad of the same number
-  and component, such as a thermal via.
+  is the point farthest from the edges. A negative plane has no pad lands to label. A label is
+  omitted where its centre falls in a region without that foil.
+- **7.2** A pad without a number has no label. A thermal via or other small pad needs no label when
+  the label centre on that layer lies in a larger pad of the same number and component.
 - **7.3** `PadLabel::lines` gives the lines that fit between a smallest and a largest font size: the
-  number, and the net below it where both fit. The net drops out first.
+  number, and the net below it where both fit. The net drops out first. An empty size range or a
+  maximum of zero gives no lines.
 - **7.4** `BoardOptions::pad_labels` (off) writes the numbers, or numbers and nets, of the side in view in
   the layer `pad_labels` over all others: in `BoardColors::label` (white) with a rim (black), readable from that side, and not
   pickable.

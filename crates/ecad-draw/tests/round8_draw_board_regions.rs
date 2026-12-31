@@ -1,10 +1,10 @@
 //! Copper cut to the regions of a rigid-flex stack.
 
-use ecad_draw::board::{BoardOptions, board_drawing};
+use ecad_draw::board::{BoardOptions, board_drawing, pad_labels};
 use ecad_draw::{Item, Owner, Prim, Pt, point_in_ring};
 use ecad_model::Board;
-use ecad_model::board::{Graphic, StackRegion, Track, Via};
-use ecad_model::geometry::{Contour, Coord, Point, Polygon, Shape, Stroke, mm};
+use ecad_model::board::{Graphic, Pad, StackRegion, Track, Via};
+use ecad_model::geometry::{Contour, Coord, Point, Polygon, Shape, Size, Stroke, mm};
 use ecad_model::layer::{Layer, StackEntry, StackMaterial};
 
 const TOP: Layer = Layer::TOP_COPPER;
@@ -64,6 +64,25 @@ fn rigid_flex() -> Board {
 fn top_items(b: &Board) -> Vec<Item> {
     let d = board_drawing(b, &BoardOptions::default());
     d.layer("top_copper").expect("copper").items.clone()
+}
+
+/// PV-DRAW-7.1: a plane and a missing foil have no pad lands to label.
+#[test]
+fn pad_labels_require_a_land_in_the_regional_stack() {
+    let mut b = rigid_flex();
+    for (number, x) in [("1", 4.0), ("2", 15.0)] {
+        b.pads.push(Pad {
+            number: number.into(),
+            position: p(x, 1.0),
+            size: Size::new(mm(1.0), mm(1.0)),
+            ..Pad::default()
+        });
+    }
+    let labels = pad_labels(&b, TOP);
+    assert_eq!(labels.iter().map(|l| l.pad).collect::<Vec<_>>(), [0]);
+    assert_eq!(pad_labels(&b, BOTTOM).len(), 2);
+    b.negative_planes.push(BOTTOM);
+    assert_eq!(pad_labels(&b, BOTTOM).len(), 0);
 }
 
 #[test]

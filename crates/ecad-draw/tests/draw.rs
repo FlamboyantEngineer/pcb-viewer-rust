@@ -383,15 +383,11 @@ fn sheet_instances_draw_their_own_unit_and_fields_show_their_names() {
         ..SchSymbol::default()
     });
     let theme = SheetTheme::kicad();
-    let texts = |d: &ecad_draw::Drawing| -> Vec<String> {
-        d.layers[0]
-            .items
-            .iter()
-            .filter_map(|i| match &i.prim {
-                Prim::Text { text, .. } => Some(text.clone()),
-                _ => None,
-            })
-            .collect()
+    let words = |d| {
+        texts(d)
+            .into_iter()
+            .map(|(text, _)| text)
+            .collect::<Vec<_>>()
     };
     let pins = |d: &ecad_draw::Drawing| -> std::collections::BTreeSet<usize> {
         d.layers[0]
@@ -404,14 +400,14 @@ fn sheet_instances_draw_their_own_unit_and_fields_show_their_names() {
             .collect()
     };
     let as_stored = sheet_drawing(&s, &theme);
-    assert_eq!(texts(&as_stored)[..2], ["U1A", "Tolerance: 1%"]);
+    assert_eq!(words(&as_stored)[..2], ["U1A", "Tolerance: 1%"]);
     assert_eq!(pins(&as_stored), [0, 1].into());
     // An unnamed field never gets a `: ` prefix.
-    assert!(texts(&as_stored).contains(&"note".to_owned()));
+    assert!(words(&as_stored).contains(&"note".to_owned()));
     let a = ecad_draw::sheet::sheet_drawing_in(&s, "/a", &theme);
-    assert_eq!(texts(&a), texts(&as_stored));
+    assert_eq!(words(&a), words(&as_stored));
     let b = ecad_draw::sheet::sheet_drawing_in(&s, "/b", &theme);
-    assert_eq!(texts(&b)[..2], ["U7B", "Tolerance: 1%"]);
+    assert_eq!(words(&b)[..2], ["U7B", "Tolerance: 1%"]);
     assert_eq!(pins(&b), [0, 1, 2].into());
     let body = |d: &ecad_draw::Drawing| -> Vec<f32> {
         d.layers[0]
@@ -431,7 +427,7 @@ fn sheet_instances_draw_their_own_unit_and_fields_show_their_names() {
     reference.metrics = ecad_model::geometry::TextMetrics::Altium;
     reference.height = mm(1.5);
     let altium = ecad_draw::sheet::sheet_drawing_in(&s, "/b", &SheetTheme::altium());
-    assert_eq!(texts(&altium)[..2], ["U1B", "(U7B)"]);
+    assert_eq!(words(&altium)[..2], ["U1B", "(U7B)"]);
     let refs: Vec<_> = altium.layers[0]
         .items
         .iter()
@@ -448,7 +444,7 @@ fn sheet_instances_draw_their_own_unit_and_fields_show_their_names() {
     assert!(refs[1].1 < refs[0].1 && refs[1].0[0] > refs[0].0[0]);
     s.symbols[0].fields[0].text.visible = false;
     let hidden = ecad_draw::sheet::sheet_drawing_in(&s, "/b", &SheetTheme::altium());
-    assert!(!texts(&hidden).contains(&"(U7B)".to_owned()));
+    assert!(!words(&hidden).contains(&"(U7B)".to_owned()));
 
     s.symbols[0].instance_states.insert(
         "/b".into(),
@@ -534,6 +530,15 @@ fn label_layout_follows_the_data_not_the_theme() {
     assert_eq!(kicad, placed(&altium_colours));
 }
 
+fn draw_pin(pin: Pin, theme: &SheetTheme) -> ecad_draw::Drawing {
+    let mut sheet = Sheet::default();
+    sheet.symbols.push(SchSymbol {
+        pins: vec![pin],
+        ..SchSymbol::default()
+    });
+    sheet_drawing(&sheet, theme)
+}
+
 /// AS6: a pin's own symbol line width draws its decoration marks; the pin line keeps the
 /// theme's pen.
 #[test]
@@ -541,19 +546,18 @@ fn pin_decorations_take_the_pins_symbol_line_width() {
     use ecad_model::schematic::PinDecoration;
     let theme = SheetTheme::altium();
     let widths = |decoration_width| -> Vec<f32> {
-        let mut s = Sheet::default();
-        s.symbols.push(SchSymbol {
-            pins: vec![Pin {
+        draw_pin(
+            Pin {
                 number: "1".into(),
                 position: p(0.0, 0.0),
                 length: mm(5.0),
                 decoration: PinDecoration::Inverted,
                 decoration_width,
                 ..Pin::default()
-            }],
-            ..SchSymbol::default()
-        });
-        sheet_drawing(&s, &theme).layers[0]
+            },
+            &theme,
+        )
+        .layers[0]
             .items
             .iter()
             .filter_map(|i| match &i.prim {
@@ -570,19 +574,18 @@ fn pin_decorations_take_the_pins_symbol_line_width() {
 fn altium_pin_arrows_follow_the_electrical_direction() {
     use ecad_model::schematic::PinElectrical::{Bidirectional, Input, Output, Passive};
     let arrows = |theme: SheetTheme, electrical, direction, hidden| {
-        let mut s = Sheet::default();
-        s.symbols.push(SchSymbol {
-            pins: vec![Pin {
+        draw_pin(
+            Pin {
                 position: p(0.0, 0.0),
                 length: mm(5.08),
                 electrical,
                 direction,
                 hidden,
                 ..Pin::default()
-            }],
-            ..SchSymbol::default()
-        });
-        sheet_drawing(&s, &theme).layers[0]
+            },
+            &theme,
+        )
+        .layers[0]
             .items
             .iter()
             .filter_map(|i| match &i.prim {
@@ -627,9 +630,8 @@ fn altium_pin_numbers_align_with_or_without_direction_symbols() {
         (180.0, HAlign::Left, PowerIn, "5"),
         (0.0, HAlign::Right, Passive, "2"),
     ] {
-        let mut sheet = Sheet::default();
-        sheet.symbols.push(SchSymbol {
-            pins: vec![Pin {
+        let drawing = draw_pin(
+            Pin {
                 position: p(0.0, 0.0),
                 number: number.into(),
                 number_size: mm(1.4),
@@ -638,10 +640,9 @@ fn altium_pin_numbers_align_with_or_without_direction_symbols() {
                 direction,
                 electrical,
                 ..Pin::default()
-            }],
-            ..SchSymbol::default()
-        });
-        let drawing = sheet_drawing(&sheet, &SheetTheme::altium());
+            },
+            &SheetTheme::altium(),
+        );
         let (position, anchor) = drawing.layers[0]
             .items
             .iter()

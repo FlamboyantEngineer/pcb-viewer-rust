@@ -13,7 +13,7 @@ use ecad_model::statistics::networks::{NetStatistics, NetworkStatistics, TestAcc
 use ecad_model::statistics::{DetailOptions, Measurements, MinimumState, StatisticsOptions};
 use ecad_model::{Board, Owner};
 
-use crate::common::{BOTTOM, TOP, at, disc, rect};
+use crate::common::{BOTTOM, TOP, at, disc, rect, round_hole, span};
 
 /// A board of 40 mm by 20 mm with the nets A, B and C: 1 mm of laminate between foils of 0.1 mm.
 fn board() -> Board {
@@ -258,16 +258,8 @@ fn a_stub_is_the_barrel_beyond_the_joined_layers() {
     close(stub(&b).map(|s| s.value), 1.1);
     b.zones.clear();
     b.holes.push(Hole {
-        position: at(10.0, 5.0),
-        drill: Drill {
-            diameter: mm(0.6),
-            ..Drill::default()
-        },
-        span: Some(LayerSpan {
-            from: Layer::Copper(2),
-            to: BOTTOM,
-        }),
-        ..Hole::default()
+        span: Some(span(Layer::Copper(2), BOTTOM)),
+        ..hole_at(10.0, 0.6, false)
     });
     let n = networks(&b);
     close(n.nets[0].max_via_stub_mm.as_ref().map(|s| s.value), 0.0);
@@ -335,15 +327,7 @@ fn artwork(net: impl Fn(usize) -> Option<usize>) -> Board {
             ..drawn(layer, shape, 0.0, net(0))
         });
     }
-    b.holes.push(Hole {
-        position: at(10.0, 5.0),
-        drill: Drill {
-            diameter: mm(0.4),
-            plated: true,
-            ..Drill::default()
-        },
-        ..Hole::default()
-    });
+    b.holes.push(hole_at(10.0, 0.4, true));
     b
 }
 
@@ -453,15 +437,7 @@ fn lands_beside_the_middle_of_their_hole_are_one_pad() {
             ..LandRecord::new(Owner::Graphic(i))
         });
     }
-    b.holes.push(Hole {
-        position: at(5.5, 5.5),
-        drill: Drill {
-            diameter: mm(0.6),
-            plated: true,
-            ..Drill::default()
-        },
-        ..Hole::default()
-    });
+    b.holes.push(round_hole(5.5, 5.5, 0.6, true));
     let n = networks(&b);
     assert_eq!((n.nets[0].pads, n.nets[0].plated_holes), (Some(1), 1));
 }
@@ -662,16 +638,8 @@ fn the_copper_of_a_net_is_that_of_the_board() {
     b.vias[1].protection.capped = true;
     b.vias[1].protection.filled = true;
     b.holes.push(Hole {
-        position: at(20.0, 5.0),
-        drill: Drill {
-            diameter: mm(0.6),
-            ..Drill::default()
-        },
-        span: Some(LayerSpan {
-            from: Layer::Copper(2),
-            to: BOTTOM,
-        }),
-        ..Hole::default()
+        span: Some(span(Layer::Copper(2), BOTTOM)),
+        ..hole_at(20.0, 0.6, false)
     });
     b.vias.push(via(at(20.0, 5.0), 0));
     let n = networks(&b);
@@ -899,15 +867,7 @@ fn two_sides(nets: [Option<usize>; 2], plated: bool, plating: Evidence) -> Board
 }
 
 fn hole_at(x: f64, diameter: f64, plated: bool) -> Hole {
-    Hole {
-        position: at(x, 5.0),
-        drill: Drill {
-            diameter: mm(diameter),
-            plated,
-            ..Drill::default()
-        },
-        ..Hole::default()
-    }
+    round_hole(x, 5.0, diameter, plated)
 }
 
 const NO_NET: [Option<usize>; 2] = [None; 2];
@@ -1160,10 +1120,7 @@ fn the_usual_plating_of_a_wider_hole_divides_nothing() {
         }
         b.fabrication.holes.clear();
         b.holes = vec![Hole {
-            span: Some(LayerSpan {
-                from: Layer::Copper(2),
-                to: BOTTOM,
-            }),
+            span: Some(span(Layer::Copper(2), BOTTOM)),
             ..hole_at(10.0, 0.6, usual)
         }];
         b.vias.push(via(at(10.0, 5.0), 0));
@@ -1206,14 +1163,8 @@ fn what_no_doubtful_drill_reaches_is_joined() {
         ..Via::new(at(5.0, 5.0), 0, mm(0.3))
     });
     b.holes.push(Hole {
-        position: at(5.0, 5.0),
-        drill: Drill {
-            diameter: mm(0.6),
-            plated: false,
-            ..Drill::default()
-        },
         span: Some(LayerSpan::on(BOTTOM)),
-        ..Hole::default()
+        ..hole_at(5.0, 0.6, false)
     });
     b.fabrication.holes = vec![HoleRecord {
         plating: Evidence::Unknown,

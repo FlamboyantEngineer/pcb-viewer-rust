@@ -1,6 +1,6 @@
 //! Copper near the board edge.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap};
 
 use ecad_draw::board::board_area;
 use ecad_draw::{Bounds, Pt};
@@ -11,9 +11,9 @@ use super::{Canvas, NetRef, distinct, most};
 use crate::capture::{check_choice, check_length, check_net_choice, copper_or};
 use crate::color::heat_color;
 use crate::dist::distance_to;
-use crate::raster::{ItemKind, board_mask_in, net_map_in};
+use crate::raster::{ItemKind, board_area_mask, net_map_in};
 use crate::renderer::BoardRenderer;
-use crate::{Error, ErrorCode, Frame, FrameSpec, Image, Mask, NetMap, Result};
+use crate::{Error, ErrorCode, Frame, FrameSpec, Image, Result};
 
 /// What to check.
 #[derive(Debug, Clone, PartialEq, Default)]
@@ -89,7 +89,8 @@ pub struct EdgeReport {
 /// # Errors
 ///
 /// Fails without a board outline or with one that encloses no area, on an unknown net, a value
-/// that cannot be used (`invalid_request`) or a frame that cannot be made.
+/// that cannot be used (`invalid_request`), a frame that cannot be made or a request
+/// exceeding [`crate::Limits`].
 pub fn edge(board: &Board, request: &EdgeRequest) -> Result<EdgeReport> {
     edge_in(&BoardRenderer::new(board), request)
 }
@@ -112,14 +113,11 @@ pub(super) fn edge_in(on: &BoardRenderer<'_>, request: &EdgeRequest) -> Result<E
     check_choice("kinds", request.kinds.as_deref())?;
     check_length("heatScaleMm", request.heat_scale_mm, false)?;
     let frame = on.frame(&request.frame)?;
+    // The next layer replaces the current map.
+    on.limits.check_maps(&frame, 1, request.no_images)?;
     let d = on.layers();
-    let inside = board_mask_in(board, &frame);
-    let outside = Mask {
-        width: inside.width,
-        height: inside.height,
-        bits: inside.bits.iter().map(|b| !b).collect(),
-    };
-    let dist = distance_to(&outside);
+    let inside = board_area_mask(area, &frame);
+    let dist = distance_to(&inside, false);
     let px = frame.mm_per_px();
     // With the whole board in the frame, all that lies past the border is off the board.
     let whole = frame.shows(&extent);
@@ -132,11 +130,10 @@ pub(super) fn edge_in(on: &BoardRenderer<'_>, request: &EdgeRequest) -> Result<E
         // Per net, copper without one first: (capped, distance, pixel). A measured edge beats a
         // capped one.
         let mut best: Vec<Option<(bool, f32, usize)>> = vec![None; board.nets.len() + 1];
-        for (i, &id) in map.ids.iter().enumerate() {
-            if id == 0 {
-                continue;
-            }
-            let net = (id != NetMap::NO_NET).then(|| id as usize - 1);
+        // An item can name a net the board does not list. Its index need not be small.
+        let mut unlisted = HashMap::new();
+        for i in 0..map.ids.len() {
+            let Some(net) = map.net(i) else { continue };
             if let Some(n) = &request.nets
                 && !net.is_some_and(|x| n.contains(&x))
             {
@@ -152,11 +149,10 @@ pub(super) fn edge_in(on: &BoardRenderer<'_>, request: &EdgeRequest) -> Result<E
             let capped = !whole && border < dist[i];
             let mm = (dist[i].min(border) - 0.5).max(0.0) * px;
             let place = net.map_or(0, |n| n + 1);
-            if place >= best.len() {
-                // An item can name a net that the board does not list.
-                best.resize(place + 1, None);
-            }
-            let e = best[place].get_or_insert((capped, mm, i));
+            let slot = best
+                .get_mut(place)
+                .unwrap_or_else(|| unlisted.entry(place).or_default());
+            let e = slot.get_or_insert((capped, mm, i));
             if (capped, mm) < (e.0, e.1) {
                 *e = (capped, mm, i);
             }
@@ -165,16 +161,21 @@ pub(super) fn edge_in(on: &BoardRenderer<'_>, request: &EdgeRequest) -> Result<E
                 *h = Some(h.map_or(mm, |v| v.min(mm)));
             }
         }
-        nets.extend(best.into_iter().enumerate().filter_map(|(place, best)| {
-            let (capped, min_mm, i) = best?;
-            Some(EdgeNet {
-                net: place.checked_sub(1).map(|n| NetRef::of(board, n)),
-                layer,
-                min_mm,
-                at: frame.pixel_center(i as u32 % frame.width, i as u32 / frame.width),
-                capped,
-            })
-        }));
+        nets.extend(
+            best.into_iter()
+                .enumerate()
+                .chain(unlisted)
+                .filter_map(|(place, best)| {
+                    let (capped, min_mm, i) = best?;
+                    Some(EdgeNet {
+                        net: place.checked_sub(1).map(|n| NetRef::of(board, n)),
+                        layer,
+                        min_mm,
+                        at: frame.pixel_center(i as u32 % frame.width, i as u32 / frame.width),
+                        capped,
+                    })
+                }),
+        );
     }
     let key = |e: &EdgeNet| (e.layer, e.net.as_ref().map(|n| n.id));
     nets.sort_by(|a, b| {
@@ -208,7 +209,7 @@ pub(super) fn edge_in(on: &BoardRenderer<'_>, request: &EdgeRequest) -> Result<E
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::raster::tests::slot_board;
+    use crate::raster::tests::{frame_spec_20, slot_board};
 
     #[test]
     fn plane_is_one_mm_from_the_edge() {
@@ -216,12 +217,7 @@ mod tests {
         let r = edge(
             &b,
             &EdgeRequest {
-                frame: FrameSpec {
-                    px_per_mm: Some(20.0),
-                    max_width: 2000,
-                    max_height: 2000,
-                    ..FrameSpec::default()
-                },
+                frame: frame_spec_20(),
                 ..EdgeRequest::default()
             },
         )
@@ -252,10 +248,7 @@ mod tests {
                 &EdgeRequest {
                     frame: FrameSpec {
                         window: Some(window),
-                        px_per_mm: Some(20.0),
-                        max_width: 2000,
-                        max_height: 2000,
-                        ..FrameSpec::default()
+                        ..frame_spec_20()
                     },
                     ..EdgeRequest::default()
                 },

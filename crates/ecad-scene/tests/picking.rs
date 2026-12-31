@@ -103,6 +103,24 @@ fn a_ray_finds_the_part_that_is_seen_and_the_face_on_it() -> Result<(), Failure>
 
 /// PV-V3D-3.16, PV-V3D-3.4
 #[test]
+fn the_length_of_the_direction_does_not_change_what_blocks_a_ray() {
+    let scene = board();
+    let mut raycaster = Raycaster::default();
+    let state = SceneState::default();
+    let mut from_below =
+        |z| raycaster.pick(&scene, &state, None, [-5.5, 0.5, -20.0], [0.0, 0.0, z]);
+    let first = from_below(1.0).expect("the board below the components");
+    assert_eq!(first.component, None);
+    for z in [1e-300, 1e8, 1e300] {
+        assert_eq!(from_below(z), Some(first));
+    }
+    for z in [0.0, f64::INFINITY, f64::NAN] {
+        assert_eq!(from_below(z), None);
+    }
+}
+
+/// PV-V3D-3.16, PV-V3D-3.4
+#[test]
 fn a_ray_from_below_meets_the_board_before_its_parts() -> Result<(), Failure> {
     let scene = board();
     let mut raycaster = Raycaster::default();

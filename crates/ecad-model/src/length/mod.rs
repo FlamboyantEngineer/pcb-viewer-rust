@@ -378,9 +378,18 @@ pub fn compute_with(board: &Board, options: LengthOptions) -> Lengths {
 /// Measures some nets only, such as the one that a program shows while its user routes it. The entries are those that
 /// [`compute_with`] gives for them, in net order; a net with less than two pads has none.
 pub fn compute_nets(board: &Board, options: LengthOptions, nets: &[NetId]) -> Vec<NetLengths> {
-    let nets: HashSet<NetId> = nets.iter().copied().collect();
+    if nets.is_empty() {
+        return Vec::new();
+    }
     let (heights, model) = (copper_heights(board), DelayModel::from_board(board));
-    net_lengths(board, &heights, &model, options, &|net| nets.contains(&net))
+    // Interactive routing usually measures just the net under the cursor.
+    let measure =
+        |wanted: &dyn Fn(NetId) -> bool| net_lengths(board, &heights, &model, options, wanted);
+    if let [only] = nets {
+        return measure(&|net| net == *only);
+    }
+    let wanted: HashSet<_> = nets.iter().copied().collect();
+    measure(&|net| wanted.contains(&net))
 }
 
 fn net_lengths(
@@ -699,20 +708,29 @@ fn xsignal_lengths(board: &Board, nets: &[NetLengths], model: &DelayModel) -> Ve
         (&pin.designator, &pin.pad)
     }
 
-    if board.xsignals.is_empty() {
+    // The signal graph only follows pairs between listed pins. A board can
+    // have many thousands of measured pairs unrelated to any signal.
+    let mut by_pin: HashMap<(&str, &str), Vec<usize>> = HashMap::new();
+    for pin in rows::measured_signals(board).flat_map(|x| &x.pins) {
+        by_pin.entry(key(pin)).or_default();
+    }
+    if by_pin.is_empty() {
         return Vec::new();
     }
-    let mut by_pin: HashMap<(&str, &str), Vec<usize>> = HashMap::new();
+    let mut listed = vec![false; board.pads.len()];
     for (i, p) in board.pads.iter().enumerate() {
-        if let Some(c) = p.component.and_then(|c| board.components.get(c)) {
-            by_pin
-                .entry((c.designator.as_str(), p.number.as_str()))
-                .or_default()
-                .push(i);
+        if let Some(c) = p.component.and_then(|c| board.components.get(c))
+            && let Some(pads) = by_pin.get_mut(&(c.designator.as_str(), p.number.as_str()))
+        {
+            pads.push(i);
+            listed[i] = true;
         }
     }
     let mut routed = RoutedPairs::default();
     for p in nets.iter().flat_map(|n| &n.pairs) {
+        if !listed[p.from.pad] || !listed[p.to.pad] {
+            continue;
+        }
         for (a, b) in [(p.from.pad, p.to.pad), (p.to.pad, p.from.pad)] {
             routed.pairs.insert((a, b), p);
             routed.from.entry(a).or_default().push((b, p));
@@ -773,7 +791,7 @@ fn xsignal_lengths(board: &Board, nets: &[NetLengths], model: &DelayModel) -> Ve
         .collect()
 }
 
-/// The routed pairs of every net, by pad.
+/// The routed pairs between pads listed in signals, by pad.
 #[derive(Default)]
 struct RoutedPairs<'a> {
     pairs: HashMap<(usize, usize), &'a PadToPad>,

@@ -17,13 +17,10 @@ use ecad_egui::{
 };
 use ecad_field::geometry::{V3, add, cross, dot, scaled, sub};
 use ecad_field::{Plane, Transform};
-use ecad_model::Board;
 use egui::{CursorIcon, Event, Key, PointerButton, Pos2, Rect, pos2, vec2};
 use fixture::Harness;
-use pcb_scene3d::loaders::NoModels;
 use pcb_scene3d::mesh::Mesh;
-use pcb_scene3d::{Material, Scene};
-use shown::Shown;
+use shown::{Shown, solid};
 
 const TURNS: [PlaneGrip; 2] = [PlaneGrip::TurnU, PlaneGrip::TurnV];
 const FREE: Snap = Snap {
@@ -35,13 +32,7 @@ const FREE: Snap = Snap {
 fn block(w: f64, d: f64, z0: f64, z1: f64) -> Scene3dData {
     let mut mesh = Mesh::new("block", 0);
     mesh.prism(&[vec![[-w, -d], [w, -d], [w, d], [-w, d]]], z0, z1);
-    let metal = Material::from_srgb_f32("metal", [0.7, 0.7, 0.75, 1.0], 0.9, 0.3);
-    let scene = Scene {
-        materials: vec![metal],
-        meshes: vec![mesh],
-        ..Scene::default()
-    };
-    Scene3dData::from_scene(&scene, &Board::default(), &mut NoModels)
+    solid(mesh)
 }
 
 fn place(at: V3) -> Transform {

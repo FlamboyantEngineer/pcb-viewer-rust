@@ -439,7 +439,7 @@ pub fn known_finishes() -> Vec<KnownMaterial> {
 fn finish_name(text: &str) -> Option<&'static str> {
     let text = text.to_lowercase();
     let words: Vec<&str> = text.split(|c: char| !c.is_alphanumeric()).collect();
-    let joined = plain(&text);
+    let joined = plain(&text).collect::<String>();
     let has = |known: &[&str]| words.iter().any(|w| known.contains(w));
     let is_part = |known: &[&str]| known.iter().any(|k| joined.contains(k));
 
@@ -478,14 +478,14 @@ fn finish_name(text: &str) -> Option<&'static str> {
 }
 
 /// The letters and digits of a name, by which materials are told apart.
-fn plain(name: &str) -> String {
+fn plain(name: &str) -> impl Iterator<Item = char> {
     let kept = name.chars().filter(|c| c.is_alphanumeric());
-    kept.flat_map(char::to_lowercase).collect()
+    kept.flat_map(char::to_lowercase)
 }
 
 /// Whether two names mean the same material: without regard to case, spaces and signs.
 pub fn same_material(a: &str, b: &str) -> bool {
-    plain(a) == plain(b)
+    plain(a).eq(plain(b))
 }
 
 impl StackMaterial {
@@ -531,12 +531,12 @@ impl StackEntry {
     /// Published figures for the material of this layer, found by its name; copper needs none. These are figures of
     /// the material and not of the design: show them as such.
     pub fn known_material(&self) -> Option<KnownMaterial> {
-        let text = plain(&self.substance);
+        let text = plain(&self.substance).collect::<String>();
         known_materials().into_iter().find(|m| {
             if self.material == StackMaterial::Copper || m.name == "Copper" {
                 return self.material == StackMaterial::Copper && m.name == "Copper";
             }
-            let name = plain(&m.name);
+            let name = plain(&m.name).collect::<String>();
             // `FR4` is a family, and `FR408` or `FR4 high Tg` are other members of it.
             if name == "fr4" {
                 text == name
@@ -550,7 +550,7 @@ impl StackEntry {
     /// leave a gap the published ones of [`Self::known_material`].
     pub fn material_among(&self, own: &[KnownMaterial]) -> Option<KnownMaterial> {
         let published = self.known_material();
-        let blank = plain(&self.substance).is_empty();
+        let blank = plain(&self.substance).next().is_none();
         let named = |m: &&KnownMaterial| !blank && same_material(&m.name, &self.substance);
         let copper = self.material == StackMaterial::Copper;
         let Some(own) = own.iter().find(named).filter(|_| !copper).cloned() else {

@@ -4,42 +4,19 @@
 use std::fmt::Write as _;
 
 use ecad_model::board::ModelFormat;
-use ecad_model::crc::crc32;
 use pcb_scene3d::archive::{pack_step, unpack};
 use pcb_scene3d::export::{Protocol, StepAssembly};
 use pcb_scene3d::loaders::{ModelError, read_bytes};
 use pcb_scene3d::math::{IDENTITY, translate};
 use pcb_scene3d::step::{StepPart, parts};
 
-/// A ZIP archive of files that are not packed.
+#[path = "support/archive.rs"]
+mod fixture;
+#[path = "support/gzip.rs"]
+mod gzip;
+
 fn zip(files: &[(&str, &[u8])]) -> Vec<u8> {
-    let (mut out, mut directory) = (Vec::new(), Vec::new());
-    for (name, data) in files {
-        let mut about = vec![20, 0, 0, 0, 0, 0, 0, 0, 0x21, 0];
-        for field in [crc32(data), data.len() as u32, data.len() as u32] {
-            about.extend(field.to_le_bytes());
-        }
-        about.extend((name.len() as u32).to_le_bytes());
-        directory.extend(b"PK\x01\x02\x14\0");
-        directory.extend(&about);
-        directory.extend([0; 10]);
-        directory.extend((out.len() as u32).to_le_bytes());
-        directory.extend(name.as_bytes());
-        out.extend(b"PK\x03\x04");
-        out.extend(&about);
-        out.extend(name.as_bytes());
-        out.extend(*data);
-    }
-    let start = out.len() as u32;
-    out.extend(&directory);
-    out.extend(b"PK\x05\x06\0\0\0\0");
-    for _ in 0..2 {
-        out.extend((files.len() as u16).to_le_bytes());
-    }
-    out.extend((directory.len() as u32).to_le_bytes());
-    out.extend(start.to_le_bytes());
-    out.extend([0; 2]);
-    out
+    fixture::zip(files, true)
 }
 
 /// One triangle of an STL file, `size` long, as a STEP file with that name.
@@ -161,6 +138,7 @@ fn the_files_of_an_assembly_are_one_model() {
             &[("pin.stp", &pin[..]), ("whole.stp", &plain)][..],
             &[("ISO-10303.p21", &plain), ("pin.stp", &pin)],
             &[("pin.stpZ", &packed), ("whole.stp", &plain)],
+            &[("pins/PIN.STPZ", &packed), ("whole.stp", &plain)],
             &[
                 ("stpa.ini", ini),
                 ("other.stp", &pin),
@@ -174,6 +152,60 @@ fn the_files_of_an_assembly_are_one_model() {
             assert_eq!(starts(&list[0]), [10.0, 20.0]);
         }
     }
+}
+
+/// PV-MOD-9.3 and 9.4
+#[test]
+fn a_compressed_part_shares_the_assembly_limit() {
+    let whole = master(Way::Direct, "", "pin.stp");
+    let mut pin = shape("pin", 2.0);
+    // Trailing whitespace counts on input, even though the joined model leaves it out.
+    pin.resize(pin.len() + 4096, b' ');
+    for packed in [pack_step("pin", &pin).unwrap(), gzip::packed(&pin)] {
+        let archive = zip(&[("whole.stp", &whole), ("pin.stpZ", &packed)]);
+        let limit = whole.len() + packed.len() + pin.len();
+        assert_eq!(
+            unpack(&archive, limit - 1),
+            Err(ModelError::TooLarge("uncompressed size"))
+        );
+        let plain = unpack(&archive, limit).unwrap();
+        assert_eq!(starts(&parts(&plain).unwrap()[0]), [10.0, 20.0]);
+    }
+    let assembly = zip(&[("whole.stp", &whole), ("pin.stp", &pin)]);
+    let nested = zip(&[("whole.stp", &whole), ("pin.stpZ", &assembly)]);
+    assert_eq!(unpack(&nested, usize::MAX), Err(ModelError::Unsupported));
+}
+
+#[test]
+fn assembly_ids_must_fit_before_renumbering() {
+    let whole = master(Way::Direct, "", "pin.stp");
+    let pin = format!(
+        "ISO-10303-21;HEADER;ENDSEC;DATA;#{}=SHAPE_REPRESENTATION('',(),$);ENDSEC;END-ISO-10303-21;",
+        u64::MAX
+    );
+    let archive = zip(&[("whole.stp", &whole), ("pin.stp", pin.as_bytes())]);
+    assert_eq!(
+        unpack(&archive, usize::MAX),
+        Err(ModelError::TooLarge("ids"))
+    );
+}
+
+#[test]
+fn the_relationships_added_by_joining_also_count_towards_the_limit() {
+    let whole = master(Way::Direct, "", "pin.stp");
+    let mut pin = String::from("ISO-10303-21;HEADER;ENDSEC;DATA;");
+    for id in 1..=6 {
+        writeln!(pin, "#{id}=TESSELLATED_SHAPE_REPRESENTATION('',(),$);").unwrap();
+    }
+    pin.push_str("ENDSEC;END-ISO-10303-21;");
+    let archive = zip(&[("whole.stp", &whole), ("pin.stp", pin.as_bytes())]);
+    let size = unpack(&archive, usize::MAX).unwrap().len();
+    assert!(size > whole.len() + pin.len());
+    assert_eq!(unpack(&archive, size).unwrap().len(), size);
+    assert_eq!(
+        unpack(&archive, size - 1),
+        Err(ModelError::TooLarge("uncompressed size"))
+    );
 }
 
 /// PV-MOD-9.3: a nested assembly can share a folder of parts with its siblings.
@@ -218,8 +250,76 @@ fn missing_or_ambiguous_assembly_files_are_reported() {
             "{reference}"
         );
     }
+    let ambiguous = zip(&[
+        ("stpa.ini", ini),
+        ("top/whole.stp", &visible),
+        ("./TOP/WHOLE.stp", &pin),
+        ("visible.stp", &visible),
+    ]);
+    assert_eq!(unpack(&ambiguous, 1 << 20), Err(ModelError::Damaged));
     let no_root = zip(&[("stpa.ini", ini), ("visible.stp", &visible)]);
     assert_eq!(unpack(&no_root, 1 << 20), Err(ModelError::Damaged));
+}
+
+/// PV-MOD-9.3: a visible sibling must not disguise missing or ambiguous geometry.
+#[test]
+fn the_relative_path_must_resolve_to_one_shape_source() {
+    let ini = b"[root files]\nNames = \"top/whole.stp\", \"visible.stp\"\n";
+    let whole = master(Way::Direct, "", "pin.stp");
+    let visible = shape("visible", 3.0);
+    let pin = shape("pin", 2.0);
+    let packed = pack_step("pin", &pin).unwrap();
+    for (a, b) in [
+        ("top/pin.stpZ", "top/PIN.STP.GZ"),
+        ("top/pin.stp", "top/PIN.stp"),
+    ] {
+        let archive = zip(&[
+            ("stpa.ini", ini),
+            ("top/whole.stp", &whole),
+            ("visible.stp", &visible),
+            (a, &packed),
+            (b, &packed),
+            ("other/pin.stp", &pin),
+        ]);
+        assert_eq!(unpack(&archive, 1 << 20), Err(ModelError::Damaged));
+    }
+    let archive = |root: &[u8], part: &[u8]| {
+        zip(&[
+            ("stpa.ini", ini),
+            ("top/whole.stp", root),
+            ("visible.stp", &visible),
+            ("top/pin.stp", part),
+        ])
+    };
+    let empty = b"ISO-10303-21;HEADER;ENDSEC;DATA;#1=CARTESIAN_POINT('',(0.,0.,0.));ENDSEC;END-ISO-10303-21;";
+    assert_eq!(
+        unpack(&archive(&whole, empty), 1 << 20),
+        Err(ModelError::Damaged)
+    );
+    for way in [Way::Direct, Way::Managed] {
+        let text = String::from_utf8(master(way, "", "pin.stp")).unwrap();
+        for missing in [
+            "#23=PRODUCT_DEFINITION_SHAPE('','',#22);",
+            "#24=SHAPE_REPRESENTATION('',(#7),#5);",
+            "#25=SHAPE_DEFINITION_REPRESENTATION(#23,#24);",
+        ] {
+            let broken = text.replace(missing, "");
+            assert_ne!(broken, text);
+            let packed = archive(broken.as_bytes(), &pin);
+            assert_eq!(
+                unpack(&packed, 1 << 20),
+                Err(ModelError::Damaged),
+                "{missing}"
+            );
+        }
+        // A drawing alone need not supply geometry.
+        let drawing = text
+            .replace("pin.stp", "pin.pdf")
+            .replace("#25=SHAPE_DEFINITION_REPRESENTATION(#23,#24);", "");
+        let list = parts(&archive(drawing.as_bytes(), &pin)).unwrap();
+        assert_eq!(list.len(), 1);
+        assert_eq!(list[0].name, "visible");
+    }
 }
 
 /// PV-MOD-9.3: such a file goes into an export with its product once.
@@ -227,12 +327,15 @@ fn missing_or_ambiguous_assembly_files_are_reported() {
 fn an_assembly_of_files_goes_into_another_one() {
     let (pin, whole) = (shape("pin", 2.0), master(Way::Direct, "", "pin.stp"));
     let archive = zip(&[("whole.stp", &whole), ("pin.stp", &pin)]);
-    let mut out = StepAssembly::new("scene");
-    let part = out
-        .model_file("whole", &archive, ModelFormat::Step)
-        .unwrap();
-    out.place(None, "whole", part, &translate(100.0, 0.0, 0.0));
-    let list = parts(&out.finish()).unwrap();
+    let export = |format| {
+        let mut out = StepAssembly::new("scene");
+        let part = out.model_file("whole", &archive, format).unwrap();
+        out.place(None, "whole", part, &translate(100.0, 0.0, 0.0));
+        out.finish()
+    };
+    let step = export(ModelFormat::Step);
+    assert_eq!(step, export(ModelFormat::Unknown));
+    let list = parts(&step).unwrap();
     assert_eq!(list.len(), 1);
     assert_eq!(starts(&list[0]), [110.0, 120.0]);
 }
@@ -290,4 +393,24 @@ fn an_export_is_written_for_the_protocol_that_is_asked_for() {
     // A part can have what only AP242 knows.
     assert!(export(None, new.as_bytes()).contains("FILE_SCHEMA(('AP242_"));
     assert_eq!(unpack(new.as_bytes(), usize::MAX).unwrap(), new.as_bytes());
+    let master = String::from_utf8(master(Way::Direct, "", "pin.stp")).unwrap();
+    let master = master.replace(
+        "AP242_MANAGED_MODEL_BASED_3D_ENGINEERING_MIM_LF",
+        "AUTOMOTIVE_DESIGN",
+    );
+    for section in ["DATA;", "DATA('main',('AUTOMOTIVE_DESIGN'));"] {
+        let root = master.replace("DATA;", section);
+        let archive = zip(&[("whole.stp", root.as_bytes()), ("pin.stp", new.as_bytes())]);
+        // A direct model export writes the joined text without another assembly header.
+        let plain = unpack(&archive, usize::MAX).unwrap();
+        let joined = std::str::from_utf8(&plain).unwrap();
+        assert!(joined.contains("FILE_SCHEMA(('AP242_"));
+        assert!(joined.contains("ENDSEC;\nDATA;"));
+        assert!(export(None, &archive).contains("FILE_SCHEMA(('AP242_"));
+    }
+    // Neither a header comment nor a product name chooses the protocol.
+    let note = old.replace("FILE_SCHEMA(", "FILE_SCHEMA(/* AP242_note */");
+    assert!(export(None, note.as_bytes()).contains("FILE_SCHEMA(('AUTOMOTIVE_DESIGN"));
+    let named = shape("AP242_tab", 3.0);
+    assert!(export(None, &named).contains("FILE_SCHEMA(('AUTOMOTIVE_DESIGN"));
 }

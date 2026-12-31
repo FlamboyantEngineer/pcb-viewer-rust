@@ -89,7 +89,8 @@ pub fn compare(frame: &Frame, a: &Mask, b: &Mask) -> CompareReport {
 ///
 /// # Errors
 ///
-/// Fails on an unknown net, an empty list (`invalid_request`) or a frame that cannot be made.
+/// Fails on an unknown net, an empty list (`invalid_request`), a frame that cannot be made
+/// or a request exceeding [`crate::Limits`].
 pub fn compare_layers(board: &Board, request: &CompareRequest) -> Result<CompareReport> {
     compare_in(&BoardRenderer::new(board), request)
 }
@@ -107,6 +108,7 @@ pub(super) fn compare_in(
         check_choice(kinds, spec.kinds.as_deref())?;
     }
     let frame = on.frame(&request.frame)?;
+    on.limits.check_maps(&frame, 2, request.no_images)?;
     let mask = |spec: &MaskSpec| {
         on.mask(
             &frame,

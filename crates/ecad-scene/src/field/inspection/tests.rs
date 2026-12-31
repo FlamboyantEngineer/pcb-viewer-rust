@@ -141,6 +141,20 @@ fn common_section_follows_the_lowest_visible_id_and_keeps_unassigned_materials_d
     }
 }
 
+fn cell_plane(
+    scene: &Scene3dData,
+    mesh: &CellMesh,
+    shown: &Inspection,
+    plane: &Plane,
+) -> FieldPlane {
+    let field = mesh
+        .field(scene.revision(), shown.info.clone(), shown.samples.clone())
+        .unwrap();
+    FieldPlane::cells(scene, &field, shown.scale.clone(), plane)
+        .unwrap()
+        .unwrap()
+}
+
 #[test]
 fn a_translated_foil_keeps_its_exterior_and_both_section_probes() {
     // PV-FIELD-50.4, PV-FIELD-1.12. At this height the f32 spacing exceeds the foil thickness.
@@ -159,12 +173,7 @@ fn a_translated_foil_keeps_its_exterior_and_both_section_probes() {
     let top = probe(&scene, &pick::bind(&scene, &shown.layers), eye).unwrap();
     assert_eq!(shown.hit(&top).unwrap().side, Some(5));
     assert!((top.world[2] - z - 0.0005).abs() < 1e-8);
-    let field = mesh
-        .field(scene.revision(), shown.info.clone(), shown.samples.clone())
-        .unwrap();
-    let plain = FieldPlane::cells(&scene, &field, shown.scale.clone(), &plane)
-        .unwrap()
-        .unwrap();
+    let plain = cell_plane(&scene, &mesh, &shown, &plane);
     for cut in [Arc::clone(&shown.planes[0]), Arc::new(plain)] {
         let hit = probe(&scene, &pick::bind_planes(&scene, &[cut]), eye).unwrap();
         assert_eq!(hit.sample, Some(SampleId::Cell(0)));
@@ -191,12 +200,7 @@ fn a_distant_section_keeps_its_height_and_width_with_another_cell_at_the_origin(
     let cells = [box_at([0.; 3]), foil];
     let mesh = CellMesh::new(scene.revision(), cells.to_vec()).unwrap();
     let shown = Inspection::new(&scene, &mesh, &[TAG; 2], &options).unwrap();
-    let field = mesh
-        .field(scene.revision(), shown.info.clone(), shown.samples.clone())
-        .unwrap();
-    let plain = FieldPlane::cells(&scene, &field, shown.scale.clone(), &plane)
-        .unwrap()
-        .unwrap();
+    let plain = cell_plane(&scene, &mesh, &shown, &plane);
 
     let nodes = cells
         .into_iter()

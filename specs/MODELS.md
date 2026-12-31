@@ -90,7 +90,8 @@ Sources: `crates/pcb-scene3d/src/{loaders,kicad,step,iges,vrml,archive,gzip}.rs`
 - **3.14** The exponent of a number may be a small `e`, which some writers use though the standard has only `E`.
 - **3.15** A body that an AP242 file has as triangles alone is read too: `TESSELLATED_SOLID`, `TESSELLATED_SHELL` and
   `TESSELLATED_GEOMETRIC_SET` with `TRIANGULATED_FACE`, `TRIANGULATED_SURFACE_SET` and the `COMPLEX_` forms with strips and
-  fans, also within a `REPOSITIONED_TESSELLATED_ITEM`. It has its place, name and colours like any other body. A triangle
+  fans, also within a `REPOSITIONED_TESSELLATED_ITEM`. It has its place, name and colours like any other body. Only points
+  its triangles use belong to each face, even when a whole assembly shares a coordinate list. A triangle
   runs the way the file has it; some writers turn those of reversed faces inwards, which does not show in the
   view. `CUBIC_BEZIER_TRIANGULATED_FACE` is not read.
 - **3.16** Triangles of a body whose exact surfaces are in the file as well are left out, so that nothing is there twice.
@@ -149,7 +150,8 @@ board may read. It needs no file system for the files of the project.
 
 - **8.1** `ModelResolver::resolve` gives the files that can stand for a path of the board, best first: the
   named file, then the other formats of 2.4, each in the project before the library. Each has the path
-  of the board with the extension of the file found.
+  of the board with the extension of the file found. A compound extension such as `.stp.gz`
+  stays together, including when the reader tries other formats.
 - **8.2** In the project a file is found from the board's folder, from the top folder, or by the end of its
   path when only one fits. A path that leaves the top folder finds nothing. Text variables of the
   project are replaced first and never name a folder of the disk.
@@ -175,12 +177,17 @@ The module `archive`. Which container a file has is told by its contents, never 
   When none of these tells, the archive is not supported. Folders and what macOS adds are passed over.
 - **9.3** The files become one: the shape of a file stands where the product that names it stands, each time it is used. The name is
   that of a `DOCUMENT_FILE` or of the `APPLIED_EXTERNAL_IDENTIFICATION_ASSIGNMENT` on it. It is looked up beside
-  the file that has it, then in its compressed form, then in all folders when only one file is called so. Paths resolve
+  the file that has it, then in its compressed form, then in all folders when only one file is called so. The search across folders
+  tries a compressed part after an exact name. Ambiguous matches, absent shape records and referenced parts
+  without shape representations give `Damaged`. A placed child that names a STEP document also needs a link
+  to its shape. A document used only as metadata needs no shape. Paths resolve
   `.` and `..` inside the archive before matching. A missing listed root or an unresolved STEP reference in an assembly
   of several files gives `Damaged` so that a partial assembly cannot be mistaken for the whole. Files outside the archive
-  are never read.
-- **9.4** A cut archive and a wrong checksum are `Damaged`. A password, another packing, ZIP64, a container within a container,
-  and XML are `Unsupported`.
+  are never read. When a part requires AP242, the joined file declares it in the header and its single
+  data section inherits that schema.
+- **9.4** A cut archive and a wrong checksum are `Damaged`. A password, another packing, ZIP64 and XML are `Unsupported`.
+  The one permitted nested container is a compressed part in a STEP assembly. Its packed and unpacked bytes both count
+  towards the assembly's limit. The joined file must fit the same limit. Entity ids that cannot be renumbered give `TooLarge`.
 - **9.5** `archive::pack_step` writes `.stpZ`: a ZIP archive with the one file `<name>.stp`, the form of ISO 10303-21:2016 and of
   the CAx Implementor Forum, which KiCad reads as well. The same file gives the same archive each time.
 

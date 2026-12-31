@@ -253,6 +253,7 @@ fn a_project_gives_qualified_files_and_unambiguous_alternatives() {
             "p/missing.step",
             "a/case.step",
             "p/direct.stpz",
+            "p/model-0.STP.GZ",
             "p/alternate.wrz",
         ]
         .map(String::from),
@@ -263,6 +264,8 @@ fn a_project_gives_qualified_files_and_unambiguous_alternatives() {
         "LOOP": "${LOOP}", "OUT": "/etc"}}"#;
     let resolver = ModelResolver::new(&index).variables(text_variables(project));
     for (path, name, file) in [
+        ("model-0.STP.GZ", "model-0.STP.GZ", "p/model-0.STP.GZ"),
+        ("direct.stp.gz", "direct.stpz", "p/direct.stpz"),
         (
             "${KIPRJMOD}/a/case.step",
             "${KIPRJMOD}/a/case.step",

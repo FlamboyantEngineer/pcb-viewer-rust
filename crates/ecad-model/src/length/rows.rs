@@ -1,5 +1,7 @@
 //! The measurements of a board as rows of a table, each with what it was measured for.
 
+use std::collections::HashSet;
+
 use super::{DiffPairSegment, LayerDelay, NetLengths, PadRef, PadToPad, XSignalLength};
 use crate::board::{Board, DiffPair, LengthRule, NetId, Pad, XSignal};
 
@@ -74,33 +76,41 @@ pub fn rows(board: &Board, kind: RowKind) -> Box<dyn Iterator<Item = Row<'_>> + 
     }
 }
 
-fn nets_of_signal(board: &Board, signal: &XSignalLength, nets: &mut Vec<NetId>) {
-    for [from, _] in &signal.hops {
-        if let Some(net) = board.pads.get(from.pad).and_then(|p| p.net)
-            && !nets.contains(&net)
-        {
-            nets.push(net);
-        }
-    }
+fn signal_nets(board: &Board, signal: &XSignalLength) -> impl Iterator<Item = NetId> {
+    // A hop through a series part can end on a different net, even on the last hop.
+    signal
+        .hops
+        .iter()
+        .flatten()
+        .filter_map(move |p| board.pads.get(p.pad)?.net)
+}
+
+fn rule_nets(board: &Board, rule: &LengthRule) -> impl Iterator<Item = NetId> {
+    let signals = board
+        .lengths
+        .xsignals
+        .iter()
+        .filter(move |s| rule.xsignals.contains(&s.name));
+    rule.nets
+        .iter()
+        .copied()
+        .chain(signals.flat_map(move |s| signal_nets(board, s)))
 }
 
 impl Row<'_> {
-    /// The nets that the row is about, each once. A rule names the nets that the reader found for it.
+    /// The nets that the row is about, each once. A rule includes the nets of its named signals.
     pub fn nets(self, board: &Board) -> Vec<NetId> {
         match self {
             Self::Path(n, _) | Self::Unrouted(n, _) | Self::Skipped(n) => vec![n.net],
             Self::Pair(pair, _) => vec![pair.positive, pair.negative],
             Self::Signal(_, signal) => {
-                let mut nets = Vec::new();
-                nets_of_signal(board, signal, &mut nets);
-                nets
+                let mut seen = HashSet::new();
+                signal_nets(board, signal)
+                    .filter(|&id| seen.insert(id))
+                    .collect()
             }
             Self::Rule(rule) => {
-                let mut nets = rule.nets.clone();
-                let signals = board.lengths.xsignals.iter();
-                for signal in signals.filter(|s| rule.xsignals.contains(&s.name)) {
-                    nets_of_signal(board, signal, &mut nets);
-                }
+                let mut nets: Vec<_> = rule_nets(board, rule).collect();
                 nets.sort_unstable();
                 nets.dedup();
                 nets
@@ -109,12 +119,13 @@ impl Row<'_> {
         }
     }
 
-    /// Whether any of [`Self::nets`] matches, without allocating a list for each path or pair.
+    /// Whether any of [`Self::nets`] matches, without allocating a list.
     pub fn any_net(self, board: &Board, is: impl Fn(NetId) -> bool) -> bool {
         match self {
             Self::Path(n, _) | Self::Unrouted(n, _) | Self::Skipped(n) => is(n.net),
             Self::Pair(pair, _) => is(pair.positive) || is(pair.negative),
-            Self::Signal(..) | Self::Rule(_) => self.nets(board).into_iter().any(is),
+            Self::Signal(_, signal) => signal_nets(board, signal).any(is),
+            Self::Rule(rule) => rule_nets(board, rule).any(is),
             Self::Layer(_) => false,
         }
     }
@@ -159,11 +170,14 @@ impl Row<'_> {
     /// Whether a name in the row contains a text: a part, net, net class, pair, signal, rule or layer. The text is
     /// already in lower case. An empty one is in every row.
     pub fn matches(self, board: &Board, lower: &str) -> bool {
+        if lower.is_empty() {
+            return true;
+        }
         let contains = |s: &str| s.to_lowercase().contains(lower);
         let any = |names: &[String]| names.iter().any(|s| contains(s));
         let on_net = |id: NetId| {
             let net = board.nets.get(id);
-            net.is_some_and(|n| contains(&n.name) || n.class.as_deref().is_some_and(contains))
+            net.is_some_and(|n| contains(&n.name) || n.all_classes().any(contains))
         };
         let own = match self {
             Self::Pair(p, _) => contains(&p.name) || any(&p.classes),
@@ -172,6 +186,6 @@ impl Row<'_> {
             Self::Layer(l) => contains(&l.layer.key()),
             Self::Path(..) | Self::Unrouted(..) | Self::Skipped(_) => false,
         };
-        lower.is_empty() || own || self.references(contains) || self.any_net(board, on_net)
+        own || self.references(contains) || self.any_net(board, on_net)
     }
 }

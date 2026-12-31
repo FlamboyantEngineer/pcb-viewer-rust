@@ -279,13 +279,7 @@ fn the_keys_move_the_3d_camera() {
     let mut press = |key| {
         s.motion(|s| {
             for pressed in [true, false] {
-                s.host.event(Event::Key {
-                    key,
-                    physical_key: None,
-                    pressed,
-                    repeat: false,
-                    modifiers: Modifiers::NONE,
-                });
+                s.host.key(key, pressed);
             }
             s.frame()
         })

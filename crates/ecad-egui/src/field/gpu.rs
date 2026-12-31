@@ -899,24 +899,31 @@ mod tests {
         }
     }
 
+    fn draw<'a>(
+        mesh: &'a CpuMesh,
+        samples: &'a SurfaceSamples,
+        scale: &'a ColorScale,
+    ) -> FieldDraw<'a> {
+        FieldDraw {
+            mesh,
+            samples,
+            scale,
+            lift: (0.0, 0.0),
+            first: false,
+            clip: None,
+            inspect: Inspect::default(),
+            outlines: None,
+        }
+    }
+
     /// The same upload may serve both only when every vertex or texel of it is the same.
     fn shares(a: &SurfaceSamples, b: &SurfaceSamples) -> bool {
         // Two meshes with buffers of their own.
         let meshes = [mesh(), mesh()];
         assert_ne!(BufferKey::of(&meshes[0]), BufferKey::of(&meshes[1]));
         let scale = ColorScale::linear(0.0, 1.0).unwrap();
-        let [a, b] = [(a, &meshes[0]), (b, &meshes[1])].map(|(samples, mesh)| {
-            ValueKey::of(&FieldDraw {
-                mesh,
-                samples,
-                scale: &scale,
-                lift: (0.0, 0.0),
-                first: false,
-                clip: None,
-                inspect: Inspect::default(),
-                outlines: None,
-            })
-        });
+        let [a, b] = [(a, &meshes[0]), (b, &meshes[1])]
+            .map(|(samples, mesh)| ValueKey::of(&draw(mesh, samples, &scale)));
         a == b
     }
 
@@ -928,16 +935,7 @@ mod tests {
         let scale = ColorScale::linear(0.0, 1.0).unwrap();
         let (seen, mut beside) = (mesh(), mesh());
         beside.bounds = ([2.0, 0.0, 0.0], [3.0, 1.0, 0.0]);
-        let draws = [&beside, &seen, &beside].map(|mesh| FieldDraw {
-            mesh,
-            samples: &samples,
-            scale: &scale,
-            lift: (0.0, 0.0),
-            first: false,
-            clip: None,
-            inspect: Inspect::default(),
-            outlines: None,
-        });
+        let draws = [&beside, &seen, &beside].map(|mesh| draw(mesh, &samples, &scale));
         let drawn: Vec<_> = in_view(&draws, &vp).map(|d| d.mesh.bounds).collect();
         assert_eq!(drawn, [seen.bounds]);
     }

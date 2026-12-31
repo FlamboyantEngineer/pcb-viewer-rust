@@ -5,15 +5,15 @@ use std::collections::BTreeSet;
 use crate::{Mask, NetMap};
 
 /// For every pixel, the distance in pixels from its centre to the centre of the nearest
-/// pixel where `target` is set (0 on set pixels, infinite when none is set).
+/// pixel of `mask` equal to `target` (0 there, infinite when none matches).
 /// Felzenszwalb and Huttenlocher's linear-time algorithm.
-pub(crate) fn distance_to(target: &Mask) -> Vec<f32> {
+pub(crate) fn distance_to(mask: &Mask, target: bool) -> Vec<f32> {
     const INF: f32 = 1e20;
-    let (w, h) = (target.width as usize, target.height as usize);
-    let mut d: Vec<f32> = target
+    let (w, h) = (mask.width as usize, mask.height as usize);
+    let mut d: Vec<f32> = mask
         .bits
         .iter()
-        .map(|b| if *b { 0.0 } else { INF })
+        .map(|b| if *b == target { 0.0 } else { INF })
         .collect();
     let n = w.max(h);
     let mut f = vec![0.0f32; n];
@@ -31,19 +31,18 @@ pub(crate) fn distance_to(target: &Mask) -> Vec<f32> {
         }
     }
     for y in 0..h {
-        f[..w].copy_from_slice(&d[y * w..(y + 1) * w]);
-        dt1(&f[..w], &mut out[..w], &mut v, &mut z);
-        d[y * w..(y + 1) * w].copy_from_slice(&out[..w]);
-    }
-    d.iter()
-        .map(|s| {
-            if *s >= INF / 2.0 {
+        let row = &mut d[y * w..(y + 1) * w];
+        f[..w].copy_from_slice(row);
+        dt1(&f[..w], row, &mut v, &mut z);
+        for s in row {
+            *s = if *s >= INF / 2.0 {
                 f32::INFINITY
             } else {
                 s.sqrt()
-            }
-        })
-        .collect()
+            };
+        }
+    }
+    d
 }
 
 /// One-dimensional squared distance transform of sampled function `f`.
@@ -163,16 +162,21 @@ mod tests {
     #[test]
     fn exact_distances() {
         let m = mask(7, 5, &[(1, 1), (6, 4)]);
-        let d = distance_to(&m);
+        let d = distance_to(&m, true);
         assert!(d[7 + 1].abs() < 1e-6);
         assert!((d[4 * 7 + 4] - 2.0).abs() < 1e-6); // (4,4) to (6,4)
         assert!((d[4 * 7 + 1] - 3.0).abs() < 1e-6);
         assert!((d[0] - 2f32.sqrt()).abs() < 1e-6);
         assert!(
-            distance_to(&mask(3, 3, &[]))
+            distance_to(&mask(3, 3, &[]), true)
                 .iter()
                 .all(|v| v.is_infinite())
         );
+        let complement = Mask {
+            bits: m.bits.iter().map(|b| !b).collect(),
+            ..m
+        };
+        assert_eq!(distance_to(&complement, false), d);
     }
 
     #[test]

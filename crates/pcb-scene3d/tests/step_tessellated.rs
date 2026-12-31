@@ -5,6 +5,7 @@ use std::fmt::Write as _;
 
 use ecad_model::board::ModelFormat;
 use pcb_scene3d::edit::{Edit, EditError, Editor, Model, Obstacle, Operation};
+use pcb_scene3d::export::StepAssembly;
 use pcb_scene3d::loaders::{LoadedModel, ModelError};
 use pcb_scene3d::mesh::Mesh;
 use pcb_scene3d::refine;
@@ -64,19 +65,37 @@ fn triangles(model: &LoadedModel) -> usize {
 /// PV-MOD-3.15: strips, fans and lists of numbers, all with the outside out.
 #[test]
 fn a_solid_of_triangles_is_closed_and_the_right_way_around() {
-    let model = read(file("#30", "#30", BOX).as_bytes(), TOLERANCE_MM).unwrap();
+    let solid = file("#30", "#30", BOX);
+    let model = read(solid.as_bytes(), TOLERANCE_MM).unwrap();
     assert_eq!(triangles(&model), 12);
     assert!((volume(&model) - 8.0).abs() < 1e-6, "{}", volume(&model));
-    let list = parts(file("#30", "#30", BOX).as_bytes()).unwrap();
+    let list = parts(solid.as_bytes()).unwrap();
     assert_eq!(list.len(), 1);
     assert_eq!((list[0].id.as_str(), list[0].name.as_str()), ("1", "block"));
     assert_eq!(list[0].color, Some([1.0, 0.0, 0.0, 1.0]));
     // The style of a face goes over that of its body, and painting gives each face one.
-    let one = read(file("#30", "#32", BOX).as_bytes(), TOLERANCE_MM).unwrap();
+    let styled = file("#30", "#32", BOX);
+    let one = read(styled.as_bytes(), TOLERANCE_MM).unwrap();
     assert_eq!(one.materials.len(), 2);
     let blue = [0.0, 0.0, 1.0, 1.0];
-    let painted = recolor(file("#30", "#32", BOX).as_bytes(), &[(&list[0], blue)]).unwrap();
+    let painted = recolor(styled.as_bytes(), &[(&list[0], blue)]).unwrap();
     assert_eq!(parts(&painted).unwrap()[0].color, Some(blue));
+}
+
+#[test]
+fn a_tessellated_shape_with_accuracy_parameters_survives_export() {
+    let text = file("#30", "#30", BOX).replace(
+        "TESSELLATED_SHAPE_REPRESENTATION('',(#30),#2)",
+        "TESSELLATED_SHAPE_REPRESENTATION_WITH_ACCURACY_PARAMETERS('',(#30),#2,())",
+    );
+    let mut assembly = StepAssembly::new("scene");
+    let part = assembly
+        .model_file("box", text.as_bytes(), ModelFormat::Step)
+        .unwrap();
+    assembly.place(None, "box", part, &pcb_scene3d::math::IDENTITY);
+    let model = read(&assembly.finish(), TOLERANCE_MM).unwrap();
+    assert_eq!(triangles(&model), 12);
+    assert!((volume(&model) - 8.0).abs() < 1e-6);
 }
 
 /// PV-MOD-3.15: sets in sets, moved as a whole and one in the other.

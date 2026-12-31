@@ -13,9 +13,6 @@ use crate::loaders::{LoadedModel, ModelError, read_bytes, sniff_format};
 use crate::math::{IDENTITY, Mat4};
 use crate::step::{decode, text};
 
-/// The highest id that a part can have. It leaves ids for what the assembly adds behind the parts.
-const HIGHEST: u64 = u64::MAX / 2;
-
 /// A part of a [`StepAssembly`], which can stand in many places.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct PartId(usize);
@@ -155,14 +152,15 @@ impl StepAssembly {
         if let Some(part) = self.known.get(&key) {
             return Ok(PartId(*part));
         }
+        let bytes = unpacked(bytes)?;
         let format = match format {
-            ModelFormat::Unknown => sniff_format(&unpacked(bytes)?),
+            ModelFormat::Unknown => sniff_format(&bytes),
             format => format,
         };
         let part = match format {
-            ModelFormat::Step => self.step(name, &decode(&unpacked(bytes)?))?,
-            ModelFormat::Iges => self.step(name, &crate::iges::to_step(bytes)?.step)?,
-            _ => self.model(name, &read_bytes(bytes, format)?, &IDENTITY)?,
+            ModelFormat::Step => self.step(name, &decode(&bytes))?,
+            ModelFormat::Iges => self.step(name, &crate::iges::to_step(&bytes)?.step)?,
+            _ => self.model(name, &read_bytes(&bytes, format)?, &IDENTITY)?,
         };
         self.known.insert(key, part.0);
         Ok(part)
@@ -190,7 +188,7 @@ impl StepAssembly {
         }
         let before = (self.out.text.len(), self.out.last);
         let written = write::write(&mut self.out, name, &shapes.bodies, &shapes.faces, false);
-        let Some(shape) = written.shape.filter(|_| self.out.last <= HIGHEST) else {
+        let Some(shape) = written.shape.filter(|_| self.out.last <= text::HIGHEST) else {
             self.out.text.truncate(before.0);
             self.out.last = before.1;
             return None;
@@ -211,7 +209,6 @@ impl StepAssembly {
     /// Takes over all entities of a STEP file with ids of their own.
     fn step(&mut self, name: &str, file: &str) -> Result<PartId, ModelError> {
         let found = text::Found::read(file).ok_or(ModelError::Damaged)?;
-        let is_newer = found.head().to_ascii_uppercase().contains("AP242_");
         let mut products = found.products();
         if products.is_empty() {
             // A file of a shape alone gets the product that an assembly needs.
@@ -221,12 +218,8 @@ impl StepAssembly {
             return Err(ModelError::Empty);
         }
         let shift = self.out.last;
-        let last = shift
-            .checked_add(found.last())
-            .filter(|last| *last <= HIGHEST)
-            .ok_or(ModelError::TooLarge("ids"))?;
-        self.out.last = last;
-        if is_newer {
+        self.out.last = found.shifted_end(shift)?;
+        if found.ap242_schema().is_some() {
             self.out.protocol = Protocol::Ap242;
         }
         for (id, entity) in found.shifted(shift) {

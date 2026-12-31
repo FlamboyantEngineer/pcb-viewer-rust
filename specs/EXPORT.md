@@ -24,6 +24,8 @@ the test modules in the sources.
   Loading a model or adding an empty group leaves the assembly empty.
 - **1.8** `StepAssembly::protocol` chooses between `Protocol::Ap214`, the default, and `Protocol::Ap242`. The shapes and colours
   are the same. A file with a part that came from an AP242 file is always AP242, since the older one has no triangles.
+  This includes an AP242 part within an archive with an older assembly header. The schema declaration sets the protocol,
+  regardless of the product name. Tessellated shapes with accuracy parameters can also stand alone as parts.
   `archive::pack_step` compresses the file (PV-MOD-9.5).
 
 ## PV-EXPORT-2 The board

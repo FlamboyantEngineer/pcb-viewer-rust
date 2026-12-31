@@ -18,13 +18,10 @@ use ecad_egui::scene3d::{Scene3dData, Scene3dEvents, Scene3dView, SceneLayer};
 use ecad_egui::{MeshId, Projection};
 use ecad_field::Transform;
 use ecad_field::geometry::{V3, cross, dot, length, sub};
-use ecad_model::Board;
 use egui::{Key, vec2};
-use pcb_scene3d::loaders::NoModels;
 use pcb_scene3d::math::{mul, rotate_x, rotate_y, rotate_z, translate};
 use pcb_scene3d::mesh::{Mesh, circle};
-use pcb_scene3d::{Material, Scene};
-use shown::Shown;
+use shown::{Shown, solid};
 
 const LEFT: u32 = 1;
 const RIGHT: u32 = 2;
@@ -37,16 +34,6 @@ const HOLE: f64 = 1.6;
 const HOLE_AT: [f64; 2] = [8.0, 4.0];
 /// How far the corner of the tipped block is above the left one.
 const OBLIQUE: f64 = 0.7;
-
-fn solid(mesh: Mesh) -> Scene3dData {
-    let metal = Material::from_srgb_f32("metal", [0.7, 0.7, 0.75, 1.0], 0.9, 0.3);
-    let scene = Scene {
-        materials: vec![metal],
-        meshes: vec![mesh],
-        ..Scene::default()
-    };
-    Scene3dData::from_scene(&scene, &Board::default(), &mut NoModels)
-}
 
 fn rectangle(x: f64, y: f64) -> Vec<[f64; 2]> {
     let (x, y) = (x / 2.0, y / 2.0);

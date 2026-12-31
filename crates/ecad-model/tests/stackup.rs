@@ -525,6 +525,10 @@ fn what_a_format_leaves_out_is_known_before_and_after() {
 fn material_names_differ_by_letters_and_digits_only() {
     assert!(same_material("RO 4350-B", "ro4350b"));
     assert!(!same_material("FR408", "FR-4"));
+    assert!(same_material("Époxy_2", "é POXY-2"));
+    // A lowercase mapping may expand to more than one character.
+    assert!(same_material("İ-1", "İ1"));
+    assert!(!same_material("İ-1", "i1"));
 }
 
 /// PV-BOARD-11.9

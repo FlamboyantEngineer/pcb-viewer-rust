@@ -354,7 +354,7 @@ pub(super) fn crosstalk_in(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::raster::tests::slot_board;
+    use crate::raster::tests::{frame_spec_20, slot_board};
     use ecad_model::board::{Net, Track};
     use ecad_model::geometry::{Point, Shape, mm};
 
@@ -428,12 +428,7 @@ mod tests {
         below.layer = Layer::BOTTOM_COPPER;
         below.net = Some(1);
         b.tracks.push(below);
-        let frame = FrameSpec {
-            px_per_mm: Some(20.0),
-            max_width: 2000,
-            max_height: 2000,
-            ..FrameSpec::default()
-        };
+        let frame = frame_spec_20();
         let lower = crate::layer_mask(
             &b,
             &Frame::for_board(&b, &frame).unwrap(),
@@ -475,12 +470,7 @@ mod tests {
             )
         });
         let req = CrosstalkRequest {
-            frame: FrameSpec {
-                px_per_mm: Some(20.0),
-                max_width: 2000,
-                max_height: 2000,
-                ..FrameSpec::default()
-            },
+            frame: frame_spec_20(),
             ..CrosstalkRequest::default()
         };
         let r = crosstalk(&b, &req).unwrap();

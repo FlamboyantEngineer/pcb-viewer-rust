@@ -303,6 +303,35 @@ fn a_part_is_compared_with_its_library() {
 }
 
 #[test]
+fn paste_ratios_compare_by_the_opening_on_both_axes() {
+    // PV-PRJ-9.2
+    for paste in [[true, false], [false, true]] {
+        let mut a = Board::new(2);
+        a.pads.push(Pad {
+            shape: PadShape::Rect,
+            size: Size::new(mm(2.0), mm(1.0)),
+            paste,
+            paste_margin_ratio: Some(-0.1),
+            ..Pad::default()
+        });
+        let mut b = a.clone();
+        b.pads[0].paste_margin_ratio = Some(-0.05);
+        assert_eq!(compare_footprints(&a, &b, 1000).len(), 1);
+        b.pads[0].paste_margin_ratio = None;
+        // A library can leave the paste setting to the board.
+        assert_eq!(compare_footprints(&a, &b, 1000), []);
+        // The same shrink on X, but twice the shrink on Y.
+        b.pads[0].paste_margin = Some(-mm(0.2));
+        assert_eq!(compare_footprints(&a, &b, 1000).len(), 1);
+        // On a square pad the distance and the ratio agree on both axes.
+        a.pads[0].paste_margin = Some(0);
+        a.pads[0].size.height = mm(2.0);
+        b.pads[0].size = a.pads[0].size;
+        assert_eq!(compare_footprints(&a, &b, 1000), []);
+    }
+}
+
+#[test]
 fn missing_via_lands_match_only_on_the_same_copper_layer() {
     // PV-PRJ-9.2
     let mut a = Board::new(4);

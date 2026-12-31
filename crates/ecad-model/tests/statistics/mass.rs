@@ -16,7 +16,7 @@ use ecad_model::statistics::mass::{
 };
 use ecad_model::statistics::{DetailOptions, Measurements, Provenance, StatisticsOptions};
 
-use crate::common::{BOTTOM, MASK, TOP, at, disc, entry, land, rect};
+use crate::common::{BOTTOM, MASK, TOP, at, disc, entry, land, rect, round_hole};
 
 /// A dielectric of 2 g/cm³ and 1 J/(g·K).
 fn laminate(thickness: f64) -> StackEntry {
@@ -189,15 +189,7 @@ fn walls_of_holes_are_copper_of_their_kind() {
 #[test]
 fn the_plating_lies_inside_a_drilled_diameter() {
     let mut b = board();
-    b.holes.push(Hole {
-        position: at(15.0, 5.0),
-        drill: Drill {
-            diameter: mm(0.4),
-            plated: true,
-            ..Drill::default()
-        },
-        ..Hole::default()
-    });
+    b.holes.push(round_hole(15.0, 5.0, 0.4, true));
     b.fabrication.holes.push(HoleRecord {
         basis: DiameterBasis::Drilled,
         finished: Some(mm(0.3)),
@@ -656,17 +648,18 @@ fn permanent_coatings_are_in_the_finished_board() {
     );
 }
 
+fn add_bottom_mask(b: &mut Board) {
+    let layer = Layer::SolderMask(Side::Bottom);
+    b.layers.push(LayerInfo::new(layer, "B.Mask"));
+    b.stackup
+        .push(entry(StackMaterial::SolderMask, Some(layer), 0.02));
+}
+
 /// PV-STAT-21.8, 21.10: the finish of the bottom lies below the copper there.
 #[test]
 fn the_finish_of_the_bottom_hangs_below_it() {
     let mut b = coated();
-    b.layers
-        .push(LayerInfo::new(Layer::SolderMask(Side::Bottom), "B.Mask"));
-    b.stackup.push(entry(
-        StackMaterial::SolderMask,
-        Some(Layer::SolderMask(Side::Bottom)),
-        0.02,
-    ));
+    add_bottom_mask(&mut b);
     b.pads[0].copper = None;
     b.pads[0].mask = [true, true];
     b.finish_layers.swap(0, 1);
@@ -786,13 +779,7 @@ fn what_is_not_there_is_not_missing() {
     }
     // A film that has no figures, on no copper: the bottom has none.
     b.finish_layers[1] = Some(SurfaceFinish::default());
-    b.layers
-        .push(LayerInfo::new(Layer::SolderMask(Side::Bottom), "B.Mask"));
-    b.stackup.push(entry(
-        StackMaterial::SolderMask,
-        Some(Layer::SolderMask(Side::Bottom)),
-        0.02,
-    ));
+    add_bottom_mask(&mut b);
     assert!(mass(&b).surface_finish.is_none());
     b.finish = Some("OSP".to_owned());
     assert!(mass(&b).surface_finish.is_some());
@@ -989,13 +976,8 @@ fn a_back_drill_takes_the_wall_away() {
     // The inner layer is copper around the hole, and the outer ones have none.
     assert!((volume(&b) - ring * 1.2).abs() < 1e-5);
     b.holes.push(Hole {
-        position: at(15.0, 5.0),
-        drill: Drill {
-            diameter: mm(0.8),
-            ..Drill::default()
-        },
         span: Some(LayerSpan::on(BOTTOM)),
-        ..Hole::default()
+        ..round_hole(15.0, 5.0, 0.8, false)
     });
     assert!((volume(&b) - ring * 0.6).abs() < 1e-5);
 }
@@ -1023,15 +1005,7 @@ fn a_hole_of_unknown_plating_has_unknown_copper() {
     let mut b = board();
     b.plating.hole_wall = Some(mm(0.02));
     for plated in [true, false] {
-        b.holes = vec![Hole {
-            position: at(15.0, 5.0),
-            drill: Drill {
-                diameter: mm(0.4),
-                plated,
-                ..Drill::default()
-            },
-            ..Hole::default()
-        }];
+        b.holes = vec![round_hole(15.0, 5.0, 0.4, plated)];
         b.fabrication.holes = vec![HoleRecord::new(Owner::Hole(0))];
         let m = mass(&b);
         assert_eq!(m.interconnects.len(), 1);
@@ -1214,14 +1188,7 @@ fn a_closed_hole_has_no_finish_inside() {
     // An unplated hole has no copper to finish, and bare copper is no finish.
     let mut b = finished_via();
     b.vias.clear();
-    b.holes.push(Hole {
-        position: at(15.0, 7.0),
-        drill: Drill {
-            diameter: mm(0.4),
-            ..Drill::default()
-        },
-        ..Hole::default()
-    });
+    b.holes.push(round_hole(15.0, 7.0, 0.4, false));
     assert_eq!(volume(&b), None);
     let mut b = finished_via();
     b.finish_layers = [None, None];
@@ -1297,15 +1264,7 @@ fn unknown_finish_on_a_wall_leaves_the_totals_open() {
     let mut b = board();
     b.plating.hole_wall = Some(mm(0.02));
     b.finish = Some("ENIG".to_owned());
-    b.holes.push(Hole {
-        position: at(15.0, 5.0),
-        drill: Drill {
-            diameter: mm(0.4),
-            plated: true,
-            ..Drill::default()
-        },
-        ..Hole::default()
-    });
+    b.holes.push(round_hole(15.0, 5.0, 0.4, true));
     check(&b);
     b.fabrication.holes = vec![HoleRecord {
         plating: Evidence::Stated,
@@ -1394,15 +1353,7 @@ fn the_finish_does_not_depend_on_the_order() {
 fn finished_hole(record: &HoleRecord) -> Board {
     let mut b = finished_via();
     b.vias.clear();
-    b.holes.push(Hole {
-        position: at(15.0, 7.0),
-        drill: Drill {
-            diameter: mm(0.4),
-            plated: true,
-            ..Drill::default()
-        },
-        ..Hole::default()
-    });
+    b.holes.push(round_hole(15.0, 7.0, 0.4, true));
     b.fabrication.holes = vec![HoleRecord {
         basis: DiameterBasis::Finished,
         function: Some(HoleFunction::Via),

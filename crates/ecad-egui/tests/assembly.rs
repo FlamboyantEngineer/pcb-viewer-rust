@@ -26,7 +26,7 @@ use ecad_model::Board;
 use ecad_model::board::{Component, Drill, Hole, Pad, Track};
 use ecad_model::geometry::{Contour, Size, mm};
 use ecad_model::layer::{Layer, LayerSpan};
-use egui::{Event, Key, Modifiers, Pos2, Vec2, vec2};
+use egui::{Key, Pos2, Vec2, vec2};
 use fixture::p;
 use pcb_scene3d::loaders::NoModels;
 use pcb_scene3d::mesh::{Mesh, circle};
@@ -1021,13 +1021,7 @@ fn escape_in_a_text_field_belongs_to_the_field() {
     frame(&mut shown, true);
     frame(&mut shown, false);
     for is_open in [true, false] {
-        shown.harness.event(Event::Key {
-            key: Key::Escape,
-            physical_key: None,
-            pressed: true,
-            repeat: false,
-            modifiers: Modifiers::NONE,
-        });
+        shown.harness.key(Key::Escape, true);
         frame(&mut shown, false);
         assert_eq!(shown.view.align_state().is_some(), is_open);
     }

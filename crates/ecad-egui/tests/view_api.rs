@@ -176,13 +176,7 @@ fn a_host_key_reaches_a_clicked_view() {
     h.event(Event::PointerGone);
     show(&mut h, &mut v, &[]);
     for key in [Key::F, Key::Space] {
-        h.event(Event::Key {
-            key,
-            physical_key: None,
-            pressed: true,
-            repeat: false,
-            modifiers: Modifiers::NONE,
-        });
+        h.key(key, true);
     }
     let ev = show(&mut h, &mut v, &[]);
     let response = ev.response.expect("a response");
@@ -558,13 +552,7 @@ fn a_host_keeps_gestures_for_itself() {
     v.gestures.keys = false;
     v.gestures.wheel = false;
     for _ in 0..3 {
-        h.event(Event::Key {
-            key: Key::ArrowRight,
-            physical_key: None,
-            pressed: true,
-            repeat: false,
-            modifiers: Modifiers::NONE,
-        });
+        h.key(Key::ArrowRight, true);
         h.zoom(1.5);
         let events = show(&mut h, &mut v, &[]);
         assert!(events.response.unwrap().has_focus(), "the arrow stays here");

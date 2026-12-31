@@ -398,6 +398,14 @@ impl OrbitCamera {
 pub fn ray_box(o: [f32; 3], d: [f32; 3], b: &([f32; 3], [f32; 3])) -> Option<(f32, f32)> {
     let (mut t0, mut t1) = (0.0f32, f32::INFINITY);
     for i in 0..3 {
+        // On a face, multiplying its zero offset by the reciprocal of -0
+        // would lose the interval in this axis.
+        if d[i] == 0.0 {
+            if !(b.0[i]..=b.1[i]).contains(&o[i]) {
+                return None;
+            }
+            continue;
+        }
         let inv = 1.0 / d[i];
         let (mut a, mut c) = ((b.0[i] - o[i]) * inv, (b.1[i] - o[i]) * inv);
         if a > c {
@@ -702,6 +710,18 @@ mod tests {
             // Even zoomed in past a box, a click still finds it.
             let (o, d) = c.ray([0.0, 0.0], 1.6);
             assert!(ray_box(o, d, &([0.0, -5.0, -2.0], [6.0, 1.0, 4.0])).is_some());
+        }
+    }
+
+    #[test]
+    fn a_ray_on_either_face_of_the_box_accepts_both_signs_of_zero() {
+        let bounds = ([-1.0; 3], [1.0; 3]);
+        for zero in [0.0, -0.0] {
+            let at = |x| ray_box([x, 0.0, 5.0], [zero, 0.0, -2.0], &bounds);
+            for side in [-1.0, 1.0] {
+                assert_eq!(at(side), Some((2.0, 3.0)));
+                assert_eq!(at(side * 1.01), None);
+            }
         }
     }
 

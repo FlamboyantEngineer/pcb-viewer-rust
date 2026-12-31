@@ -372,6 +372,38 @@ fn a_pad_inside_a_larger_one_of_its_number_has_no_label() {
     assert_eq!(labelled, [0, 3, 4]);
 }
 
+/// PV-DRAW-7.2: the two small lands exchange places on top. Only the one at x = 7 needs a label.
+#[test]
+fn duplicate_pad_labels_follow_the_rotated_offset_on_each_layer() {
+    let mut b = board();
+    b.pads[0].copper = Some(LayerSpan::THROUGH);
+    for (x, offset) in [(4.0, -3.0), (7.0, 3.0)] {
+        let mut small = pad("1", x, Side::Top, 0);
+        small.copper = Some(LayerSpan::THROUGH);
+        small.rotation = 90.0;
+        small.size = Size::new(mm(0.5), mm(0.5));
+        let mut top = small.own_copper();
+        top.offset = Point::from_mm(0.0, offset);
+        small.layer_overrides.push((Layer::TOP_COPPER, top));
+        b.pads.push(small);
+    }
+    let labels = |layer| {
+        pad_labels(&b, layer)
+            .into_iter()
+            .filter(|l| l.number == "1")
+            .map(|l| (l.pad, l.center))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        labels(Layer::TOP_COPPER),
+        [(0, [4.0, 5.0]), (2, [7.0, 5.0])]
+    );
+    assert_eq!(
+        labels(Layer::BOTTOM_COPPER),
+        [(0, [4.0, 5.0]), (3, [7.0, 5.0])]
+    );
+}
+
 /// PV-DRAW-7.3: the lines of a label fit its pad and drop out when they would be too small.
 #[test]
 fn label_lines_fit_the_pad_or_drop_out() {
@@ -392,6 +424,8 @@ fn label_lines_fit_the_pad_or_drop_out() {
         ["37"]
     );
     assert_eq!(texts(label("37", None, 7.0), 9.0), [""; 0]);
+    assert_eq!(label("37", None, 40.0).lines(9.0, 8.0).len(), 0);
+    assert_eq!(label("37", None, 40.0).lines(0.0, 0.0).len(), 0);
     let room = 40.0;
     let lines = label("37", Some("GND"), room).lines(9.0, 16.0);
     assert!(lines[0].below < 0.0 && lines[1].below > 0.0);

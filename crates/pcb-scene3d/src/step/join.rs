@@ -12,11 +12,8 @@ use ecad_model::board::ModelFormat;
 use super::exchange::{self, Parameter};
 use super::text::Found;
 use super::{Index, args, as_ref, decode, refs};
-use crate::archive::{is_packed, normalized};
+use crate::archive::normalized;
 use crate::loaders::ModelError;
-
-/// Ids that are left for what stands behind the files.
-const HIGHEST: u64 = u64::MAX / 2;
 
 /// The bytes of each file by its number, with its shapes that are in others and the numbers of these.
 type Files = BTreeMap<usize, (Vec<u8>, Vec<(u64, usize)>)>;
@@ -37,6 +34,7 @@ struct Reference {
 pub(crate) fn join(
     names: &[&str],
     roots: usize,
+    limit: usize,
     mut read: impl FnMut(usize) -> Result<Vec<u8>, ModelError>,
 ) -> Result<Vec<u8>, ModelError> {
     let mut files: Files = BTreeMap::new();
@@ -49,10 +47,7 @@ pub(crate) fn join(
         if files.contains_key(&at) {
             continue;
         }
-        let mut bytes = read(at)?;
-        if is_packed(&bytes) {
-            bytes = crate::archive::unpacked(&bytes)?.into_owned();
-        }
+        let bytes = read(at)?;
         let mut named = Vec::new();
         for Reference { shape, path } in references(&decode(&bytes))? {
             if let Some(to) = find(names, names[at], &path).filter(|to| *to != at) {
@@ -81,17 +76,24 @@ pub(crate) fn join(
     } else {
         Some(0)
     };
-    write(&files, first.unwrap_or(0))
+    write(&files, first.unwrap_or(0), &inner, limit)
 }
 
 /// The files behind each other, with the header of the first.
-fn write(files: &Files, first: usize) -> Result<Vec<u8>, ModelError> {
-    let is_inner = |at: usize| {
-        files
-            .values()
-            .any(|(_, named)| named.iter().any(|n| n.1 == at))
+fn write(
+    files: &Files,
+    first: usize,
+    inner: &BTreeSet<usize>,
+    limit: usize,
+) -> Result<Vec<u8>, ModelError> {
+    // Relationships and longer ids can make the result larger than all its inputs.
+    let check = |text: &str| {
+        (text.len() <= limit)
+            .then_some(())
+            .ok_or(ModelError::TooLarge("uncompressed size"))
     };
     let mut out = String::new();
+    let mut older_schema = None;
     let mut last = 0_u64;
     let mut shifts = HashMap::new();
     // The shapes of each file, by the ids that they have now.
@@ -103,30 +105,44 @@ fn write(files: &Files, first: usize) -> Result<Vec<u8>, ModelError> {
         };
         let text = decode(bytes);
         let found = Found::read(&text).ok_or(ModelError::Damaged)?;
+        let end = found.shifted_end(last)?;
         if at == first {
-            out.push_str(found.head());
+            out.push_str(found.head);
+            if found.ap242_schema().is_none() {
+                older_schema = found.schema.as_ref().map(|s| s.span.clone());
+            }
+        } else if let Some(newer) = found.ap242_schema()
+            && let Some(older) = older_schema.take()
+        {
+            // The joined file has one section. Let it inherit the new schema
+            // instead of naming the old one a second time in DATA.
+            if let Some(section) = exchange::data_arguments(&out, older.end) {
+                out.replace_range(section, "");
+            }
+            out.replace_range(older, newer);
         }
         let mut own: Vec<u64> = found.products().into_iter().map(|(_, s)| s).collect();
         // The product of the file is the one of the assembly that names it, which has the shape already.
-        let doubled = if is_inner(at) {
+        let doubled = if inner.contains(&at) {
             found.definitions_of(&own)
         } else {
             BTreeSet::new()
         };
         if own.is_empty() {
             own = found.shapes().collect();
+            if own.is_empty() && inner.contains(&at) {
+                return Err(ModelError::Damaged);
+            }
         }
         for (id, entity) in found.shifted(last) {
             if !doubled.contains(&(id - last)) {
                 let _ = writeln!(out, "#{id}={entity};");
+                check(&out)?;
             }
         }
         shapes.insert(at, own.into_iter().map(|s| s + last).collect());
         shifts.insert(at, last);
-        last = last
-            .checked_add(found.last())
-            .filter(|last| *last <= HIGHEST)
-            .ok_or(ModelError::TooLarge("ids"))?;
+        last = end;
     }
     for (at, (_, named)) in files {
         for (shape, to) in named {
@@ -137,43 +153,44 @@ fn write(files: &Files, first: usize) -> Result<Vec<u8>, ModelError> {
                     out,
                     "#{last}=SHAPE_REPRESENTATION_RELATIONSHIP('','',#{shape},#{other});"
                 );
+                check(&out)?;
             }
         }
     }
     out.push_str("ENDSEC;\nEND-ISO-10303-21;\n");
+    check(&out)?;
     Ok(out.into_bytes())
+}
+
+/// An assembly may refer to the plain file even when its part is compressed.
+fn plain(name: &str) -> &str {
+    if let Some((stem, ext)) = name.rsplit_once('.')
+        && ext.eq_ignore_ascii_case("gz")
+    {
+        return stem;
+    }
+    name.strip_suffix(['z', 'Z']).unwrap_or(name)
 }
 
 /// The file that a path in the file `from` means: the one there, or else the one with that name wherever it is.
 fn find(names: &[&str], from: &str, path: &str) -> Option<usize> {
+    fn filename(path: &str) -> &str {
+        path.rsplit('/').next().unwrap_or_default()
+    }
     let path = path.replace('\\', "/");
     let folder = from.rfind('/').map_or("", |end| &from[..=end]);
     let there = normalized(&format!("{folder}{path}"))?;
-    let is_packed_form = |name: &str| {
-        // References name the plain file also where it is compressed.
-        let plain = |n: &str| {
-            let n = n.to_ascii_lowercase();
-            n.strip_suffix(".gz").map_or_else(
-                || n.strip_suffix('z').map_or(n.clone(), str::to_owned),
-                str::to_owned,
-            )
-        };
-        plain(name) == plain(&there)
-    };
-    let last = |name: &str| {
-        name.rsplit('/')
-            .next()
-            .unwrap_or_default()
-            .to_ascii_lowercase()
-    };
-    names
-        .iter()
-        .position(|n| n.eq_ignore_ascii_case(&there))
-        .or_else(|| names.iter().position(|n| is_packed_form(n)))
-        .or_else(|| {
-            let mut same = (0..names.len()).filter(|i| last(names[*i]) == last(&path));
-            same.next().filter(|_| same.next().is_none())
-        })
+    // Only move to a weaker match if none exist at this level. Two parts
+    // with the same spelling must not be selected by ZIP directory order.
+    let keys: [fn(&str) -> &str; 4] = [|path| path, plain, filename, |p| plain(filename(p))];
+    for key in keys {
+        let wanted = key(&there);
+        let mut matches = (0..names.len()).filter(|&i| key(names[i]).eq_ignore_ascii_case(wanted));
+        if let Some(first) = matches.next() {
+            return matches.next().is_none().then_some(first);
+        }
+    }
+    None
 }
 
 fn text(p: Option<&Parameter>) -> Option<&str> {
@@ -222,6 +239,13 @@ fn references(file: &str) -> Result<Vec<Reference>, ModelError> {
                 "PRODUCT_DEFINITION_WITH_ASSOCIATED_DOCUMENTS" => {
                     if let Some(version) = id_at(r, 2) {
                         contents.entry(version).or_default().extend(listed(r, 4));
+                    }
+                }
+                "NEXT_ASSEMBLY_USAGE_OCCURRENCE" => {
+                    // A placed child needs a shape link. A document can also be a
+                    // product of its own, with no placement and no shape.
+                    if let Some(child) = id_at(r, 4) {
+                        shapes.entry(child).or_default();
                     }
                 }
                 "SHAPE_DEFINITION_REPRESENTATION" => {
@@ -287,22 +311,38 @@ fn references(file: &str) -> Result<Vec<Reference>, ModelError> {
                 }
                 _ => continue,
             };
-            for shape in products.iter().filter_map(|p| shapes.get(p)).flatten() {
-                found.extend(documents.iter().map(|d| (*shape, *d)));
+            for linked in products.iter().filter_map(|p| shapes.get(p)) {
+                if linked.is_empty()
+                    && documents.iter().filter_map(|d| paths.get(d)).any(|path| {
+                        ModelFormat::from_path(&super::parts::decoded(path)) == ModelFormat::Step
+                    })
+                {
+                    return Err(ModelError::Damaged);
+                }
+                for shape in linked {
+                    found.extend(documents.iter().map(|d| (*shape, *d)));
+                }
             }
         }
     }
     // The document of a product whose shape is here is another form of it, such as the file of a CAD program.
-    let is_bare = |shape: u64| {
-        let records = index.records.get(&shape).copied().unwrap_or_default();
+    let mut named = Vec::new();
+    for (shape, document) in found {
+        let Some(path) = paths.get(&document) else {
+            continue;
+        };
+        let path = super::parts::decoded(path);
+        let Some(records) = index.records.get(&shape) else {
+            if ModelFormat::from_path(&path) == ModelFormat::Step {
+                return Err(ModelError::Damaged);
+            }
+            continue;
+        };
         let items = records.iter().filter(|r| super::is_representation(r));
         let mut items = items.flat_map(|r| listed(r, 1));
-        items.all(|i| index.record(i, "AXIS2_PLACEMENT_3D").is_some())
-    };
-    let named = found.into_iter().filter(|(shape, _)| is_bare(*shape));
-    let named = named.filter_map(|(shape, document)| {
-        let path = super::parts::decoded(paths.get(&document)?);
-        Some(Reference { shape, path })
-    });
-    Ok(named.collect())
+        if items.all(|i| index.record(i, "AXIS2_PLACEMENT_3D").is_some()) {
+            named.push(Reference { shape, path });
+        }
+    }
+    Ok(named)
 }

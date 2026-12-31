@@ -58,8 +58,8 @@ struct Item<'a> {
     /// A list for each layer or hole.
     lines: Vec<Vec<Vec<Point>>>,
     bounds: BBox,
-    /// Expansions of mask and paste, where the source gives them.
-    margins: [Option<Coord>; 2],
+    /// Keep the source for comparing openings only when both specify margins.
+    pad: Option<&'a Pad>,
 }
 
 impl<'a> Item<'a> {
@@ -69,7 +69,7 @@ impl<'a> Item<'a> {
             look,
             bounds: lines.iter().flatten().flatten().copied().collect(),
             lines,
-            margins: [None; 2],
+            pad: None,
         }
     }
 
@@ -82,19 +82,46 @@ impl<'a> Item<'a> {
 
     fn is_same(&self, other: &Self, tolerance: f64) -> bool {
         let close = |a: Point, b: Point| a.distance(b) <= 2.0 * tolerance;
-        let margins = std::iter::zip(self.margins, other.margins);
         self.look == other.look
             && close(self.bounds.min, other.bounds.min)
             && close(self.bounds.max, other.bounds.max)
             && self.lines.len() == other.lines.len()
-            && std::iter::zip(&self.lines, &other.lines)
-                .all(|(a, b)| lies_on(a, b, tolerance) && lies_on(b, a, tolerance))
-            && margins.into_iter().all(|pair| match pair {
-                (Some(a), Some(b)) => a.abs_diff(b) as f64 <= tolerance,
-                // A library often leaves to the board what a placed part has from its rules.
-                (None, _) | (_, None) => true,
-            })
+            && std::iter::zip(&self.lines, &other.lines).all(|(a, b)| same_lines(a, b, tolerance))
+            && self
+                .pad
+                .zip(other.pad)
+                .is_none_or(|(a, b)| same_margins(a, b, tolerance))
     }
+}
+
+fn same_margins(a: &Pad, b: &Pad, tolerance: f64) -> bool {
+    // A library often leaves to the board what a placed part has from its rules.
+    let close = |a: Option<Coord>, b| {
+        a.zip(b)
+            .is_none_or(|(x, y)| x.abs_diff(y) as f64 <= tolerance)
+    };
+    if !close(a.mask_margin, b.mask_margin) {
+        return false;
+    }
+    if a.paste == [false; 2] || (a.paste_margin_ratio.is_none() && b.paste_margin_ratio.is_none()) {
+        return close(a.paste_margin, b.paste_margin);
+    }
+    // A ratio acts on each local axis. Compare the resulting openings so a
+    // rotated pad or a reader that folded the ratio into a distance can match.
+    let specified = |p: &Pad| p.paste_margin.is_some() || p.paste_margin_ratio.is_some();
+    !specified(a)
+        || !specified(b)
+        || [Side::Top, Side::Bottom].into_iter().all(|side| {
+            same_lines(
+                &rings(&a.paste_polygons(side)),
+                &rings(&b.paste_polygons(side)),
+                tolerance,
+            )
+        })
+}
+
+fn same_lines(a: &[Vec<Point>], b: &[Vec<Point>], tolerance: f64) -> bool {
+    a == b || (lies_on(a, b, tolerance) && lies_on(b, a, tolerance))
 }
 
 /// Whether every corner of `lines` is on one of the lines `on`.
@@ -147,7 +174,7 @@ fn pad<'a>(index: usize, pad: &'a Pad, layers: &[Layer]) -> Item<'a> {
         lines.push(vec![vec![pad.position]]);
     }
     Item {
-        margins: [pad.mask_margin, pad.paste_margin],
+        pad: Some(pad),
         ..Item::new(Owner::Pad(index), look, lines)
     }
 }
@@ -200,7 +227,7 @@ fn items<'a>(footprint: &'a Board, layers: &[Layer]) -> impl Iterator<Item = Ite
 /// Points may be off by `tolerance`, which should be 1 µm or more: a turned part is rounded, and curves are compared by
 /// their chords. It does not matter in which order things are, where an outline begins, which way it goes or that a
 /// slot is turned by half. Texts and 3D models are not compared, since a part keeps its own, and neither are the fills
-/// of zones. Expansions of mask and paste count when both give them.
+/// of zones. Expansions of mask and paste count when both give them, including paste ratios on either axis.
 ///
 /// ```
 /// use ecad_model::{Point, Side, board::{Board, Component, Pad}, geometry::mm};
