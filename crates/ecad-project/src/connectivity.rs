@@ -133,6 +133,9 @@ pub(super) struct Notes {
     pub(super) bus_cut: bool,
     /// Whether sheet paths in net names were shortened.
     pub(super) path_cut: bool,
+    /// For each label or directive with properties of its own on a bus, as (instance, label): a pin on each net of the
+    /// bus.
+    pub(super) on_buses: BTreeMap<(usize, usize), Vec<PinRef>>,
 }
 
 /// Longest sheet path in a net name, in bytes. A longer one is replaced by the number of the
@@ -658,6 +661,13 @@ fn nets_by(schematic: &Schematic, rules: NetRules, notes: &mut Notes) -> Vec<Sch
     for (pin, n) in &pin_nodes {
         groups.entry(uf.find(*n)).or_default().push(*pin);
     }
+    for (label, nodes) in buses.noted() {
+        let mut roots: Vec<_> = nodes.into_iter().map(|n| uf.find(n)).collect();
+        roots.sort_unstable();
+        roots.dedup();
+        let pins = roots.iter().filter_map(|root| groups.get(root)?.first());
+        notes.on_buses.entry(label).or_default().extend(pins);
+    }
     let mut wires_of: HashMap<usize, Vec<(usize, usize)>> = HashMap::new();
     for (w, n) in wire_nodes {
         wires_of.entry(uf.find(n)).or_default().push(w);
@@ -789,7 +799,7 @@ impl PathBudget<'_> {
 }
 
 /// Whether a pin belongs to a supply symbol or another symbol that is no part (`#FLG1`).
-fn is_virtual(schematic: &Schematic, instances: &[SheetInstance], p: &PinRef) -> bool {
+pub(crate) fn is_virtual(schematic: &Schematic, instances: &[SheetInstance], p: &PinRef) -> bool {
     let inst = &instances[p.instance];
     let sym = &schematic.sheets[inst.sheet].symbols[p.symbol];
     sym.power || sym.designator_in(&inst.path).starts_with('#')

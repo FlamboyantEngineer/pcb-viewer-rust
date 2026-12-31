@@ -1,0 +1,1852 @@
+{
+  "source": {
+    "format": "ki_cad",
+    "file_name": "test",
+    "version": null,
+    "generator": null
+  },
+  "board": {
+    "thickness": 0,
+    "stackup": [],
+    "layers": [],
+    "copper_layer_count": 0,
+    "outlines": [],
+    "cutouts": [],
+    "nets": [
+      {
+        "name": "PWM",
+        "class": null
+      },
+      {
+        "name": "FAULT",
+        "class": null
+      },
+      {
+        "name": "MODE",
+        "class": null
+      },
+      {
+        "name": "GND",
+        "class": null
+      },
+      {
+        "name": "SENSE_PCB",
+        "class": null
+      },
+      {
+        "name": "OUT1",
+        "class": null
+      },
+      {
+        "name": "OUT2",
+        "class": null
+      }
+    ],
+    "components": [
+      {
+        "designator": "U1",
+        "value": "",
+        "footprint": "",
+        "library": null,
+        "position": {
+          "x": 0,
+          "y": 0
+        },
+        "rotation": 0.0,
+        "side": "top",
+        "properties": {},
+        "models": [],
+        "height": null,
+        "exclude_from_bom": false,
+        "do_not_populate": false,
+        "uid": null,
+        "board_only": false
+      },
+      {
+        "designator": "U2",
+        "value": "",
+        "footprint": "",
+        "library": null,
+        "position": {
+          "x": 0,
+          "y": 0
+        },
+        "rotation": 0.0,
+        "side": "top",
+        "properties": {},
+        "models": [],
+        "height": null,
+        "exclude_from_bom": false,
+        "do_not_populate": false,
+        "uid": null,
+        "board_only": false
+      },
+      {
+        "designator": "U3",
+        "value": "",
+        "footprint": "",
+        "library": null,
+        "position": {
+          "x": 0,
+          "y": 0
+        },
+        "rotation": 0.0,
+        "side": "top",
+        "properties": {},
+        "models": [],
+        "height": null,
+        "exclude_from_bom": false,
+        "do_not_populate": false,
+        "uid": null,
+        "board_only": false
+      },
+      {
+        "designator": "R1",
+        "value": "",
+        "footprint": "",
+        "library": null,
+        "position": {
+          "x": 0,
+          "y": 0
+        },
+        "rotation": 0.0,
+        "side": "top",
+        "properties": {},
+        "models": [],
+        "height": null,
+        "exclude_from_bom": false,
+        "do_not_populate": false,
+        "uid": null,
+        "board_only": false
+      },
+      {
+        "designator": "Q1",
+        "value": "",
+        "footprint": "",
+        "library": null,
+        "position": {
+          "x": 0,
+          "y": 0
+        },
+        "rotation": 0.0,
+        "side": "top",
+        "properties": {},
+        "models": [],
+        "height": null,
+        "exclude_from_bom": false,
+        "do_not_populate": false,
+        "uid": null,
+        "board_only": false
+      },
+      {
+        "designator": "Q2",
+        "value": "",
+        "footprint": "",
+        "library": null,
+        "position": {
+          "x": 0,
+          "y": 0
+        },
+        "rotation": 0.0,
+        "side": "top",
+        "properties": {},
+        "models": [],
+        "height": null,
+        "exclude_from_bom": false,
+        "do_not_populate": false,
+        "uid": null,
+        "board_only": false
+      }
+    ],
+    "pads": [
+      {
+        "component": 0,
+        "number": "1",
+        "kind": "smd",
+        "position": {
+          "x": 0,
+          "y": 0
+        },
+        "rotation": 0.0,
+        "shape": {
+          "kind": "circle"
+        },
+        "size": {
+          "width": 0,
+          "height": 0
+        },
+        "layer_overrides": [],
+        "copper": {
+          "from": {
+            "kind": "copper",
+            "index": 0
+          },
+          "to": {
+            "kind": "copper",
+            "index": 255
+          }
+        },
+        "mask": [
+          false,
+          false
+        ],
+        "paste": [
+          false,
+          false
+        ],
+        "mask_margin": null,
+        "paste_margin": null,
+        "paste_margin_ratio": null,
+        "drill": null,
+        "net": 0
+      },
+      {
+        "component": 0,
+        "number": "2",
+        "kind": "smd",
+        "position": {
+          "x": 0,
+          "y": 0
+        },
+        "rotation": 0.0,
+        "shape": {
+          "kind": "circle"
+        },
+        "size": {
+          "width": 0,
+          "height": 0
+        },
+        "layer_overrides": [],
+        "copper": {
+          "from": {
+            "kind": "copper",
+            "index": 0
+          },
+          "to": {
+            "kind": "copper",
+            "index": 255
+          }
+        },
+        "mask": [
+          false,
+          false
+        ],
+        "paste": [
+          false,
+          false
+        ],
+        "mask_margin": null,
+        "paste_margin": null,
+        "paste_margin_ratio": null,
+        "drill": null,
+        "net": 1
+      },
+      {
+        "component": 0,
+        "number": "3",
+        "kind": "smd",
+        "position": {
+          "x": 0,
+          "y": 0
+        },
+        "rotation": 0.0,
+        "shape": {
+          "kind": "circle"
+        },
+        "size": {
+          "width": 0,
+          "height": 0
+        },
+        "layer_overrides": [],
+        "copper": {
+          "from": {
+            "kind": "copper",
+            "index": 0
+          },
+          "to": {
+            "kind": "copper",
+            "index": 255
+          }
+        },
+        "mask": [
+          false,
+          false
+        ],
+        "paste": [
+          false,
+          false
+        ],
+        "mask_margin": null,
+        "paste_margin": null,
+        "paste_margin_ratio": null,
+        "drill": null,
+        "net": 2
+      },
+      {
+        "component": 0,
+        "number": "4",
+        "kind": "smd",
+        "position": {
+          "x": 0,
+          "y": 0
+        },
+        "rotation": 0.0,
+        "shape": {
+          "kind": "circle"
+        },
+        "size": {
+          "width": 0,
+          "height": 0
+        },
+        "layer_overrides": [],
+        "copper": {
+          "from": {
+            "kind": "copper",
+            "index": 0
+          },
+          "to": {
+            "kind": "copper",
+            "index": 255
+          }
+        },
+        "mask": [
+          false,
+          false
+        ],
+        "paste": [
+          false,
+          false
+        ],
+        "mask_margin": null,
+        "paste_margin": null,
+        "paste_margin_ratio": null,
+        "drill": null,
+        "net": 3
+      },
+      {
+        "component": 1,
+        "number": "1",
+        "kind": "smd",
+        "position": {
+          "x": 0,
+          "y": 0
+        },
+        "rotation": 0.0,
+        "shape": {
+          "kind": "circle"
+        },
+        "size": {
+          "width": 0,
+          "height": 0
+        },
+        "layer_overrides": [],
+        "copper": {
+          "from": {
+            "kind": "copper",
+            "index": 0
+          },
+          "to": {
+            "kind": "copper",
+            "index": 255
+          }
+        },
+        "mask": [
+          false,
+          false
+        ],
+        "paste": [
+          false,
+          false
+        ],
+        "mask_margin": null,
+        "paste_margin": null,
+        "paste_margin_ratio": null,
+        "drill": null,
+        "net": 0
+      },
+      {
+        "component": 1,
+        "number": "2",
+        "kind": "smd",
+        "position": {
+          "x": 0,
+          "y": 0
+        },
+        "rotation": 0.0,
+        "shape": {
+          "kind": "circle"
+        },
+        "size": {
+          "width": 0,
+          "height": 0
+        },
+        "layer_overrides": [],
+        "copper": {
+          "from": {
+            "kind": "copper",
+            "index": 0
+          },
+          "to": {
+            "kind": "copper",
+            "index": 255
+          }
+        },
+        "mask": [
+          false,
+          false
+        ],
+        "paste": [
+          false,
+          false
+        ],
+        "mask_margin": null,
+        "paste_margin": null,
+        "paste_margin_ratio": null,
+        "drill": null,
+        "net": 3
+      },
+      {
+        "component": 2,
+        "number": "1",
+        "kind": "smd",
+        "position": {
+          "x": 0,
+          "y": 0
+        },
+        "rotation": 0.0,
+        "shape": {
+          "kind": "circle"
+        },
+        "size": {
+          "width": 0,
+          "height": 0
+        },
+        "layer_overrides": [],
+        "copper": {
+          "from": {
+            "kind": "copper",
+            "index": 0
+          },
+          "to": {
+            "kind": "copper",
+            "index": 255
+          }
+        },
+        "mask": [
+          false,
+          false
+        ],
+        "paste": [
+          false,
+          false
+        ],
+        "mask_margin": null,
+        "paste_margin": null,
+        "paste_margin_ratio": null,
+        "drill": null,
+        "net": 0
+      },
+      {
+        "component": 2,
+        "number": "2",
+        "kind": "smd",
+        "position": {
+          "x": 0,
+          "y": 0
+        },
+        "rotation": 0.0,
+        "shape": {
+          "kind": "circle"
+        },
+        "size": {
+          "width": 0,
+          "height": 0
+        },
+        "layer_overrides": [],
+        "copper": {
+          "from": {
+            "kind": "copper",
+            "index": 0
+          },
+          "to": {
+            "kind": "copper",
+            "index": 255
+          }
+        },
+        "mask": [
+          false,
+          false
+        ],
+        "paste": [
+          false,
+          false
+        ],
+        "mask_margin": null,
+        "paste_margin": null,
+        "paste_margin_ratio": null,
+        "drill": null,
+        "net": 1
+      },
+      {
+        "component": 2,
+        "number": "3",
+        "kind": "smd",
+        "position": {
+          "x": 0,
+          "y": 0
+        },
+        "rotation": 0.0,
+        "shape": {
+          "kind": "circle"
+        },
+        "size": {
+          "width": 0,
+          "height": 0
+        },
+        "layer_overrides": [],
+        "copper": {
+          "from": {
+            "kind": "copper",
+            "index": 0
+          },
+          "to": {
+            "kind": "copper",
+            "index": 255
+          }
+        },
+        "mask": [
+          false,
+          false
+        ],
+        "paste": [
+          false,
+          false
+        ],
+        "mask_margin": null,
+        "paste_margin": null,
+        "paste_margin_ratio": null,
+        "drill": null,
+        "net": 4
+      },
+      {
+        "component": 3,
+        "number": "1",
+        "kind": "smd",
+        "position": {
+          "x": 0,
+          "y": 0
+        },
+        "rotation": 0.0,
+        "shape": {
+          "kind": "circle"
+        },
+        "size": {
+          "width": 0,
+          "height": 0
+        },
+        "layer_overrides": [],
+        "copper": {
+          "from": {
+            "kind": "copper",
+            "index": 0
+          },
+          "to": {
+            "kind": "copper",
+            "index": 255
+          }
+        },
+        "mask": [
+          false,
+          false
+        ],
+        "paste": [
+          false,
+          false
+        ],
+        "mask_margin": null,
+        "paste_margin": null,
+        "paste_margin_ratio": null,
+        "drill": null,
+        "net": 4
+      },
+      {
+        "component": 3,
+        "number": "2",
+        "kind": "smd",
+        "position": {
+          "x": 0,
+          "y": 0
+        },
+        "rotation": 0.0,
+        "shape": {
+          "kind": "circle"
+        },
+        "size": {
+          "width": 0,
+          "height": 0
+        },
+        "layer_overrides": [],
+        "copper": {
+          "from": {
+            "kind": "copper",
+            "index": 0
+          },
+          "to": {
+            "kind": "copper",
+            "index": 255
+          }
+        },
+        "mask": [
+          false,
+          false
+        ],
+        "paste": [
+          false,
+          false
+        ],
+        "mask_margin": null,
+        "paste_margin": null,
+        "paste_margin_ratio": null,
+        "drill": null,
+        "net": 3
+      },
+      {
+        "component": 4,
+        "number": "1",
+        "kind": "smd",
+        "position": {
+          "x": 0,
+          "y": 0
+        },
+        "rotation": 0.0,
+        "shape": {
+          "kind": "circle"
+        },
+        "size": {
+          "width": 0,
+          "height": 0
+        },
+        "layer_overrides": [],
+        "copper": {
+          "from": {
+            "kind": "copper",
+            "index": 0
+          },
+          "to": {
+            "kind": "copper",
+            "index": 255
+          }
+        },
+        "mask": [
+          false,
+          false
+        ],
+        "paste": [
+          false,
+          false
+        ],
+        "mask_margin": null,
+        "paste_margin": null,
+        "paste_margin_ratio": null,
+        "drill": null,
+        "net": 5
+      },
+      {
+        "component": 5,
+        "number": "1",
+        "kind": "smd",
+        "position": {
+          "x": 0,
+          "y": 0
+        },
+        "rotation": 0.0,
+        "shape": {
+          "kind": "circle"
+        },
+        "size": {
+          "width": 0,
+          "height": 0
+        },
+        "layer_overrides": [],
+        "copper": {
+          "from": {
+            "kind": "copper",
+            "index": 0
+          },
+          "to": {
+            "kind": "copper",
+            "index": 255
+          }
+        },
+        "mask": [
+          false,
+          false
+        ],
+        "paste": [
+          false,
+          false
+        ],
+        "mask_margin": null,
+        "paste_margin": null,
+        "paste_margin_ratio": null,
+        "drill": null,
+        "net": 6
+      },
+      {
+        "component": 2,
+        "number": "EP",
+        "kind": "smd",
+        "position": {
+          "x": 0,
+          "y": 0
+        },
+        "rotation": 0.0,
+        "shape": {
+          "kind": "circle"
+        },
+        "size": {
+          "width": 0,
+          "height": 0
+        },
+        "layer_overrides": [],
+        "copper": {
+          "from": {
+            "kind": "copper",
+            "index": 0
+          },
+          "to": {
+            "kind": "copper",
+            "index": 255
+          }
+        },
+        "mask": [
+          false,
+          false
+        ],
+        "paste": [
+          false,
+          false
+        ],
+        "mask_margin": null,
+        "paste_margin": null,
+        "paste_margin_ratio": null,
+        "drill": null,
+        "net": 3
+      }
+    ],
+    "tracks": [],
+    "vias": [],
+    "zones": [],
+    "graphics": [],
+    "texts": [],
+    "holes": [],
+    "mask_color": null,
+    "silkscreen_color": null,
+    "finish": null
+  },
+  "schematic": {
+    "sheets": [
+      {
+        "name": "root",
+        "file_name": "root.sch",
+        "paper": null,
+        "paper_origin": {
+          "x": 0,
+          "y": 0
+        },
+        "title_block": {},
+        "symbols": [
+          {
+            "designator": "U1",
+            "value": "Driver",
+            "lib_id": "lab:Driver",
+            "footprint": null,
+            "position": {
+              "x": 0,
+              "y": 0
+            },
+            "rotation": 0.0,
+            "mirror_x": false,
+            "mirror_y": false,
+            "unit": 1,
+            "unit_count": 0,
+            "graphics": [],
+            "pins": [
+              {
+                "number": "1",
+                "name": "PWM",
+                "position": {
+                  "x": 0,
+                  "y": 0
+                },
+                "direction": 0.0,
+                "length": 0,
+                "electrical": "output",
+                "decoration": "line",
+                "hidden": false,
+                "show_name": false,
+                "show_number": false,
+                "name_offset": 0,
+                "name_size": 0,
+                "number_size": 0,
+                "color": null,
+                "custom": {
+                  "own": {
+                    "em.v1.rise_time_s": "2e-9",
+                    "em.v1.rise_time_s__meta": "{\"source_kind\":\"estimate\",\"confidence\":\"low\",\"note\":\"from the edge of a similar part\"}"
+                  },
+                  "library": {
+                    "em.v1.edge_time_basis": "\"10_90\"",
+                    "em.v1.fall_time_s": "4e-9",
+                    "em.v1.rise_time_s": "5e-9",
+                    "em.v1.rise_time_s__meta": "{\"source_kind\":\"datasheet\",\"source_ref\":\"lab-driver.pdf rev B, table 6\",\"confidence\":\"high\",\"conditions\":{\"supply_v\":3.3}}",
+                    "em.v1.role": "\"driver\"",
+                    "em.v1.spectrum": "[{\"f_min_hz\":0,\"f_max_hz\":1000000}]",
+                    "em.v1.voltage_high_v": "3.3",
+                    "em.v1.voltage_low_v": "0"
+                  }
+                }
+              },
+              {
+                "number": "2",
+                "name": "FAULT",
+                "position": {
+                  "x": 0,
+                  "y": 10000000
+                },
+                "direction": 0.0,
+                "length": 0,
+                "electrical": "output",
+                "decoration": "line",
+                "hidden": false,
+                "show_name": false,
+                "show_number": false,
+                "name_offset": 0,
+                "name_size": 0,
+                "number_size": 0,
+                "color": null,
+                "custom": {
+                  "own": {
+                    "em.v1.voltage_swing_v": "3.3"
+                  },
+                  "library": {}
+                }
+              },
+              {
+                "number": "3",
+                "name": "MODE",
+                "position": {
+                  "x": 0,
+                  "y": 20000000
+                },
+                "direction": 0.0,
+                "length": 0,
+                "electrical": "input",
+                "decoration": "line",
+                "hidden": false,
+                "show_name": false,
+                "show_number": false,
+                "name_offset": 0,
+                "name_size": 0,
+                "number_size": 0,
+                "color": null,
+                "custom": {
+                  "own": {
+                    "em.v1.input_capacitance_f": "0"
+                  },
+                  "library": {}
+                }
+              },
+              {
+                "number": "4",
+                "name": "GND",
+                "position": {
+                  "x": 0,
+                  "y": 30000000
+                },
+                "direction": 0.0,
+                "length": 0,
+                "electrical": "power_in",
+                "decoration": "line",
+                "hidden": false,
+                "show_name": false,
+                "show_number": false,
+                "name_offset": 0,
+                "name_size": 0,
+                "number_size": 0,
+                "color": null
+              }
+            ],
+            "fields": [],
+            "properties": {},
+            "exclude_from_bom": false,
+            "exclude_from_board": false,
+            "do_not_populate": false,
+            "uid": "0000-U1",
+            "instance_designators": {},
+            "power": false,
+            "custom": {
+              "own": {
+                "em.v1.operating_mode": "\"pwm\"",
+                "em.v1.supply_voltage_v": "3.3"
+              },
+              "library": {
+                "em.v1.future_field": "{\"kept\":[1,2]}",
+                "em.v1.source_impedance_ohm": "33",
+                "em.v1.supply_voltage_v": "5"
+              }
+            }
+          },
+          {
+            "designator": "U2",
+            "value": "Load",
+            "lib_id": "lab:Load",
+            "footprint": null,
+            "position": {
+              "x": 0,
+              "y": 0
+            },
+            "rotation": 0.0,
+            "mirror_x": false,
+            "mirror_y": false,
+            "unit": 1,
+            "unit_count": 0,
+            "graphics": [],
+            "pins": [
+              {
+                "number": "1",
+                "name": "IN",
+                "position": {
+                  "x": 50000000,
+                  "y": 0
+                },
+                "direction": 0.0,
+                "length": 0,
+                "electrical": "input",
+                "decoration": "line",
+                "hidden": false,
+                "show_name": false,
+                "show_number": false,
+                "name_offset": 0,
+                "name_size": 0,
+                "number_size": 0,
+                "color": null,
+                "custom": {
+                  "own": {},
+                  "library": {
+                    "em.v1.allowable_noise_v": "0.4",
+                    "em.v1.load_impedance_ohm": "1e5"
+                  }
+                }
+              },
+              {
+                "number": "2",
+                "name": "GND",
+                "position": {
+                  "x": 50000000,
+                  "y": 30000000
+                },
+                "direction": 0.0,
+                "length": 0,
+                "electrical": "power_in",
+                "decoration": "line",
+                "hidden": false,
+                "show_name": false,
+                "show_number": false,
+                "name_offset": 0,
+                "name_size": 0,
+                "number_size": 0,
+                "color": null
+              },
+              {
+                "number": "3",
+                "name": "TEST",
+                "position": {
+                  "x": 50000000,
+                  "y": 40000000
+                },
+                "direction": 0.0,
+                "length": 0,
+                "electrical": "passive",
+                "decoration": "line",
+                "hidden": false,
+                "show_name": false,
+                "show_number": false,
+                "name_offset": 0,
+                "name_size": 0,
+                "number_size": 0,
+                "color": null
+              }
+            ],
+            "fields": [],
+            "properties": {},
+            "exclude_from_bom": false,
+            "exclude_from_board": false,
+            "do_not_populate": false,
+            "uid": "0000-U2",
+            "instance_designators": {},
+            "power": false
+          },
+          {
+            "designator": "U3",
+            "value": "Load",
+            "lib_id": "lab:Load",
+            "footprint": null,
+            "position": {
+              "x": 0,
+              "y": 0
+            },
+            "rotation": 0.0,
+            "mirror_x": false,
+            "mirror_y": false,
+            "unit": 1,
+            "unit_count": 0,
+            "graphics": [],
+            "pins": [
+              {
+                "number": "1",
+                "name": "IN",
+                "position": {
+                  "x": 100000000,
+                  "y": 0
+                },
+                "direction": 0.0,
+                "length": 0,
+                "electrical": "input",
+                "decoration": "line",
+                "hidden": false,
+                "show_name": false,
+                "show_number": false,
+                "name_offset": 0,
+                "name_size": 0,
+                "number_size": 0,
+                "color": null,
+                "custom": {
+                  "own": {
+                    "em.v1.allowable_noise_v": "0.05"
+                  },
+                  "library": {
+                    "em.v1.allowable_noise_v": "0.4",
+                    "em.v1.load_impedance_ohm": "1e5"
+                  }
+                }
+              },
+              {
+                "number": "2",
+                "name": "FAULT",
+                "position": {
+                  "x": 100000000,
+                  "y": 10000000
+                },
+                "direction": 0.0,
+                "length": 0,
+                "electrical": "output",
+                "decoration": "line",
+                "hidden": false,
+                "show_name": false,
+                "show_number": false,
+                "name_offset": 0,
+                "name_size": 0,
+                "number_size": 0,
+                "color": null,
+                "custom": {
+                  "own": {
+                    "em.v1.rise_time_s": "fast",
+                    "em.v1.voltage_swing_v": "5"
+                  },
+                  "library": {}
+                }
+              },
+              {
+                "number": "3",
+                "name": "SENSE",
+                "position": {
+                  "x": 0,
+                  "y": 60000000
+                },
+                "direction": 0.0,
+                "length": 0,
+                "electrical": "input",
+                "decoration": "line",
+                "hidden": false,
+                "show_name": false,
+                "show_number": false,
+                "name_offset": 0,
+                "name_size": 0,
+                "number_size": 0,
+                "color": null,
+                "custom": {
+                  "own": {
+                    "em.v1.susceptibility": "0"
+                  },
+                  "library": {}
+                }
+              }
+            ],
+            "fields": [],
+            "properties": {},
+            "exclude_from_bom": false,
+            "exclude_from_board": false,
+            "do_not_populate": false,
+            "uid": "0000-U3",
+            "instance_designators": {},
+            "power": false
+          },
+          {
+            "designator": "R1",
+            "value": "R",
+            "lib_id": "lab:R",
+            "footprint": null,
+            "position": {
+              "x": 0,
+              "y": 0
+            },
+            "rotation": 0.0,
+            "mirror_x": false,
+            "mirror_y": false,
+            "unit": 1,
+            "unit_count": 0,
+            "graphics": [],
+            "pins": [
+              {
+                "number": "1",
+                "name": "",
+                "position": {
+                  "x": 50000000,
+                  "y": 60000000
+                },
+                "direction": 0.0,
+                "length": 0,
+                "electrical": "passive",
+                "decoration": "line",
+                "hidden": false,
+                "show_name": false,
+                "show_number": false,
+                "name_offset": 0,
+                "name_size": 0,
+                "number_size": 0,
+                "color": null,
+                "custom": {
+                  "own": {
+                    "em.v1.susceptibility_spectrum": "[{\"f_min_hz\":0,\"f_max_hz\":0},{\"f_min_hz\":1000,\"f_max_hz\":2000}]"
+                  },
+                  "library": {}
+                }
+              },
+              {
+                "number": "2",
+                "name": "",
+                "position": {
+                  "x": 60000000,
+                  "y": 30000000
+                },
+                "direction": 0.0,
+                "length": 0,
+                "electrical": "passive",
+                "decoration": "line",
+                "hidden": false,
+                "show_name": false,
+                "show_number": false,
+                "name_offset": 0,
+                "name_size": 0,
+                "number_size": 0,
+                "color": null
+              }
+            ],
+            "fields": [],
+            "properties": {},
+            "exclude_from_bom": false,
+            "exclude_from_board": false,
+            "do_not_populate": false,
+            "uid": "0000-R1",
+            "instance_designators": {},
+            "power": false
+          }
+        ],
+        "wires": [
+          {
+            "points": [
+              {
+                "x": 0,
+                "y": 60000000
+              },
+              {
+                "x": 50000000,
+                "y": 60000000
+              }
+            ],
+            "stroke": {
+              "width": 0,
+              "color": null,
+              "dash": "solid"
+            }
+          }
+        ],
+        "buses": [],
+        "bus_entries": [],
+        "junctions": [],
+        "no_connects": [],
+        "labels": [
+          {
+            "kind": "global",
+            "shape": "none",
+            "text": {
+              "text": "PWM",
+              "position": {
+                "x": 0,
+                "y": 0
+              },
+              "rotation": 0.0,
+              "style": {
+                "height": 1270000,
+                "width": 0,
+                "thickness": 0,
+                "font": null,
+                "bold": false,
+                "italic": false,
+                "h_align": "left",
+                "v_align": "bottom",
+                "mirrored": false,
+                "color": null,
+                "metrics": "KiCad",
+                "fit_width": 0
+              },
+              "visible": true
+            },
+            "graphics": [],
+            "length": null,
+            "uid": "0000-PWM-0",
+            "custom": {
+              "em.v1.repetition_frequency_hz": "20000",
+              "em.v1.spectrum": "[{\"f_min_hz\":20000,\"f_max_hz\":20000,\"kind\":\"switching\"},{\"f_min_hz\":10000000,\"f_max_hz\":350000000,\"kind\":\"edge\"},{\"f_min_hz\":80000000,\"f_max_hz\":80000000,\"level\":0.25,\"kind\":\"tone\"}]"
+            }
+          },
+          {
+            "kind": "global",
+            "shape": "none",
+            "text": {
+              "text": "PWM",
+              "position": {
+                "x": 50000000,
+                "y": 0
+              },
+              "rotation": 0.0,
+              "style": {
+                "height": 1270000,
+                "width": 0,
+                "thickness": 0,
+                "font": null,
+                "bold": false,
+                "italic": false,
+                "h_align": "left",
+                "v_align": "bottom",
+                "mirrored": false,
+                "color": null,
+                "metrics": "KiCad",
+                "fit_width": 0
+              },
+              "visible": true
+            },
+            "graphics": [],
+            "length": null,
+            "uid": "0000-PWM-1"
+          },
+          {
+            "kind": "global",
+            "shape": "none",
+            "text": {
+              "text": "PWM",
+              "position": {
+                "x": 100000000,
+                "y": 0
+              },
+              "rotation": 0.0,
+              "style": {
+                "height": 1270000,
+                "width": 0,
+                "thickness": 0,
+                "font": null,
+                "bold": false,
+                "italic": false,
+                "h_align": "left",
+                "v_align": "bottom",
+                "mirrored": false,
+                "color": null,
+                "metrics": "KiCad",
+                "fit_width": 0
+              },
+              "visible": true
+            },
+            "graphics": [],
+            "length": null,
+            "uid": "0000-PWM-2"
+          },
+          {
+            "kind": "global",
+            "shape": "none",
+            "text": {
+              "text": "FAULT",
+              "position": {
+                "x": 0,
+                "y": 10000000
+              },
+              "rotation": 0.0,
+              "style": {
+                "height": 1270000,
+                "width": 0,
+                "thickness": 0,
+                "font": null,
+                "bold": false,
+                "italic": false,
+                "h_align": "left",
+                "v_align": "bottom",
+                "mirrored": false,
+                "color": null,
+                "metrics": "KiCad",
+                "fit_width": 0
+              },
+              "visible": true
+            },
+            "graphics": [],
+            "length": null,
+            "uid": "0000-FAULT-0"
+          },
+          {
+            "kind": "global",
+            "shape": "none",
+            "text": {
+              "text": "FAULT",
+              "position": {
+                "x": 100000000,
+                "y": 10000000
+              },
+              "rotation": 0.0,
+              "style": {
+                "height": 1270000,
+                "width": 0,
+                "thickness": 0,
+                "font": null,
+                "bold": false,
+                "italic": false,
+                "h_align": "left",
+                "v_align": "bottom",
+                "mirrored": false,
+                "color": null,
+                "metrics": "KiCad",
+                "fit_width": 0
+              },
+              "visible": true
+            },
+            "graphics": [],
+            "length": null,
+            "uid": "0000-FAULT-1"
+          },
+          {
+            "kind": "global",
+            "shape": "none",
+            "text": {
+              "text": "GND",
+              "position": {
+                "x": 0,
+                "y": 30000000
+              },
+              "rotation": 0.0,
+              "style": {
+                "height": 1270000,
+                "width": 0,
+                "thickness": 0,
+                "font": null,
+                "bold": false,
+                "italic": false,
+                "h_align": "left",
+                "v_align": "bottom",
+                "mirrored": false,
+                "color": null,
+                "metrics": "KiCad",
+                "fit_width": 0
+              },
+              "visible": true
+            },
+            "graphics": [],
+            "length": null,
+            "uid": "0000-GND-0"
+          },
+          {
+            "kind": "global",
+            "shape": "none",
+            "text": {
+              "text": "GND",
+              "position": {
+                "x": 50000000,
+                "y": 30000000
+              },
+              "rotation": 0.0,
+              "style": {
+                "height": 1270000,
+                "width": 0,
+                "thickness": 0,
+                "font": null,
+                "bold": false,
+                "italic": false,
+                "h_align": "left",
+                "v_align": "bottom",
+                "mirrored": false,
+                "color": null,
+                "metrics": "KiCad",
+                "fit_width": 0
+              },
+              "visible": true
+            },
+            "graphics": [],
+            "length": null,
+            "uid": "0000-GND-1"
+          },
+          {
+            "kind": "global",
+            "shape": "none",
+            "text": {
+              "text": "GND",
+              "position": {
+                "x": 60000000,
+                "y": 30000000
+              },
+              "rotation": 0.0,
+              "style": {
+                "height": 1270000,
+                "width": 0,
+                "thickness": 0,
+                "font": null,
+                "bold": false,
+                "italic": false,
+                "h_align": "left",
+                "v_align": "bottom",
+                "mirrored": false,
+                "color": null,
+                "metrics": "KiCad",
+                "fit_width": 0
+              },
+              "visible": true
+            },
+            "graphics": [],
+            "length": null,
+            "uid": "0000-GND-2"
+          },
+          {
+            "kind": "global",
+            "shape": "none",
+            "text": {
+              "text": "MODE",
+              "position": {
+                "x": 0,
+                "y": 20000000
+              },
+              "rotation": 0.0,
+              "style": {
+                "height": 1270000,
+                "width": 0,
+                "thickness": 0,
+                "font": null,
+                "bold": false,
+                "italic": false,
+                "h_align": "left",
+                "v_align": "bottom",
+                "mirrored": false,
+                "color": null,
+                "metrics": "KiCad",
+                "fit_width": 0
+              },
+              "visible": true
+            },
+            "graphics": [],
+            "length": null,
+            "uid": "0000-MODE-0",
+            "custom": {
+              "em.v1.routing_priority": "1"
+            }
+          },
+          {
+            "kind": "global",
+            "shape": "none",
+            "text": {
+              "text": "MODE",
+              "position": {
+                "x": 0,
+                "y": 20000000
+              },
+              "rotation": 0.0,
+              "style": {
+                "height": 1270000,
+                "width": 0,
+                "thickness": 0,
+                "font": null,
+                "bold": false,
+                "italic": false,
+                "h_align": "left",
+                "v_align": "bottom",
+                "mirrored": false,
+                "color": null,
+                "metrics": "KiCad",
+                "fit_width": 0
+              },
+              "visible": true
+            },
+            "graphics": [],
+            "length": null,
+            "uid": "0000-MODE-1",
+            "custom": {
+              "em.v1.routing_priority": "2"
+            }
+          },
+          {
+            "kind": "global",
+            "shape": "none",
+            "text": {
+              "text": "OUT1",
+              "position": {
+                "x": 0,
+                "y": 100000000
+              },
+              "rotation": 0.0,
+              "style": {
+                "height": 1270000,
+                "width": 0,
+                "thickness": 0,
+                "font": null,
+                "bold": false,
+                "italic": false,
+                "h_align": "left",
+                "v_align": "bottom",
+                "mirrored": false,
+                "color": null,
+                "metrics": "KiCad",
+                "fit_width": 0
+              },
+              "visible": true
+            },
+            "graphics": [],
+            "length": null
+          },
+          {
+            "kind": "global",
+            "shape": "none",
+            "text": {
+              "text": "OUT2",
+              "position": {
+                "x": 0,
+                "y": 110000000
+              },
+              "rotation": 0.0,
+              "style": {
+                "height": 1270000,
+                "width": 0,
+                "thickness": 0,
+                "font": null,
+                "bold": false,
+                "italic": false,
+                "h_align": "left",
+                "v_align": "bottom",
+                "mirrored": false,
+                "color": null,
+                "metrics": "KiCad",
+                "fit_width": 0
+              },
+              "visible": true
+            },
+            "graphics": [],
+            "length": null
+          }
+        ],
+        "sheet_symbols": [
+          {
+            "position": {
+              "x": 0,
+              "y": 0
+            },
+            "size": {
+              "width": 0,
+              "height": 0
+            },
+            "name": "Channel 1",
+            "file_name": "channel.sch",
+            "uid": "ch-a",
+            "pins": [
+              {
+                "kind": "sheet_pin",
+                "shape": "none",
+                "text": {
+                  "text": "OUT",
+                  "position": {
+                    "x": 0,
+                    "y": 100000000
+                  },
+                  "rotation": 0.0,
+                  "style": {
+                    "height": 1270000,
+                    "width": 0,
+                    "thickness": 0,
+                    "font": null,
+                    "bold": false,
+                    "italic": false,
+                    "h_align": "left",
+                    "v_align": "bottom",
+                    "mirrored": false,
+                    "color": null,
+                    "metrics": "KiCad",
+                    "fit_width": 0
+                  },
+                  "visible": true
+                },
+                "graphics": [],
+                "length": null
+              }
+            ],
+            "stroke": {
+              "width": 0,
+              "color": null,
+              "dash": "solid"
+            },
+            "fill": {
+              "kind": "none"
+            },
+            "name_text": null,
+            "file_text": null
+          },
+          {
+            "position": {
+              "x": 0,
+              "y": 0
+            },
+            "size": {
+              "width": 0,
+              "height": 0
+            },
+            "name": "Channel 2",
+            "file_name": "channel.sch",
+            "uid": "ch-b",
+            "pins": [
+              {
+                "kind": "sheet_pin",
+                "shape": "none",
+                "text": {
+                  "text": "OUT",
+                  "position": {
+                    "x": 0,
+                    "y": 110000000
+                  },
+                  "rotation": 0.0,
+                  "style": {
+                    "height": 1270000,
+                    "width": 0,
+                    "thickness": 0,
+                    "font": null,
+                    "bold": false,
+                    "italic": false,
+                    "h_align": "left",
+                    "v_align": "bottom",
+                    "mirrored": false,
+                    "color": null,
+                    "metrics": "KiCad",
+                    "fit_width": 0
+                  },
+                  "visible": true
+                },
+                "graphics": [],
+                "length": null
+              }
+            ],
+            "stroke": {
+              "width": 0,
+              "color": null,
+              "dash": "solid"
+            },
+            "fill": {
+              "kind": "none"
+            },
+            "name_text": null,
+            "file_text": null
+          }
+        ],
+        "graphics": [],
+        "texts": [],
+        "images": [],
+        "background": null,
+        "frame": null,
+        "label_offset_ratio": null
+      },
+      {
+        "name": "channel",
+        "file_name": "channel.sch",
+        "paper": null,
+        "paper_origin": {
+          "x": 0,
+          "y": 0
+        },
+        "title_block": {},
+        "symbols": [
+          {
+            "designator": "Q1",
+            "value": "Switch",
+            "lib_id": "lab:Switch",
+            "footprint": null,
+            "position": {
+              "x": 0,
+              "y": 0
+            },
+            "rotation": 0.0,
+            "mirror_x": false,
+            "mirror_y": false,
+            "unit": 1,
+            "unit_count": 0,
+            "graphics": [],
+            "pins": [
+              {
+                "number": "1",
+                "name": "D",
+                "position": {
+                  "x": 0,
+                  "y": 0
+                },
+                "direction": 0.0,
+                "length": 0,
+                "electrical": "output",
+                "decoration": "line",
+                "hidden": false,
+                "show_name": false,
+                "show_number": false,
+                "name_offset": 0,
+                "name_size": 0,
+                "number_size": 0,
+                "color": null,
+                "custom": {
+                  "own": {
+                    "em.v1.current_swing_a": "1.5",
+                    "em.v1.spectrum": "[]"
+                  },
+                  "library": {}
+                }
+              }
+            ],
+            "fields": [],
+            "properties": {},
+            "exclude_from_bom": false,
+            "exclude_from_board": false,
+            "do_not_populate": false,
+            "uid": "0000-Q1",
+            "instance_designators": {
+              "/ch-a": "Q1",
+              "/ch-b": "Q2"
+            },
+            "power": false
+          }
+        ],
+        "wires": [],
+        "buses": [],
+        "bus_entries": [],
+        "junctions": [],
+        "no_connects": [],
+        "labels": [
+          {
+            "kind": "hierarchical",
+            "shape": "none",
+            "text": {
+              "text": "OUT",
+              "position": {
+                "x": 0,
+                "y": 0
+              },
+              "rotation": 0.0,
+              "style": {
+                "height": 1270000,
+                "width": 0,
+                "thickness": 0,
+                "font": null,
+                "bold": false,
+                "italic": false,
+                "h_align": "left",
+                "v_align": "bottom",
+                "mirrored": false,
+                "color": null,
+                "metrics": "KiCad",
+                "fit_width": 0
+              },
+              "visible": true
+            },
+            "graphics": [],
+            "length": null
+          },
+          {
+            "kind": "directive",
+            "shape": "none",
+            "text": {
+              "text": "",
+              "position": {
+                "x": 0,
+                "y": 0
+              },
+              "rotation": 0.0,
+              "style": {
+                "height": 1270000,
+                "width": 0,
+                "thickness": 0,
+                "font": null,
+                "bold": false,
+                "italic": false,
+                "h_align": "left",
+                "v_align": "bottom",
+                "mirrored": false,
+                "color": null,
+                "metrics": "KiCad",
+                "fit_width": 0
+              },
+              "visible": true
+            },
+            "graphics": [],
+            "length": null,
+            "parameters": {
+              "Netclass": "POWER"
+            },
+            "uid": "0000-CLASS",
+            "custom": {
+              "em.v1.aggressiveness": "2",
+              "em.v1.target_impedance_ohm": "50"
+            }
+          }
+        ],
+        "sheet_symbols": [],
+        "graphics": [],
+        "texts": [],
+        "images": [],
+        "background": null,
+        "frame": null,
+        "label_offset_ratio": null
+      }
+    ],
+    "instances": [
+      {
+        "path": "/",
+        "name": "root",
+        "sheet": 0,
+        "parent": null,
+        "symbol": null
+      },
+      {
+        "path": "/ch-a",
+        "name": "Channel 1",
+        "sheet": 1,
+        "parent": 0,
+        "symbol": 0
+      },
+      {
+        "path": "/ch-b",
+        "name": "Channel 2",
+        "sheet": 1,
+        "parent": 0,
+        "symbol": 1
+      }
+    ]
+  },
+  "footprints": [],
+  "symbols": [],
+  "variants": [],
+  "diagnostics": []
+}

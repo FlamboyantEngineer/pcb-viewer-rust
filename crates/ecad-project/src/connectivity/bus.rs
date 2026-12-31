@@ -124,6 +124,8 @@ pub(super) struct Buses<'a> {
     /// Members of a bus without a label that meet a plain label of their name, as
     /// (item, member).
     taps: Vec<(usize, usize)>,
+    /// Labels and directives with properties of their own on a bus, as (instance, label, bus subgraph).
+    noted: Vec<(usize, usize, usize)>,
     /// Members that may still be placed.
     budget: usize,
     /// Whether a limit left members out.
@@ -143,6 +145,7 @@ impl<'a> Buses<'a> {
             items: Vec::new(),
             subs: 0,
             taps: Vec::new(),
+            noted: Vec::new(),
             budget: MAX_PLACED_MEMBERS,
             cut: false,
         }
@@ -247,6 +250,21 @@ impl<'a> Buses<'a> {
         }
         for (i, item) in items.iter_mut().enumerate() {
             item.sub = self.subs + subs.find(i);
+        }
+        for (li, l) in sheet.labels.iter().enumerate() {
+            if l.custom.is_empty() || masked(l.text.position) {
+                continue;
+            }
+            let wired = lines
+                .at(l.text.position)
+                .and_then(|root| by_root.get(&root));
+            let on = match l.kind {
+                LabelKind::Directive => wired,
+                _ => by_name.get(l.text.text.as_str()).or(wired),
+            };
+            if let Some(&i) = on {
+                self.noted.push((ii, li, items[i].sub));
+            }
         }
         self.subs += items.len();
         let mut of_sub: HashMap<usize, Vec<usize>> = HashMap::new();
@@ -373,6 +391,18 @@ impl<'a> Buses<'a> {
             uf.join(label, items[i].nodes[k]);
             self.taps.push((first + i, k));
         }
+    }
+
+    /// The net nodes of the members under each label and directive with properties of its own on a bus.
+    pub(super) fn noted(&self) -> impl Iterator<Item = ((usize, usize), Vec<usize>)> {
+        let mut nodes: HashMap<usize, Vec<usize>> = HashMap::new();
+        for item in &self.items {
+            let of_sub = nodes.entry(item.sub).or_default();
+            of_sub.extend(&item.nodes);
+        }
+        let nodes_of = move |sub| nodes.get(&sub).cloned().unwrap_or_default();
+        let noted = self.noted.iter();
+        noted.map(move |&(instance, label, sub)| ((instance, label), nodes_of(sub)))
     }
 
     /// The first hierarchical bus label of each name in each instance.

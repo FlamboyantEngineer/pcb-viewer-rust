@@ -36,7 +36,8 @@ Sources: `crates/ecad-model/src/serde_util.rs` and the types themselves. Tests: 
 
 - **3.1** These older forms still read: a layer with `index` for its side, a variant with `not_fitted` and
   `overrides`, `Hole.rotation`, `Via.tented`, a keep-out as `true`, and the span that meant "no copper".
-- **3.2** Fields that newer versions added read as their default when missing.
+- **3.2** Fields that newer versions added read as their default when missing, such as `custom` of symbols and pins and `uid` and
+  `custom` of labels. They are left out when empty, so a design without them has the text it had before.
 - **3.3** There is no version number for the whole design. Newer files may not read in older versions.
 - **3.4** A `format` that this version does not know reads as `other`.
 
@@ -46,6 +47,7 @@ Sources: `crates/ecad-model/src/serde_util.rs` and the types themselves. Tests: 
 | --- | --- | --- |
 | `ecad-model` | on by default | the model |
 | `ecad-project` | on by default | project analysis results |
+| `ecad-project` | with `electrical` | electrical values, to write only, and what a router takes of them, both ways |
 | `ecad-draw` | off by default | drawings, to write only |
 | `ecad-field` | off by default | samples, grids, planes, colour scales and results, checked when read |
 | `ecad-raster` | off by default | capture requests, also with names, and reports, in camelCase, without pixels |

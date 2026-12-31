@@ -42,6 +42,8 @@
 pub mod codes;
 mod compare;
 pub mod connectivity;
+#[cfg(feature = "electrical")]
+pub mod electrical;
 mod index;
 mod mismatch;
 mod named;
