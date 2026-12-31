@@ -37,8 +37,7 @@ pub struct MeshHighlight {
     pub meshes: HashMap<MeshId, HighlightedMesh>,
     /// Colours that lie on meshes, also on one in `meshes`.
     pub surfaces: Vec<HighlightedSurface>,
-    /// How much of `meshes`, and of a colour on all of a mesh, is seen through what is before them, from 0,
-    /// nothing, to 1. Unlike with `rest`, clicks still find what is before them.
+    /// How much of `meshes` and `surfaces` is seen through what is before them, from 0, nothing, to 1. Unlike with `rest`, clicks still find what is before them.
     pub through: f32,
     /// How much is seen of every other mesh, from 0 to 1. Below 1, clicks go through them.
     pub rest: f32,
@@ -112,14 +111,24 @@ impl FieldFrame {
             && self.finds(drawn.id, self.surrounded(mesh) >= 1.0)
     }
 
-    /// The colour of a highlighted mesh and how much of that is seen through what is before it.
-    pub fn through(&self, drawn: &CpuMesh) -> Option<(Color32, f32)> {
-        let highlight = self.highlight.as_ref()?;
-        let on_all = |s: &&HighlightedSurface| s.mesh == drawn.id && s.triangles.is_none();
-        let tint = || highlight.surfaces.iter().rfind(on_all).map(|s| &s.look);
-        let named = highlight.meshes.get(&drawn.id).or_else(tint)?;
-        let opacity = share(highlight.through) * share(named.presence);
-        (opacity > 0.0 && drawn.has_pixels()).then_some((named.color, opacity))
+    /// What of a mesh is seen through what is before it: the colour, how much of it, and the triangles, where
+    /// it is not all of the mesh.
+    pub fn through(
+        &self,
+        drawn: &CpuMesh,
+    ) -> impl Iterator<Item = (Color32, f32, Option<Arc<[u32]>>)> {
+        let highlight = self.highlight.as_deref().filter(|_| drawn.has_pixels());
+        let surfaces = highlight.into_iter().flat_map(|h| &h.surfaces);
+        let surfaces = surfaces.filter(|s| s.mesh == drawn.id);
+        let tint = surfaces.clone().rfind(|s| s.triangles.is_none());
+        let named = highlight.and_then(|h| h.meshes.get(&drawn.id));
+        let whole = named.or(tint.map(|s| &s.look)).map(|look| (look, None));
+        let faces =
+            surfaces.filter_map(|s| Some((&s.look, Some(Arc::clone(s.triangles.as_ref()?)))));
+        let all = whole.into_iter().chain(faces);
+        let shown = share(highlight.map_or(0.0, |h| h.through));
+        let all = all.map(move |(look, on)| (look.color, shown * share(look.presence), on));
+        all.filter(|(_, opacity, _)| *opacity > 0.0)
     }
 
     /// The surfaces that stand out from a mesh of the scene, to draw over it.
