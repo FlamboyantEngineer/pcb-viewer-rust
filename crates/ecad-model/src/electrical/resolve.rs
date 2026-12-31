@@ -4,13 +4,16 @@ use std::collections::BTreeMap;
 
 use serde::Serialize;
 
-use super::{Annotated, Annotations, Fault, FaultKind, Property, Value};
+use super::annotations::inconsistent;
+use super::{Annotated, Annotations, Fault, FaultKind, LOAD, Property, Role, SOURCE, Value};
 
 /// How strong an object is. A later one replaces an earlier one, property by property.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize)]
 #[serde(rename_all = "snake_case")]
 #[non_exhaustive]
 pub enum Level {
+    /// The type that the design tool checks connections with. It gives a [`Role`] and nothing else.
+    PinType,
     /// A directive that gives a class of nets its values.
     ClassDefault,
     /// The symbol in the library.
@@ -32,7 +35,7 @@ pub struct Origin {
     pub level: Level,
     /// In words, such as `U3 pin 7`.
     pub object: String,
-    /// Path of the sheet instance. Empty for the root and for a library.
+    /// Path of the sheet instance as the schematic lists it. Empty for a library.
     #[serde(skip_serializing_if = "String::is_empty")]
     pub sheet: String,
     /// The tool's id of the symbol, label or directive.
@@ -96,9 +99,52 @@ impl Resolved {
     }
 }
 
+impl Level {
+    /// Whether the object is the pin itself, in the library or placed.
+    pub(super) fn of_pin(self) -> bool {
+        matches!(self, Self::LibraryPin | Self::Pin)
+    }
+
+    /// Whether the object is the symbol, in the library or placed.
+    pub(super) fn of_symbol(self) -> bool {
+        matches!(self, Self::LibrarySymbol | Self::Symbol)
+    }
+}
+
+/// The values that objects state for one property.
+type Stated<'a> = BTreeMap<Property, Vec<(&'a Origin, Annotated)>>;
+
+/// Whether the values are those of a supply pin. Its own role tells, or the type of the pin when no signal is stated for
+/// the pin itself.
+fn is_supply(stated: &Stated<'_>) -> bool {
+    let role = |of: fn(Level) -> bool| {
+        let all = stated.get(&Property::Role)?;
+        let found = all.iter().find(|(o, _)| of(o.level))?;
+        match found.1.value {
+            Value::Role(role) => Some(role),
+            _ => None,
+        }
+    };
+    let supply = |role| matches!(role, Some(Role::Power | Role::Ground));
+    match role(Level::of_pin) {
+        None | Some(Role::Unknown) => {
+            let mut signals = SOURCE.iter().chain(&LOAD);
+            let own = signals.any(|p| {
+                let all = stated.get(p);
+                all.is_some_and(|all| all.iter().any(|(o, _)| o.level.of_pin()))
+            });
+            !own && supply(role(|level| level == Level::PinType))
+        }
+        own => supply(own),
+    }
+}
+
 /// Takes each property from the strongest object that states a valid value. Objects of the same rank that state
 /// different values are a [conflict](FaultKind::Conflict), and the property stays unknown. The order of `sources` does
 /// not matter.
+///
+/// What a symbol states holds for its signal pins. A supply pin takes only [what concerns the part](Property::of_part)
+/// from it, so that the default of a driver does not make its ground pin one.
 pub fn resolve(sources: &[Source<'_>], target: Target) -> Resolved {
     let mut out = Resolved::default();
     let mut order: Vec<_> = sources.iter().collect();
@@ -106,28 +152,34 @@ pub fn resolve(sources: &[Source<'_>], target: Target) -> Resolved {
         let strongest = b.origin.level.cmp(&a.origin.level);
         strongest.then_with(|| a.origin.cmp(&b.origin))
     });
-    let mut stated: BTreeMap<Property, Vec<(&Origin, Annotated)>> = BTreeMap::new();
+    let mut stated = Stated::new();
     for source in order {
+        let origin = &source.origin;
         let read = Annotations::read(source.properties);
-        for mut fault in read.faults {
-            fault.objects.push(source.origin.object.clone());
+        for fault in read.faults {
+            let at = vec![origin.clone()];
+            let fault = Fault::new(fault.kind, fault.key, &fault.message, at);
             out.faults.push(fault);
         }
-        let whole_net = target == Target::Net || source.origin.level == Level::Net;
         for (property, value) in read.values {
-            if whole_net && !property.of_net() {
-                out.faults.push(Fault {
-                    kind: FaultKind::WrongScope,
-                    key: property.key(),
-                    message: "it belongs to a pin and not to a whole net".to_owned(),
-                    objects: vec![source.origin.object.clone()],
-                });
-                continue;
+            if !property.of_net() {
+                if origin.level == Level::Net {
+                    let why = "it belongs to a pin and not to a whole net";
+                    let at = vec![origin.clone()];
+                    let fault = Fault::new(FaultKind::WrongScope, property.key(), why, at);
+                    out.faults.push(fault);
+                }
+                // A default for a class of nets can also be one for the pins on them.
+                if origin.level == Level::Net || target == Target::Net {
+                    continue;
+                }
             }
-            stated
-                .entry(property)
-                .or_default()
-                .push((&source.origin, value));
+            stated.entry(property).or_default().push((origin, value));
+        }
+    }
+    if target == Target::Endpoint && is_supply(&stated) {
+        for (property, values) in &mut stated {
+            values.retain(|(o, _)| property.of_part() || !o.level.of_symbol());
         }
     }
     for (property, values) in stated {
@@ -137,21 +189,43 @@ pub fn resolve(sources: &[Source<'_>], target: Target) -> Resolved {
         let (same, weaker): (Vec<_>, Vec<_>) = values
             .into_iter()
             .partition(|(o, _)| o.level == first.level);
-        let agree = same.iter().all(|(_, v)| v.value == best.value);
+        let agree = same.iter().all(|(_, v)| v.value.same(&best.value));
+        let origins: Vec<_> = same.into_iter().map(|(o, _)| o.clone()).collect();
         if !agree {
-            out.faults.push(Fault {
-                kind: FaultKind::Conflict,
-                key: property.key(),
-                message: "objects of the same rank state different values".to_owned(),
-                objects: same.iter().map(|(o, _)| o.object.clone()).collect(),
-            });
+            let why = "objects of the same rank state different values";
+            let fault = Fault::new(FaultKind::Conflict, property.key(), why, origins.clone());
+            out.faults.push(fault);
         }
         let chosen = Chosen {
             value: agree.then_some(best),
-            origins: same.into_iter().map(|(o, _)| o.clone()).collect(),
+            origins,
             replaced: weaker.into_iter().map(|(o, v)| (o.clone(), v)).collect(),
         };
         out.values.insert(property, chosen);
     }
+    out.compare();
     out
+}
+
+impl Resolved {
+    /// Values of different objects that do not go together. Those of one object are reported already.
+    fn compare(&mut self) {
+        let of = |p| self.values.get(&p)?.value.as_ref();
+        for (property, with, message) in inconsistent(of) {
+            let key = property.key();
+            let known = |f: &Fault| f.kind == FaultKind::Inconsistent && f.key == key;
+            if self.faults.iter().any(known) {
+                continue;
+            }
+            let mut origins: Vec<_> = [property, with]
+                .iter()
+                .filter_map(|p| self.values.get(p))
+                .flat_map(|chosen| chosen.origins.clone())
+                .collect();
+            origins.sort();
+            origins.dedup();
+            let fault = Fault::new(FaultKind::Inconsistent, key, message, origins);
+            self.faults.push(fault);
+        }
+    }
 }

@@ -22,12 +22,13 @@
 mod annotations;
 mod net;
 mod resolve;
+mod text;
 mod value;
 
 pub use annotations::{Annotated, Annotations, Confidence, Fault, FaultKind, Meta, SourceKind};
 pub use net::{Aggressor, Assumption, Endpoint, NetElectrical, Victim, net_electrical};
 pub use resolve::{Chosen, Level, Origin, Resolved, Source, Target, resolve};
-pub use value::{Band, EdgeBasis, Role, Value};
+pub use value::{Band, EdgeBasis, MAX_BANDS, MAX_TEXT, Role, Value};
 
 use serde::{Deserialize, Serialize};
 
@@ -36,9 +37,15 @@ pub const VERSION: u32 = 1;
 /// What every key of this version starts with.
 pub const PREFIX: &str = "em.v1.";
 /// What the keys of every version start with.
-pub(crate) const FAMILY: &str = "em.v";
+const FAMILY: &str = "em.v";
 /// What the key of the evidence for a value ends with.
 pub(crate) const META: &str = "__meta";
+
+/// Whether a key of a design tool belongs to this contract, of any version. Keys such as `em.view` do not.
+pub fn is_key(key: &str) -> bool {
+    let version = key.strip_prefix(FAMILY);
+    version.is_some_and(|v| v.starts_with(|c: char| c.is_ascii_digit()))
+}
 
 /// A property of the contract. The serde form is its name without the prefix, such as `rise_time_s`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
@@ -302,6 +309,21 @@ impl Property {
         }
     }
 
+    /// Whether it describes the whole part or how it is set up rather than the signal of a pin. Only these hold for the
+    /// supply pins of a part when its symbol states them.
+    pub fn of_part(self) -> bool {
+        matches!(
+            self,
+            Self::SupplyVoltageV
+                | Self::SupplyRailsV
+                | Self::OperatingMode
+                | Self::DriveSetting
+                | Self::SlewSetting
+                | Self::IbisFile
+                | Self::IbisComponent
+        )
+    }
+
     /// Whether a label or directive may state it for a whole net. What belongs to one end of a net, such as the
     /// impedance of a driver, cannot be said for all of its pins at once.
     pub fn of_net(self) -> bool {
@@ -320,6 +342,27 @@ impl Property {
         )
     }
 }
+
+/// Properties that make an object a source of coupling.
+pub(crate) const SOURCE: [Property; 8] = [
+    Property::Spectrum,
+    Property::RepetitionFrequencyHz,
+    Property::RiseTimeS,
+    Property::FallTimeS,
+    Property::VoltageSwingV,
+    Property::VoltageHighV,
+    Property::CurrentSwingA,
+    Property::SourceImpedanceOhm,
+];
+/// Properties that make an object a victim of it.
+pub(crate) const LOAD: [Property; 6] = [
+    Property::SusceptibilitySpectrum,
+    Property::LoadImpedanceOhm,
+    Property::InputCapacitanceF,
+    Property::ReceiverVilMaxV,
+    Property::ReceiverVihMinV,
+    Property::AllowableNoiseV,
+];
 
 impl std::fmt::Display for Property {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {

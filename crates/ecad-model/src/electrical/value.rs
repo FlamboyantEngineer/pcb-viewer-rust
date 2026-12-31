@@ -2,9 +2,16 @@
 
 use std::collections::BTreeMap;
 
+use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize, Serializer};
 
+use super::text::{self, json};
 use super::{Property, ValueKind};
+
+/// Most bytes in the text of a value or of its evidence. A longer one is refused.
+pub const MAX_TEXT: usize = 65_536;
+/// Most ranges in one spectrum. A longer list is refused, and a net with more takes the nearest ones together.
+pub const MAX_BANDS: usize = 256;
 
 /// A range of frequencies, both ends included. Equal ends are a tone, and a tone at zero is DC.
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
@@ -43,6 +50,12 @@ impl Band {
     /// The weight: 1 when none is given.
     pub fn level(&self) -> f64 {
         self.level.unwrap_or(1.0)
+    }
+
+    /// Whether both say the same: a level that is not given is 1.
+    pub(super) fn same(&self, other: &Self) -> bool {
+        let numbers = |b: &Self| (b.f_min_hz, b.f_max_hz, b.level());
+        numbers(self) == numbers(other) && (&self.kind, &self.other) == (&other.kind, &other.other)
     }
 
     fn fault(&self) -> Option<&'static str> {
@@ -119,8 +132,8 @@ impl Value {
     ///
     /// What is wrong with it, in words.
     pub fn parse(property: Property, text: &str) -> Result<Self, String> {
-        fn json<'a, T: Deserialize<'a>>(text: &'a str) -> Result<T, String> {
-            serde_json::from_str(text).map_err(|e| e.to_string())
+        fn word<T: DeserializeOwned>(text: &str) -> Result<T, String> {
+            text::word(json(text)?).map_err(|e: serde::de::value::Error| text::cut(&e))
         }
         let value = match property.kind() {
             ValueKind::Number | ValueKind::NotNegative | ValueKind::Positive => {
@@ -128,9 +141,16 @@ impl Value {
                 Self::Number(json::<f64>(text)? + 0.0)
             }
             ValueKind::Text => Self::Text(json(text)?),
-            ValueKind::EdgeBasis => Self::EdgeBasis(json(text)?),
-            ValueKind::Role => Self::Role(json(text)?),
-            ValueKind::Spectrum => Self::Spectrum(json(text)?),
+            ValueKind::EdgeBasis => Self::EdgeBasis(word(text)?),
+            ValueKind::Role => Self::Role(word(text)?),
+            ValueKind::Spectrum => {
+                let mut bands: Vec<Band> = json(text)?;
+                for band in &mut bands {
+                    band.f_min_hz += 0.0;
+                    band.f_max_hz += 0.0;
+                }
+                Self::Spectrum(bands)
+            }
             ValueKind::Rails => Self::Rails(json(text)?),
         };
         value.check(property)?;
@@ -165,6 +185,9 @@ impl Value {
             (ValueKind::Text, _) => Some("it takes text"),
             (ValueKind::EdgeBasis, _) => Some("it takes 10_90, 20_80 or other"),
             (ValueKind::Role, _) => Some("it takes a role such as driver"),
+            (ValueKind::Spectrum, Self::Spectrum(bands)) if bands.len() > MAX_BANDS => {
+                Some("a spectrum has at most 256 ranges")
+            }
             (ValueKind::Spectrum, Self::Spectrum(bands)) => bands.iter().find_map(Band::fault),
             (ValueKind::Spectrum, _) => Some("it takes a list of frequency ranges"),
             (ValueKind::Rails, Self::Rails(rails)) => rails
@@ -173,7 +196,21 @@ impl Value {
                 .then_some("a supply is a finite number"),
             (ValueKind::Rails, _) => Some("it takes supplies by name"),
         };
-        fault.map_or(Ok(()), |fault| Err(fault.to_owned()))
+        match fault {
+            Some(fault) => Err(fault.to_owned()),
+            None if self.text().len() > MAX_TEXT => Err(text::too_long()),
+            None => Ok(()),
+        }
+    }
+
+    /// Whether both say the same. A level that is not given is 1.
+    pub(super) fn same(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Self::Spectrum(a), Self::Spectrum(b)) => {
+                a.len() == b.len() && a.iter().zip(b).all(|(a, b)| a.same(b))
+            }
+            _ => self == other,
+        }
     }
 
     /// The number, when it is one.

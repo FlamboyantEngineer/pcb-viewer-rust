@@ -4,7 +4,8 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use serde::{Deserialize, Serialize};
 
-use super::{EdgeBasis, FAMILY, META, PREFIX, Property, Value};
+use super::text::{json, optional_word};
+use super::{EdgeBasis, META, Origin, PREFIX, Property, Value, is_key};
 
 /// Where a value was found.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -44,13 +45,19 @@ pub enum Confidence {
 #[serde(default)]
 pub struct Meta {
     /// Where it was found.
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "optional_word"
+    )]
     pub source_kind: Option<SourceKind>,
     /// The file or address, with revision, page, table, model, pin or corner.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub source_ref: Option<String>,
     /// How sure it is.
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "optional_word"
+    )]
     pub confidence: Option<Confidence>,
     /// Under what conditions it holds: supply, temperature, load, mode, points of an edge.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -73,7 +80,7 @@ impl Meta {
     ///
     /// What is wrong with it, in words.
     pub fn parse(text: &str) -> Result<Self, String> {
-        serde_json::from_str(text).map_err(|e| e.to_string())
+        json(text)
     }
 
     /// The JSON text for a design tool.
@@ -115,6 +122,12 @@ pub enum FaultKind {
     WrongScope,
     /// Several objects of the same rank state different values. None of them is taken.
     Conflict,
+    /// The label or directive is on no net.
+    Unattached,
+    /// The variant fits another part. What the library says of the drawn one is left out.
+    OtherPart,
+    /// A net of the board belongs to several nets of the schematic, so it has no values.
+    AmbiguousNet,
 }
 
 /// Something wrong with a property, with the object it is on.
@@ -129,6 +142,27 @@ pub struct Fault {
     /// The objects it is on, in words. Empty from [`Annotations::read`], which does not know the object.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub objects: Vec<String>,
+    /// The same objects for a program that goes to them or changes them.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub origins: Vec<Origin>,
+}
+
+impl Fault {
+    /// A fault of some objects.
+    pub fn new(
+        kind: FaultKind,
+        key: impl Into<String>,
+        message: &str,
+        origins: Vec<Origin>,
+    ) -> Self {
+        Self {
+            kind,
+            key: key.into(),
+            message: message.to_owned(),
+            objects: origins.iter().map(|o| o.object.clone()).collect(),
+            origins,
+        }
+    }
 }
 
 /// The electrical properties of one object.
@@ -141,11 +175,11 @@ pub struct Annotations {
 }
 
 impl Annotations {
-    /// Reads the properties of one object. Keys that do not start with `em.v` belong to others and are left alone.
+    /// Reads the properties of one object. Keys [of others](is_key) are left alone, and `null` counts as no value.
     pub fn read(properties: &BTreeMap<String, String>) -> Self {
         let mut out = Self::default();
         let mut evidence = BTreeSet::new();
-        for (key, text) in properties.iter().filter(|(k, _)| k.starts_with(FAMILY)) {
+        for (key, text) in properties.iter().filter(|(k, _)| is_key(k)) {
             let Some(name) = key.strip_prefix(PREFIX) else {
                 out.fault(FaultKind::UnknownVersion, key, "this version is not known");
                 continue;
@@ -162,6 +196,9 @@ impl Annotations {
                 );
                 continue;
             };
+            if is_null(text) {
+                continue;
+            }
             match Value::parse(property, text) {
                 Ok(value) => {
                     let value = Annotated { value, meta: None };
@@ -172,7 +209,7 @@ impl Annotations {
         }
         for property in evidence {
             let key = property.meta_key();
-            if !properties.contains_key(&property.key()) {
+            if properties.get(&property.key()).is_none_or(|v| is_null(v)) {
                 out.fault(FaultKind::OrphanMeta, &key, "its value is missing");
             }
             match Meta::parse(&properties[&key]) {
@@ -189,50 +226,47 @@ impl Annotations {
     }
 
     fn fault(&mut self, kind: FaultKind, key: &str, message: &str) {
-        self.faults.push(Fault {
-            kind,
-            key: key.to_owned(),
-            message: message.to_owned(),
-            objects: Vec::new(),
-        });
+        self.faults.push(Fault::new(kind, key, message, Vec::new()));
     }
 
     /// Values that do not go together. They stay, since either can be the wrong one.
     fn compare(&mut self) {
-        let number = |p| {
-            self.values
-                .get(&p)
-                .and_then(|v: &Annotated| v.value.number())
-        };
-        let low_above_high = number(Property::VoltageLowV)
-            .zip(number(Property::VoltageHighV))
-            .is_some_and(|(low, high)| low > high);
-        let thresholds = number(Property::ReceiverVilMaxV)
-            .zip(number(Property::ReceiverVihMinV))
-            .is_some_and(|(low, high)| low > high);
-        let vague = self.values.get(&Property::EdgeTimeBasis).is_some_and(|v| {
-            v.value == Value::EdgeBasis(EdgeBasis::Other)
-                && v.meta.as_ref().is_none_or(|m| m.conditions.is_none())
-        });
-        let faults = [
-            (
-                low_above_high,
-                Property::VoltageHighV,
-                "the high level is below the low level",
-            ),
-            (
-                thresholds,
-                Property::ReceiverVihMinV,
-                "the high threshold is below the low threshold",
-            ),
-            (
-                vague,
-                Property::EdgeTimeBasis,
-                "other needs the points of the edge in the conditions of its evidence",
-            ),
-        ];
-        for (_, property, message) in faults.into_iter().filter(|(wrong, ..)| *wrong) {
+        for (property, _, message) in inconsistent(|p| self.values.get(&p)) {
             self.fault(FaultKind::Inconsistent, &property.key(), message);
         }
     }
+}
+
+fn is_null(text: &str) -> bool {
+    text.trim_matches([' ', '\t', '\r', '\n']) == "null"
+}
+
+/// The values that do not go together, as the property to report, the one it is compared with and the reason.
+pub(super) fn inconsistent<'a>(
+    of: impl Fn(Property) -> Option<&'a Annotated>,
+) -> Vec<(Property, Property, &'static str)> {
+    let number = |p| of(p).and_then(|v| v.value.number());
+    let crossed = |low, high| {
+        number(low)
+            .zip(number(high))
+            .is_some_and(|(low, high)| low > high)
+    };
+    let vague = of(Property::EdgeTimeBasis).is_some_and(|v| {
+        v.value == Value::EdgeBasis(EdgeBasis::Other)
+            && v.meta.as_ref().is_none_or(|m| m.conditions.is_none())
+    });
+    let mut found = Vec::new();
+    if crossed(Property::VoltageLowV, Property::VoltageHighV) {
+        let why = "the high level is below the low level";
+        found.push((Property::VoltageHighV, Property::VoltageLowV, why));
+    }
+    if crossed(Property::ReceiverVilMaxV, Property::ReceiverVihMinV) {
+        let why = "the high threshold is below the low threshold";
+        found.push((Property::ReceiverVihMinV, Property::ReceiverVilMaxV, why));
+    }
+    if vague {
+        let why = "other needs the points of the edge in the conditions of its evidence";
+        found.push((Property::EdgeTimeBasis, Property::EdgeTimeBasis, why));
+    }
+    found
 }
