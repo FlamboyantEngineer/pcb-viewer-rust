@@ -59,6 +59,8 @@
 pub mod base64;
 pub mod board;
 pub mod crc;
+#[cfg(feature = "electrical")]
+pub mod electrical;
 pub mod fabrication;
 pub mod fields;
 pub mod files;
