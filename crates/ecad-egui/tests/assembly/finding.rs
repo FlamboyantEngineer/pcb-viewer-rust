@@ -54,7 +54,9 @@ fn a_lit_face_of_a_board_takes_its_mask_and_copper_along() {
             point: [0.0; 3],
         };
         let mut view = Scene3dView::new(Arc::clone(&scene));
-        let lit = view.setup_highlight(anchor, egui::Color32::RED).unwrap();
+        let lit = view
+            .setup_highlight(anchor, egui::Color32::RED, 1.0)
+            .unwrap();
         assert!(
             lit.meshes.is_empty(),
             "the rest of the board keeps its look"
@@ -63,7 +65,7 @@ fn a_lit_face_of_a_board_takes_its_mask_and_copper_along() {
         for part in &lit.surfaces {
             let mesh = scene.mesh(part.mesh).unwrap();
             found.push(mesh.surface);
-            for i in &*part.triangles {
+            for i in part.triangles.as_deref().unwrap() {
                 let at = mesh.positions().nth(*i as usize).unwrap();
                 assert!(at[2] * up as f32 > 0.7, "{} at {at:?}", mesh.name);
             }

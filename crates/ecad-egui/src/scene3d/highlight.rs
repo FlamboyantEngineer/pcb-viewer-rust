@@ -19,14 +19,14 @@ pub struct HighlightedMesh {
     pub presence: f32,
 }
 
-/// Some triangles of a mesh, such as those of a face, that a [`MeshHighlight`] shows in another colour.
+/// A colour that a [`MeshHighlight`] lays over a mesh or over some of its triangles, such as those of a face.
 #[derive(Debug, Clone, PartialEq)]
 pub struct HighlightedSurface {
-    /// The mesh they are of. The rest of it keeps the look it has.
+    /// The mesh that it lies on, which keeps the look it has.
     pub mesh: MeshId,
-    /// Three corners for each triangle, as in [`CpuMesh::indices`].
-    pub triangles: Arc<[u32]>,
-    /// Their look.
+    /// Three corners for each triangle, as in [`CpuMesh::indices`]. `None` is all of the mesh.
+    pub triangles: Option<Arc<[u32]>>,
+    /// The colour. With a `presence` below 1 it is a tint, and the look of the mesh is seen in it.
     pub look: HighlightedMesh,
 }
 
@@ -35,10 +35,10 @@ pub struct HighlightedSurface {
 pub struct MeshHighlight {
     /// The meshes that stand out. One that the scene shows without a pixel stays unseen.
     pub meshes: HashMap<MeshId, HighlightedMesh>,
-    /// Surfaces that stand out from the meshes that they are of, also from one in `meshes`.
+    /// Colours that lie on meshes, also on one in `meshes`.
     pub surfaces: Vec<HighlightedSurface>,
-    /// How much of `meshes` is seen through what is before them, from 0, nothing, to 1. Unlike with `rest`,
-    /// clicks still find what is before them.
+    /// How much of `meshes`, and of a colour on all of a mesh, is seen through what is before them, from 0,
+    /// nothing, to 1. Unlike with `rest`, clicks still find what is before them.
     pub through: f32,
     /// How much is seen of every other mesh, from 0 to 1. Below 1, clicks go through them.
     pub rest: f32,
@@ -115,7 +115,9 @@ impl FieldFrame {
     /// The colour of a highlighted mesh and how much of that is seen through what is before it.
     pub fn through(&self, drawn: &CpuMesh) -> Option<(Color32, f32)> {
         let highlight = self.highlight.as_ref()?;
-        let named = highlight.meshes.get(&drawn.id)?;
+        let on_all = |s: &&HighlightedSurface| s.mesh == drawn.id && s.triangles.is_none();
+        let tint = || highlight.surfaces.iter().rfind(on_all).map(|s| &s.look);
+        let named = highlight.meshes.get(&drawn.id).or_else(tint)?;
         let opacity = share(highlight.through) * share(named.presence);
         (opacity > 0.0 && drawn.has_pixels()).then_some((named.color, opacity))
     }
@@ -126,7 +128,7 @@ impl FieldFrame {
         let own = all.filter(|s| s.mesh == drawn.id && drawn.has_pixels());
         own.map(move |s| Piece {
             look: Look::plain(s.look.color, share(s.look.presence), dim),
-            indices: Some(Arc::clone(&s.triangles)),
+            indices: s.triangles.clone(),
         })
     }
 
