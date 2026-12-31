@@ -290,17 +290,28 @@ fn a_barrier_of_the_housing_is_in_the_way_only_when_others_count() -> Result<(),
     ];
     let all = Scene3dData::assembled(parts)?;
     let ends = [net(1, 0), net(1, 1)];
-    let bare = find(&all, &[(1, &board)], ends, PACKAGES);
-    close(length(bare.clearance.as_ref()), 8.0);
-    let found = find(&all, &[(1, &board)], ends, ALL);
-    // From the pads, 3 mm away, over the rib of 4 mm.
-    close(
-        length(found.clearance.as_ref()),
-        2.0 * 3.0_f64.hypot(4.0) + 2.0,
-    );
-    // Along its foot, or around the end of the slot, or over it: 3 + 4 + 2 + 4 + 3.
-    let creepage = length(found.creepage.as_ref());
-    assert!(creepage > 12.0 && creepage < 16.01, "{creepage}");
+    for bridged in [0.0, 3.0] {
+        let options = SpacingOptions {
+            bridged,
+            ..SpacingOptions::default()
+        };
+        let measure = |parts| spacing(&all, &[(1, &board)], ends, parts, &options).unwrap();
+        let bare = measure(PACKAGES);
+        close(length(bare.clearance.as_ref()), 8.0);
+        if bridged > 0.0 {
+            close(length(bare.creepage.as_ref()), 8.0);
+        }
+        let found = measure(ALL);
+        // From the pads, 3 mm away, over the rib of 4 mm. Only the gap goes through it.
+        close(length(found.gap.as_ref()), 8.0);
+        close(
+            length(found.clearance.as_ref()),
+            2.0 * 3.0_f64.hypot(4.0) + 2.0,
+        );
+        // Along its foot, or around the end of the slot, or over it: 3 + 4 + 2 + 4 + 3.
+        let creepage = length(found.creepage.as_ref());
+        assert!(creepage > 12.0 && creepage < 16.01, "{bridged}: {creepage}");
+    }
     Ok(())
 }
 

@@ -249,6 +249,19 @@ fn air_goes_around_a_housing_wall_and_over_its_edge() {
 
 /// PV-SPACE-5.2
 #[test]
+fn air_cannot_reach_buried_ends_even_when_the_line_crosses_no_face() {
+    let mut all = Surroundings::new(&SpacingOptions::default());
+    let a = all.add_body(block([-2.0, 0.0, 0.0], [-1.0, 1.0, 1.0]), true);
+    let b = all.add_body(block([1.0, 0.0, 0.0], [2.0, 1.0, 1.0]), true);
+    all.add_body(block([-3.0, -1.0, -1.0], [3.0, 2.0, 2.0]), false);
+    let found = between(&all, &bodies(&[a]), &bodies(&[b]));
+    close(length(found.gap.as_ref()), 2.0);
+    assert!(found.clearance.is_none(), "{found:?}");
+    assert!(found.creepage.is_none(), "{found:?}");
+}
+
+/// PV-SPACE-5.2
+#[test]
 fn a_way_around_a_round_post_follows_it() {
     let circle: Vec<[f64; 2]> = (0..96)
         .map(|i| {
@@ -317,16 +330,22 @@ fn a_board_through_a_slot_blocks_the_way_across_it() {
     main.cutouts = vec![rect(19.0, 2.0, 21.0, 18.0)];
     let mut rib = board(vec![]);
     rib.outlines = vec![rect(-5.0, 2.0, 5.0, 18.0)];
-    let mut all = Surroundings::new(&SpacingOptions::default());
-    all.add_board(&main, &IDENTITY);
-    all.add_board(&rib, &mul(&translate(20.0, 0.0, 0.0), &rotate_y(90.0)));
-    let found = between(&all, &net(0, L), &net(0, N));
-    // The nearer edge is 3 mm beyond the copper, closer than the top of the rib.
-    close(length(found.gap.as_ref()), 10.0);
-    close(
-        length(found.clearance.as_ref()),
-        2.0 * (5.0 - FACE).hypot(3.0) + BODY,
-    );
+    for bridged in [0.0, 3.0] {
+        let mut all = Surroundings::new(&SpacingOptions {
+            bridged,
+            ..SpacingOptions::default()
+        });
+        all.add_board(&main, &IDENTITY);
+        all.add_board(&rib, &mul(&translate(20.0, 0.0, 0.0), &rotate_y(90.0)));
+        let found = between(&all, &net(0, L), &net(0, N));
+        // The nearer edge is 3 mm beyond the copper, closer than the top of the rib.
+        close(length(found.gap.as_ref()), 10.0);
+        close(
+            length(found.clearance.as_ref()),
+            2.0 * (5.0 - FACE).hypot(3.0) + BODY,
+        );
+        assert!(length(found.creepage.as_ref()) <= 12.01, "{found:?}");
+    }
 }
 
 /// PV-SPACE-5.5

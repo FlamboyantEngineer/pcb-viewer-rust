@@ -66,7 +66,8 @@ Sources: `crates/pcb-scene3d/src/spacing.rs` and `spacing/`, `crates/ecad-scene/
   of the same board. A sheet, which encloses nothing, stops air and carries creepage.
 - **5.3** Surfaces no more than 0.05 mm apart touch, and creepage goes from one to the other there. A board has its copper,
   solder mask and paste over the face that ways go on, so what lies on those touches the board too. With `bridged` creepage
-  also crosses gaps between bodies up to that width.
+  also crosses gaps between bodies up to that width. A bridge over an opening can cross only the free space in it.
+  A housing rib or another board in the opening still blocks both paths. The bridge width applies only to creepage.
 - **5.4** What stands on a board is not glued to it. The joint is a way, as IEC 60664-1 has it for joints without cement, so a
   package never makes creepage longer than on the bare board, nor clearance longer than that. A body that is sunk into
   another one takes away the surface that it covers.

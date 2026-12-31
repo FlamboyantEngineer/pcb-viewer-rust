@@ -93,7 +93,11 @@ impl Air<'_> {
         self.solids.iter().position(|s| s.stops(from, to))
     }
 
-    pub fn is_free(&self, from: V3, to: V3) -> bool {
+    pub fn all_free(&self, points: &[V3]) -> bool {
+        points.array_windows().all(|[a, b]| self.is_free(*a, *b))
+    }
+
+    fn is_free(&self, from: V3, to: V3) -> bool {
         self.stop(from, to).is_none()
     }
 

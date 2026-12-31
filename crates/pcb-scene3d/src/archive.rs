@@ -46,9 +46,10 @@ pub fn is_packed(bytes: &[u8]) -> bool {
 ///
 /// # Errors
 ///
-/// [`ModelError::Damaged`] for a container that is cut or has a wrong checksum, [`ModelError::TooLarge`] when its files have
-/// more than `limit` bytes together, and [`ModelError::Unsupported`] for a container in a container, a password, a packing
-/// other than DEFLATE, an archive that does not say which of its files to show, and one that starts with an XML file.
+/// [`ModelError::Damaged`] for a cut container, a wrong checksum or an unresolved STEP reference in a multi-file
+/// assembly, [`ModelError::TooLarge`] when its files have more than `limit` bytes together, and [`ModelError::Unsupported`]
+/// for a container in a container, a password, a packing other than DEFLATE, an archive that does not say which of its files
+/// to show, and one that starts with an XML file.
 pub fn unpack(bytes: &[u8], limit: usize) -> Result<Cow<'_, [u8]>, ModelError> {
     let inner = if is_gzip(bytes) {
         gunzip(bytes, limit)?
@@ -159,6 +160,21 @@ impl Entry {
     }
 }
 
+/// `path` without `.`, `..` and empty segments. `None` when it leaves the top folder.
+pub(crate) fn normalized(path: &str) -> Option<String> {
+    let mut out: Vec<&str> = Vec::new();
+    for part in path.split('/') {
+        match part {
+            "" | "." => {}
+            ".." => {
+                out.pop()?;
+            }
+            part => out.push(part),
+        }
+    }
+    Some(out.join("/"))
+}
+
 /// The files of an archive. Folders are left out, and what macOS adds to each file.
 fn directory(bytes: &[u8]) -> Result<Vec<Entry>, ModelError> {
     // A comment of up to 64 KiB may stand behind the last record.
@@ -177,10 +193,13 @@ fn directory(bytes: &[u8]) -> Result<Vec<Entry>, ModelError> {
     let mut rest = bytes.get(start as usize..).ok_or(ModelError::Damaged)?;
     let mut out = Vec::new();
     for _ in 0..count {
-        let (entry, length) = entry(rest).ok_or(ModelError::Damaged)?;
+        let (mut entry, length) = entry(rest).ok_or(ModelError::Damaged)?;
         rest = rest.get(length..).ok_or(ModelError::Damaged)?;
-        let is_extra = entry.name.starts_with("__MACOSX/") || entry.file().starts_with("._");
-        if !entry.name.ends_with('/') && !is_extra {
+        if entry.name.ends_with('/') {
+            continue;
+        }
+        entry.name = normalized(&entry.name).ok_or(ModelError::Damaged)?;
+        if !entry.name.starts_with("__MACOSX/") && !entry.file().starts_with("._") {
             out.push(entry);
         }
     }
@@ -296,15 +315,18 @@ fn roots<'a>(archive: &mut Archive, entries: &'a [Entry]) -> Result<Vec<&'a Entr
     if let Some(list) = at_top("stpa.ini") {
         let text = archive.read(list)?;
         let named = listed_roots(&String::from_utf8_lossy(&text));
-        let found = named.iter().map(|name| {
-            let mut all = entries.iter();
-            all.find(|e| e.name.eq_ignore_ascii_case(name))
-        });
-        // A list that names what is not there says nothing.
-        if let Some(found) = found.collect::<Option<Vec<_>>>()
-            && !found.is_empty()
-        {
-            return Ok(found);
+        if !named.is_empty() {
+            // Guessing a different root can turn a single part into the whole assembly.
+            return named
+                .iter()
+                .map(|name| {
+                    let name = normalized(name).ok_or(ModelError::Damaged)?;
+                    entries
+                        .iter()
+                        .find(|e| e.name.eq_ignore_ascii_case(&name))
+                        .ok_or(ModelError::Damaged)
+                })
+                .collect();
         }
     }
     let standard = at_top("ISO-10303.p21").or_else(|| at_top("ISO10303.p21"));
