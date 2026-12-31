@@ -233,8 +233,40 @@ fn a_directive_of_a_class_states_defaults_for_its_own_net_alone() {
 }
 
 #[test]
-fn labels_of_one_net_that_disagree_are_reported_once() {
-    // PV-EM-4.2, 4.8
+fn typed_pins_cannot_promote_inherited_net_defaults_over_explicit_values() {
+    let mut s = pair();
+    let driver = &mut s.symbols[0].pins[0];
+    let stated = [("repetition_frequency_hz", "10"), ("spectrum", "[]")];
+    driver.custom = Some(custom(&stated, &[]));
+    for (name, kind, x) in [
+        ("U3", PinElectrical::Output, 3.0),
+        ("U4", PinElectrical::Input, 7.0),
+    ] {
+        s.symbols.push(part(name, vec![pin("1", kind, p(x, 0.0))]));
+    }
+    let defaults = [
+        ("allowable_noise_v", "0.01"),
+        ("repetition_frequency_hz", "1000"),
+        ("spectrum", r#"[{"f_min_hz":10,"f_max_hz":20}]"#),
+        ("fall_time_s", "2e-9"),
+    ];
+    let mut class = stating(LabelKind::Directive, "", p(5.0, 0.0), &defaults);
+    class.parameters.insert("Netclass".into(), "FAST".into());
+    s.labels.push(class);
+    let found = analyze(&kicad(vec![s], None));
+    let net = &found.nets[0].electrical;
+    assert_eq!(net.victim.allowable_noise_v, Some(0.1));
+    assert_eq!(net.from[&Property::AllowableNoiseV], ["U2 pin 1"]);
+    assert_eq!(net.aggressor.repetition_frequency_hz, Some(10.0));
+    assert_eq!(net.aggressor.spectrum, Some(vec![]));
+    assert_eq!(net.aggressor.fall_time_s, Some(2e-9));
+    assert_eq!(
+        found.pins[3].values.number(Property::AllowableNoiseV),
+        Some(0.01)
+    );
+}
+
+fn clock_with_labels(local: Pairs<'_>) -> Sheet {
     let mut s = pair();
     s.labels.push(stating(
         LabelKind::Global,
@@ -242,12 +274,28 @@ fn labels_of_one_net_that_disagree_are_reported_once() {
         p(2.0, 0.0),
         &[("routing_priority", "1")],
     ));
-    s.labels.push(stating(
-        LabelKind::Local,
-        "CLK",
-        p(4.0, 0.0),
-        &[("routing_priority", "2")],
-    ));
+    s.labels
+        .push(stating(LabelKind::Local, "CLK", p(4.0, 0.0), local));
+    s
+}
+
+#[test]
+fn conflicts_alone_do_not_count_as_pin_values() {
+    let mut s = clock_with_labels(&[("routing_priority", "2")]);
+    for symbol in &mut s.symbols {
+        symbol.pins[0].custom = None;
+    }
+    let found = analyze(&kicad(vec![s], None));
+    assert_eq!(found.coverage.pins_with_values, 0);
+    assert_eq!(found.coverage.nets_with_values, 0);
+    assert_eq!(found.coverage.nets_with_conflicts, 1);
+    assert_eq!(kinds(&found), [(Place::Net(0), FaultKind::Conflict)]);
+}
+
+#[test]
+fn labels_of_one_net_that_disagree_are_reported_once() {
+    // PV-EM-4.2, 4.8
+    let s = clock_with_labels(&[("routing_priority", "2")]);
     let found = analyze(&kicad(vec![s], None));
     let net = found.net("CLK").unwrap();
     assert_eq!(net.electrical.routing_priority, None);
@@ -322,6 +370,29 @@ fn supply_pins_do_not_become_sources() {
         pin: 0,
     };
     assert_eq!((found.pins.len(), found.pin(power)), (4, None));
+}
+
+#[test]
+fn a_power_symbol_marks_a_supply_even_with_only_an_ordinary_net_label() {
+    let mut s = sheet("root");
+    let at = p(0.0, 0.0);
+    let mut input = part("U1", vec![pin("1", PinElectrical::Passive, at)]);
+    input.custom = Some(custom(&[("voltage_swing_v", "5")], &[]));
+    let mut supply = part("#PWR1", vec![pin("1", PinElectrical::PowerIn, at)]);
+    supply.power = true;
+    supply.value = "VCC".into();
+    supply.custom = Some(custom(&[("routing_priority", "4")], &[]));
+    s.symbols = vec![input, supply];
+    s.labels.push(label(LabelKind::Global, "VCC", at));
+    let found = analyze(&kicad(vec![s], None));
+    let net = &found.net("VCC").unwrap().electrical;
+    assert_eq!(net.routing_priority, Some(4.0));
+    assert_eq!(net.aggressor.voltage_swing_v, None);
+    assert_eq!(net.drivers, [""; 0]);
+    assert_eq!(
+        found.pins[0].values.value(Property::Role),
+        Some(&Value::Role(Role::Power))
+    );
 }
 
 #[test]
@@ -714,19 +785,7 @@ fn a_revision_follows_the_inputs_and_nothing_else() {
 #[test]
 fn the_order_in_the_file_changes_no_value() {
     // PV-EM-4.1
-    let mut s = pair();
-    s.labels.push(stating(
-        LabelKind::Global,
-        "CLK",
-        p(2.0, 0.0),
-        &[("routing_priority", "1")],
-    ));
-    s.labels.push(stating(
-        LabelKind::Local,
-        "CLK",
-        p(4.0, 0.0),
-        &[("susceptibility", "2")],
-    ));
+    let mut s = clock_with_labels(&[("susceptibility", "2")]);
     let first = analyze(&kicad(vec![s.clone()], None));
     s.labels.reverse();
     s.symbols.reverse();

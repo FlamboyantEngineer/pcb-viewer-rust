@@ -6,7 +6,7 @@ use ecad_field::geometry::{add, scaled, unit};
 use super::cut::{CutFrame, Cuts};
 use super::layers::{Filter, Looks};
 use super::picking::{Candidate, Picker, slack};
-use super::{Clip, CpuMesh, MeshId, Scene3dData, SceneState, Surface};
+use super::{Clip, CpuMesh, MeshId, Scene3dData, SceneLayer, SceneState, Surface};
 
 /// The visible surface on a ray.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -148,11 +148,13 @@ pub struct Seen<'a> {
 /// Whether a mesh of the board, or another body, hides the components behind it. Print and paste lie
 /// on what does.
 fn hides_components(m: &CpuMesh) -> bool {
-    let body = m.surface == Surface::Model && matches!(m.layer_id(), None | Some("board"));
+    let body = m.surface == Surface::Model && (m.is_model() || m.layer == SceneLayer::Board);
     m.component.is_none()
         && (m.surface.is_laminate()
-            || matches!(&*m.name, "board_faces" | "board_edges")
-            || matches!(m.surface, Surface::Mask | Surface::CoveredCopper)
+            || matches!(
+                m.surface,
+                Surface::Mask | Surface::CoveredCopper | Surface::ViaFill
+            )
             || m.surface.is_copper()
             || body)
 }
@@ -227,7 +229,7 @@ pub fn pick(
 mod tests {
     use super::*;
     use crate::scene3d::m32;
-    use pcb_scene3d::{SceneLayer, math::IDENTITY, mesh::Mesh};
+    use pcb_scene3d::{math::IDENTITY, mesh::Mesh};
 
     trait PickComponent {
         fn pick_component(
@@ -265,8 +267,9 @@ mod tests {
         let mut d = Scene3dData::default();
         let all = SceneState::default();
         let identity = m32(&IDENTITY);
+        // Even a misleading mesh name must leave the print on its own layer.
         d.push(
-            &rectangle("silkscreen_top", -6.0, 6.0, 0.1).on(SceneLayer::TopSilkscreen),
+            &rectangle("board_faces", -6.0, 6.0, 0.1).on(SceneLayer::TopSilkscreen),
             &[],
             identity,
             None,
@@ -304,17 +307,17 @@ mod tests {
     }
 
     #[test]
-    fn visible_mask_occludes_only_its_printed_areas() {
+    fn mask_and_via_fill_hide_only_what_is_behind_them() {
         use ecad_model::geometry::Color;
         use pcb_scene3d::Material;
-        for name in ["mask", "mask_bottom", "covered_copper_top"] {
+        for name in ["mask", "mask_bottom", "covered_copper_top", "via_fill"] {
             let mut d = Scene3dData::default();
             let all = SceneState::default();
             let identity = m32(&IDENTITY);
-            let mask = Material::srgb(name, Color::rgb(40, 110, 40), 0.0, 0.40);
+            let material = Material::srgb(name, Color::rgb(40, 110, 40), 0.0, 0.40);
             d.push(
                 &rectangle("coating", 0.0, 1.0, 0.0),
-                &[mask],
+                &[material],
                 identity,
                 None,
             );

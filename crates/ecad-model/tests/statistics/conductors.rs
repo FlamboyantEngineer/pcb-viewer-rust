@@ -11,7 +11,7 @@ use ecad_model::statistics::{
 };
 use ecad_model::{Board, Owner};
 
-use crate::common::{BOTTOM, TOP, at, near, rect, round_hole as hole};
+use crate::common::{BOTTOM, TOP, at, near, rect, round_hole as hole, short_codes};
 
 /// A board of 30 mm by 20 mm with two copper layers.
 fn board() -> Board {
@@ -47,16 +47,6 @@ fn statistics(board: &Board) -> ConductorStatistics {
 
 fn top(board: &Board) -> ConductorLayer {
     statistics(board).layers.remove(0)
-}
-
-fn codes(statistics: &ConductorStatistics) -> Vec<(&str, Option<u32>)> {
-    let notes = statistics.notes.iter();
-    notes
-        .map(|n| {
-            let code = n.code.strip_prefix("model.statistics.");
-            (code.expect("a code of the statistics"), n.count)
-        })
-        .collect()
 }
 
 /// Within 2 µm, which is what the chords of round ends leave.
@@ -217,7 +207,7 @@ fn clearance_is_between_known_nets() {
     assert_eq!(samples + far, 240);
     assert!(samples > 200, "{samples}");
     assert_eq!(s.limits.net_clearance_um, clearance.least_um);
-    assert!(codes(&s).contains(&("copper-without-net", Some(1))));
+    assert!(short_codes(&s.notes).contains(&("copper-without-net", Some(1))));
 
     for graphic in &mut b.graphics {
         graphic.net = None;
@@ -272,7 +262,7 @@ fn copper_keeps_off_the_edge_and_cutouts() {
         (&s.layers[0].to_edge, &s.layers[0].to_cutout),
         (&None, &None)
     );
-    assert!(codes(&s).contains(&("no-outline", None)));
+    assert!(short_codes(&s.notes).contains(&("no-outline", None)));
 }
 
 /// PV-STAT-14.10: unplated holes and slots keep off all copper, measured from their wall.
@@ -351,7 +341,7 @@ fn holes_without_nets_own_what_they_touch() {
     let s = statistics(&b);
     assert_eq!(s.layers[0].undecided_holes, 2);
     assert_eq!(count(&s.layers[0].to_plated_hole), 2);
-    assert!(codes(&s).contains(&("hole-undecided", Some(4))));
+    assert!(short_codes(&s.notes).contains(&("hole-undecided", Some(4))));
 }
 
 /// PV-STAT-14.13: curves are measured as curves.
@@ -391,7 +381,7 @@ fn what_cannot_be_measured_is_unknown() {
         (count(&s.layers[1].width), &s.layers[1].to_edge),
         (0, &None)
     );
-    let codes = codes(&s);
+    let codes = short_codes(&s.notes);
     assert!(codes.contains(&("conductors-unknown", None)));
     assert!(codes.contains(&("endless-plane", None)));
 
@@ -699,7 +689,7 @@ fn an_uncertain_join_leaves_a_clearance_uncertain() {
         assert_eq!(uncertain.owners[0], Owner::Hole(0));
         assert_eq!(count(&layer.to_plated_hole), 0);
         assert_eq!(layer.to_plated_hole.completeness.unknown, 2);
-        assert!(codes(&s).contains(&("uncertain-clearance", Some(1))));
+        assert!(short_codes(&s.notes).contains(&("uncertain-clearance", Some(1))));
     }
     // Known plating decides it.
     let s = joined_by(true, Evidence::Stated);
@@ -848,7 +838,7 @@ fn a_hole_of_unknown_layers_has_no_clearance() {
             ..HoleRecord::new(Owner::Hole(0))
         });
         let s = statistics(&b);
-        assert!(codes(&s).contains(&("hole-undecided", Some(4))));
+        assert!(short_codes(&s.notes).contains(&("hole-undecided", Some(4))));
         let layer = &s.layers[2];
         let [own, other] = if plated {
             [&layer.to_plated_hole, &layer.to_unplated_hole]

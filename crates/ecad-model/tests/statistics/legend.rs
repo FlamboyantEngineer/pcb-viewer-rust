@@ -263,9 +263,7 @@ fn missing_layers_are_unknown() {
 fn legend_statistics_are_saved_as_json() {
     let mut b = board();
     b.graphics.push(line((2.0, 2.0), (6.0, 2.0), 0.15));
-    let json = serde_json::to_string(&of(&b)).unwrap();
-    let back: LegendStatistics = serde_json::from_str(&json).unwrap();
-    assert_eq!(serde_json::to_string(&back).unwrap(), json);
+    crate::common::assert_json_round_trip(&of(&b));
 }
 
 /// PV-STAT-18.6: ink that lies in an opening has no distance to it, also where both leave the board.

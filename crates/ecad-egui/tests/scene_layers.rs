@@ -243,6 +243,15 @@ fn a_part_is_seen_as_selected_while_its_model_is_shown() {
     assert_eq!(seen(&mut v, &[0, 1]), [0; 0]);
     v.show_components = true;
     assert_eq!(seen(&mut v, &[]), [0; 0]);
+    v.layers.set_all(true);
+    let mut data = v.data().filtered(|_| true);
+    for mesh in &mut data.meshes {
+        if let Some(part) = mesh.component {
+            mesh.color[3] = if part == 0 { 0.0 } else { 0.5 };
+        }
+    }
+    v.set_data(Arc::new(data));
+    assert_eq!(seen(&mut v, &[0, 1]), [1], "the tint keeps the model alpha");
 }
 
 /// PV-V3D-4.8

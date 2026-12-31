@@ -113,7 +113,8 @@ Sources: `scene3d.rs` and `scene3d/` in `crates/ecad-scene/src/` and in `crates/
   pointer comes before the board under it. A part
   behind a shown part of the board is not picked; a fully transparent mesh never is.
   Around a field a part is picked only when its surroundings let it be seen (PV-FIELD-4.3).
-  Bare copper hides parts even where the ray misses the visible laminate. Of parts at the same place the last one,
+  Bare copper and the fill in a via hide parts even where the ray misses the visible laminate.
+  A mesh's name never decides what it hides. Of parts at the same place the last one,
   which is the one seen, is picked; the order of parts does not depend on how they were loaded.
 - **3.5** `project` gives the screen position of a scene point; `Scene3dData::from_board` and
   `to_board` convert between board and scene.
@@ -159,7 +160,8 @@ Sources: `scene3d.rs` and `scene3d/` in `crates/ecad-scene/src/` and in `crates/
 - **3.16** `ecad_scene::Raycaster::pick` finds without a view what 3.4 says of a click, for any ray and the
   layers, switches and looks of a `SceneState`: a part that is seen before the board, what is behind something hidden, what a
   `Clip` leaves and its cut faces. The direction can have any finite nonzero magnitude. A zero direction or
-  one with a nonfinite coordinate gives no hit. The view uses the same rules. The `Hit` has the triangle too, by which
+  one with a nonfinite coordinate gives no hit. Moving the ray's origin farther back does not change which
+  side of a cut a point lies on. The view uses the same rules. The `Hit` has the triangle too, by which
   `Features::face_at` gives the face for measuring and aligning. A cut face and the colours of materials have none.
 - **3.17** The cube and its axes have the projection of the view. In perspective their far edges are shorter, by as
   much as the camera's field of view (from 36 degrees on, that of 36) gives a cube that fills the picture. In a
@@ -175,7 +177,7 @@ Sources: `scene3d.rs` and `scene3d/` in `crates/ecad-scene/src/` and in `crates/
   `update` every frame while it answers `Building`. `Scene3dView::show_nets` does that for a view and asks for the
   frames that are missing.
 - **4.4** Selected components are tinted in `Scene3dLook::selected`, purple by default, and keep their transparency. `shown_selection` tells which are
-  seen so: a part without a model or on a hidden layer is not.
+  seen so. A part without a model, on a hidden layer or with only fully transparent meshes is left out.
 - **4.5** `wireframe` draws the models and other bodies as the edges of their triangles, without faces, in a colour that
   shows on the background, so that everything is seen through. A board is a box: the edges of its outline and its
   thickness, without its copper, mask, print, holes and cut-outs. A highlighted net keeps its faces, to

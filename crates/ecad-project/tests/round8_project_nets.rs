@@ -6,14 +6,14 @@ use std::time::Instant;
 use ecad_model::board::{Board, Component, Pad};
 use ecad_model::geometry::{Contour, Fill, Point, Polygon, Shape, Stroke};
 use ecad_model::schematic::{
-    Junction, LabelKind, LabelShape, NetLabel, Pin, PinElectrical, SchArea, SchAreaKind,
-    SchGraphic, SchSymbol, Schematic, Sheet, SheetSymbol,
+    Junction, LabelKind, LabelShape, NetLabel, PinElectrical, SchArea, SchAreaKind, SchGraphic,
+    SchSymbol, Schematic, Sheet, SheetSymbol,
 };
 use ecad_model::{Design, SourceFormat};
 use ecad_project::{LabelRef, Project, label_links, schematic_nets};
 
 mod common;
-use common::{label, p, sheet, wire};
+use common::{label, net_of, p, sheet, two_pin_symbol, wire};
 
 const TOOLS: [SourceFormat; 2] = [SourceFormat::KiCad, SourceFormat::Altium];
 
@@ -37,17 +37,7 @@ fn port(name: &str, at: Point) -> NetLabel {
 }
 
 fn part(des: &str, a: Point, b: Point) -> SchSymbol {
-    let pin = |number: &str, position| Pin {
-        number: number.into(),
-        position,
-        ..Pin::default()
-    };
-    SchSymbol {
-        designator: des.into(),
-        value: "1k".into(),
-        pins: vec![pin("1", a), pin("2", b)],
-        ..SchSymbol::default()
-    }
+    two_pin_symbol(des, "1k", a, b)
 }
 
 /// Adds a part whose pin 1 has the label `name`, and pin 2 nothing.
@@ -106,11 +96,7 @@ fn joined(project: &Project, a: &str, b: &str) -> bool {
 }
 
 fn net(project: &Project, des: &str) -> Option<String> {
-    project
-        .pins
-        .iter()
-        .find(|x| x.designator == des && x.number == "1")
-        .and_then(|x| x.schematic_net.clone())
+    net_of(project, des, "1")
 }
 
 fn codes(project: &Project) -> Vec<&str> {

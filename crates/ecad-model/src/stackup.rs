@@ -14,7 +14,7 @@ pub use support::{FinishSupport, KeptLayer, LayerField, Lost, StackupSupport};
 pub use table::{StackCell, StackColumn, TableOptions, length_text, summary, table, via_notes};
 
 use std::borrow::Cow;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 
 #[cfg(feature = "serde")]
 use serde::{Deserialize, Serialize};
@@ -823,7 +823,7 @@ impl Stackup {
     pub fn standard(copper_layers: usize, thickness: Coord) -> Self {
         let count = copper_layers.clamp(1, MOST_COPPER);
         let gaps = (count - 1).max(1) as Coord;
-        let rest = thickness - FOIL * count as Coord - 2 * MASK;
+        let rest = thickness.saturating_sub(FOIL * count as Coord + 2 * MASK);
         // A board that is thinner than its copper keeps a film between the foils.
         let rest = rest.max(gaps * 50_000);
         let row = |material, layer, thickness, name: &str| StackEntry {
@@ -901,19 +901,30 @@ impl Stackup {
         }
     }
 
-    /// The finished thickness, counted as [`Board::thickness`].
+    /// The finished thickness, counted as [`Board::thickness`] and bounded by [`Coord`].
     pub fn thickness(&self) -> Coord {
+        self.total_thickness()
+            .clamp(i128::from(Coord::MIN), i128::from(Coord::MAX)) as Coord
+    }
+
+    // An edit can add layers and thin another one by the same amount. Keep
+    // the intermediate sum even when it would not fit in a coordinate.
+    fn total_thickness(&self) -> i128 {
         let counted = self.layers.iter().filter(|l| {
             let m = l.entry.material;
             m.structural() || m == StackMaterial::SolderMask
         });
-        counted.map(|l| l.entry.thickness).sum()
+        counted.map(|l| i128::from(l.entry.thickness)).sum()
     }
 
     /// The indices of the copper layers, from the top.
     pub fn copper(&self) -> Vec<usize> {
-        let copper = |i: &usize| self.layers[*i].entry.material == StackMaterial::Copper;
-        (0..self.layers.len()).filter(copper).collect()
+        self.copper_indices().collect()
+    }
+
+    fn copper_indices(&self) -> impl DoubleEndedIterator<Item = usize> {
+        (0..self.layers.len())
+            .filter(move |&i| self.layers[i].entry.material == StackMaterial::Copper)
     }
 
     /// Gives the copper layers their numbers again, from the top, after one was added or removed.
@@ -926,8 +937,9 @@ impl Stackup {
 
     /// The first and last copper layer, by index.
     fn outer(&self) -> Option<(usize, usize)> {
-        let copper = self.copper();
-        Some((*copper.first()?, *copper.last()?))
+        let mut copper = self.copper_indices();
+        let first = copper.next()?;
+        Some((first, copper.next_back().unwrap_or(first)))
     }
 
     /// Whether the layers from the top copper down are as thick, and of the same material, as those from the bottom up.
@@ -940,7 +952,7 @@ impl Stackup {
         pairs.all(|(a, b)| {
             let (a, b) = (&a.entry, &b.entry);
             // Files in mil and in mm round differently.
-            (a.thickness - b.thickness).abs() <= 1_000
+            a.thickness.abs_diff(b.thickness) <= 1_000
                 && a.material == b.material
                 && a.kind == b.kind
         })
@@ -1048,14 +1060,19 @@ impl Board {
             .via_spans
             .iter()
             .any(|s| s.kind == ViaKind::Micro && ends(s.span) == ends(via.span));
+        if listed {
+            return ViaKind::Micro;
+        }
+        let kind = ViaKind::of_span(via.span);
+        if kind == ViaKind::Through || via.drill > 150_000 {
+            return kind;
+        }
         let row = |l: Layer| self.stackup.iter().position(|e| e.layer == Some(l));
         let depth = row(via.span.from).zip(row(via.span.to)).map(|(a, b)| {
             let between = self.stackup.iter().take(a.max(b)).skip(a.min(b) + 1);
-            between.map(|e| e.thickness).sum::<Coord>()
+            between.map(|e| i128::from(e.thickness)).sum::<i128>()
         });
-        let shallow = depth.is_some_and(|d| d <= 250_000.min(via.drill));
-        let kind = ViaKind::of_span(via.span);
-        if listed || (kind != ViaKind::Through && via.drill <= 150_000 && shallow) {
+        if depth.is_some_and(|d| d <= i128::from(via.drill)) {
             ViaKind::Micro
         } else {
             kind
@@ -1065,29 +1082,26 @@ impl Board {
     /// The makes of vias on the board, the most common first, and then the spans that are allowed and not used.
     pub fn via_types(&self) -> Vec<ViaType> {
         let mut out: Vec<ViaType> = Vec::new();
+        let mut groups = HashMap::new();
         for (index, via) in self.vias.iter().enumerate() {
-            let make = ViaType {
-                kind: self.via_kind(via),
-                span: via.span,
-                drill: via.drill,
-                diameter: via.diameter,
-                protection: via.protection,
-                tented: [via.tented(Side::Top), via.tented(Side::Bottom)],
-                count: 1,
-                example: Some(index),
-            };
-            let same = |t: &&mut ViaType| {
-                let (count, example) = (t.count, t.example);
-                **t == ViaType {
-                    count,
-                    example,
-                    ..make.clone()
-                }
-            };
-            match out.iter_mut().find(same) {
-                Some(known) => known.count += 1,
-                None => out.push(make),
-            }
+            let tented = [via.tented(Side::Top), via.tented(Side::Bottom)];
+            // The span and drill already determine the kind on this board.
+            let key = (via.span, via.drill, via.diameter, via.protection, tented);
+            let group = *groups.entry(key).or_insert_with(|| {
+                let group = out.len();
+                out.push(ViaType {
+                    kind: self.via_kind(via),
+                    span: via.span,
+                    drill: via.drill,
+                    diameter: via.diameter,
+                    protection: via.protection,
+                    tented,
+                    count: 0,
+                    example: Some(index),
+                });
+                group
+            });
+            out[group].count += 1;
         }
         out.sort_by(|a, b| b.count.cmp(&a.count).then(a.kind.cmp(&b.kind)));
         for allowed in &self.via_spans {

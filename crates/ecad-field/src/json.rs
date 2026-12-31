@@ -116,8 +116,8 @@ impl TryFrom<RawPlane> for Plane {
 
 /// Samples, 0 where there is no value. Those of a moment of a cycle are the numbers of it.
 #[derive(Serialize, Deserialize)]
-pub(crate) struct RawSamples<T> {
-    values: Vec<T>,
+pub(crate) struct RawSamples<V> {
+    values: V,
     /// Left out when every value counts.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     validity: Option<Vec<Validity>>,
@@ -125,15 +125,24 @@ pub(crate) struct RawSamples<T> {
 
 impl<T: Value + Serialize> Serialize for Samples<T> {
     fn serialize<S: Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        // Borrow a dense list directly. Asking a cycle for its values would
+        // cache a whole frame for the sake of this one write.
+        if self.cycle().is_none() && self.iter().all(|r| r.validity() == Validity::Valid) {
+            return RawSamples {
+                values: self.values().as_ref(),
+                validity: None,
+            }
+            .serialize(s);
+        }
         let (values, validity) = parted(self.iter());
         RawSamples { values, validity }.serialize(s)
     }
 }
 
-impl<T: Value> TryFrom<RawSamples<T>> for Samples<T> {
+impl<T: Value> TryFrom<RawSamples<Vec<T>>> for Samples<T> {
     type Error = FieldError;
 
-    fn try_from(r: RawSamples<T>) -> Result<Self, FieldError> {
+    fn try_from(r: RawSamples<Vec<T>>) -> Result<Self, FieldError> {
         match r.validity {
             Some(validity) => Self::with_validity(r.values, validity),
             None => Ok(Self::new(r.values)),
@@ -156,49 +165,34 @@ pub(crate) struct RawGrid<S, const N: usize> {
     interpolation: Interpolation,
 }
 
-impl<T: Value + Serialize> Serialize for Grid2<T> {
-    fn serialize<S: Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
-        RawGrid {
-            size: self.size(),
-            origin: self.origin(),
-            step: self.step(),
-            samples: self.samples(),
-            interpolation: self.interpolation,
+macro_rules! grid_json {
+    ($grid:ident, $n:literal) => {
+        impl<T: Value + Serialize> Serialize for $grid<T> {
+            fn serialize<S: Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+                RawGrid {
+                    size: self.size(),
+                    origin: self.origin(),
+                    step: self.step(),
+                    samples: self.samples(),
+                    interpolation: self.interpolation,
+                }
+                .serialize(s)
+            }
         }
-        .serialize(s)
-    }
-}
 
-impl<T: Value + Serialize> Serialize for Grid3<T> {
-    fn serialize<S: Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
-        RawGrid {
-            size: self.size(),
-            origin: self.origin(),
-            step: self.step(),
-            samples: self.samples(),
-            interpolation: self.interpolation,
+        impl<T: Value> TryFrom<RawGrid<Samples<T>, $n>> for $grid<T> {
+            type Error = FieldError;
+
+            fn try_from(r: RawGrid<Samples<T>, $n>) -> Result<Self, FieldError> {
+                let grid = Self::new(r.size, r.origin, r.step, r.samples)?;
+                Ok(grid.with_interpolation(r.interpolation))
+            }
         }
-        .serialize(s)
-    }
+    };
 }
 
-impl<T: Value> TryFrom<RawGrid<Samples<T>, 2>> for Grid2<T> {
-    type Error = FieldError;
-
-    fn try_from(r: RawGrid<Samples<T>, 2>) -> Result<Self, FieldError> {
-        let grid = Self::new(r.size, r.origin, r.step, r.samples)?;
-        Ok(grid.with_interpolation(r.interpolation))
-    }
-}
-
-impl<T: Value> TryFrom<RawGrid<Samples<T>, 3>> for Grid3<T> {
-    type Error = FieldError;
-
-    fn try_from(r: RawGrid<Samples<T>, 3>) -> Result<Self, FieldError> {
-        let grid = Self::new(r.size, r.origin, r.step, r.samples)?;
-        Ok(grid.with_interpolation(r.interpolation))
-    }
-}
+grid_json!(Grid2, 2);
+grid_json!(Grid3, 3);
 
 #[cfg(test)]
 mod tests {
@@ -228,6 +222,21 @@ mod tests {
         )
         .unwrap()
         .with_interpolation(Interpolation::Nearest)
+    }
+
+    /// PV-FIELD-1.9
+    #[test]
+    fn dense_samples_omit_validity_and_gaps_hide_their_values() {
+        let dense = Samples::new(vec![0.0_f32, 3.0]);
+        assert_eq!(to_value(&dense).unwrap(), json!({"values":[0.0,3.0]}));
+        let sparse = Samples::with_validity(
+            vec![0.0_f32, 3.0, f32::NAN],
+            vec![Validity::Valid, Validity::Masked, Validity::Valid],
+        )
+        .unwrap();
+        let json = json!({"values":[0.0,0.0,0.0],"validity":["valid","masked","not_finite"]});
+        assert_eq!(to_value(&sparse).unwrap(), json);
+        assert!(again(&sparse).iter().eq(sparse.iter()));
     }
 
     /// PV-FIELD-1.9: scales, planes and grids are the same after a trip through JSON.

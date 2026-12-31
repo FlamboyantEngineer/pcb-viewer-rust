@@ -28,8 +28,9 @@ Sources: `crates/ecad-model/src/length/`. Tests: `crates/ecad-model/src/length/t
   pads are not. A second track from pad to pad is a branch like any other, one that repeats a track of
   the path is not. A branch is as long as its tracks and barrels, plus the legs that nothing shorter
   joins already. `rejoins` marks a branch that leaves the path's copper and comes back elsewhere.
-- **1.6** Power nets are listed as skipped. `is_power_net` decides from the net class (`power`, `pwr`,
-  `gnd`, `ground`, `supply`) and from the name: grounds ([NETS.md](NETS.md), PV-NET-6), rail words, voltages such as `3V3`.
+- **1.6** Power nets are listed as skipped unless `LengthOptions::skip_power` is false. The test includes
+  all classes of the net (`power`, `pwr`, `gnd`, `ground`, `supply`) and the names recognised by `is_power_net`,
+  including grounds ([NETS.md](NETS.md), PV-NET-6), rail words and voltages such as `3V3`.
 - **1.7** Nets with more than `DEFAULT_MAX_PADS` (64) pads are skipped with
   `SkipReason::TooManyPads`; `compute_with` sets another limit. Nets with more than `MAX_STUB_PADS`
   (32) pads get no stubs.
@@ -59,7 +60,8 @@ Sources: `crates/ecad-model/src/length/`. Tests: `crates/ecad-model/src/length/t
 ## PV-LEN-4 Pairs and signals
 
 - **4.1** `infer_diff_pairs` finds pairs by name: `+` and `-`, or `P` and `N`, at the end, also before
-  trailing digits or an underscore. Pairs from the source stay as they are.
+  trailing digits or an underscore. The first net of each name wins, as in PV-BOARD-3.2.
+  A power net on either side prevents inference. Pairs from the source stay as they are.
 - **4.2** A pair's result gives both nets' lengths and their difference per segment between two parts.
 - **4.3** `XSignal`s are measured from their first to their last pin across the parts between. A
   signal that starts and ends on one part is measured outside that part.

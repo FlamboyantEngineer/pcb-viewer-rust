@@ -46,7 +46,8 @@ Sources: `crates/ecad-project/src/`. Tests: `crates/ecad-project/tests/`.
 - **4.1** Each pin has its schematic net and the net of its pads on the board, by pad number
   (`Pin::pad_numbers`). When the pins or pads of one number are on different nets, there is a row for
   each net: equal names side by side, the others with the first net of the other side. Pins without a
-  number have a row each.
+  number have a row each. A reused sheet without per-instance designators keeps the first connection
+  for each unit. Different units that share a pad retain their separate nets.
 - **4.2** `net_rows` lists the nets with their pins, and the board's nets that no pin is on, in natural
   order. A numbered pin counts once per net of its part even when several pads put it on that net.
   A board net without common pins joins the schematic net of its original name, even when the row shows
@@ -114,7 +115,8 @@ in `ecad_project::codes`.
 - **7.3** `DesignIndex::net_rows` keeps the rows of 4.2, so that they are built once.
 - **7.4** `next_mention` finds the first part, pin or net that a text names. Names are whole and spelled as
   in the design, spaces in them included, and the longest wins. A pin follows its part after `.`, `:`, ` pin ` or ` pad `, and
-  must exist. A designator that is not final (1.3) is not found.
+  must exist. Pin numbers also match the longest whole spelling, including punctuation and spaces
+  (`U1.A1-2`, `U1 pad EP 1`). A designator that is not final (1.3) is not found.
 - **7.5** `board_hit` and `sheet_hit` give the part and the net of an `Owner`, as the drawings name their
   objects, and `board_owners` and `sheet_owners` the objects to highlight for parts and nets. `board_pick`
   says what a click on the board selects: a part, or else the net of the copper there, never both.

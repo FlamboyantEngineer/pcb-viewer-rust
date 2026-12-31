@@ -3,12 +3,30 @@
 
 use ecad_model::board::{Board, Component, Pad};
 use ecad_model::geometry::{Point, Text, mm};
-use ecad_model::schematic::{LabelKind, NetLabel, Schematic, Sheet, Wire};
+use ecad_model::schematic::{LabelKind, NetLabel, Pin, SchSymbol, Schematic, Sheet, Wire};
 use ecad_model::{Design, SourceFormat};
+use ecad_project::Project;
 
 /// A place in millimetres.
 pub fn p(x: f64, y: f64) -> Point {
     Point::new(mm(x), mm(y))
+}
+
+pub fn pin(number: &str, at: Point) -> Pin {
+    Pin {
+        number: number.into(),
+        position: at,
+        ..Pin::default()
+    }
+}
+
+pub fn two_pin_symbol(des: &str, value: &str, a: Point, b: Point) -> SchSymbol {
+    SchSymbol {
+        designator: des.into(),
+        value: value.into(),
+        pins: vec![pin("1", a), pin("2", b)],
+        ..SchSymbol::default()
+    }
 }
 
 pub fn label(kind: LabelKind, name: &str, at: Point) -> NetLabel {
@@ -66,4 +84,17 @@ pub fn board_of(pads: &[(&str, &str, &str)]) -> Board {
         });
     }
     board
+}
+
+pub fn net_of(project: &Project, des: &str, number: &str) -> Option<String> {
+    project
+        .pins
+        .iter()
+        .find(|r| r.designator == des && r.number == number)
+        .and_then(|r| r.schematic_net.clone())
+}
+
+pub fn messages(project: &Project, code: &str) -> Vec<String> {
+    let found = project.checks.iter().filter(|c| c.code == code);
+    found.map(|c| c.message.clone()).collect()
 }

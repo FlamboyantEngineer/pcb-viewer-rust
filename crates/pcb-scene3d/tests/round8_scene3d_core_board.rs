@@ -1,6 +1,9 @@
 //! PV-SCN-2 to 4: holes, foils, vias, polygons, odd stack regions, placeholders and
 //! coordinates far off the board.
 
+#[path = "support/coverage.rs"]
+mod coverage;
+
 use ecad_model::board::{
     Board, BoardText, Component, Drill, Graphic, Hole, Model3d, Pad, PadKind, StackRegion, Track,
     Via, ViaMask, Zone,
@@ -130,24 +133,13 @@ fn mesh<'a>(scene: &'a Scene, name: &str) -> Option<&'a Mesh> {
     scene.meshes.iter().find(|m| m.name == name)
 }
 
-fn hit(p: [[f32; 2]; 3], [x, y]: [f32; 2]) -> bool {
-    let edge = |a: [f32; 2], b: [f32; 2]| (b[0] - a[0]) * (y - a[1]) - (b[1] - a[1]) * (x - a[0]);
-    let d = [edge(p[0], p[1]), edge(p[1], p[2]), edge(p[2], p[0])];
-    let area: f32 = d.iter().sum();
-    area.abs() > 1e-8 && d.iter().all(|v| v * area.signum() >= -1e-7)
-}
-
 /// Whether a triangle of the named meshes covers a point seen from above.
 fn covers(scene: &Scene, name: &str, at: [f32; 2]) -> bool {
-    scene.meshes.iter().filter(|m| m.name == name).any(|m| {
-        m.indices.as_chunks::<3>().0.iter().any(|t| {
-            let corners = t.map(|i| {
-                let [x, y, _] = m.positions[i as usize];
-                [x, y]
-            });
-            hit(corners, at)
-        })
-    })
+    scene
+        .meshes
+        .iter()
+        .filter(|m| m.name == name)
+        .any(|m| coverage::covers(&m.positions, &m.indices, at))
 }
 
 /// The same for a layer of the 2D drawing.
@@ -158,11 +150,7 @@ fn drawn_2d(board: &Board, layer: Layer, at: [f32; 2]) -> bool {
         return false;
     };
     let m = ecad_draw::tess::Mesh2::board_layer(layer);
-    m.indices
-        .as_chunks::<3>()
-        .0
-        .iter()
-        .any(|t| hit(t.map(|i| m.positions[i as usize]), at))
+    coverage::covers(&m.positions, &m.indices, at)
 }
 
 /// How many wall panels of a mesh have their middle within `radius` of a point, between two

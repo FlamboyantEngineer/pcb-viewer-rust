@@ -183,11 +183,9 @@ pub fn resolve(sources: &[Source<'_>], target: Target) -> Resolved {
                     let at = vec![origin.clone()];
                     let fault = Fault::new(FaultKind::WrongScope, property.key(), why, at);
                     out.faults.push(fault);
-                }
-                // A default for a class of nets can also be one for the pins on them.
-                if origin.level == Level::Net {
                     continue;
                 }
+                // A default for a class of nets can also be one for the pins on them.
                 if target == Target::Net {
                     of_pins.entry(property).or_default().push((origin, value));
                     continue;
@@ -206,20 +204,23 @@ pub fn resolve(sources: &[Source<'_>], target: Target) -> Resolved {
     let disputed = disputed.filter_map(|(property, values)| conflict(*property, values));
     out.faults.extend(disputed);
     for (property, values) in stated {
-        let Some((first, best)) = values.first().cloned() else {
+        let Some((first, _)) = values.first() else {
             continue;
         };
-        let (same, weaker): (Vec<_>, Vec<_>) = values
-            .into_iter()
-            .partition(|(o, _)| o.level == first.level);
-        let conflict = conflict(property, &same);
+        // Values are strongest first. Move the winning annotation and its evidence without copying them.
+        let count = values.partition_point(|(origin, _)| origin.level == first.level);
+        let same = &values[..count];
+        let conflict = conflict(property, same);
         let agree = conflict.is_none();
         out.faults.extend(conflict);
-        let origins = same.into_iter().map(|(o, _)| o.clone()).collect();
+        let origins = same.iter().map(|(o, _)| (*o).clone()).collect();
+        let mut values = values.into_iter();
+        let best = values.next().map(|(_, v)| v);
+        let weaker = values.skip(count - 1);
         let chosen = Chosen {
-            value: agree.then_some(best),
+            value: best.filter(|_| agree),
             origins,
-            replaced: weaker.into_iter().map(|(o, v)| (o.clone(), v)).collect(),
+            replaced: weaker.map(|(o, v)| (o.clone(), v)).collect(),
         };
         out.values.insert(property, chosen);
     }
@@ -233,17 +234,21 @@ impl Resolved {
         let of = |p| self.values.get(&p)?.value.as_ref();
         for (property, with, message) in inconsistent(of) {
             let key = property.key();
-            let known = |f: &Fault| f.kind == FaultKind::Inconsistent && f.key == key;
-            if self.faults.iter().any(known) {
-                continue;
-            }
             let mut origins: Vec<_> = [property, with]
                 .iter()
                 .filter_map(|p| self.values.get(p))
-                .flat_map(|chosen| chosen.origins.clone())
+                .flat_map(|chosen| &chosen.origins)
+                .cloned()
                 .collect();
             origins.sort();
             origins.dedup();
+            // A weaker object can already have the same fault for a different pair of levels.
+            let known = |f: &Fault| {
+                f.kind == FaultKind::Inconsistent && f.key == key && f.origins == origins
+            };
+            if self.faults.iter().any(known) {
+                continue;
+            }
             let fault = Fault::new(FaultKind::Inconsistent, key, message, origins);
             self.faults.push(fault);
         }

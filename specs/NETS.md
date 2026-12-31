@@ -115,7 +115,7 @@ Sources: `crates/ecad-project/src/connectivity.rs` and its neighbours. Tests:
 ## PV-NET-5 Navigation
 
 - **5.1** `label_links` lists where a label, port or sheet entry of a design leads on other sheets.
-  A global label also leads to the supplies of its name, and back.
+  A global label also leads to the global supplies of its name, and back. A supply confined by a child port (2.5) links only within that sheet instance.
   It uses the rules of the design, as project analysis does. A masked label or entry gives no links
   and is never a target.
 - **5.2** `child_instance` gives the sheet instance behind a sheet symbol.

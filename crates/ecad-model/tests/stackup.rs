@@ -1,8 +1,8 @@
 //! The stack-up as a list to look at and edit.
 
 use ecad_model::Severity;
-use ecad_model::board::{Board, Via};
-use ecad_model::geometry::{Point, mm};
+use ecad_model::board::{Board, Via, ViaMask};
+use ecad_model::geometry::{Coord, Point, mm};
 use ecad_model::layer::{Layer, LayerSpan, Side, StackEntry, StackMaterial};
 use ecad_model::stackup::{
     BuildOptions, DielectricKind, FinishSupport, KeptLayer, KnownMaterial, LayerField,
@@ -290,6 +290,29 @@ fn vias_are_grouped_by_their_make() {
     assert_eq!(b.via_kind(&b.vias[4]), ViaKind::Blind);
 }
 
+/// PV-BOARD-11.5
+#[test]
+fn via_groups_keep_the_first_example_and_distinguish_coverings() {
+    let mut b = board(4);
+    let plain = via(Layer::TOP_COPPER, Layer::Copper(1), 0.3);
+    let mut filled = plain.clone();
+    filled.protection.filled = true;
+    let mut open = plain.clone();
+    open.mask[0] = ViaMask::Open { diameter: mm(0.65) };
+    b.via_spans.push(ViaSpan {
+        name: "Laser".into(),
+        span: plain.span,
+        kind: ViaKind::Micro,
+    });
+    b.vias = vec![filled, plain.clone(), open, plain];
+    let types = b.via_types();
+    let groups: Vec<_> = types.iter().map(|t| (t.example, t.count)).collect();
+    assert_eq!(groups, [(Some(1), 2), (Some(0), 1), (Some(2), 1)]);
+    assert!(types.iter().all(|t| t.kind == ViaKind::Micro));
+    assert!(types[1].protection.filled);
+    assert_eq!(types[2].tented, [false, true]);
+}
+
 /// PV-BOARD-11.6
 #[test]
 fn published_figures_are_found_by_name() {
@@ -407,6 +430,40 @@ fn a_copper_pair_goes_to_the_middle_and_keeps_the_board_as_thick() {
 
     let mut single = Stackup::standard(1, 1_600_000);
     assert!(!single.add_copper_pair());
+}
+
+/// PV-BOARD-11.7
+#[test]
+fn a_copper_pair_takes_space_only_from_the_dielectric() {
+    for locked in [false, true] {
+        let mut stack = Stackup::standard(2, mm(0.6));
+        let gap = stack.copper()[0] + 1;
+        stack.layers[gap].entry.thickness_locked = locked;
+        stack.insert(gap + 1, StackMaterial::Adhesive, None);
+        stack.layers[gap + 1].entry.thickness = mm(0.8);
+        let before = stack.thickness();
+        assert!(stack.add_copper_pair());
+        assert_eq!(stack.layers[gap + 3].entry.thickness, mm(0.8));
+        assert_eq!(stack.layers[gap + 2].entry.kind, Some(DielectricKind::Core));
+        let extra = if locked { mm(0.235) } else { 0 };
+        assert_eq!(stack.thickness(), before + extra);
+    }
+}
+
+/// PV-BOARD-11.3, PV-BOARD-11.7
+#[test]
+fn extreme_thicknesses_can_be_inspected_and_edited() {
+    let mut stack = Stackup::standard(4, Coord::MAX);
+    assert!(stack.add_copper_pair());
+    assert_eq!(stack.thickness(), Coord::MAX);
+    let top = stack.copper()[0];
+    stack.layers[top].entry.thickness = Coord::MAX;
+    assert_eq!(stack.thickness(), Coord::MAX);
+    stack.layers[top].entry.thickness = Coord::MIN;
+    assert!(kinds(&stack.issues()).contains(&StackIssueKind::NoThickness));
+    assert!(!stack.symmetric());
+    assert!(length_text(Coord::MIN, false).ends_with(" mm"));
+    assert_eq!(Stackup::standard(2, Coord::MIN), Stackup::standard(2, 0));
 }
 
 /// PV-BOARD-11.7

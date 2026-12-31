@@ -122,6 +122,44 @@ fn power_class_on_either_side_excludes_inferred_pairs() {
     assert_eq!(infer_diff_pairs(&b).len(), 1);
     b.nets[n].class = Some("Power".into());
     assert_eq!(infer_diff_pairs(&b).len(), 0);
+    b.nets[n].class = None;
+    for i in [0, n] {
+        b.nets[i].class = Some("Digital".into());
+        b.nets[i].classes = vec!["Digital".into(), "IO Supply".into()];
+        assert_eq!(infer_diff_pairs(&b), []);
+        b.nets[i].classes.clear();
+        assert_eq!(infer_diff_pairs(&b).len(), 1);
+    }
+}
+
+#[test]
+fn a_secondary_power_class_skips_measurement_unless_requested() {
+    let mut b = base();
+    b.nets[0].class = Some("Digital".into());
+    b.nets[0].classes = vec!["Digital".into(), "Analog PWR".into()];
+    let end = Point::from_mm(4.0, 0.0);
+    let top = Layer::TOP_COPPER;
+    smd(&mut b, 0, "1", Point::ZERO, top);
+    smd(&mut b, 1, "1", end, top);
+    line(&mut b, top, Point::ZERO, end);
+    assert_eq!(compute(&b).nets[0].skipped, Some(SkipReason::Power));
+    let options = LengthOptions {
+        skip_power: false,
+        ..LengthOptions::default()
+    };
+    let measured = compute_nets(&b, options, &[0]);
+    assert_eq!(measured[0].pairs[0].length, mm(4.0));
+}
+
+#[test]
+fn inferred_pairs_use_the_first_net_of_each_name() {
+    let mut b = base();
+    for name in ["RX_N", "RX_P", "RX_N", "RX_P"] {
+        net(&mut b, name);
+    }
+    let pairs = infer_diff_pairs(&b);
+    assert_eq!(pairs.len(), 1);
+    assert_eq!((pairs[0].positive, pairs[0].negative), (2, 1));
 }
 
 #[test]

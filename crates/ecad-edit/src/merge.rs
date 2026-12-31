@@ -358,12 +358,15 @@ impl<'a> Finder<'a> {
 }
 
 /// The copper of each net, as a number for each item.
-fn copper_of(s: &Snapshot, nets: &BTreeSet<String>) -> BTreeMap<String, Vec<u64>> {
-    let mut out: BTreeMap<String, Vec<u64>> = BTreeMap::new();
+fn copper_of<'a>(s: &'a Snapshot, nets: &BTreeSet<String>) -> BTreeMap<&'a str, Vec<u64>> {
+    let mut out: BTreeMap<&str, Vec<u64>> = BTreeMap::new();
+    if nets.is_empty() {
+        return out;
+    }
     let b = &s.board;
     let mut add = |net: Option<usize>, key: &dyn Fn() -> u64| {
         if let Some(net) = s.net(net).filter(|net| nets.contains(*net)) {
-            out.entry(net.to_owned()).or_default().push(key());
+            out.entry(net).or_default().push(key());
         }
     };
     for (i, pad) in b.pads.iter().enumerate() {
@@ -523,7 +526,7 @@ pub(crate) fn merge_with(
     let (before, after) = (copper_of(base, &nets), copper_of(now, &nets));
     for net in nets
         .iter()
-        .filter(|net| before.get(*net) != after.get(*net))
+        .filter(|net| before.get(net.as_str()) != after.get(net.as_str()))
     {
         let group = Group::Net(net.clone());
         left_out.entry(group).or_insert(Reason::NetChanged);

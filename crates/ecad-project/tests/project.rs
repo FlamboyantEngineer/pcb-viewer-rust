@@ -12,34 +12,26 @@ use ecad_model::{AlternatePart, Design, SourceFormat, Variant, VariantPart};
 use ecad_project::{Project, Reconciliation};
 
 mod common;
-use common::{board_of, kicad, label, p, sheet, wire};
-
-fn pin(number: &str, at: Point) -> Pin {
-    Pin {
-        number: number.into(),
-        position: at,
-        ..Pin::default()
-    }
-}
+use common::{board_of, kicad, label, messages, net_of, p, pin, sheet, two_pin_symbol, wire};
 
 fn resistor(des: &str, value: &str, a: Point, b: Point) -> SchSymbol {
     SchSymbol {
-        designator: des.into(),
-        value: value.into(),
         footprint: Some("R_0603".into()),
-        pins: vec![pin("1", a), pin("2", b)],
-        ..SchSymbol::default()
+        ..two_pin_symbol(des, value, a, b)
     }
+}
+
+fn resistor_sheet(name: &str, designator: &str) -> Sheet {
+    let mut s = sheet(name);
+    s.symbols
+        .push(resistor(designator, "1k", p(0.0, 0.0), p(10.0, 0.0)));
+    s
 }
 
 /// Root: R1 between a local label IN and a sheet pin OUT into `child.sch`, placed twice.
 /// Child: R2 from hierarchical label OUT to global GND.
 fn design() -> Design {
-    let mut root = Sheet {
-        name: "root".into(),
-        file_name: "root.sch".into(),
-        ..Sheet::default()
-    };
+    let mut root = sheet("root");
     root.symbols
         .push(resistor("R1", "10k", p(0.0, 0.0), p(10.0, 0.0)));
     root.labels.push(label(LabelKind::Local, "IN", p(0.0, 0.0)));
@@ -55,11 +47,7 @@ fn design() -> Design {
         });
     }
     // Only the first sheet pin is wired to R1.
-    let mut child = Sheet {
-        name: "child".into(),
-        file_name: "child.sch".into(),
-        ..Sheet::default()
-    };
+    let mut child = sheet("child");
     let mut r2 = resistor("R2", "1k", p(0.0, 0.0), p(10.0, 0.0));
     r2.properties.insert("Reference".into(), "R2".into());
     r2.instance_designators.insert("/a".into(), "R2".into());
@@ -72,12 +60,6 @@ fn design() -> Design {
     child
         .labels
         .push(label(LabelKind::Global, "GND", p(15.0, 0.0)));
-    let mut schematic = Schematic {
-        sheets: vec![root, child],
-        ..Schematic::default()
-    };
-    schematic.build_instances();
-
     let mut board = Board::default();
     for (des, value) in [("R1", "10k"), ("R2", "1k"), ("R3", "2k2"), ("R9", "0")] {
         board.components.push(Component {
@@ -95,9 +77,7 @@ fn design() -> Design {
         ..Pad::default()
     });
 
-    let mut d = Design::new(SourceFormat::KiCad, "test");
-    d.schematic = Some(schematic);
-    d.board = Some(board);
+    let mut d = kicad(vec![root, child], Some(board));
     let mut lite = Variant::new("Lite");
     lite.part_mut("R3").dnp = Some(true);
     d.variants.push(lite);
@@ -138,7 +118,7 @@ fn duplicate_board_references_keep_each_footprint_and_its_pads() {
             (Some(5), Reconciliation::PcbOnly)
         ]
     );
-    assert_eq!(codes(&project, "AMBIGUOUS_REFERENCE").len(), 2);
+    assert_eq!(messages(&project, "AMBIGUOUS_REFERENCE").len(), 2);
     assert!(
         project
             .pins
@@ -166,7 +146,10 @@ fn damaged_saved_instance_indices_are_rebuilt_and_reported() {
     assert_eq!(label_links(&d, 1, LabelRef::Label { label: 0 }).len(), 0);
     assert_eq!(schematic_nets(&d), expected.nets);
     let project = Project::analyze(&d, None);
-    assert_eq!(codes(&project, "model.schematic.invalid-instance").len(), 1);
+    assert_eq!(
+        messages(&project, "model.schematic.invalid-instance").len(),
+        1
+    );
     assert_eq!(project.nets, expected.nets);
     assert_eq!(project.pins, expected.pins);
 }
@@ -371,29 +354,10 @@ fn net_rows_list_pins_and_wires() {
     assert!(with_wires > 0, "some net carries a wire");
 }
 
-fn net_of(project: &Project, des: &str, number: &str) -> Option<String> {
-    project
-        .pins
-        .iter()
-        .find(|r| r.designator == des && r.number == number)
-        .and_then(|r| r.schematic_net.clone())
-}
-
-fn codes(project: &Project, code: &str) -> Vec<String> {
-    project
-        .checks
-        .iter()
-        .filter(|c| c.code == code)
-        .map(|c| c.message.clone())
-        .collect()
-}
-
 #[test]
 fn a_board_net_fed_by_two_schematic_nets_is_reported() {
     // CX7 (a): R1.2 and R2.1 are apart in the schematic but share a board net.
-    let mut s = sheet("root");
-    s.symbols
-        .push(resistor("R1", "1k", p(0.0, 0.0), p(10.0, 0.0)));
+    let mut s = resistor_sheet("root", "R1");
     s.symbols
         .push(resistor("R2", "1k", p(30.0, 0.0), p(40.0, 0.0)));
     s.labels.push(label(LabelKind::Local, "A", p(10.0, 0.0)));
@@ -405,7 +369,7 @@ fn a_board_net_fed_by_two_schematic_nets_is_reported() {
         ("R2", "2", "Y"),
     ]);
     let project = Project::analyze(&kicad(vec![s], Some(board)), None);
-    let found = codes(&project, "NET_JOINED");
+    let found = messages(&project, "NET_JOINED");
     assert_eq!(found.len(), 1, "{found:?}");
     assert!(found[0].contains("Board net AB"), "{found:?}");
 }
@@ -452,37 +416,30 @@ fn stacked_pins_under_a_no_connect_stay_apart() {
     }
 }
 
-/// Root sheet with a bus sheet pin `bus_pin` into `child`, where R2.1 sits on a local label
-/// `member`. In the root, R1.1 is on a local label `member` too.
-fn bus_design(bus_pin: &str, member: &str, aliases: &[(&str, &[&str])]) -> Design {
-    let mut root = sheet("root");
-    root.symbols
-        .push(resistor("R1", "1k", p(0.0, 0.0), p(10.0, 0.0)));
-    root.labels
-        .push(label(LabelKind::Local, member, p(0.0, 0.0)));
-    root.sheet_symbols.push(SheetSymbol {
+fn sub_sheet(name: &str, at: Point) -> SheetSymbol {
+    SheetSymbol {
         name: "sub".into(),
         file_name: "child.sch".into(),
         uid: Some("s".into()),
-        pins: vec![label(LabelKind::SheetPin, bus_pin, p(50.0, 50.0))],
+        pins: vec![sheet_pin(name, at)],
         ..SheetSymbol::default()
-    });
+    }
+}
+
+/// Root sheet with a bus sheet pin `bus_pin` into `child`, where R2.1 sits on a local label
+/// `member`. In the root, R1.1 is on a local label `member` too.
+fn bus_design(bus_pin: &str, member: &str, aliases: &[(&str, &[&str])]) -> Design {
+    let mut root = resistor_sheet("root", "R1");
+    root.labels
+        .push(label(LabelKind::Local, member, p(0.0, 0.0)));
+    root.sheet_symbols.push(sub_sheet(bus_pin, p(50.0, 50.0)));
     for (name, members) in aliases {
         root.bus_aliases.insert(
             (*name).into(),
             members.iter().map(|m| (*m).to_owned()).collect(),
         );
     }
-    let mut child = sheet("child");
-    child
-        .symbols
-        .push(resistor("R2", "1k", p(0.0, 0.0), p(10.0, 0.0)));
-    child
-        .labels
-        .push(label(LabelKind::Local, member, p(0.0, 0.0)));
-    child
-        .labels
-        .push(label(LabelKind::Hierarchical, bus_pin, p(50.0, 50.0)));
+    let child = bus_child("child", bus_pin, member, "R2");
     kicad(vec![root, child], None)
 }
 
@@ -518,21 +475,10 @@ fn group_buses_and_aliases_cross_sheet_pins() {
 fn net_names_prefer_the_shallower_sheet_before_the_alphabet() {
     // CX10: the child's `/sub/A` sorts before the root's `/zz`, but the root is shallower,
     // so the net is `/zz` as KiCad names it.
-    let mut root = sheet("root");
-    root.symbols
-        .push(resistor("R1", "1k", p(0.0, 0.0), p(10.0, 0.0)));
+    let mut root = resistor_sheet("root", "R1");
     root.labels.push(label(LabelKind::Local, "zz", p(0.0, 0.0)));
-    root.sheet_symbols.push(SheetSymbol {
-        name: "sub".into(),
-        file_name: "child.sch".into(),
-        uid: Some("s".into()),
-        pins: vec![label(LabelKind::SheetPin, "P", p(0.0, 0.0))],
-        ..SheetSymbol::default()
-    });
-    let mut child = sheet("child");
-    child
-        .symbols
-        .push(resistor("R2", "1k", p(0.0, 0.0), p(10.0, 0.0)));
+    root.sheet_symbols.push(sub_sheet("P", p(0.0, 0.0)));
+    let mut child = resistor_sheet("child", "R2");
     child
         .labels
         .push(label(LabelKind::Hierarchical, "P", p(0.0, 0.0)));
@@ -545,9 +491,7 @@ fn net_names_prefer_the_shallower_sheet_before_the_alphabet() {
 #[test]
 fn board_only_and_unannotated_parts_raise_no_reconciliation_noise() {
     // CX13: a board-only logo, two unannotated `REF**` footprints, an unannotated symbol.
-    let mut s = sheet("root");
-    s.symbols
-        .push(resistor("R1", "1k", p(0.0, 0.0), p(10.0, 0.0)));
+    let mut s = resistor_sheet("root", "R1");
     s.symbols
         .push(resistor("R?", "1k", p(0.0, 20.0), p(10.0, 20.0)));
     s.symbols
@@ -568,11 +512,11 @@ fn board_only_and_unannotated_parts_raise_no_reconciliation_noise() {
     }
     let project = Project::analyze(&kicad(vec![s], Some(board)), None);
     assert!(project.component("LOGO1").is_none());
-    let ambiguous = codes(&project, "AMBIGUOUS_REFERENCE");
+    let ambiguous = messages(&project, "AMBIGUOUS_REFERENCE");
     assert!(ambiguous.is_empty(), "{ambiguous:?}");
-    let mismatches = codes(&project, "VALUE_MISMATCH");
+    let mismatches = messages(&project, "VALUE_MISMATCH");
     assert!(mismatches.is_empty(), "{mismatches:?}");
-    let unmatched = codes(&project, "UNMATCHED_REFERENCE");
+    let unmatched = messages(&project, "UNMATCHED_REFERENCE");
     assert!(
         unmatched.iter().all(|m| !m.contains("LOGO1")),
         "{unmatched:?}"
@@ -580,9 +524,7 @@ fn board_only_and_unannotated_parts_raise_no_reconciliation_noise() {
 }
 
 fn wired_resistors(name: &str) -> Sheet {
-    let mut s = sheet(name);
-    s.symbols
-        .push(resistor("R1", "1k", p(0.0, 0.0), p(10.0, 0.0)));
+    let mut s = resistor_sheet(name, "R1");
     s.symbols
         .push(resistor("R2", "1k", p(20.0, 0.0), p(30.0, 0.0)));
     s.wires.push(wire(p(10.0, 0.0), p(20.0, 0.0)));
@@ -664,9 +606,7 @@ fn label_kinds_keep_their_scope() {
     // A `Local` label on a (local) power symbol stays on its sheet; `Global` and `Power`
     // join across sheets; an Altium-style port emitted as `Hierarchical` meets its sheet
     // entry (CX2, CX8, KS8).
-    let mut root = sheet("root");
-    root.symbols
-        .push(resistor("R1", "1k", p(0.0, 0.0), p(10.0, 0.0)));
+    let mut root = resistor_sheet("root", "R1");
     root.labels
         .push(label(LabelKind::Local, "VCC", p(0.0, 0.0)));
     root.labels
@@ -675,13 +615,7 @@ fn label_kinds_keep_their_scope() {
         .push(resistor("R3", "1k", p(0.0, 20.0), p(10.0, 20.0)));
     root.labels
         .push(label(LabelKind::Global, "SIG", p(0.0, 20.0)));
-    root.sheet_symbols.push(SheetSymbol {
-        name: "sub".into(),
-        file_name: "child.sch".into(),
-        uid: Some("s".into()),
-        pins: vec![label(LabelKind::SheetPin, "PORT", p(10.0, 20.0))],
-        ..SheetSymbol::default()
-    });
+    root.sheet_symbols.push(sub_sheet("PORT", p(10.0, 20.0)));
     let mut child = sheet("child");
     child.symbols.push(SchSymbol {
         designator: "#PWR1".into(),
@@ -799,10 +733,7 @@ fn sheet_symbol(name: &str, pins: Vec<NetLabel>) -> SheetSymbol {
 /// A child sheet named `name` with a hierarchical label `bus` and R`n` on a local label
 /// `member` (pin 1).
 fn bus_child(name: &str, bus: &str, member: &str, designator: &str) -> Sheet {
-    let mut child = sheet(name);
-    child
-        .symbols
-        .push(resistor(designator, "1k", p(0.0, 0.0), p(10.0, 0.0)));
+    let mut child = resistor_sheet(name, designator);
     child
         .labels
         .push(label(LabelKind::Local, member, p(0.0, 0.0)));
@@ -812,24 +743,27 @@ fn bus_child(name: &str, bus: &str, member: &str, designator: &str) -> Sheet {
     child
 }
 
+fn bus_between(left: (&str, &str), right: (&str, &str)) -> Sheet {
+    let mut root = sheet("root");
+    let ends = [p(0.0, 50.0), p(100.0, 50.0)];
+    for ((child, bus), at) in [left, right].into_iter().zip(ends) {
+        root.sheet_symbols
+            .push(sheet_symbol(child, vec![sheet_pin(bus, at)]));
+    }
+    root.buses.push(wire(ends[0], ends[1]));
+    root
+}
+
 #[test]
 fn text_markup_braces_are_not_bus_groups() {
     // jetson-agx-thor: `I2C_{CAM}{I2C}` is the group `I2C_{CAM}` of alias `I2C`, its members
     // `I2C_{CAM}.SCL`; the subscript braces are text markup.
-    let mut root = sheet("root");
+    let bus = "I2C_{CAM}{I2C}";
+    let mut root = bus_between(("csi", bus), ("som", bus));
     root.bus_aliases
         .insert("I2C".into(), vec!["SCL".into(), "SDA".into()]);
-    root.sheet_symbols.push(sheet_symbol(
-        "csi",
-        vec![sheet_pin("I2C_{CAM}{I2C}", p(0.0, 50.0))],
-    ));
-    root.sheet_symbols.push(sheet_symbol(
-        "som",
-        vec![sheet_pin("I2C_{CAM}{I2C}", p(100.0, 50.0))],
-    ));
-    root.buses.push(wire(p(0.0, 50.0), p(100.0, 50.0)));
-    let a = bus_child("csi", "I2C_{CAM}{I2C}", "I2C_{CAM}.SCL", "R1");
-    let b = bus_child("som", "I2C_{CAM}{I2C}", "I2C_{CAM}.SCL", "R2");
+    let a = bus_child("csi", bus, "I2C_{CAM}.SCL", "R1");
+    let b = bus_child("som", bus, "I2C_{CAM}.SCL", "R2");
     let project = Project::analyze(&kicad(vec![root, a, b], None), None);
     assert_eq!(
         net_of(&project, "R1", "1").as_deref(),
@@ -843,16 +777,7 @@ fn group_buses_of_different_names_meet_member_by_member() {
     // cm5_minima: the root joins `DPHY0_P{DPHY}` (into sheet `cm5`) and `DPHY0_C{DPHY}`
     // (into `dsi`) with one bus wire. KiCad matches group members by member name and names
     // the chain after the alphabetically first hierarchical label of equal depth.
-    let mut root = sheet("root");
-    root.sheet_symbols.push(sheet_symbol(
-        "cm5",
-        vec![sheet_pin("DPHY0_P{DPHY}", p(0.0, 50.0))],
-    ));
-    root.sheet_symbols.push(sheet_symbol(
-        "dsi",
-        vec![sheet_pin("DPHY0_C{DPHY}", p(100.0, 50.0))],
-    ));
-    root.buses.push(wire(p(0.0, 50.0), p(100.0, 50.0)));
+    let root = bus_between(("cm5", "DPHY0_P{DPHY}"), ("dsi", "DPHY0_C{DPHY}"));
     let mut cm5 = bus_child("cm5", "DPHY0_P{DPHY}", "DPHY0_P.C_N", "R1");
     cm5.bus_aliases
         .insert("DPHY".into(), vec!["C_P".into(), "C_N".into()]);
@@ -877,9 +802,7 @@ fn vector_buses_meet_by_position_and_take_the_strongest_name() {
     // the local label is the strongest driver, so the child's `DPC1` net is `/DQ1`.
     // vme-wren: `F[8..15]` meets a child's `F[0..7]` by position (`F8` ↔ child `F0`), and a
     // second child on its own bus labelled `F[0..7]` stays apart.
-    let mut root = sheet("root");
-    root.symbols
-        .push(resistor("R1", "1k", p(0.0, 0.0), p(10.0, 0.0)));
+    let mut root = resistor_sheet("root", "R1");
     root.labels
         .push(label(LabelKind::Local, "DQ1", p(0.0, 0.0)));
     root.labels
@@ -917,9 +840,7 @@ fn vector_buses_meet_by_position_and_take_the_strongest_name() {
 fn a_local_label_meets_a_power_net_of_its_name_on_the_same_sheet() {
     // openair-max: on the battery sheet a local label `BAT-` and `BAT-` power symbols name
     // one net, which KiCad calls `BAT-`; a `BAT-` label on another sheet stays local there.
-    let mut root = sheet("root");
-    root.symbols
-        .push(resistor("R1", "1k", p(0.0, 0.0), p(10.0, 0.0)));
+    let mut root = resistor_sheet("root", "R1");
     root.labels
         .push(label(LabelKind::Power, "BAT-", p(10.0, 0.0)));
     root.symbols
@@ -927,19 +848,14 @@ fn a_local_label_meets_a_power_net_of_its_name_on_the_same_sheet() {
     root.labels
         .push(label(LabelKind::Local, "BAT-", p(10.0, 20.0)));
     root.sheet_symbols.push(sheet_symbol("bat", Vec::new()));
-    let mut bat = sheet("bat");
-    bat.symbols
-        .push(resistor("R2", "1k", p(0.0, 0.0), p(10.0, 0.0)));
+    let mut bat = resistor_sheet("bat", "R2");
     bat.labels
         .push(label(LabelKind::Local, "BAT-", p(10.0, 0.0)));
     bat.symbols
         .push(resistor("R4", "1k", p(0.0, 20.0), p(10.0, 20.0)));
     bat.labels
         .push(label(LabelKind::Power, "BAT-", p(10.0, 20.0)));
-    let mut other = sheet("other");
-    other
-        .symbols
-        .push(resistor("R5", "1k", p(0.0, 0.0), p(10.0, 0.0)));
+    let mut other = resistor_sheet("other", "R5");
     other
         .labels
         .push(label(LabelKind::Local, "BAT-", p(10.0, 0.0)));
@@ -1054,6 +970,34 @@ fn each_sheet_instance_uses_its_own_unit() {
     );
     // Unit 2's pin 4 is on GND in instance /b.
     assert_eq!(net_of(&project, "R3", "4").as_deref(), Some("GND"));
+}
+
+#[test]
+fn shared_pads_keep_the_nets_of_distinct_units_on_a_reused_sheet() {
+    let analyze = |unit| {
+        let mut d = design();
+        let r2 = &mut d.schematic.as_mut().unwrap().sheets[1].symbols[0];
+        r2.instance_designators.clear();
+        r2.unit = 1;
+        r2.unit_count = 2;
+        r2.instance_units.insert("/b".into(), unit);
+        d.board = Some(board_of(&[("R2", "1", "OUT")]));
+        Project::analyze(&d, None)
+    };
+    let repeated = analyze(1);
+    assert_eq!(repeated.nets_of("R2").len(), 2);
+    assert_eq!(messages(&repeated, "NET_JOINED"), [""; 0]);
+
+    let units = analyze(2);
+    let rows: Vec<_> = units
+        .pins
+        .iter()
+        .filter(|p| p.designator == "R2" && p.number == "1")
+        .map(|p| (p.schematic_net.as_deref(), p.symbol_pins[0].instance))
+        .collect();
+    assert_eq!(rows, [(Some("/ch0/OUT"), 1), (Some("/ch1/OUT"), 2)]);
+    assert_eq!(messages(&units, "NET_JOINED").len(), 1);
+    assert_eq!(messages(&units, "DUPLICATE_REFERENCE"), [""; 0]);
 }
 
 /// KS16: a sheet used twice can fit its parts differently per instance as drawn (one
@@ -1217,10 +1161,10 @@ fn unannotated_placements_count_apart_and_duplicates_are_reported() {
     let tenk = project.bom.iter().find(|r| r.value == "10k").unwrap();
     assert_eq!(tenk.quantity, 2);
     assert_eq!(
-        codes(&project, "DUPLICATE_REFERENCE"),
+        messages(&project, "DUPLICATE_REFERENCE"),
         ["R1 is placed more than once in the schematic."]
     );
-    let ambiguous = codes(&project, "AMBIGUOUS_REFERENCE");
+    let ambiguous = messages(&project, "AMBIGUOUS_REFERENCE");
     assert!(ambiguous.is_empty(), "{ambiguous:?}");
 }
 
@@ -1266,7 +1210,7 @@ fn compile_masked_symbols_wires_and_labels_are_left_out() {
     let project = Project::analyze(&kicad(vec![s], Some(board)), None);
     assert!(project.component("R2").is_none());
     assert_eq!(project.bom[0].quantity, 1);
-    let unmatched = codes(&project, "UNMATCHED_REFERENCE");
+    let unmatched = messages(&project, "UNMATCHED_REFERENCE");
     assert!(unmatched.is_empty(), "{unmatched:?}");
     assert!(
         project.nets.iter().all(|n| n.name != "/MASKED"),
@@ -1315,7 +1259,7 @@ fn digitless_designators_match_between_schematic_and_board() {
             ("R1", Reconciliation::Matched)
         ]
     );
-    let unmatched = codes(&project, "UNMATCHED_REFERENCE");
+    let unmatched = messages(&project, "UNMATCHED_REFERENCE");
     assert!(unmatched.is_empty(), "{unmatched:?}");
     let quantity: usize = project.bom.iter().map(|r| r.quantity).sum();
     assert_eq!(quantity, 3);
@@ -1475,13 +1419,18 @@ fn automatic_net_names_use_the_source_tools_pin_priority_and_ordering() {
     assert_eq!(net_of(&a, "R21", "1").as_deref(), Some("NetR21_1"));
 }
 
+fn signal_driver() -> SchSymbol {
+    let mut driver = resistor("U4", "x", p(0., 0.), p(10., 0.));
+    driver.pins[0].name = "SIGNAL".into();
+    driver
+}
+
 #[test]
 fn kicad_names_named_and_unnamed_unit_pins_like_the_netlist() {
     let mut s = sheet("top");
-    let mut driver = resistor("U4", "x", p(0., 0.), p(10., 0.));
+    let mut driver = signal_driver();
     driver.unit_count = 3;
     driver.unit = 3;
-    driver.pins[0].name = "SIGNAL".into();
     s.symbols.push(driver);
     s.symbols.push(resistor("Z1", "x", p(0., 0.), p(10., 0.)));
     let project = Project::analyze(&kicad(vec![s], None), None);
@@ -1498,9 +1447,7 @@ fn kicad_names_named_and_unnamed_unit_pins_like_the_netlist() {
 #[test]
 fn kicad_names_after_a_real_pin_even_with_a_power_flag() {
     let mut s = sheet("top");
-    let mut driver = resistor("U4", "x", p(0., 0.), p(10., 0.));
-    driver.pins[0].name = "SIGNAL".into();
-    s.symbols.push(driver);
+    s.symbols.push(signal_driver());
     s.symbols.push(resistor("Z1", "x", p(0., 0.), p(10., 0.)));
     s.symbols.push(SchSymbol {
         designator: "#FLG03".into(),
@@ -1546,10 +1493,9 @@ fn kicad_distinguishes_pins_with_no_number() {
 #[test]
 fn kicad_names_isolated_pins_without_adding_wired_nets() {
     let mut s = sheet("top");
-    let mut driver = resistor("U4", "x", p(0., 0.), p(10., 0.));
+    let mut driver = signal_driver();
     driver.unit_count = 3;
     driver.unit = 3;
-    driver.pins[0].name = "SIGNAL".into();
     driver.pins.push(Pin {
         name: "NC".into(),
         electrical: ecad_model::schematic::PinElectrical::NoConnect,
@@ -1667,6 +1613,8 @@ fn an_untyped_harness_passes_through_an_intermediate_sheet() {
 
 #[test]
 fn an_altium_power_port_connected_to_a_child_port_stays_local_to_that_sheet() {
+    use ecad_project::{LabelRef, label_links};
+
     let mut top = sheet("root");
     top.symbols.push(resistor("R1", "x", p(0., 0.), p(10., 0.)));
     top.labels.push(label(LabelKind::Power, "VDD", p(0., 0.)));
@@ -1695,6 +1643,17 @@ fn an_altium_power_port_connected_to_a_child_port_stays_local_to_that_sheet() {
     let project = Project::analyze(&d, None);
     assert_eq!(net_of(&project, "R1", "1").as_deref(), Some("VDD"));
     assert_eq!(net_of(&project, "R2", "1").as_deref(), Some("Enable"));
+
+    let first = LabelRef::Label { label: 0 };
+    let second = LabelRef::Label { label: 1 };
+    assert_eq!(label_links(&d, 0, first), []);
+    assert_eq!(label_links(&d, 1, first), [(1, second)]);
+    assert_eq!(label_links(&d, 1, second), [(1, first)]);
+
+    // The same names span both sheets again when the port is disconnected.
+    d.schematic.as_mut().unwrap().sheets[1].wires.clear();
+    assert_eq!(label_links(&d, 0, first), [(1, first), (1, second)]);
+    assert_eq!(label_links(&d, 1, first), [(0, first), (1, second)]);
 }
 
 #[test]
@@ -1858,17 +1817,20 @@ fn compile_masks_leave_only_active_port_spellings_for_connections_and_links() {
     assert_ne!(out, net_of(&project, "R3", "1"));
 }
 
+fn labelled_wire(name: &str) -> Sheet {
+    let mut s = resistor_sheet("root", "R1");
+    s.wires.push(wire(p(0.0, 0.0), p(0.0, 10.0)));
+    s.labels.push(label(LabelKind::Local, name, p(0.0, 5.0)));
+    s
+}
+
 /// AS5-4: `labels_name_nets_before_power` decides between a local label and a power port on
 /// one net: the label with it (Altium's default), the power port without (KiCad's rule).
 /// Global labels win either way.
 #[test]
 fn net_labels_can_name_nets_ahead_of_power_ports() {
     let analyse = |labels_first: bool, global: bool| {
-        let mut s = sheet("root");
-        s.symbols
-            .push(resistor("R1", "1k", p(0.0, 0.0), p(10.0, 0.0)));
-        s.wires.push(wire(p(0.0, 0.0), p(0.0, 10.0)));
-        s.labels.push(label(LabelKind::Local, "AGND", p(0.0, 5.0)));
+        let mut s = labelled_wire("AGND");
         s.labels.push(label(LabelKind::Power, "GND", p(0.0, 10.0)));
         if global {
             s.labels
@@ -1892,11 +1854,7 @@ fn net_labels_can_name_nets_ahead_of_power_ports() {
 #[test]
 fn local_power_outranks_a_local_label() {
     let analyse = |format: SourceFormat, global_power: bool| {
-        let mut s = sheet("root");
-        s.symbols
-            .push(resistor("R1", "1k", p(0.0, 0.0), p(10.0, 0.0)));
-        s.wires.push(wire(p(0.0, 0.0), p(0.0, 10.0)));
-        s.labels.push(label(LabelKind::Local, "ABC", p(0.0, 5.0)));
+        let mut s = labelled_wire("ABC");
         let mut power = label(LabelKind::Local, "VLOC", p(0.0, 10.0));
         power.shape = LabelShape::PowerBar;
         power.text.visible = false;
@@ -1921,9 +1879,7 @@ fn local_power_outranks_a_local_label() {
 /// One sheet with R1 and R2 on a wire, a port `PORTNAME` on it and, when `net_label`, a net
 /// label `SIG`; `power` adds a power port `PWR`.
 fn port_probe(ports_name_nets: Option<bool>, net_label: bool, power: bool) -> Option<String> {
-    let mut s = sheet("root");
-    s.symbols
-        .push(resistor("R1", "1k", p(0.0, 0.0), p(10.0, 0.0)));
+    let mut s = resistor_sheet("root", "R1");
     s.symbols
         .push(resistor("R2", "1k", p(0.0, 20.0), p(10.0, 20.0)));
     s.wires.push(wire(p(0.0, 0.0), p(0.0, 20.0)));
@@ -1978,11 +1934,7 @@ fn ports_name_nets_only_when_the_schematic_allows_it() {
 #[test]
 fn ports_that_do_not_name_nets_leave_their_labels_and_pins_alone() {
     let analyse = |ports: Option<bool>, other_net: bool| {
-        let mut s = sheet("root");
-        s.symbols
-            .push(resistor("R1", "1k", p(0.0, 0.0), p(10.0, 0.0)));
-        s.wires.push(wire(p(0.0, 0.0), p(0.0, 10.0)));
-        s.labels.push(label(LabelKind::Local, "IN1", p(0.0, 5.0)));
+        let mut s = labelled_wire("IN1");
         let mut port = label(LabelKind::Global, "IN1", p(0.0, 10.0));
         port.shape = LabelShape::Input;
         // On another sheet the port is on another net (a label and a port written the same
@@ -2022,7 +1974,6 @@ fn ports_that_do_not_name_nets_leave_their_labels_and_pins_alone() {
         (some("IN1"), some("NetR2_1"), None)
     );
     assert_eq!(analyse(Some(true), false), (some("IN1"), some("OUT"), None));
-    // A port of that name on another net still sends the label to its sheet path.
     // A port of that name on another net still sends the label to its sheet path; alone
     // with R3 the silent port leaves a one-pin net under a generated name.
     assert_eq!(
@@ -2044,17 +1995,12 @@ fn ports_that_do_not_name_nets_leave_their_labels_and_pins_alone() {
 #[test]
 fn higher_level_names_win_only_when_the_schematic_says_so() {
     let analyse = |top: &str, child_name: &str, higher: Option<bool>| {
-        let mut root = sheet("root");
-        root.symbols
-            .push(resistor("R1", "1k", p(0.0, 0.0), p(10.0, 0.0)));
+        let mut root = resistor_sheet("root", "R1");
         root.wires.push(wire(p(10.0, 0.0), p(20.0, 0.0)));
         root.labels.push(label(LabelKind::Local, top, p(15.0, 0.0)));
         root.sheet_symbols
             .push(sheet_symbol("child", vec![sheet_pin("P", p(20.0, 0.0))]));
-        let mut child = sheet("child");
-        child
-            .symbols
-            .push(resistor("R2", "1k", p(0.0, 0.0), p(10.0, 0.0)));
+        let mut child = resistor_sheet("child", "R2");
         child.wires.push(wire(p(10.0, 0.0), p(20.0, 0.0)));
         child
             .labels

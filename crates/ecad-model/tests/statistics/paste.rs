@@ -280,9 +280,7 @@ fn a_missing_paste_layer_is_unknown() {
 fn paste_statistics_are_saved_as_json() {
     let mut b = board();
     b.pads.push(pad(3.0, 1.0, -0.05));
-    let json = serde_json::to_string(&of(&b)).unwrap();
-    let back: PasteStatistics = serde_json::from_str(&json).unwrap();
-    assert_eq!(serde_json::to_string(&back).unwrap(), json);
+    crate::common::assert_json_round_trip(&of(&b));
 }
 
 /// PV-STAT-24.4: a land is around a hole when the centre of the hole lies in it, in its middle or not.
@@ -330,12 +328,11 @@ fn a_land_with_several_holes_is_a_surface_pad() {
 fn an_aperture_wider_than_the_reach_is_a_lower_bound() {
     let mut b = board();
     b.graphics.push(area(PASTE, rect(2.0, 1.0, 8.0, 8.0)));
-    let side = |b: &Board| of(b).sides[0].clone().expect("paste on top");
-    let widths = side(&b).aperture_widths;
+    let widths = top(&b).aperture_widths;
     assert_eq!(widths.completeness.state, MinimumState::LowerBound);
     assert_eq!(widths.narrowest_um, None);
     b.graphics.push(area(PASTE, rect(12.0, 1.0, 2.0, 2.0)));
-    let widths = side(&b).aperture_widths;
+    let widths = top(&b).aperture_widths;
     assert_eq!(widths.completeness.state, MinimumState::Exact);
     assert!(widths.completeness.beyond_reach > 0);
 }

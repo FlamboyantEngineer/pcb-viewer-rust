@@ -197,14 +197,15 @@ impl Snapshot {
 
     pub(crate) fn track_key(&self, index: usize) -> u64 {
         let t = &self.board.tracks[index];
-        hashed(&(t.layer, t.width, &t.shape, self.net(t.net)))
+        let owner = self.owner(t.component);
+        hashed(&(t.layer, t.width, &t.shape, self.net(t.net), owner))
     }
 
     pub(crate) fn via_key(&self, index: usize) -> u64 {
         let v = &self.board.vias[index];
         let sizes = (v.diameter, v.drill, v.span, v.mask, &v.layer_diameters);
         let sizes = (sizes, v.protection);
-        hashed(&(v.position, sizes, self.net(v.net)))
+        hashed(&(v.position, sizes, self.net(v.net), self.owner(v.component)))
     }
 
     pub(crate) fn pad_key(&self, index: usize) -> u64 {
@@ -340,7 +341,7 @@ impl Snapshot {
         add(Area::Components, sorted(components));
         let pads = b.pads.iter().enumerate();
         let pads = pads.filter(|(_, p)| !except.has(p.component));
-        let pads = pads.map(|(i, p)| hashed(&(self.pad_key(i), &p.die)));
+        let pads = pads.map(|(i, p)| hashed(&(self.pad_key(i), &p.die, &p.function)));
         add(Area::Pads, sorted(pads));
         let tracks = b.tracks.iter().enumerate();
         let tracks = tracks.filter(|(i, t)| !except.tracks.contains(i) && !except.has(t.component));

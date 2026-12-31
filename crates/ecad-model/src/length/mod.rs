@@ -434,7 +434,7 @@ fn net_lengths(
             pad_count: pads.len(),
             ..Default::default()
         };
-        if options.skip_power && info.is_some_and(|n| is_power_net(&n.name, n.class.as_deref())) {
+        if options.skip_power && info.is_some_and(power::rail) {
             entry.skipped = Some(SkipReason::Power);
             out.push(entry);
             continue;
@@ -520,28 +520,25 @@ pub fn copper_heights(board: &Board) -> Vec<(Layer, f64)> {
 /// `ETH_TX_N1`, `USB_D+_1`/`USB_D-_1`). The pair is named after the part before the polarity
 /// without a trailing `_`, `-` or `.`, followed by `_` and the index after it when there is one
 /// (`USB_D`, `ETH_TX_1`, `LVDS_12`), and marked [`ValueSource::Inferred`]. Power nets are left
-/// out.
+/// out. As in [`Board::net_by_name`], the first net of each name wins.
 pub fn infer_diff_pairs(board: &Board) -> Vec<DiffPair> {
-    let ids: HashMap<&str, NetId> = board
-        .nets
-        .iter()
-        .enumerate()
-        .map(|(i, n)| (n.name.as_str(), i))
-        .collect();
+    let mut ids = HashMap::with_capacity(board.nets.len());
+    for (i, n) in board.nets.iter().enumerate() {
+        ids.entry(n.name.as_str()).or_insert(i);
+    }
     let mut out = Vec::new();
     for (i, n) in board.nets.iter().enumerate() {
         let name = n.name.as_str();
         let Some((stem, other, tail)) = positive_suffix(name) else {
             continue;
         };
-        if stem.is_empty() || is_power_net(name, n.class.as_deref()) {
+        if stem.is_empty() || ids[name] != i || power::rail(n) {
             continue;
         }
         let Some(&neg) = ids.get(format!("{stem}{other}{tail}").as_str()) else {
             continue;
         };
-        let negative = &board.nets[neg];
-        if is_power_net(&negative.name, negative.class.as_deref()) {
+        if power::rail(&board.nets[neg]) {
             continue;
         }
         let short = stem.rsplit('/').next().unwrap_or(stem);

@@ -156,6 +156,14 @@ fn route_a() -> Change {
     add("A", at(5.0, 11.0), at(15.0, 11.0))
 }
 
+fn detour_a() -> [Change; 3] {
+    [
+        add("A", at(5.0, 11.0), at(8.0, 15.0)),
+        add("A", at(8.0, 15.0), at(12.0, 15.0)),
+        add("A", at(12.0, 15.0), at(15.0, 11.0)),
+    ]
+}
+
 fn route_b() -> Change {
     add("B", at(5.0, 9.0), at(15.0, 9.0))
 }
@@ -212,6 +220,58 @@ fn what_does_not_matter_is_no_change() {
     );
 }
 
+fn reverse_components(s: &mut Snapshot) {
+    s.board.components.reverse();
+    s.ids.components.reverse();
+    let last = s.board.components.len() - 1;
+    let owners = s
+        .board
+        .pads
+        .iter_mut()
+        .map(|p| &mut p.component)
+        .chain(s.board.tracks.iter_mut().map(|t| &mut t.component))
+        .chain(s.board.vias.iter_mut().map(|v| &mut v.component));
+    for owner in owners.flatten() {
+        *owner = last - *owner;
+    }
+}
+
+#[test]
+fn copper_follows_its_part_across_component_renumbering() {
+    // PV-EDIT-2.2 and 3.3
+    let mut base = board();
+    track(&mut base, "t", Some(0), at(5.0, 11.0), at(6.0, 11.0));
+    base.board.tracks[0].component = Some(0);
+    base.board.vias.push(Via {
+        component: Some(1),
+        ..free_via(Some(1))
+    });
+    let mut now = base.clone();
+    reverse_components(&mut now);
+    assert!(base.same_design(&now));
+
+    now.board.tracks[0].component = None;
+    now.board.vias[0].component = None;
+    assert_eq!(
+        areas(&now.content(), &base.content()),
+        [Area::Tracks, Area::Vias]
+    );
+    let merged = merge(&base, &now, &[route_a(), route_b()]);
+    assert_eq!(merged.conflicts.len(), 2);
+    assert!(
+        merged
+            .conflicts
+            .iter()
+            .all(|c| c.reason == Reason::NetChanged)
+    );
+
+    now.board.pads[0].function = Some("VREF".into());
+    assert_eq!(
+        areas(&now.content(), &base.content()),
+        [Area::Pads, Area::Tracks, Area::Vias]
+    );
+}
+
 #[test]
 fn parts_with_one_embedded_model_count_by_its_bytes() {
     // PV-EDIT-2.1
@@ -236,10 +296,7 @@ fn parts_with_one_embedded_model_count_by_its_bytes() {
 
     // Another order is another board, and the same design.
     let mut turned = shared.clone();
-    turned.board.components.reverse();
-    for pad in &mut turned.board.pads {
-        pad.component = pad.component.map(|c| 1 - c);
-    }
+    reverse_components(&mut turned);
     assert_ne!(turned, shared);
     assert!(turned.same_design(&shared));
 }
@@ -613,6 +670,16 @@ struct Memory {
     errors: fn(&Snapshot) -> Vec<String>,
 }
 
+impl Memory {
+    fn new(now: Snapshot) -> Self {
+        Self {
+            now,
+            edits: Vec::new(),
+            errors: |_| Vec::new(),
+        }
+    }
+}
+
 impl Target for Memory {
     type Error = String;
 
@@ -668,11 +735,7 @@ fn a_round_plans_again_what_is_blocked() {
     let report = run(&mut target, &base, plan, &Options::default(), |now, bad| {
         assert_eq!(bad[0].net.as_deref(), Some("A"));
         assert_eq!(now.board.tracks.len(), 2);
-        vec![
-            add("A", at(5.0, 11.0), at(8.0, 15.0)),
-            add("A", at(8.0, 15.0), at(12.0, 15.0)),
-            add("A", at(12.0, 15.0), at(15.0, 11.0)),
-        ]
+        detour_a().into()
     });
     let report = report.unwrap();
     assert_eq!((report.applied.len(), report.rounds), (4, 1));
@@ -1238,11 +1301,7 @@ fn parts_that_share_a_designator_are_told_apart() {
             shift("r2", at(16.0, 14.0), 0.0),
         ])
         .unwrap();
-    let mut target = Memory {
-        now,
-        edits: Vec::new(),
-        errors: |_| Vec::new(),
-    };
+    let mut target = Memory::new(now);
     let mut asked = 0;
     let report = run(&mut target, &base, plan, &Options::default(), |_, _| {
         asked += 1;
@@ -1288,11 +1347,7 @@ struct Tool {
 impl Tool {
     fn new(now: Snapshot) -> Self {
         Self {
-            board: Memory {
-                now,
-                edits: Vec::new(),
-                errors: |_| Vec::new(),
-            },
+            board: Memory::new(now),
             meanwhile: None,
             checks: true,
             wrote: false,
@@ -1516,16 +1571,8 @@ fn what_is_not_planned_again_stays_a_conflict() {
     let base = board();
     let mut now = base.clone();
     track(&mut now, "x", None, at(10.0, 2.0), at(10.0, 14.0));
-    let mut target = Memory {
-        now,
-        edits: Vec::new(),
-        errors: |_| Vec::new(),
-    };
-    let around = [
-        add("A", at(5.0, 11.0), at(8.0, 15.0)),
-        add("A", at(8.0, 15.0), at(12.0, 15.0)),
-        add("A", at(12.0, 15.0), at(15.0, 11.0)),
-    ];
+    let mut target = Memory::new(now);
+    let around = detour_a();
     let mut asked = Vec::new();
     let plan = vec![route_a(), route_b()];
     let report = run(&mut target, &base, plan, &Options::default(), |_, bad| {
@@ -1547,11 +1594,7 @@ fn bonded_nets_go_together() {
     let base = board();
     let mut now = base.clone();
     track(&mut now, "x", None, at(10.0, 10.0), at(10.0, 14.0));
-    let mut target = Memory {
-        now,
-        edits: Vec::new(),
-        errors: |_| Vec::new(),
-    };
+    let mut target = Memory::new(now);
     let options = Options {
         bonded: vec![vec!["A".into(), "B".into()]],
         ..Options::default()
@@ -1569,11 +1612,7 @@ fn the_same_change_again_does_not_fit_either() {
     let base = board();
     let mut now = base.clone();
     track(&mut now, "x", Some(1), at(8.0, 11.201), at(12.0, 11.201));
-    let mut target = Memory {
-        now,
-        edits: Vec::new(),
-        errors: |_| Vec::new(),
-    };
+    let mut target = Memory::new(now);
     let options = Options::default();
     let report = run(&mut target, &base, vec![route_a()], &options, |_, _| {
         vec![route_a()]

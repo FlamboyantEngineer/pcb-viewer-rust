@@ -2,14 +2,18 @@
 
 use std::collections::BTreeSet;
 use std::fmt;
+use std::io;
 
 use serde::de::{DeserializeOwned, Error as _, IntoDeserializer, MapAccess, SeqAccess, Visitor};
-use serde::{Deserialize, Deserializer};
+use serde::{Deserialize, Deserializer, Serialize};
 
 use super::value::MAX_TEXT;
 
 /// Longest reason in bytes. The JSON reader repeats text of the design in some of its own.
 const MAX_REASON: usize = 200;
+
+/// Without an exponent a decimal needs over 320 leading zeros to underflow a double.
+const SHORT_DECIMAL: usize = 320;
 
 /// Reads `text`. Beside what is no JSON it refuses text over the limit, a member that is there twice and a number too
 /// small for a double: each of them would lose something that was written.
@@ -17,22 +21,51 @@ pub(super) fn json<T: DeserializeOwned>(text: &str) -> Result<T, String> {
     if text.len() > MAX_TEXT {
         return Err(too_long());
     }
-    serde_json::from_str::<Once>(text).map_err(|e| cut(&e))?;
-    if vanishes(text) {
+    if text.trim_start().starts_with(['{', '[']) {
+        serde_json::from_str::<Once>(text).map_err(|e| cut(&e))?;
+    }
+    let value = serde_json::from_str(text).map_err(|e| cut(&e))?;
+    if (text.len() > SHORT_DECIMAL || text.contains(['e', 'E'])) && vanishes(text) {
         return Err("a number is too small".to_owned());
     }
-    serde_json::from_str(text).map_err(|e| cut(&e))
+    Ok(value)
 }
 
-pub(super) fn too_long() -> String {
+fn too_long() -> String {
     format!("it is longer than {MAX_TEXT} bytes")
+}
+
+/// The canonical spelling can grow, for example when a short exponent becomes an integer.
+/// Count the encoded bytes without building a second copy of a long spectrum.
+pub(super) fn check_size<T: Serialize + ?Sized>(value: &T) -> Result<(), String> {
+    struct Budget(usize);
+    impl io::Write for Budget {
+        fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+            self.0 = self
+                .0
+                .checked_sub(bytes.len())
+                .ok_or(io::ErrorKind::FileTooLarge)?;
+            Ok(bytes.len())
+        }
+
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+    serde_json::to_writer(Budget(MAX_TEXT), value).map_err(|e| {
+        if e.io_error_kind() == Some(io::ErrorKind::FileTooLarge) {
+            too_long()
+        } else {
+            cut(&e)
+        }
+    })
 }
 
 /// The reason in at most [`MAX_REASON`] bytes.
 pub(super) fn cut(reason: &impl fmt::Display) -> String {
     let mut reason = reason.to_string();
     if reason.len() > MAX_REASON {
-        reason.truncate(reason.floor_char_boundary(MAX_REASON));
+        reason.truncate(reason.floor_char_boundary(MAX_REASON - 4));
         reason.push_str(" ...");
     }
     reason
@@ -52,22 +85,38 @@ pub(super) fn optional_word<'de, T: Deserialize<'de>, D: Deserializer<'de>>(
 
 /// Whether a number other than zero reads as zero.
 fn vanishes(text: &str) -> bool {
-    let (mut quoted, mut escaped) = (false, false);
-    let outside: String = text
-        .chars()
-        .map(|c| {
-            let hidden = quoted || c == '"';
-            quoted ^= c == '"' && !escaped;
-            escaped = c == '\\' && !escaped;
-            if hidden { ' ' } else { c }
-        })
-        .collect();
-    let mut numbers = outside.split(|c: char| !(c.is_ascii_digit() || "+-.eE".contains(c)));
-    numbers.any(|number| {
-        let mantissa = number.split(['e', 'E']).next().unwrap_or_default();
-        mantissa.contains(|c: char| c.is_ascii_digit() && c != '0')
-            && number.parse::<f64>() == Ok(0.0)
-    })
+    let mut bytes = text.bytes().enumerate().peekable();
+    while let Some((start, byte)) = bytes.next() {
+        match byte {
+            b'"' => {
+                let mut escaped = false;
+                for (_, byte) in bytes.by_ref() {
+                    if byte == b'"' && !escaped {
+                        break;
+                    }
+                    escaped = byte == b'\\' && !escaped;
+                }
+            }
+            b'-' | b'0'..=b'9' => {
+                // JSON has already been checked. The delimiters of a number are all ASCII.
+                while bytes
+                    .next_if(|(_, b)| b.is_ascii_digit() || b"+-.eE".contains(b))
+                    .is_some()
+                {}
+                let end = bytes.peek().map_or(text.len(), |(i, _)| *i);
+                let number = &text[start..end];
+                let mantissa = number.split(['e', 'E']).next().unwrap_or_default();
+                if (number.len() > SHORT_DECIMAL || number.len() != mantissa.len())
+                    && mantissa.bytes().any(|b| matches!(b, b'1'..=b'9'))
+                    && number.parse::<f64>() == Ok(0.0)
+                {
+                    return true;
+                }
+            }
+            _ => {}
+        }
+    }
+    false
 }
 
 /// Any JSON in which no object has a member twice.

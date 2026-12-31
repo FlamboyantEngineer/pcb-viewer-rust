@@ -3,6 +3,7 @@
 use std::borrow::Cow;
 use std::collections::hash_map::Entry;
 use std::collections::{BTreeMap, HashMap, HashSet};
+use std::rc::Rc;
 
 use ecad_model::sets::Sets;
 use ecad_model::{Design, Diagnostic, Point};
@@ -135,7 +136,7 @@ pub(super) struct Notes {
     pub(super) path_cut: bool,
     /// For each label, directive or sheet pin with properties of its own on a bus, by its instance: a pin on each net of
     /// the bus.
-    pub(super) on_buses: BTreeMap<(usize, LabelRef), Vec<PinRef>>,
+    pub(super) on_buses: BTreeMap<(usize, LabelRef), Rc<[PinRef]>>,
     /// For each sheet pin with properties of its own, by its instance: a pin on its net.
     pub(super) entries: BTreeMap<(usize, LabelRef), PinRef>,
 }
@@ -261,6 +262,51 @@ fn port_aliases<'a>(
         .collect()
 }
 
+fn wiring<'a>(sheet: &'a Sheet, uf: &mut Sets) -> (Lines, Vec<(usize, &'a Wire)>) {
+    let masked = |p| sheet.masked(p);
+    let wires = sheet.wires.iter().enumerate();
+    let wires: Vec<(usize, &Wire)> = wires.filter(|(_, w)| !wholly_masked(w, masked)).collect();
+    let mut lines = Lines::new(wires.iter().map(|(_, w)| *w), uf);
+    for j in sheet.junctions.iter().filter(|j| !masked(j.position)) {
+        lines.anchor(j.position, uf);
+    }
+    (lines, wires)
+}
+
+/// A supply on a child port confines every supply of that name to the sheet.
+/// Anchor both sets before comparing their roots, independent of label order.
+fn ported_supplies<'a>(
+    sheet: &'a Sheet,
+    contacts: &HashSet<Point>,
+    lines: &mut Lines,
+    uf: &mut Sets,
+) -> HashSet<&'a str> {
+    let mut local_supplies = HashSet::new();
+    let mut sheet_ports = Vec::new();
+    let mut power = Vec::new();
+    for l in &sheet.labels {
+        if sheet.masked(l.text.position) || harness::is_port(l, contacts) {
+            continue;
+        }
+        match l.kind {
+            LabelKind::Hierarchical => {
+                sheet_ports.push(lines.anchor(l.text.position, uf));
+            }
+            LabelKind::Power => {
+                power.push((lines.anchor(l.text.position, uf), l.text.text.as_str()));
+            }
+            _ => {}
+        }
+    }
+    let roots: HashSet<_> = sheet_ports.into_iter().map(|n| uf.find(n)).collect();
+    for (n, name) in power {
+        if roots.contains(&uf.find(n)) {
+            local_supplies.insert(name);
+        }
+    }
+    local_supplies
+}
+
 fn nets_by(schematic: &Schematic, rules: NetRules, notes: &mut Notes) -> Vec<SchNet> {
     let instances = schematic.instances.as_slice();
     let (display, path_cut) = display_paths(instances);
@@ -328,18 +374,13 @@ fn nets_by(schematic: &Schematic, rules: NetRules, notes: &mut Notes) -> Vec<Sch
         let contacts = harness::contacts(sheet);
         // Altium compile masks: objects lying wholly inside one are not compiled.
         let masked = |p: Point| sheet.masked(p);
-        let wires = sheet.wires.iter().enumerate();
-        let wires: Vec<(usize, &Wire)> = wires.filter(|(_, w)| !wholly_masked(w, masked)).collect();
-        let mut lines = Lines::new(wires.iter().map(|(_, w)| *w), &mut uf);
+        let (mut lines, wires) = wiring(sheet, &mut uf);
         let mut wired: HashSet<Point> = HashSet::new();
         for (wi, w) in wires {
             wired.extend(w.points.iter().copied());
             if let Some(p) = w.points.first() {
                 wire_nodes.push(((ii, wi), lines.node(*p, &mut uf)));
             }
-        }
-        for j in sheet.junctions.iter().filter(|j| !masked(j.position)) {
-            lines.anchor(j.position, &mut uf);
         }
         let labelled: HashSet<Point> = sheet
             .labels
@@ -412,34 +453,11 @@ fn nets_by(schematic: &Schematic, rules: NetRules, notes: &mut Notes) -> Vec<Sch
                 }
             }
         }
-        // Wiring a power port to a hierarchical port confines all power
-        // ports of that name to this sheet. Collect the physical connections
-        // before joining any global power names, independent of file order.
-        let mut local_supplies = HashSet::new();
-        if rules.ported_supply_is_local && inst.parent.is_some() {
-            let mut sheet_ports = Vec::new();
-            let mut power = Vec::new();
-            for l in &sheet.labels {
-                if masked(l.text.position) || harness::is_port(l, &contacts) {
-                    continue;
-                }
-                match l.kind {
-                    LabelKind::Hierarchical => {
-                        sheet_ports.push(lines.anchor(l.text.position, &mut uf));
-                    }
-                    LabelKind::Power => {
-                        power.push((lines.anchor(l.text.position, &mut uf), l.text.text.as_str()));
-                    }
-                    _ => {}
-                }
-            }
-            let roots: HashSet<_> = sheet_ports.into_iter().map(|n| uf.find(n)).collect();
-            for (n, name) in power {
-                if roots.contains(&uf.find(n)) {
-                    local_supplies.insert(name);
-                }
-            }
-        }
+        let local_supplies = if rules.ported_supply_is_local && inst.parent.is_some() {
+            ported_supplies(sheet, &contacts, &mut lines, &mut uf)
+        } else {
+            HashSet::new()
+        };
         for (li, l) in sheet.labels.iter().enumerate() {
             if masked(l.text.position) || harness::is_port(l, &contacts) {
                 continue;
@@ -667,12 +685,20 @@ fn nets_by(schematic: &Schematic, rules: NetRules, notes: &mut Notes) -> Vec<Sch
     for (pin, n) in &pin_nodes {
         groups.entry(uf.find(*n)).or_default().push(*pin);
     }
-    for (label, nodes) in buses.noted() {
-        let mut roots: Vec<_> = nodes.into_iter().map(|n| uf.find(n)).collect();
+    for bus in buses.noted() {
+        let mut roots = bus.nodes;
+        for node in &mut roots {
+            *node = uf.find(*node);
+        }
         roots.sort_unstable();
         roots.dedup();
-        let pins = roots.iter().filter_map(|root| groups.get(root)?.first());
-        notes.on_buses.entry(label).or_default().extend(pins);
+        let pins: Rc<[_]> = roots
+            .iter()
+            .filter_map(|root| groups.get(root)?.first().copied())
+            .collect();
+        for label in bus.labels {
+            notes.on_buses.insert(label, Rc::clone(&pins));
+        }
     }
     for (entry, node) in noted_entries {
         if let Some(pin) = groups.get(&uf.find(node)).and_then(|pins| pins.first()) {
@@ -899,13 +925,35 @@ pub fn label_links(design: &Design, instance: usize, label: LabelRef) -> Vec<(us
                     }
                 }
                 LabelKind::Global | LabelKind::Power | LabelKind::Local => {
-                    // Global labels and supplies of one name are one net.
-                    let scope = |kind| match kind {
-                        LabelKind::Power => LabelKind::Global,
-                        kind => kind,
+                    // Inspect wiring only for a matching child supply. Repeated placements
+                    // of the same sheet share the result for this name.
+                    let mut confined = HashMap::new();
+                    let mut scope = |placed: &SheetInstance, sheet: &Sheet, kind| {
+                        if kind != LabelKind::Power {
+                            return kind;
+                        }
+                        if rules.ported_supply_is_local
+                            && placed.parent.is_some()
+                            && *confined.entry(placed.sheet).or_insert_with(|| {
+                                let mut uf = Sets::default();
+                                let (mut lines, _) = wiring(sheet, &mut uf);
+                                ported_supplies(
+                                    sheet,
+                                    &harness::contacts(sheet),
+                                    &mut lines,
+                                    &mut uf,
+                                )
+                                .contains(name.as_str())
+                            })
+                        {
+                            LabelKind::Local
+                        } else {
+                            LabelKind::Global
+                        }
                     };
+                    let source = scope(inst, sheet, l.kind);
                     for (ii, other) in schematic.instances.iter().enumerate() {
-                        if l.kind == LabelKind::Local && ii != instance {
+                        if source == LabelKind::Local && ii != instance {
                             continue;
                         }
                         let Some(other_sheet) = schematic.sheets.get(other.sheet) else {
@@ -913,9 +961,9 @@ pub fn label_links(design: &Design, instance: usize, label: LabelRef) -> Vec<(us
                         };
                         for (li, ol) in other_sheet.labels.iter().enumerate() {
                             if (ii, li) != (instance, label)
-                                && scope(ol.kind) == scope(l.kind)
                                 && &ol.text.text == name
                                 && !other_sheet.masked(ol.text.position)
+                                && scope(other, other_sheet, ol.kind) == source
                             {
                                 out.push((ii, LabelRef::Label { label: li }));
                             }

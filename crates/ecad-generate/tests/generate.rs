@@ -62,9 +62,8 @@ impl Generator for Windings {
     }
 }
 
-fn codes(given: &str) -> Vec<(String, String)> {
-    let given: Values = serde_json::from_str(given).unwrap();
-    let refused = run(&Windings, &given).unwrap_err();
+fn codes(given: &Values) -> Vec<(String, String)> {
+    let refused = run(&Windings, given).unwrap_err();
     let pair = |d: Diagnostic| (d.code, d.items.concat());
     refused.into_iter().map(pair).collect()
 }
@@ -74,7 +73,17 @@ fn codes(given: &str) -> Vec<(String, String)> {
 fn values_nobody_gave_have_their_defaults_also_in_rows() {
     let made = run(&Windings, &Values::default()).unwrap();
     assert!((made.figures[0].value - 5.0).abs() < 1e-9);
-    let given: Values = serde_json::from_str(r#"{"layers":[{"turns":4},{}],"tap":true}"#).unwrap();
+    let given = Values::default()
+        .with(
+            "layers",
+            vec![Values::default().with("turns", 4_u32), Values::default()],
+        )
+        .with("tap", true);
+    #[cfg(feature = "serde")]
+    assert_eq!(
+        serde_json::from_str::<Values>(r#"{"layers":[{"turns":4},{}],"tap":true}"#).unwrap(),
+        given
+    );
     let all = resolve(&Windings.parameters(), &given).unwrap();
     assert_eq!(all.get("width"), Some(&Value::Number(0.2)));
     assert_eq!(all.get("tap"), Some(&Value::Flag(true)));
@@ -87,8 +96,25 @@ fn values_nobody_gave_have_their_defaults_also_in_rows() {
 #[test]
 fn each_value_that_does_not_fit_is_named_with_its_path() {
     let pair = |code: &str, path: &str| (format!("generate.{code}"), path.to_owned());
+    let rows = vec![
+        Values::default().with("turns", 2.5),
+        Values::default().with("side", "c"),
+    ];
+    let given = Values::default()
+        .with("width", 9.0)
+        .with("tap", "yes")
+        .with("colour", 1.0)
+        .with("layers", rows);
+    #[cfg(feature = "serde")]
     assert_eq!(
-        codes(r#"{"width":9,"tap":"yes","colour":1,"layers":[{"turns":2.5},{"side":"c"}]}"#),
+        serde_json::from_str::<Values>(
+            r#"{"width":9,"tap":"yes","colour":1,"layers":[{"turns":2.5},{"side":"c"}]}"#
+        )
+        .unwrap(),
+        given
+    );
+    assert_eq!(
+        codes(&given),
         [
             pair("unknown-parameter", "colour"),
             pair("out-of-range", "width"),
@@ -97,7 +123,13 @@ fn each_value_that_does_not_fit_is_named_with_its_path() {
             pair("unknown-choice", "layers[1].side"),
         ]
     );
-    assert_eq!(codes(r#"{"layers":[]}"#), [pair("list-length", "layers")]);
+    let empty = Values::default().with("layers", Vec::new());
+    #[cfg(feature = "serde")]
+    assert_eq!(
+        serde_json::from_str::<Values>(r#"{"layers":[]}"#).unwrap(),
+        empty
+    );
+    assert_eq!(codes(&empty), [pair("list-length", "layers")]);
     let endless = Values::default().with("tap_width", f64::NAN);
     let refused = run(&Windings, &endless).unwrap_err();
     assert_eq!(
@@ -128,6 +160,7 @@ fn a_parameter_matters_when_the_other_has_the_value() {
 }
 
 /// PV-GEN-1.4
+#[cfg(feature = "serde")]
 #[test]
 fn the_list_of_parameters_is_json_for_the_description_of_a_tool() {
     let text = serde_json::to_value(Windings.parameters()).unwrap();

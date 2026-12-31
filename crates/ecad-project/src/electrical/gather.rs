@@ -99,6 +99,8 @@ impl End<'_> {
 /// A net with the objects that speak for it as a whole.
 pub(super) struct Net<'a> {
     pub(super) name: &'a str,
+    supply: bool,
+    ground: bool,
     pub(super) board_nets: Vec<NetId>,
     pub(super) pins: Vec<usize>,
     pub(super) sources: Vec<Source<'a>>,
@@ -313,8 +315,8 @@ impl<'a> Gathered<'a> {
             return out;
         };
         out.basis = Basis::Schematic;
-        out.add_nets(&sheets, project);
-        out.add_pins(&sheets, project, types);
+        let net_of_pin = out.add_nets(&sheets, project);
+        out.add_pins(&sheets, project, types, &net_of_pin);
         out.join_board(design, project);
         out
     }
@@ -354,14 +356,16 @@ impl<'a> Gathered<'a> {
     }
 
     /// The nets with what their labels, directives, sheet pins and power symbols state.
-    fn add_nets(&mut self, sheets: &Sheets<'a>, project: &'a Project) {
+    fn add_nets(&mut self, sheets: &Sheets<'a>, project: &'a Project) -> HashMap<PinRef, usize> {
         let mut joined = HashSet::new();
         let mut net_of_pin = HashMap::new();
         for (i, net) in project.nets.iter().enumerate() {
             let mut sources = Vec::new();
+            let mut supply = false;
             for &(instance, label) in &net.labels {
                 if let Some((label, path)) = sheets.label(instance, label) {
                     of_label(label, path, false, &mut sources);
+                    supply |= label.kind == LabelKind::Power || label.shape.is_power();
                 }
                 joined.insert((instance, label));
             }
@@ -372,11 +376,14 @@ impl<'a> Gathered<'a> {
                     && powers.insert((pin.instance, pin.symbol))
                     && let Some((symbol, path)) = sheets.symbol(pin.instance, pin.symbol)
                 {
+                    supply |= symbol.power;
                     of_power_symbol(symbol, path, &mut sources);
                 }
             }
             self.nets.push(Net {
                 name: &net.name,
+                supply,
+                ground: is_ground(&net.name),
                 board_nets: Vec::new(),
                 pins: Vec::new(),
                 sources,
@@ -411,18 +418,24 @@ impl<'a> Gathered<'a> {
             }
         }
         for (at, label, path) in loose {
-            let members = notes.on_buses.get(&at).into_iter().flatten();
-            let nets: Vec<_> = members.filter_map(|p| net_of_pin.get(p)).collect();
-            for &&net in &nets {
+            let members = notes
+                .on_buses
+                .get(&at)
+                .into_iter()
+                .flat_map(|pins| pins.iter());
+            let mut on_bus = false;
+            for &net in members.filter_map(|p| net_of_pin.get(p)) {
                 self.state(net, label, path, true);
+                on_bus = true;
             }
-            let entry = notes.entries.get(&at).and_then(|p| net_of_pin.get(p));
-            match entry {
-                Some(&net) if nets.is_empty() => self.state(net, label, path, false),
-                None if nets.is_empty() => self.report_loose(label, path),
-                _ => {}
+            if !on_bus {
+                match notes.entries.get(&at).and_then(|p| net_of_pin.get(p)) {
+                    Some(&net) => self.state(net, label, path, false),
+                    None => self.report_loose(label, path),
+                }
             }
         }
+        net_of_pin
     }
 
     fn state(&mut self, net: usize, label: &'a NetLabel, path: &str, on_bus: bool) {
@@ -443,11 +456,13 @@ impl<'a> Gathered<'a> {
         }
     }
 
-    fn add_pins(&mut self, sheets: &Sheets<'a>, project: &'a Project, types: &'a PinTypes) {
-        let mut net_of = HashMap::new();
-        for (i, net) in project.nets.iter().enumerate() {
-            net_of.extend(net.pins.iter().map(|p| (*p, i)));
-        }
+    fn add_pins(
+        &mut self,
+        sheets: &Sheets<'a>,
+        project: &'a Project,
+        types: &'a PinTypes,
+        net_of: &HashMap<PinRef, usize>,
+    ) {
         let mut drawn = Vec::new();
         for (component, row) in project.components.iter().enumerate() {
             for s in &row.symbols {
@@ -483,15 +498,6 @@ impl<'a> Gathered<'a> {
         for i in 0..drawn.len() {
             groups.entry(ends.find(i)).or_default().push(i);
         }
-        let supplies: Vec<_> = (project.nets.iter())
-            .map(|net| {
-                let mut labels = net.labels.iter();
-                let power =
-                    |(l, _): (&NetLabel, &str)| l.kind == LabelKind::Power || l.shape.is_power();
-                let named = labels.any(|&(i, l)| sheets.label(i, l).is_some_and(power));
-                (named, is_ground(&net.name))
-            })
-            .collect();
         for group in groups.into_values() {
             let pins = group.iter().filter_map(|&i| drawn.get(i));
             let Some(&(component, net, _)) = pins.clone().next() else {
@@ -510,7 +516,10 @@ impl<'a> Gathered<'a> {
                 sources: Vec::new(),
             };
             let mut seen = HashSet::new();
-            let mut electrical = Vec::new();
+            let net = net.and_then(|i| self.nets.get(i));
+            let supply = net.is_some_and(|n| n.supply);
+            let ground = net.is_some_and(|n| n.ground);
+            let mut typed = None;
             for &at in &end.symbol_pins {
                 let Some((symbol, pin, path)) = sheets.pin(at) else {
                     continue;
@@ -519,22 +528,15 @@ impl<'a> Gathered<'a> {
                     of_symbol(symbol, path, library, &mut end.sources);
                 }
                 of_pin(symbol, pin, path, library, &mut end.sources);
-                electrical.push(pin.electrical);
+                // Hidden pins of a stack are often passive. The others tell what it is.
+                typed = typed.or_else(|| types.source(pin.electrical, supply, ground));
                 end.numbers.push(pin.number.clone());
             }
             end.numbers.sort_by(|a, b| natural_cmp(a, b));
             end.numbers.dedup();
             end.name = pin_name(designator, end.number());
-            let supply = net.and_then(|i| supplies.get(i)).copied();
-            let (supply, ground) = supply.unwrap_or_default();
-            // Hidden pins of a stack are often passive. The others tell what it is.
-            let typed = electrical
-                .iter()
-                .find_map(|&kind| types.source(kind, supply, ground));
+            end.sources.extend(typed);
             self.pins.push(end);
-            if let Some(end) = self.pins.last_mut() {
-                end.sources.extend(typed);
-            }
         }
         self.pins.sort_by(|a, b| {
             let number = natural_cmp(a.number(), b.number());

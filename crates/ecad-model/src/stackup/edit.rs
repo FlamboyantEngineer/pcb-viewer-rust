@@ -90,10 +90,10 @@ impl Stackup {
         let (Some(&above), Some(&below)) = (copper.get(middle), copper.get(middle + 1)) else {
             return false;
         };
-        let gap = self.layers.get(above + 1..below).unwrap_or_default();
-        let thickest = gap.iter().enumerate();
-        let thickest = thickest.max_by_key(|(_, l)| l.entry.thickness);
-        let (at, was) = thickest.map_or((above, None), |(i, l)| (above + 1 + i, l.entry.kind));
+        let thickest = (above + 1..below)
+            .filter(|&i| self.layers[i].entry.material == StackMaterial::Dielectric)
+            .max_by_key(|&i| self.layers[i].entry.thickness);
+        let was = thickest.and_then(|i| self.layers[i].entry.kind);
         // Cores and prepregs take turns with prepreg outside. So the middle turns into the other kind, except in the
         // one core of a two-layer board.
         let other = |kind| match kind {
@@ -105,19 +105,19 @@ impl Stackup {
         } else {
             (was, was.map(other))
         };
-        let before = self.thickness();
+        let before = self.total_thickness();
         // From below, so that the places above stay.
         self.insert(below, StackMaterial::Dielectric, kind);
         self.insert(below, StackMaterial::Copper, None);
         self.insert(above + 1, StackMaterial::Copper, None);
         self.insert(above + 1, StackMaterial::Dielectric, kind);
-        let more = self.thickness() - before;
-        if let Some(StackLayer { entry, .. }) = self.layers.get_mut(at + 2)
-            && entry.material != StackMaterial::Copper
-        {
+        if let Some(at) = thickest {
+            let more = self.total_thickness() - before;
+            let entry = &mut self.layers[at + 2].entry;
             entry.kind = turned;
-            if !entry.thickness_locked && entry.thickness - more >= LEAST {
-                entry.thickness -= more;
+            let left = i128::from(entry.thickness) - more;
+            if !entry.thickness_locked && left >= i128::from(LEAST) {
+                entry.thickness = left as Coord;
             }
         }
         true

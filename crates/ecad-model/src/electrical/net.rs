@@ -95,7 +95,7 @@ pub enum Assumption {
     RoleFromValues,
     /// A pin has no role; its type in the schematic tells whether it drives or receives.
     RoleFromPinType,
-    /// A driver or receiver lacks a value that others state, so the true extreme can be worse.
+    /// A driver or receiver lacks a value that others state, or a derived extreme exceeds the numeric range.
     PartlyUnknown,
     /// The levels of the drivers leave a receiver no distance to its thresholds, so the noise budget is not known.
     NoNoiseMargin,
@@ -152,7 +152,15 @@ pub struct NetElectrical {
 impl NetElectrical {
     /// Whether nothing is known: no value and no conflict. Pins that drive or listen are no values.
     pub fn is_empty(&self) -> bool {
-        self.from.is_empty() && self.conflicts.is_empty()
+        // Requests from outside the model can supply values without their provenance.
+        self.conflicts.is_empty()
+            && self.aggressor == Aggressor::default()
+            && self.victim == Victim::default()
+            && self.target_impedance_ohm.is_none()
+            && self.target_diff_impedance_ohm.is_none()
+            && self.aggressiveness.is_none()
+            && self.susceptibility.is_none()
+            && self.routing_priority.is_none()
     }
 
     /// Whether every value is one that its property can have, for a net that comes from elsewhere.
@@ -181,18 +189,20 @@ impl NetElectrical {
             (Property::Susceptibility, self.susceptibility),
             (Property::RoutingPriority, self.routing_priority),
         ];
-        let numbers = numbers
-            .into_iter()
-            .filter_map(|(p, n)| Some((p, Value::Number(n?))));
-        let bands = [
+        for (property, number) in numbers {
+            if let Some(value) = number {
+                Value::Number(value)
+                    .check(property)
+                    .map_err(|why| (property, why))?;
+            }
+        }
+        for (property, bands) in [
             (Property::Spectrum, &a.spectrum),
             (Property::SusceptibilitySpectrum, &v.susceptibility_spectrum),
-        ];
-        let bands = bands
-            .into_iter()
-            .filter_map(|(p, b)| Some((p, Value::Spectrum(b.clone()?))));
-        for (property, value) in numbers.chain(bands) {
-            value.check(property).map_err(|why| (property, why))?;
+        ] {
+            if let Some(bands) = bands {
+                super::value::check_bands(bands).map_err(|why| (property, why))?;
+            }
         }
         Ok(())
     }
@@ -245,7 +255,11 @@ impl Endpoint<'_> {
         }
         let states = |of: &[Property], level: fn(Level) -> bool| {
             let mut all = of.iter().filter_map(|p| self.values.values.get(p));
-            all.any(|c| c.origins.iter().any(|o| level(o.level)))
+            // A spectrum on the net can replace the pin's bands without taking away its role.
+            all.any(|c| {
+                c.origins.iter().any(|o| level(o.level))
+                    || c.replaced.iter().any(|(o, _)| level(o.level))
+            })
         };
         let mut stated = (states(&SOURCE, Level::of_pin), states(&LOAD, Level::of_pin));
         if !by_role.known && stated == (false, false) {
@@ -267,8 +281,20 @@ impl Endpoint<'_> {
         }
     }
 
+    /// Class defaults for a whole net are tried once, after its pins. A default for an endpoint, such as an
+    /// edge time, belongs in the envelope of that pin.
+    fn statement(&self, property: Property) -> Option<&Chosen> {
+        let chosen = self.values.values.get(&property)?;
+        let inherited = property.of_net()
+            && chosen
+                .origins
+                .iter()
+                .any(|o| o.level == Level::ClassDefault);
+        (!inherited).then_some(chosen)
+    }
+
     fn said(&self, property: Property) -> Said {
-        match self.values.values.get(&property) {
+        match self.statement(property) {
             None => Said::Nothing,
             Some(Chosen { value: None, .. }) => Said::Conflict(property),
             Some(Chosen { value: Some(v), .. }) => match v.value.number() {
@@ -357,10 +383,20 @@ struct Collector<'a> {
 }
 
 impl Collector<'_> {
-    fn note(&mut self, property: Property, mut objects: Vec<String>, guess: bool) {
-        // Two drawn pins can have one name.
+    fn note<'a>(
+        &mut self,
+        property: Property,
+        objects: impl IntoIterator<Item = &'a str>,
+        guess: bool,
+    ) {
+        // Two drawn pins can have one name. Only the surviving names need owned strings.
+        let objects = objects.into_iter();
+        let single = objects.size_hint().1 == Some(1);
         let mut seen = BTreeSet::new();
-        objects.retain(|o| seen.insert(o.clone()));
+        let objects = objects
+            .filter(|o| single || seen.insert(*o))
+            .map(str::to_owned)
+            .collect();
         self.out.from.insert(property, objects);
         if guess {
             self.out.assumptions.insert(Assumption::Estimated);
@@ -382,7 +418,7 @@ impl Collector<'_> {
             self.out.conflicts.insert(property);
             return Err(());
         };
-        let objects = chosen.origins.iter().map(|o| o.object.clone()).collect();
+        let objects = chosen.origins.iter().map(|o| o.object.as_str());
         let value = annotated.value.clone();
         self.note(property, objects, guessed(annotated));
         Ok(Some(value))
@@ -439,7 +475,7 @@ impl Collector<'_> {
                 rests_on.clear();
             }
             if best == Some(value) {
-                from.push(pin.name.to_owned());
+                from.push(pin.name);
                 guess |= guessed;
                 rests_on.extend(why);
             }
@@ -453,6 +489,12 @@ impl Collector<'_> {
         let Some(best) = best else {
             return Ok(None);
         };
+        // Opposite finite levels can have an unrepresentable difference. A smaller step on another pin
+        // would understate the worst case, and infinity would become null on export.
+        if !best.is_finite() {
+            self.out.assumptions.insert(Assumption::PartlyUnknown);
+            return Err(());
+        }
         if missing {
             rests_on.insert(Assumption::PartlyUnknown);
         }
@@ -504,12 +546,12 @@ impl Collector<'_> {
             let (mut from, mut guess) = (Vec::new(), false);
             let (mut missing, mut conflict) = (false, false);
             for pin in pins {
-                match pin.values.values.get(&property) {
+                match pin.statement(property) {
                     Some(Chosen { value: None, .. }) => conflict = true,
                     Some(Chosen { value: Some(v), .. }) => {
                         if let Value::Spectrum(bands) = &v.value {
                             all.get_or_insert_default().extend(bands.iter().cloned());
-                            from.push(pin.name.to_owned());
+                            from.push(pin.name);
                             guess |= guessed(v);
                         }
                     }
@@ -567,11 +609,20 @@ impl Collector<'_> {
 fn distinct(mut bands: Vec<Band>) -> Vec<Band> {
     bands.sort_by(|a, b| {
         let low = a.f_min_hz.total_cmp(&b.f_min_hz);
-        let other = |band: &Band| serde_json::to_string(&band.other).unwrap_or_default();
+        let other = |band: &Band| {
+            serde_json::to_string(&band.other)
+                .expect("extra members have JSON values and string keys")
+        };
         low.then(a.f_max_hz.total_cmp(&b.f_max_hz))
             .then(b.level().total_cmp(&a.level()))
             .then_with(|| a.kind.cmp(&b.kind))
-            .then_with(|| other(a).cmp(&other(b)))
+            .then_with(|| {
+                if a.other.is_empty() && b.other.is_empty() {
+                    std::cmp::Ordering::Equal
+                } else {
+                    other(a).cmp(&other(b))
+                }
+            })
             .then(a.level.is_some().cmp(&b.level.is_some()))
     });
     bands.dedup_by(|b, a| a.same(b));
@@ -585,7 +636,8 @@ fn joined(bands: Vec<Band>) -> Vec<Band> {
     let mut gaps: Vec<(usize, f64)> = Vec::new();
     for (i, band) in bands.iter().enumerate() {
         if i > 0 && band.f_min_hz > reach {
-            gaps.push((i, band.f_min_hz / reach.max(1.0)));
+            // A gap from DC has an infinite ratio. Positive sub-hertz frequencies keep their actual ratios.
+            gaps.push((i, band.f_min_hz / reach));
         }
         reach = reach.max(band.f_max_hz);
     }
