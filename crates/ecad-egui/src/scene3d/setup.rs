@@ -66,7 +66,8 @@ pub enum SetupAnchor {
     },
 }
 
-/// What the host gives for one marker in [`Scene3dView::setup`].
+/// What the host gives for one marker in [`Scene3dView::setup`]: a dot for a point on a surface or in space.
+/// For a solid, a layer or a face show [`Scene3dView::setup_highlight`] and keep its marker disabled.
 #[derive(Debug, Clone, PartialEq)]
 pub struct SetupMarker {
     /// An opaque ID, unique among this view's markers.
@@ -150,8 +151,12 @@ impl SetupAnchor {
 pub(super) struct Markers {
     places: Vec<(usize, Pos2)>,
     hovered: Option<usize>,
+    /// Where a click would put a point.
     preview: Option<Pos2>,
 }
+
+/// The radius of the dot of a point.
+const DOT: f32 = 5.0;
 
 impl Scene3dView {
     /// Centres on a marker, including one behind a body. Keeps the angle and the zoom.
@@ -170,21 +175,25 @@ impl Scene3dView {
     /// of [`SetupAnchor::Surface`], with the coats of a board that lie on it. A point gives none, and
     /// neither does a stale reference. Pass it to [`Self::set_highlight`], those of several markers
     /// joined with [`MeshHighlight::join`].
+    ///
+    /// With a `strength` of 1 it is all in `color`, as for what is selected. Below 1 the colour is a tint
+    /// that leaves the look of the part to be seen, as for what is only set.
     pub fn setup_highlight(
         &mut self,
         anchor: SetupAnchor,
         color: Color32,
+        strength: f32,
     ) -> Option<MeshHighlight> {
         let look = HighlightedMesh {
             color,
-            presence: 1.0,
+            presence: strength,
         };
         if let SetupAnchor::Surface { face, .. } = anchor {
             anchor.resolve(self)?;
             let surfaces = self.face_triangles(face).iter();
             let surfaces = surfaces.map(|(mesh, triangles)| HighlightedSurface {
                 mesh: *mesh,
-                triangles: Arc::clone(triangles),
+                triangles: Some(Arc::clone(triangles)),
                 look,
             });
             return Some(MeshHighlight {
@@ -208,9 +217,18 @@ impl Scene3dView {
             .iter()
             .filter(|m| m.has_pixels() && own_region(m) == region)
         {
-            highlight.meshes.insert(m.id, look);
+            if strength < 1.0 {
+                highlight.surfaces.push(HighlightedSurface {
+                    mesh: m.id,
+                    triangles: None,
+                    look,
+                });
+            } else {
+                highlight.meshes.insert(m.id, look);
+            }
         }
-        (!highlight.meshes.is_empty()).then_some(highlight)
+        let is_empty = highlight.meshes.is_empty() && highlight.surfaces.is_empty();
+        (!is_empty).then_some(highlight)
     }
 
     fn propose(&mut self, pass: &Pass<'_>, at: Pos2, placement: Placement) -> Option<SetupAnchor> {
@@ -290,7 +308,7 @@ impl Scene3dView {
             if let Some(at) = at
                 && let Some(anchor) = self.propose(pass, at, placement)
             {
-                markers.preview = Some(at);
+                markers.preview = (placement == Placement::Point).then_some(at);
                 self.picture.pointed = self.pointed_by(placement, anchor).map(Arc::new);
                 ev.preview = Some(anchor);
                 ev.candidate = clicked.map(|_| anchor);
@@ -320,7 +338,7 @@ impl Scene3dView {
         for &(i, center) in &markers.places {
             let marker = &self.setup[i];
             let color = marker.color;
-            painter.circle(center, 5.0, color, Stroke::new(1.5, marks::read_on(color)));
+            painter.circle(center, DOT, color, Stroke::new(1.5, marks::read_on(color)));
             if marker.selected || markers.hovered == Some(i) {
                 painter.circle_stroke(center, 9.0, Stroke::new(2.0, color));
                 if !marker.label.is_empty() {
@@ -338,8 +356,8 @@ impl Scene3dView {
             }
         }
         if let Some(at) = markers.preview {
-            painter.circle_stroke(at, 7.0, Stroke::new(4.0, self.look.ground));
-            painter.circle_stroke(at, 7.0, Stroke::new(2.0, self.look.hovered));
+            let color = self.look.hovered;
+            painter.circle(at, DOT, color, Stroke::new(1.5, marks::read_on(color)));
         }
     }
 }
@@ -412,7 +430,7 @@ mod tests {
                 } => {
                     assert_eq!(region, view.data.regions()[0].id);
                     assert_eq!(
-                        view.setup_highlight(preview, Color32::GOLD)
+                        view.setup_highlight(preview, Color32::GOLD, 1.0)
                             .unwrap()
                             .meshes
                             .len(),
@@ -452,7 +470,10 @@ mod tests {
 
     /// What is highlighted of the scene: whole meshes, and triangles of a mesh.
     fn lit(of: &MeshHighlight) -> (usize, Vec<usize>) {
-        let faces = of.surfaces.iter().map(|s| s.triangles.len() / 3);
+        let faces = of
+            .surfaces
+            .iter()
+            .map(|s| s.triangles.as_ref().map_or(0, |t| t.len() / 3));
         (of.meshes.len(), faces.collect())
     }
 
@@ -469,26 +490,35 @@ mod tests {
         let solid = picked(&mut view, Placement::Solid);
         let surface = picked(&mut view, Placement::Surface);
         let point = picked(&mut view, Placement::Point);
-        let mut all = view.setup_highlight(solid, Color32::RED).unwrap();
+        let mut all = view.setup_highlight(solid, Color32::RED, 1.0).unwrap();
         assert_eq!(lit(&all), (1, vec![]));
-        let face = view.setup_highlight(surface, Color32::BLUE).unwrap();
+        let face = view.setup_highlight(surface, Color32::BLUE, 1.0).unwrap();
         // The two triangles of the top of a block, all at its height.
         assert_eq!(lit(&face), (0, vec![2]));
         let shown = &face.surfaces[0];
+        let triangles = shown.triangles.as_ref().unwrap();
         assert_eq!(shown.look.color, Color32::BLUE);
         let mesh = view.data.mesh(shown.mesh).unwrap();
-        let heights = (shown.triangles.iter()).map(|i| mesh.vertices[*i as usize * 6 + 2]);
+        let heights = (triangles.iter()).map(|i| mesh.vertices[*i as usize * 6 + 2]);
         assert!(heights.clone().all(|z| (z - 3.0).abs() < 1e-6));
         // The same list again, so that a frame uploads nothing.
-        let again = view.setup_highlight(surface, Color32::BLUE).unwrap();
-        assert!(Arc::ptr_eq(&again.surfaces[0].triangles, &shown.triangles));
-        assert_eq!(view.setup_highlight(point, Color32::RED), None);
+        let again = view.setup_highlight(surface, Color32::BLUE, 1.0).unwrap();
+        assert!(Arc::ptr_eq(
+            again.surfaces[0].triangles.as_ref().unwrap(),
+            triangles
+        ));
+        assert_eq!(view.setup_highlight(point, Color32::RED, 1.0), None);
         all.join(face);
         assert_eq!(lit(&all), (1, vec![2]));
+        // A tint lies on all of the solid, which keeps its look.
+        let tint = view.setup_highlight(solid, Color32::RED, 0.5).unwrap();
+        assert!(tint.meshes.is_empty());
+        assert!(tint.surfaces[0].triangles.is_none());
+        assert_eq!(tint.surfaces[0].look.presence.to_bits(), 0.5_f32.to_bits());
         // A changed part has no such face any more.
         view.set_data(block(13));
         for stale in [solid, surface] {
-            assert_eq!(view.setup_highlight(stale, Color32::RED), None);
+            assert_eq!(view.setup_highlight(stale, Color32::RED, 1.0), None);
         }
     }
 
@@ -515,6 +545,35 @@ mod tests {
         let beside = pos2(2.0, 2.0);
         assert_eq!(lit(&mut view, Some(Placement::Solid), beside), None);
         assert_eq!(view.highlight(), None, "the host's own stays as it is");
+    }
+
+    /// PV-V3D-10.3
+    #[test]
+    fn only_a_point_has_a_dot_under_the_pointer() {
+        let mut h = Harness::new();
+        let (mut view, p) = top(&mut h);
+        view.set_assembly_editing(false);
+        h.hover(p.x, p.y);
+        let mut dots = |placement| {
+            view.placement = Some(placement);
+            let shapes = h.shapes(|ui| {
+                view.show(ui, &std::collections::BTreeSet::new());
+            });
+            let at = shapes.iter().filter(|s| match &s.shape {
+                egui::Shape::Circle(c) => c.center.distance(p) < 1.0,
+                _ => false,
+            });
+            at.count()
+        };
+        assert_eq!(dots(Placement::Point), 1);
+        for element in [
+            Placement::Solid,
+            Placement::Surface,
+            Placement::Component,
+            Placement::Instance,
+        ] {
+            assert_eq!(dots(element), 0, "{element:?}");
+        }
     }
 
     /// PV-V3D-10.2

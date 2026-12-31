@@ -335,7 +335,8 @@ Sources: `scene3d.rs` and `scene3d/` in `crates/ecad-scene/src/` and in `crates/
   marker with it. A missing or revised instance, an unknown face or region and invalid coordinates
   are reported by ID in `Scene3dEvents::unresolved` even if the marker is disabled. Save the
   geometry revision and `Features::VERSION` with inferred faces.
-- **10.2** A marker takes eight screen points around its centre for clicks. It has a ring and
+- **10.2** A marker is a dot, for a point on a surface or in space. A solid, a layer and a face have no dot: the host
+  highlights them and keeps their markers disabled. A marker takes eight screen points around its centre for clicks. It has a ring and
   a label, on the see-through ground of all labels, while selected or hovered. It is drawn and picked only inside the view, when enabled,
   on shown geometry and, by default, in front of obstructions by the rules of field pins.
   With `show_selected_setup_through_parts` enabled, a selected marker can be drawn and picked
@@ -347,13 +348,15 @@ Sources: `scene3d.rs` and `scene3d/` in `crates/ecad-scene/src/` and in `crates/
   face of a `Surface`. A flat face of a board takes the copper, mask and print on it along, so that they
   do not hide it. The rest of the mesh keeps its look, and what is in front hides the face as it hides
   the mesh. `MeshHighlight::through` shows whole solids through what is before them, as
-  a source under a heat sink, and clicks still find what is before. `MeshHighlight::join` puts those of several markers in one highlight.
+  a source under a heat sink, and clicks still find what is before. The `strength` of `setup_highlight` tells a part that is selected, all in the colour,
+  from one that is only set, which has a tint. `MeshHighlight::join` puts those of several markers in one highlight.
 - **10.3** With `placement` set to `Point`, `Surface`, `Solid`, `Component` or `Instance`, the pointer previews a pick on
   the physical scene, ignoring field samples. A primary click gives a `candidate` in that frame
   only. No setup item, selection or pose changes. A miss and a temporary cut face give no candidate.
   The solid, face,
   component or instance that a click would pick lights up as in PV-V3D-4.18, over what `set_highlight` shows and also over
-  field values. A point lights up nothing but its ring. A free point needs explicit world coordinates from the host. Escape clears placement and sets
+  field values. Nothing else is drawn at the pointer for them. For a point the dot of its
+  marker is drawn where it would be. A free point needs explicit world coordinates from the host. Escape clears placement and sets
   `cancelled`. The host may clear placement itself, or keep it for another pick. Camera controls,
   the view cube, Measure and Align retain their interactions. Existing board overlays are independent.
 
