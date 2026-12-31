@@ -843,6 +843,8 @@ mod tests {
                 graphics: Vec::new(),
                 length: None,
                 parameters: BTreeMap::new(),
+                uid: None,
+                custom: BTreeMap::new(),
             });
         }
         let sheets = [sheet];

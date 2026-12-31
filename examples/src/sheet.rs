@@ -254,6 +254,8 @@ fn label(sheet: &mut Sheet, name: &str, position: Grid) {
         graphics: Vec::new(),
         length: None,
         parameters: BTreeMap::new(),
+        uid: None,
+        custom: BTreeMap::new(),
     });
 }
 
@@ -285,6 +287,8 @@ fn supply(sheet: &mut Sheet, name: &str, position: Grid) {
             .collect(),
         length: Some(mm(1.8)),
         parameters: BTreeMap::new(),
+        uid: None,
+        custom: BTreeMap::new(),
     });
 }
 
