@@ -346,7 +346,8 @@ Sources: `scene3d.rs` and `scene3d/` in `crates/ecad-scene/src/` and in `crates/
   to show what a marker is on in a colour of its own: the whole solid or layer of a `Solid`, and only the
   face of a `Surface`. A flat face of a board takes the copper, mask and print on it along, so that they
   do not hide it. The rest of the mesh keeps its look, and what is in front hides the face as it hides
-  the mesh. `MeshHighlight::join` puts those of several markers in one highlight.
+  the mesh. `MeshHighlight::through` shows whole solids through what is before them, as
+  a source under a heat sink, and clicks still find what is before. `MeshHighlight::join` puts those of several markers in one highlight.
 - **10.3** With `placement` set to `Point`, `Surface`, `Solid`, `Component` or `Instance`, the pointer previews a pick on
   the physical scene, ignoring field samples. A primary click gives a `candidate` in that frame
   only. No setup item, selection or pose changes. A miss and a temporary cut face give no candidate.

@@ -37,6 +37,9 @@ pub struct MeshHighlight {
     pub meshes: HashMap<MeshId, HighlightedMesh>,
     /// Surfaces that stand out from the meshes that they are of, also from one in `meshes`.
     pub surfaces: Vec<HighlightedSurface>,
+    /// How much of `meshes` is seen through what is before them, from 0, nothing, to 1. Unlike with `rest`,
+    /// clicks still find what is before them.
+    pub through: f32,
     /// How much is seen of every other mesh, from 0 to 1. Below 1, clicks go through them.
     pub rest: f32,
 }
@@ -47,6 +50,7 @@ impl Default for MeshHighlight {
         Self {
             meshes: HashMap::new(),
             surfaces: Vec::new(),
+            through: 0.0,
             rest: 1.0,
         }
     }
@@ -59,10 +63,11 @@ pub(super) fn share(opacity: f32) -> f32 {
 
 impl MeshHighlight {
     /// Shows what `other` shows too. Of a mesh that both name the look of `other` wins, and the rest
-    /// fades as far as the one says that fades it more.
+    /// fades as far as the one says that fades it more. What is seen through others is so by the larger share.
     pub fn join(&mut self, other: Self) {
         self.meshes.extend(other.meshes);
         self.surfaces.extend(other.surfaces);
+        self.through = share(self.through).max(share(other.through));
         self.rest = share(self.rest).min(share(other.rest));
     }
 
@@ -105,6 +110,14 @@ impl FieldFrame {
         !self.shows_through()
             && !is_drawn_as_lines(self.wireframe, drawn)
             && self.finds(drawn.id, self.surrounded(mesh) >= 1.0)
+    }
+
+    /// The colour of a highlighted mesh and how much of that is seen through what is before it.
+    pub fn through(&self, drawn: &CpuMesh) -> Option<(Color32, f32)> {
+        let highlight = self.highlight.as_ref()?;
+        let named = highlight.meshes.get(&drawn.id)?;
+        let opacity = share(highlight.through) * share(named.presence);
+        (opacity > 0.0 && drawn.has_pixels()).then_some((named.color, opacity))
     }
 
     /// The surfaces that stand out from a mesh of the scene, to draw over it.

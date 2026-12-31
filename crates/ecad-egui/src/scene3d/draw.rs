@@ -16,6 +16,7 @@ use super::{
     BufferKey, Clip, CpuMesh, EMPTY_BOX, MeshId, Scene3dData, Surface, cut, grow, normal_matrix,
 };
 use crate::field::gpu::is_mirrored;
+use crate::material::Sign;
 
 /// Where a frame is seen from.
 #[derive(Debug, Clone, Copy)]
@@ -619,8 +620,8 @@ fn draw<'a>(
     })
 }
 
-/// The surfaces of the interface looked at, which are drawn over everything in stripes that leave each
-/// other to be seen.
+/// What is drawn over everything: the highlighted parts that are seen through others, and the surfaces of the
+/// interface looked at, in stripes that leave each other to be seen.
 pub(super) fn marked<'a>(frame: &Frame<'a>) -> Vec<Draw<'a>> {
     let marks = frame.fields.materials.iter().flat_map(|m| &m.marked);
     let draw = |mark: &super::materials::Marked| {
@@ -644,7 +645,27 @@ pub(super) fn marked<'a>(frame: &Frame<'a>) -> Vec<Draw<'a>> {
             is_cap: false,
         })
     };
-    marks.filter_map(draw).collect()
+    let ghosts = frame.data.meshes.iter().filter_map(|mesh| {
+        let (color, opacity) = frame.fields.through(mesh)?;
+        let [r, g, b, _] = color.to_normalized_gamma_f32();
+        let shading = Shading::Painted {
+            sign: Sign::Plain as i32,
+            period: 0.0,
+        };
+        let clip = Clip::equations(frame.fields.cut.of(mesh));
+        frame.filter.has(mesh).then(|| Draw {
+            mesh,
+            indices: None,
+            pass: Pass::Opaque,
+            shading,
+            color: [r, g, b],
+            opacity,
+            setting: Setting::of(shading, clip, mesh),
+            body: mesh,
+            is_cap: false,
+        })
+    });
+    ghosts.chain(marks.filter_map(draw)).collect()
 }
 
 /// What `scene.vert` reads for each copy of a mesh: eight texels.
@@ -1158,6 +1179,28 @@ mod tests {
         let lit = (one, Pass::Opaque, [0.0, 1.0, 0.0], Some(3));
         let pointed = (other, Pass::Translucent, [1.0, 0.0, 0.0], None);
         assert_eq!(found(&mut view), (4, vec![lit, pointed]));
+        // Only the named meshes are seen through others, and only when that is asked for.
+        let ghosts = |view: &mut Scene3dView| {
+            with_frame(view, |frame| {
+                let all = marked(frame);
+                let all: Vec<_> = all.iter().map(|d| (d.mesh.id, d.opacity)).collect();
+                all
+            })
+        };
+        assert_eq!(ghosts(&mut view), []);
+        let named = HighlightedMesh {
+            color: green,
+            presence: 1.0,
+        };
+        let mut both = MeshHighlight {
+            meshes: [(one, named)].into(),
+            through: 0.25,
+            ..MeshHighlight::default()
+        };
+        view.set_highlight(Some(Arc::new(both.clone())));
+        assert_eq!(ghosts(&mut view), [(one, 0.25)]);
+        both.join(MeshHighlight::default());
+        assert_eq!(both.through.to_bits(), 0.25_f32.to_bits());
         // As lines a part lights up whole, and a face has none of its own.
         view.wireframe = true;
         let lines = (other, Pass::Translucent, [1.0, 0.0, 0.0], None);
