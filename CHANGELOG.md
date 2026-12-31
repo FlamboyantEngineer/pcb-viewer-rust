@@ -13,7 +13,8 @@ protocol, and what it reports can grow without breaking a program.
 
 `Scene3dView` lights up the component, the body or the instance that a click would select, and what `placement`
 would pick. `Placement::Component` and `Placement::Instance` are new. It is on at first: set `highlight_hovered` to `false` in a view where a click selects nothing.
-`setup_highlight` also gives the face of a `SetupAnchor::Surface`, `MeshHighlight::surfaces` shows single faces in a colour and
+`setup_highlight` also gives the face of a `SetupAnchor::Surface`, `MeshHighlight::surfaces` shows single faces in a colour,
+`MeshHighlight::through` whole parts through what is before them, and
 `MeshHighlight::join` puts highlights together. `setup_highlight` takes `&mut self` now, and a `MeshHighlight` with every field
 written out needs the new one. See PV-V3D-4.18 and 10.2 in [VIEW-3D.md](specs/VIEW-3D.md).
 
