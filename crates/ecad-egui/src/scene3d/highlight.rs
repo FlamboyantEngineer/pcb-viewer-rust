@@ -19,11 +19,27 @@ pub struct HighlightedMesh {
     pub presence: f32,
 }
 
+/// Some triangles of a mesh, such as those of a face, that a [`MeshHighlight`] shows in another colour.
+#[derive(Debug, Clone, PartialEq)]
+pub struct HighlightedSurface {
+    /// The mesh they are of. The rest of it keeps the look it has.
+    pub mesh: MeshId,
+    /// Three corners for each triangle, as in [`CpuMesh::indices`].
+    pub triangles: Arc<[u32]>,
+    /// Their look.
+    pub look: HighlightedMesh,
+}
+
 /// Which meshes stand out in a [`Scene3dView`], and how much is seen of the rest.
 #[derive(Debug, Clone, PartialEq)]
 pub struct MeshHighlight {
     /// The meshes that stand out. One that the scene shows without a pixel stays unseen.
     pub meshes: HashMap<MeshId, HighlightedMesh>,
+    /// Surfaces that stand out from the meshes that they are of, also from one in `meshes`.
+    pub surfaces: Vec<HighlightedSurface>,
+    /// How much of `meshes` is seen through what is before them, from 0, nothing, to 1. Unlike with `rest`,
+    /// clicks still find what is before them.
+    pub through: f32,
     /// How much is seen of every other mesh, from 0 to 1. Below 1, clicks go through them.
     pub rest: f32,
 }
@@ -33,6 +49,8 @@ impl Default for MeshHighlight {
     fn default() -> Self {
         Self {
             meshes: HashMap::new(),
+            surfaces: Vec::new(),
+            through: 0.0,
             rest: 1.0,
         }
     }
@@ -44,6 +62,15 @@ pub(super) fn share(opacity: f32) -> f32 {
 }
 
 impl MeshHighlight {
+    /// Shows what `other` shows too. Of a mesh that both name the look of `other` wins, and the rest
+    /// fades as far as the one says that fades it more. What is seen through others is so by the larger share.
+    pub fn join(&mut self, other: Self) {
+        self.meshes.extend(other.meshes);
+        self.surfaces.extend(other.surfaces);
+        self.through = share(self.through).max(share(other.through));
+        self.rest = share(self.rest).min(share(other.rest));
+    }
+
     /// How much is left of a mesh that is seen by `own` without the highlight.
     fn presence(&self, mesh: MeshId, own: f32) -> f32 {
         let named = self.meshes.get(&mesh);
@@ -83,6 +110,37 @@ impl FieldFrame {
         !self.shows_through()
             && !is_drawn_as_lines(self.wireframe, drawn)
             && self.finds(drawn.id, self.surrounded(mesh) >= 1.0)
+    }
+
+    /// The colour of a highlighted mesh and how much of that is seen through what is before it.
+    pub fn through(&self, drawn: &CpuMesh) -> Option<(Color32, f32)> {
+        let highlight = self.highlight.as_ref()?;
+        let named = highlight.meshes.get(&drawn.id)?;
+        let opacity = share(highlight.through) * share(named.presence);
+        (opacity > 0.0 && drawn.has_pixels()).then_some((named.color, opacity))
+    }
+
+    /// The surfaces that stand out from a mesh of the scene, to draw over it.
+    fn surfaces(&self, drawn: &CpuMesh, dim: f32) -> impl Iterator<Item = Piece> {
+        let all = self.highlight.iter().flat_map(|h| &h.surfaces);
+        let own = all.filter(|s| s.mesh == drawn.id && drawn.has_pixels());
+        own.map(move |s| Piece {
+            look: Look::plain(s.look.color, share(s.look.presence), dim),
+            indices: Some(Arc::clone(&s.triangles)),
+        })
+    }
+
+    /// What to draw over a mesh of the scene, or over the cut face `drawn` in it: the surfaces that stand
+    /// out, and on top what is under the pointer.
+    pub fn over(&self, drawn: &CpuMesh, is_cut: bool, dim: f32) -> Vec<Piece> {
+        let mut out = Vec::new();
+        if !is_cut {
+            out.extend(self.surfaces(drawn, dim));
+        }
+        if let Some(pointed) = &self.pointed {
+            out.extend(pointed.over(drawn.id, is_cut, dim));
+        }
+        out
     }
 
     /// The pieces to draw of a mesh of the scene, or of the cut face `drawn` in it. `None` is all of it
@@ -163,6 +221,7 @@ mod tests {
         frame.highlight = Some(Arc::new(MeshHighlight {
             meshes: [(part, own)].into(),
             rest: 0.25,
+            ..MeshHighlight::default()
         }));
         for (i, mesh) in data.meshes[..3].iter().enumerate() {
             assert!((frame.presence(i, mesh.id) - 0.25).abs() < 1e-6);

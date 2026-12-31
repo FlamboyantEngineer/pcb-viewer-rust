@@ -34,6 +34,7 @@ mod motion;
 mod order;
 mod painting;
 pub(crate) mod picking;
+mod pointed;
 mod press;
 mod profile;
 mod samples;
@@ -74,7 +75,7 @@ pub(crate) mod wire {
 
 pub use cube::{CubeNames, ViewCube};
 pub use handle::{PlaneGrip, PlaneHandle};
-pub use highlight::{HighlightedMesh, MeshHighlight};
+pub use highlight::{HighlightedMesh, HighlightedSurface, MeshHighlight};
 pub use layers::LayerRow;
 #[cfg(feature = "legend")]
 pub use legend::{scene_controls, scene_legend, scene_legend_with_overlays, scene_legend_within};

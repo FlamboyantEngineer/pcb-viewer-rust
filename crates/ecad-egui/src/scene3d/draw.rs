@@ -16,6 +16,7 @@ use super::{
     BufferKey, Clip, CpuMesh, EMPTY_BOX, MeshId, Scene3dData, Surface, cut, grow, normal_matrix,
 };
 use crate::field::gpu::is_mirrored;
+use crate::material::Sign;
 
 /// Where a frame is seen from.
 #[derive(Debug, Clone, Copy)]
@@ -468,6 +469,9 @@ impl Boxes {
     }
 }
 
+/// Pulls what lies in a surface slightly toward the eye.
+const ON_A_SURFACE: (f32, f32) = (-1.0, -4.0);
+
 /// Everything to draw in a frame, in the order of the scene. What has no pixel is not there.
 pub(super) fn draws<'a>(frame: &Frame<'a>, boxes: &mut Boxes) -> Vec<Draw<'a>> {
     let cut_parts = boxes.cut_parts(frame);
@@ -493,6 +497,22 @@ pub(super) fn draws<'a>(frame: &Frame<'a>, boxes: &mut Boxes) -> Vec<Draw<'a>> {
             None => out.extend(draw(None)),
             // With several materials a mesh comes once for each.
             Some(pieces) => out.extend(pieces.into_iter().filter_map(|piece| draw(Some(piece)))),
+        }
+        if is_own {
+            let is_cut = matches!(source, Source::Cap(_));
+            let has_lines = is_drawn_as_lines(frame.look.wireframe, mesh);
+            for piece in frame.fields.over(mesh, is_cut, frame.look.fade[3]) {
+                // The lines of a mesh are drawn all at once, so a face has none of its own.
+                if has_lines && piece.indices.is_some() {
+                    continue;
+                }
+                out.extend(draw(Some(piece)).map(|mut over| {
+                    // It lies in the mesh, as the copper of a net does.
+                    let (own, on) = (over.setting.offset, ON_A_SURFACE);
+                    over.setting.offset = (own.0 + on.0, own.1 + on.1);
+                    over
+                }));
+            }
         }
     }
     out
@@ -589,7 +609,7 @@ fn draw<'a>(
             // wins the depth test.
             offset: match cap {
                 Some(cap) => cap.offset(),
-                None if on_net => (-1.0, -4.0),
+                None if on_net => ON_A_SURFACE,
                 None => (0.0, 0.0),
             },
             is_under: !on_net && cap.is_none() && fields.is_under(of),
@@ -600,8 +620,8 @@ fn draw<'a>(
     })
 }
 
-/// The surfaces of the interface looked at, which are drawn over everything in stripes that leave each
-/// other to be seen.
+/// What is drawn over everything: the highlighted parts that are seen through others, and the surfaces of the
+/// interface looked at, in stripes that leave each other to be seen.
 pub(super) fn marked<'a>(frame: &Frame<'a>) -> Vec<Draw<'a>> {
     let marks = frame.fields.materials.iter().flat_map(|m| &m.marked);
     let draw = |mark: &super::materials::Marked| {
@@ -625,7 +645,27 @@ pub(super) fn marked<'a>(frame: &Frame<'a>) -> Vec<Draw<'a>> {
             is_cap: false,
         })
     };
-    marks.filter_map(draw).collect()
+    let ghosts = frame.data.meshes.iter().filter_map(|mesh| {
+        let (color, opacity) = frame.fields.through(mesh)?;
+        let [r, g, b, _] = color.to_normalized_gamma_f32();
+        let shading = Shading::Painted {
+            sign: Sign::Plain as i32,
+            period: 0.0,
+        };
+        let clip = Clip::equations(frame.fields.cut.of(mesh));
+        frame.filter.has(mesh).then(|| Draw {
+            mesh,
+            indices: None,
+            pass: Pass::Opaque,
+            shading,
+            color: [r, g, b],
+            opacity,
+            setting: Setting::of(shading, clip, mesh),
+            body: mesh,
+            is_cap: false,
+        })
+    });
+    ghosts.chain(marks.filter_map(draw)).collect()
 }
 
 /// What `scene.vert` reads for each copy of a mesh: eight texels.
@@ -750,7 +790,10 @@ impl Batches {
 mod tests {
     use super::super::fixture::{self, cube, mesh};
     use super::super::instance::joined;
-    use super::super::{HighlightedMesh, MeshHighlight, OrbitCamera, Projection, SceneLayer};
+    use super::super::pointed::Pointed;
+    use super::super::{
+        HighlightedMesh, HighlightedSurface, MeshHighlight, OrbitCamera, Projection, SceneLayer,
+    };
     use super::super::{Scene3dView, Shown};
     use super::*;
     use crate::scene3d::LayerVisibility;
@@ -863,6 +906,7 @@ mod tests {
         let highlight = MeshHighlight {
             meshes: [(part.id, named)].into(),
             rest: 0.5,
+            ..MeshHighlight::default()
         };
         let data = scene(vec![board, film, part, lines]);
         let mut view = Scene3dView::new(Arc::new(data));
@@ -1076,6 +1120,7 @@ mod tests {
         view.set_highlight(Some(Arc::new(MeshHighlight {
             meshes: [(ids[1], named)].into(),
             rest: 0.5,
+            ..MeshHighlight::default()
         })));
         assert_eq!(opacity(&mut view), [0.125, 0.75, 0.25, 0.125, 0.75]);
         for i in [0, 1, 2] {
@@ -1088,6 +1133,78 @@ mod tests {
             );
         }
         assert_eq!(opacity(&mut view), [0.0; 0]);
+    }
+
+    /// PV-V3D-4.18, PV-V3D-10.2
+    #[test]
+    fn a_lit_face_and_the_light_of_the_pointer_lie_over_the_colours_of_a_mesh() {
+        let mut view = Scene3dView::new(Arc::new(scene(
+            [0, 1]
+                .map(|i| colored(Surface::Model, Some(i), 1.0))
+                .to_vec(),
+        )));
+        let [one, other] = [0, 1].map(|i| view.data().meshes[i].id);
+        assert_ne!(one, other);
+        let green = egui::Color32::GREEN;
+        let face = HighlightedSurface {
+            mesh: one,
+            triangles: [0, 1, 2].into(),
+            look: HighlightedMesh {
+                color: green,
+                presence: 1.0,
+            },
+        };
+        view.set_highlight(Some(Arc::new(MeshHighlight {
+            surfaces: vec![face],
+            ..MeshHighlight::default()
+        })));
+        view.picture.pointed = Some(Arc::new(Pointed {
+            meshes: [other].into(),
+            surfaces: Vec::new(),
+            color: egui::Color32::RED,
+        }));
+        let found = |view: &mut Scene3dView| {
+            with_frame(view, |frame| {
+                let draws = draws(frame, &mut Boxes::default());
+                let over = draws.iter().filter(|d| d.setting.offset == ON_A_SURFACE);
+                let over: Vec<_> = over
+                    .map(|d| {
+                        let corners = d.indices.as_ref().map(|i| i.len());
+                        (d.mesh.id, d.pass, d.color, corners)
+                    })
+                    .collect();
+                (draws.len(), over)
+            })
+        };
+        let lit = (one, Pass::Opaque, [0.0, 1.0, 0.0], Some(3));
+        let pointed = (other, Pass::Translucent, [1.0, 0.0, 0.0], None);
+        assert_eq!(found(&mut view), (4, vec![lit, pointed]));
+        // Only the named meshes are seen through others, and only when that is asked for.
+        let ghosts = |view: &mut Scene3dView| {
+            with_frame(view, |frame| {
+                let all = marked(frame);
+                let all: Vec<_> = all.iter().map(|d| (d.mesh.id, d.opacity)).collect();
+                all
+            })
+        };
+        assert_eq!(ghosts(&mut view), []);
+        let named = HighlightedMesh {
+            color: green,
+            presence: 1.0,
+        };
+        let mut both = MeshHighlight {
+            meshes: [(one, named)].into(),
+            through: 0.25,
+            ..MeshHighlight::default()
+        };
+        view.set_highlight(Some(Arc::new(both.clone())));
+        assert_eq!(ghosts(&mut view), [(one, 0.25)]);
+        both.join(MeshHighlight::default());
+        assert_eq!(both.through.to_bits(), 0.25_f32.to_bits());
+        // As lines a part lights up whole, and a face has none of its own.
+        view.wireframe = true;
+        let lines = (other, Pass::Translucent, [1.0, 0.0, 0.0], None);
+        assert_eq!(found(&mut view), (3, vec![lines]));
     }
 
     /// PV-V3D-4.13

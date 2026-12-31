@@ -1,6 +1,7 @@
 //! What the pointer finds: the faces, edges and instances under it, and the pictures of faces and edges.
 
 use std::cell::LazyCell;
+use std::collections::HashMap;
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 
@@ -50,6 +51,16 @@ struct Picture {
 /// How many pictures are kept: the source, the target, the one under the pointer, or some picks.
 const PICTURES: usize = 16;
 
+/// The triangles of a face by the meshes that they are of.
+type Surface = Vec<(MeshId, Arc<[u32]>)>;
+
+/// The surfaces that were highlighted, for one revision of the scene.
+#[derive(Default)]
+struct Surfaces {
+    revision: u64,
+    known: HashMap<FeatureId, Surface>,
+}
+
 /// Finds the faces and edges of the scene, also while assembly editing is off.
 #[derive(Default)]
 pub(super) struct Finder {
@@ -58,6 +69,7 @@ pub(super) struct Finder {
     preparing: Preparing,
     /// Those of the features that are painted, the last used at the end.
     pictures: Vec<Picture>,
+    surfaces: Surfaces,
 }
 
 impl Finder {
@@ -499,6 +511,23 @@ impl Scene3dView {
             }
         };
         pictures.push_mut(picture)
+    }
+
+    /// The triangles of a face in the buffers of the scene. The lists stay the same, so they are
+    /// uploaded once.
+    pub(super) fn face_triangles(&mut self, id: FeatureId) -> &[(MeshId, Arc<[u32]>)] {
+        let finder = &mut self.tools.finder;
+        let revision = self.data.revision();
+        if finder.surfaces.revision != revision {
+            finder.surfaces = Surfaces {
+                revision,
+                ..Surfaces::default()
+            };
+        }
+        finder.surfaces.known.entry(id).or_insert_with(|| {
+            let found = finder.features.surface(&self.data, id).into_iter();
+            found.map(|(mesh, list)| (mesh, list.into())).collect()
+        })
     }
 
     /// The triangles and lines of a feature in the frame of its instance.
