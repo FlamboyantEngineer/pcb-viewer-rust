@@ -115,7 +115,16 @@ impl Screen {
     /// `None` on a machine without Xvfb, unless `ECAD_PICTURES` asks for pictures.
     pub fn new(api: Api) -> Option<Self> {
         let one = ONE.lock().unwrap_or_else(PoisonError::into_inner);
-        let server = Command::new("Xvfb")
+        let mut command = Command::new("Xvfb");
+        if std::env::var_os("WSL_DISTRO_NAME").is_some() {
+            // WSLg mounts /tmp/.X11-unix read-only. Use Linux's abstract socket
+            // on a separate display so that we never shadow WSLg's :0.
+            let display = 1000 + std::process::id() % 30000;
+            command
+                .arg(format!(":{display}"))
+                .args(["-nolisten", "unix", "-nolisten", "tcp"]);
+        }
+        let server = command
             .args(["-displayfd", "1", "-screen", "0", "900x700x24"])
             .stdout(Stdio::piped())
             .stderr(Stdio::null())
@@ -131,7 +140,8 @@ impl Screen {
         let mut line = String::new();
         let mut said = BufReader::new(server.stdout.take().unwrap());
         said.read_line(&mut line).unwrap();
-        let display = CString::new(format!(":{}", line.trim())).unwrap();
+        let number: u16 = line.trim().parse().expect("Xvfb supplied a display number");
+        let display = CString::new(format!(":{number}")).unwrap();
         // SAFETY: the lock lets one thread in at a time.
         let gl = Arc::new(unsafe { context(&display, api) });
         let painter = egui_glow::Painter::new(Arc::clone(&gl), "", None, false).unwrap();
