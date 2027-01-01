@@ -3,12 +3,14 @@
 //! are plain rectangles and circles.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::ops::ControlFlow;
 
 use ecad_model::sets::Sets;
 
 use super::skin::{Skin, area};
 use super::{Form, MarkKind, Vec3, plane_of};
 use crate::math::{cross, dot, length, normalize, scaled, sub};
+use crate::nearest::{Box3, Soup};
 
 /// Something small that stands on, sinks into or lies on a face, or lies loose.
 struct Glyph {
@@ -73,6 +75,8 @@ const DEEP: f64 = 0.6;
 const BESIDE: f64 = 2.0;
 /// How far apart two faces may be to lie in one plane, mm.
 const LEVEL_MM: f64 = 0.03;
+/// How far a surface may end beside a point and still be under it, mm.
+const ASIDE_MM: f64 = 1e-3;
 /// Most groups of faces looked at behind one outline: a letter with its counters has a few.
 const BEHIND: usize = 24;
 /// Most pieces looked at in one plane. A plate with more holes than that has no writing to find.
@@ -107,12 +111,12 @@ pub(super) fn find(skin: &Skin) -> Vec<Found> {
     }
     planes.extend(round.into_values());
     let mut out = Vec::new();
+    let around = Around::new(skin);
     for plane in planes.iter().filter(|p| p.len() <= MANY) {
-        in_plane(&glyphs, plane, &mut out);
+        in_plane(&glyphs, plane, &around, &mut out);
     }
     // A letter within something that goes as a whole goes with it.
     let mut at = 0;
-    out.retain(|f| f.form != Form::Loose || lies_on(skin, f));
     let whole = out.iter().map(|f| f.faces.clone()).collect::<Vec<_>>();
     out.retain(|f| {
         at += 1;
@@ -124,37 +128,116 @@ pub(super) fn find(skin: &Skin) -> Vec<Found> {
 
 /// Farthest that loose writing is from the surface that it is written on, mm.
 const ABOVE_MM: f64 = 0.1;
+/// Deepest that loose writing goes into that surface, mm. What is set in deeper is held by it, as the terminals of a
+/// package without leads are.
+const SUNK_MM: f64 = 0.05;
 
-/// Whether loose pieces lie on another surface, as writing does. The legs of a part, which can look
-/// like letters from the side, stand beside its body instead.
-fn lies_on(skin: &Skin, found: &Found) -> bool {
-    let others = (skin.faces.iter().enumerate()).filter(|(f, _)| !found.faces.contains(f));
-    let others: Vec<&[Vec3; 3]> = others.flat_map(|(_, f)| &f.triangles).collect();
-    let mut pieces = 0;
-    let mut lying = 0;
-    for face in found.faces.iter().map(|f| &skin.faces[*f]) {
-        let largest = (face.triangles.iter())
-            .max_by(|a, b| area(std::slice::from_ref(a)).total_cmp(&area(std::slice::from_ref(b))));
-        // Only what faces the way of the writing: its top, and its bottom.
-        let faces_it = (face.flat).is_some_and(|n| dot(n, found.normal).abs() > 0.99);
-        let Some(t) = largest.filter(|_| faces_it) else {
-            continue;
+/// The triangles of a model, to find the surfaces that something loose is beside.
+struct Around<'a> {
+    skin: &'a Skin,
+    soup: Soup,
+    /// The face of each triangle.
+    face_of: Vec<usize>,
+}
+
+impl<'a> Around<'a> {
+    fn new(skin: &'a Skin) -> Self {
+        let all = || {
+            (skin.faces.iter().enumerate())
+                .flat_map(|(f, face)| face.triangles.iter().map(move |t| (f, *t)))
         };
-        pieces += 1;
-        let p = [0, 1, 2].map(|k| (t[0][k] + t[1][k] + t[2][k]) / 3.0);
-        lying += usize::from(others.iter().any(|t| {
-            let n = cross(sub(t[1], t[0]), sub(t[2], t[0]));
-            let along = dot(n, found.normal);
-            if along.abs() < 0.9 * length(n) || along == 0.0 {
-                return false;
-            }
-            let down = dot(sub(t[0], p), n) / along;
-            let q = [0, 1, 2].map(|k| p[k] + down * found.normal[k]);
-            let near = crate::nearest::on_triangle(q, t);
-            down.abs() <= found.depth + ABOVE_MM && length(sub(near, q)) < 1e-3
-        }));
+        Self {
+            skin,
+            soup: Soup::new(all().map(|(_, t)| t)),
+            face_of: all().map(|(f, _)| f).collect(),
+        }
     }
-    pieces > 0 && lying * 3 >= pieces * 2
+
+    /// Whether `is_it` holds for a surface across `normal` that is above or below a point by `reach` at most and not
+    /// one of the faces `own`. It gets the height above the point and whether the surface faces along `normal`.
+    fn any(
+        &self,
+        p: Vec3,
+        normal: Vec3,
+        reach: f64,
+        own: &BTreeSet<usize>,
+        is_it: impl Fn(f64, bool) -> bool,
+    ) -> bool {
+        let ends = [-reach, reach].map(|by| [0, 1, 2].map(|k| p[k] + by * normal[k]));
+        let (lo, hi) = super::bounds(ends.into_iter());
+        let meets = |(from, to): &Box3| {
+            (0..3).all(|k| from[k] <= hi[k] + ASIDE_MM && lo[k] - ASIDE_MM <= to[k])
+        };
+        let found = self.soup.search(meets, |t, i| {
+            let face = self.face_of[i];
+            let n = cross(sub(t[1], t[0]), sub(t[2], t[0]));
+            let along = dot(n, normal);
+            if own.contains(&face) || along.abs() < 0.9 * length(n) || along == 0.0 {
+                return ControlFlow::Continue(());
+            }
+            let up = dot(sub(t[0], p), n) / along;
+            let q = [0, 1, 2].map(|k| p[k] + up * normal[k]);
+            let near = crate::nearest::on_triangle(q, t);
+            let is_along = dot(self.skin.faces[face].flat.unwrap_or(n), normal) > 0.0;
+            if up.abs() <= reach && length(sub(near, q)) < ASIDE_MM && is_it(up, is_along) {
+                ControlFlow::Break(())
+            } else {
+                ControlFlow::Continue(())
+            }
+        });
+        found.is_break()
+    }
+
+    /// Whether loose pieces lie on another surface, as writing does. The legs of a part, which can look
+    /// like letters from the side, stand beside its body instead.
+    fn holds(&self, found: &Found) -> bool {
+        let mut pieces = 0;
+        let mut lying = 0;
+        let faces = found.faces.iter();
+        for p in faces.filter_map(|f| self.middle(*f, found.normal)) {
+            pieces += 1;
+            let reach = found.depth + ABOVE_MM;
+            lying += usize::from(self.any(p, found.normal, reach, &found.faces, |_, _| true));
+        }
+        pieces > 0 && lying * 3 >= pieces * 2
+    }
+
+    /// The middle of the largest triangle of a flat face that lies across `normal`, such as the top of a letter.
+    fn middle(&self, face: usize, normal: Vec3) -> Option<Vec3> {
+        let face = &self.skin.faces[face];
+        face.flat.filter(|n| dot(*n, normal).abs() > 0.99)?;
+        let size = |t: &[Vec3; 3]| area(std::slice::from_ref(t));
+        let t = (face.triangles.iter()).max_by(|a, b| size(a).total_cmp(&size(b)))?;
+        Some([0, 1, 2].map(|k| (t[0][k] + t[1][k] + t[2][k]) / 3.0))
+    }
+
+    /// Whether something loose is set into a face deeper than [`SUNK_MM`]: the piece that is, or the pocket that
+    /// another piece fills.
+    fn is_set_in(&self, glyph: &Glyph) -> bool {
+        let size = depth(glyph);
+        if size <= SUNK_MM {
+            return false;
+        }
+        if glyph.host.is_some() {
+            // On the floor of the pocket stands the underside of the other piece.
+            let mut floors = (glyph.faces.iter()).filter_map(|f| self.middle(*f, glyph.normal));
+            let is_filled =
+                |p| self.any(p, glyph.normal, LEVEL_MM, &glyph.faces, |_, along| !along);
+            return glyph.lowest < 0.0 && floors.any(is_filled);
+        }
+        // Along most of its outline the surface around it is higher than its underside.
+        let corners = corners(&glyph.line);
+        let at = |p: &&Vec3| {
+            let up = dot(**p, glyph.normal) - glyph.level - glyph.lowest;
+            let is_higher = |by: f64, is_along: bool| {
+                let below = if is_along { up + by } else { size - up - by };
+                below > SUNK_MM && below <= size + LEVEL_MM
+            };
+            let reach = size + LEVEL_MM;
+            self.any(**p, glyph.normal, reach, &glyph.faces, is_higher)
+        };
+        corners.iter().filter(at).count() * 2 > corners.len()
+    }
 }
 
 /// A piece as it lies in a plane, turned so that a row runs along X.
@@ -189,7 +272,7 @@ const TURNS: [f64; 12] = [
     0.0, 90.0, 45.0, 135.0, 30.0, 60.0, 120.0, 150.0, 15.0, 75.0, 105.0, 165.0,
 ];
 
-fn in_plane(glyphs: &[Glyph], plane: &[usize], out: &mut Vec<Found>) {
+fn in_plane(glyphs: &[Glyph], plane: &[usize], around: &Around, out: &mut Vec<Found>) {
     let sum = plane.iter().fold([0.0; 3], |s: Vec3, g| {
         [0, 1, 2].map(|k| s[k] + glyphs[*g].normal[k])
     });
@@ -243,9 +326,20 @@ fn in_plane(glyphs: &[Glyph], plane: &[usize], out: &mut Vec<Found>) {
         }
     }
     let mut signs: BTreeSet<usize> = BTreeSet::new();
+    let sign = |g: usize, is_recommended: bool, own: &Tile| {
+        let sign = found(glyphs, &[g], MarkKind::Sign, is_recommended, own);
+        (sign.form != Form::Loose || around.holds(&sign)).then_some(sign)
+    };
     for (turn, tiles, whole) in &rows {
         let ids: Vec<usize> = tiles.iter().map(|t| t.glyph).collect();
-        out.push(found(glyphs, &ids, MarkKind::Writing, true, whole));
+        let mut writing = found(glyphs, &ids, MarkKind::Writing, true, whole);
+        if writing.form == Form::Loose && !around.holds(&writing) {
+            continue;
+        }
+        let set_in = ids.iter().filter(|g| around.is_set_in(&glyphs[**g]));
+        writing.is_recommended = set_in.count() * 3 <= ids.len();
+        let is_recommended = writing.is_recommended;
+        out.push(writing);
         let axes = axes_at(*turn);
         let height = whole.size(1);
         for &g in &left {
@@ -254,7 +348,8 @@ fn in_plane(glyphs: &[Glyph], plane: &[usize], out: &mut Vec<Found>) {
             let is_large = own.size(0).max(own.size(1)) <= 4.0 * height.max(whole.size(0));
             if is_near && is_large && is_sign(&glyphs[g]) && !signs.contains(&g) {
                 signs.insert(g);
-                out.push(found(glyphs, &[g], MarkKind::Sign, true, &own));
+                let is_recommended = is_recommended && !around.is_set_in(&glyphs[g]);
+                out.extend(sign(g, is_recommended, &own));
             }
         }
     }
@@ -266,7 +361,7 @@ fn in_plane(glyphs: &[Glyph], plane: &[usize], out: &mut Vec<Found>) {
     for &g in left.iter().filter(|g| !signs.contains(g)) {
         if is_sign(&glyphs[g]) && !alike(g) {
             let own = tile(&glyphs[g], g, [x, y]);
-            out.push(found(glyphs, &[g], MarkKind::Sign, false, &own));
+            out.extend(sign(g, false, &own));
         }
     }
 }
