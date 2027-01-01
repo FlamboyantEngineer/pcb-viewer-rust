@@ -1385,7 +1385,7 @@ pub struct ItemBounds(pub Vec<Vec<Bounds>>);
 fn rank(o: Owner) -> u8 {
     match o {
         Owner::Pin { .. } | Owner::Pad(_) | Owner::SheetPin { .. } | Owner::Field { .. } => 0,
-        Owner::Label(_) | Owner::Via(_) | Owner::Hole(_) => 1,
+        Owner::Label(_) | Owner::Via(_) | Owner::Hole(_) | Owner::Probe(_) => 1,
         Owner::Track(_) | Owner::Wire(_) => 2,
         Owner::Component(_) | Owner::Symbol(_) => 3,
         Owner::Zone(_) => 4,

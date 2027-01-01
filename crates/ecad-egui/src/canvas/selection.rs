@@ -226,6 +226,7 @@ fn box_owner(owner: Owner) -> bool {
             | Owner::Field { .. }
             | Owner::SheetSymbol(_)
             | Owner::Label(_)
+            | Owner::Probe(_)
             | Owner::SheetPin { .. }
     )
 }
@@ -257,7 +258,10 @@ fn marked_box(
         ));
         return;
     }
-    let label = matches!(owner, Owner::Label(_) | Owner::SheetPin { .. });
+    let label = matches!(
+        owner,
+        Owner::Label(_) | Owner::Probe(_) | Owner::SheetPin { .. }
+    );
     let size = if label || hover {
         (bounds.size() + vec2(6.0, 6.0)).max(vec2(10.0, 8.0))
     } else {

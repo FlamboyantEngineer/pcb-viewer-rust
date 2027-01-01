@@ -48,6 +48,7 @@ mod index;
 mod mismatch;
 mod named;
 mod same;
+mod signals;
 
 use std::collections::btree_map::Entry;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
@@ -68,6 +69,7 @@ pub use connectivity::{
 pub use index::{DesignIndex, Hit, Mention};
 pub use named::Named;
 pub use same::{FootprintChange, compare_footprints};
+pub use signals::place_signal;
 
 /// Whether a component was found in the schematic, the board, or both.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

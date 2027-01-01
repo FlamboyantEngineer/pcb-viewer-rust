@@ -157,11 +157,14 @@ Sources: `crates/ecad-draw/src/`. Tests: `crates/ecad-draw/tests/`, mainly `draw
   shows one number there. A line longer than the pin is written smaller, down to 0.6 of the height, and the
   rest runs past the free end, not into the body. More than 8 numbers and ranges are the lowest number, the
   icon of a stack and the count.
+- **3.15** A probe of a circuit simulation (PV-SCH-7.5) is a flag whose tip is on its point, with the sign of what it
+  measures (`V`, `I`, `P`, `V+`, `V-`) inside and its name and value beside it. It has its own colour, or blue for
+  voltages, red for currents and violet for powers. An inactive one is faded. Its owner is `Owner::Probe`.
 
 ## PV-DRAW-4 Picking
 
 - **4.1** `Drawing::hit(point, tolerance, visible)` lists the owners at a point, best first: pins,
-  pads, sheet entries and fields; labels, vias and holes; tracks and wires; components and symbols;
+  pads, sheet entries and fields; labels, probes, vias and holes; tracks and wires; components and symbols;
   zones; graphics and texts of a board; sheet symbols. Within a group the smallest comes first.
 - **4.2** Fields and pads are hit only inside their shape, without tolerance.
 - **4.3** Items of a hidden layer, and pads and parts of the far side, are not picked.

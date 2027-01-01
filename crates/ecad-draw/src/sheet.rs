@@ -13,6 +13,7 @@ use ecad_model::schematic::{
 };
 
 mod pin_pads;
+mod probes;
 
 use pin_pads::PlacedStacks;
 
@@ -1621,6 +1622,9 @@ pub fn sheet_drawing_in(sheet: &Sheet, path: &str, theme: &SheetTheme) -> Drawin
         .filter(|(_, l)| !under_wires(l))
     {
         b.label(l, Owner::Label(li));
+    }
+    for (i, p) in sheet.probes.iter().enumerate() {
+        probes::probe(&mut b, p, Owner::Probe(i));
     }
     let mut layer = DrawLayer::new(
         "sheet",

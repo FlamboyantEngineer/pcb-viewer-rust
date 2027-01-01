@@ -9,6 +9,12 @@ The 3D scenes, alignment and measuring are in the new crate `ecad-scene`, which 
 `ecad-egui` has the same types under their old paths, so no import changes. The tools of the 3D view have one
 protocol, and what it reports can grow without breaking a program.
 
+### Probes of a circuit simulation
+
+`Sheet::probes` holds them, `sheet_drawing` draws them as flags, and `Owner::Probe` is one that someone points at.
+`ecad_project::place_signal` puts a probe where a signal such as `V(/out)` is. `SchSymbol::exclude_from_simulation` is new. A
+`Sheet` or `SchSymbol` with every field written out needs the new fields, and a `match` on `Named` a case for `Named::Probe`.
+
 ### Electrical properties
 
 `ecad_model::electrical` (feature `electrical`) reads spectra, edge times, swings, impedances and noise budgets that a design keeps
