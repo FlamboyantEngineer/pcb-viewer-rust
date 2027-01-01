@@ -32,12 +32,14 @@ panics. Constants named here are in the code of the crate given.
 | Compressed models and archives (`pcb-scene3d`) | 256 MiB unpacked, all files together | model not loaded |
 | VRML (`pcb-scene3d`) | depth 256, 100 steps per byte, 20 million steps, 64 million numbers, of which a node or field counts as 8 | model not loaded |
 | VRML shading (`pcb-scene3d`) | the same steps again for `creaseAngle` and for cutting faces | shape drawn flat, face drawn as a fan |
-| STEP text (`pcb-scene3d`) | nesting 64, integers of 64 bits | model not loaded |
+| STEP text (`pcb-scene3d`) | nesting 64, integers of 64 bits, 48 million parameters, of which a record counts as 2 | model not loaded |
 | STEP curves and surfaces (`pcb-scene3d`) | spline degree and knot multiplicity 64 | model not loaded |
 | STEP meshes (`pcb-scene3d`) | 256 chords per spline edge or extruded or turned spline, 4096 per circle, spheres and tori to 1/100 000 of their size | coarser mesh |
 | STEP coordinates (`pcb-scene3d`) | 1 km from the origin | face left out |
-| STEP bodies of triangles (`pcb-scene3d`) | 2 million sets and faces, each as often as it is used, nesting 16 | model not loaded; for the nesting, set left out |
+| STEP bodies of triangles (`pcb-scene3d`) | 2 million sets and faces and 50 million numbers in triangles, strips and fans, each as often as it is used, nesting 16 | model not loaded; for the nesting, set left out |
 | STEP assemblies (`pcb-scene3d`) | 200 000 placement steps, nesting 32, 10 million triangles | model not loaded |
+| Names of parts and bodies of a STEP file (`pcb-scene3d`) | 64 MiB, a shared name as often as it is given | parts not listed, file not opened for editing |
+| Styles of a STEP file (`pcb-scene3d`) | 64 entities and 4096 parameters for one colour | no colour |
 | Checks of edited models (`pcb-scene3d`) | 50 million pairs of triangles per body or pair of bodies, 256 places in a body | the check is `NotChecked`; the largest triangles are tried |
 | IGES (`pcb-scene3d`) | nesting 32, 500 000 faces, 40 million parameters counted for each use, spline degree 25 | model not loaded; for the degree, face left out |
 | IGES coordinates (`pcb-scene3d`) | 1 km from the origin | face left out |
