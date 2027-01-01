@@ -154,6 +154,40 @@ fn non_finite_primitives_leave_the_rest_of_a_layer_drawn() {
     assert!(m.positions.iter().flatten().all(|v| v.is_finite()));
 }
 
+/// PV-DRAW-5.3
+#[test]
+fn what_lies_a_light_second_away_is_left_out_and_does_not_panic() {
+    let square = |x: f32, s: f32| vec![[x, 0.0], [x + s, 0.0], [x + s, s], [x, s]];
+    let mut l = DrawLayer::new("c", "c", LayerKind::Copper, Rgba::hex(0xff_0000), true);
+    let far = i64::MAX as f32 / 1e6;
+    let prims = [
+        Prim::Stroke {
+            points: (0..25).map(|i| [i as f32, (i * i) as f32 * 0.1]).collect(),
+            width: far,
+            closed: false,
+        },
+        Prim::Fill {
+            rings: vec![square(0.0, far), square(1.0, far / 3.0)],
+        },
+        Prim::Circle {
+            center: [far, 0.0],
+            radius: far,
+            width: far / 2.0,
+        },
+        Prim::Fill {
+            rings: vec![square(0.0, 4.0)],
+        },
+    ];
+    l.items.extend(prims.map(Item::new));
+    let mesh = Mesh2::board_layer(&l);
+    assert_eq!(mesh.triangle_count(), 2, "only the square");
+    let mut direct = Mesh2::default();
+    for it in &l.items[1..2] {
+        direct.add(&it.prim, l.color);
+    }
+    assert_eq!(direct.triangle_count(), 0);
+}
+
 #[test]
 fn non_finite_angles_in_a_sheet_do_not_panic() {
     let mut sheet = Sheet::default();

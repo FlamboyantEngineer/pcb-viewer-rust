@@ -7,7 +7,7 @@ use i_overlay::{
     float::{simplify::SimplifyShape, single::SingleFloatOverlay},
 };
 
-use super::{Mesh2, Ring, fill_rings, narrow, segments};
+use super::{Mesh2, Ring, fill_rings, is_near, narrow, segments, signed_area};
 use crate::{DrawLayer, LayerKind, Prim, Pt, Rgba};
 
 /// The rings of one item (or of one erased piece) with their bounds, so that a clear run
@@ -230,7 +230,7 @@ fn contours(prim: &Prim, out: &mut Vec<Ring>) {
             width,
         } => {
             let half = width.max(0.0) / 2.0;
-            if !center.iter().all(|v| v.is_finite()) || !(radius + half).is_finite() {
+            if !center.iter().all(|v| is_near(*v)) || !is_near(radius + half) {
                 return;
             }
             if radius + half > 0.0 {
@@ -265,8 +265,89 @@ fn disc(center: Pt, radius: f32) -> Ring {
         .collect()
 }
 
+/// Whether a ring is thinner than 0.1 µm all along, as between two pieces that meet and were rounded apart.
+fn is_sliver(ring: &Ring) -> bool {
+    const THIN: f64 = 1e-4;
+    let next = ring.iter().cycle().skip(1);
+    let length: f64 = ring
+        .iter()
+        .zip(next)
+        .map(|(a, b)| plane2d::distance(*a, *b))
+        .sum();
+    signed_area(ring).abs() < THIN * length / 2.0
+}
+
 /// A stroke as the convex pieces of [`super::stroke_pieces`], the outline every renderer
 /// strokes, each wound counter-clockwise for the positive fill rule.
+///
+/// Where the pen is much wider than the chords are long, each piece lies over many others, and a union of all of
+/// them at once takes longer than the square of their number. Such a stroke is joined here, neighbours first.
 fn stroke(points: &[Pt], width: f32, closed: bool, out: &mut Vec<Ring>) {
-    super::stroke_pieces(points, width, closed, |piece| out.push(piece.to_vec()));
+    /// The pieces that are joined at once.
+    const FEW: usize = 16;
+    /// How many others a piece may lie over in a stroke that is left in pieces.
+    const DEEP: f32 = 8.0;
+    let mut pieces: Vec<Ring> = Vec::new();
+    super::stroke_pieces(points, width, closed, |piece| pieces.push(piece.to_vec()));
+    let legs = points
+        .array_windows()
+        .map(|[a, b]| (a[0] - b[0]).hypot(a[1] - b[1]));
+    let length: f32 = legs.sum();
+    if pieces.len() <= 2 * FEW || width * pieces.len() as f32 <= DEEP * length {
+        out.append(&mut pieces);
+        return;
+    }
+    let mut parts: Vec<Vec<Ring>> = pieces.chunks(FEW).map(<[Ring]>::to_vec).collect();
+    loop {
+        for part in &mut parts {
+            *part = part.simplify_shape(FillRule::Positive).concat();
+            part.retain(|ring| !is_sliver(ring));
+        }
+        if parts.len() <= 1 {
+            break;
+        }
+        parts = parts.chunks(2).map(<[Vec<Ring>]>::concat).collect();
+    }
+    out.extend(parts.into_iter().flatten());
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn area(rings: &[Ring]) -> f64 {
+        let shapes = rings.to_vec().simplify_shape(FillRule::Positive);
+        shapes.iter().flatten().map(signed_area).sum()
+    }
+
+    fn wave(length: f32, n: usize) -> Vec<Pt> {
+        let at = |i: usize| i as f32 / n as f32;
+        let wave = |t: f32| [t * length, (t * 7.0).sin() * length * 0.2];
+        (0..=n).map(|i| wave(at(i))).collect()
+    }
+
+    /// PV-DRAW-5.4: a stroke whose pieces lie over each other reaches the layer as one area, which is the same.
+    #[test]
+    fn a_pen_wider_than_its_line_is_long_is_one_area() {
+        let points = wave(2000.0, 300);
+        let mut pieces: Vec<Ring> = Vec::new();
+        let mut joined: Vec<Ring> = Vec::new();
+        super::super::stroke_pieces(&points, 2000.0, false, |p| pieces.push(p.to_vec()));
+        stroke(&points, 2000.0, false, &mut joined);
+        assert!(pieces.len() > 500 && joined.len() < 50, "{}", joined.len());
+
+        // A short one, whose pieces can be joined at once to compare.
+        let points = wave(20.0, 60);
+        let (mut pieces, mut joined) = (Vec::new(), Vec::new());
+        super::super::stroke_pieces(&points, 15.0, false, |p| pieces.push(p.to_vec()));
+        stroke(&points, 15.0, false, &mut joined);
+        assert!(joined.len() < pieces.len());
+        let (a, b) = (area(&pieces), area(&joined));
+        assert!((a - b).abs() < 1e-3, "{a} {b}");
+
+        // A line of the usual width stays in pieces.
+        let mut thin = Vec::new();
+        stroke(&wave(20.0, 60), 0.2, false, &mut thin);
+        assert!(thin.len() > 60);
+    }
 }
