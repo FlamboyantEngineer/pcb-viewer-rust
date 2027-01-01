@@ -212,18 +212,31 @@ impl<'a> Around<'a> {
     }
 
     /// Whether something loose is set into a face deeper than [`SUNK_MM`]: the piece that is, or the pocket that
-    /// another piece fills.
+    /// another piece fills or covers.
     fn is_set_in(&self, glyph: &Glyph) -> bool {
         let size = depth(glyph);
         if size <= SUNK_MM {
             return false;
         }
         if glyph.host.is_some() {
-            // On the floor of the pocket stands the underside of the other piece.
-            let mut floors = (glyph.faces.iter()).filter_map(|f| self.middle(*f, glyph.normal));
-            let is_filled =
-                |p| self.any(p, glyph.normal, LEVEL_MM, &glyph.faces, |_, along| !along);
-            return glyph.lowest < 0.0 && floors.any(is_filled);
+            let is_filled = |f: &usize| {
+                let Some(p) = self.middle(*f, glyph.normal) else {
+                    return false;
+                };
+                // On the floor of the pocket stands the underside of the other piece.
+                let is_stood_on =
+                    || self.any(p, glyph.normal, LEVEL_MM, &glyph.faces, |_, along| !along);
+                // Of some terminals only the side that is seen is there, and closes the mouth of the pocket. On the
+                // other sides of a part that is writing filled with paint.
+                let deep = glyph.level - dot(p, glyph.normal);
+                let is_covered = || {
+                    let reach = deep + LEVEL_MM;
+                    let is_mouth = |up: f64, _| (up - deep).abs() <= LEVEL_MM;
+                    self.any(p, glyph.normal, reach, &BTreeSet::from([*f]), is_mouth)
+                };
+                is_stood_on() || (glyph.normal[2] < -0.9 && deep > SUNK_MM && is_covered())
+            };
+            return glyph.lowest < 0.0 && glyph.faces.iter().any(is_filled);
         }
         // Along most of its outline the surface around it is higher than its underside.
         let corners = corners(&glyph.line);
