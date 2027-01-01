@@ -8,12 +8,13 @@
 
 use std::cell::{Cell, RefCell};
 use std::cmp::Ordering;
-use std::collections::{BTreeSet, BinaryHeap};
+use std::collections::{BTreeSet, BinaryHeap, HashMap};
 use std::ops::ControlFlow;
 
 use ecad_model::plane2d::{distance, ring_contains};
 use i_overlay::core::overlay_rule::OverlayRule;
 
+use crate::jobs;
 use crate::math::IDENTITY;
 use crate::mesh::{Xy, ring_area};
 use crate::nearest::{Soup, V3, on_triangle, walk};
@@ -697,15 +698,118 @@ fn wider(most: f64, nearest: f64) -> f64 {
 
 /// Fills openings narrower than `width`. Nothing of the area is lost: growing and shrinking it alone can leave the
 /// side of a wider opening a little inside the board, and the ways down its wall would begin behind that.
+///
+/// What stays open is what a disc of that width can reach. A disc stays in one opening, so each is looked at by itself. All
+/// of them at once take many seconds on a board with thousands of holes, as the outlines of small ones cross themselves
+/// when the area grows.
 pub(super) fn bridged(area: &Region, width: f64, tolerance: f64) -> Region {
+    let (around, openings) = openings(area);
+    let filled = bridged_at_once(&around, width, tolerance);
+    // Many holes of a board are of a few sizes, and what is reached in one is the same wherever it is.
+    let mut known: HashMap<Vec<[i64; 2]>, usize> = HashMap::new();
+    let mut kinds: Region = Vec::new();
+    let mut places: Vec<(usize, Xy)> = Vec::new();
+    for opening in openings.iter().filter(|o| is_wide(o, width)) {
+        let Some(&corner) = opening.first().and_then(|ring| ring.first()) else {
+            continue;
+        };
+        let own = moved(opening, [-corner[0], -corner[1]]);
+        // The length of each ring and then its points, in steps far smaller than the unit of a board.
+        let key = own.iter().flat_map(|ring| {
+            let points = ring.iter().map(|p| p.map(|v| (v * 1e9).round() as i64));
+            std::iter::once([ring.len() as i64, 0]).chain(points)
+        });
+        let kind = *known.entry(key.collect()).or_insert(kinds.len());
+        if kind == kinds.len() {
+            kinds.push(own);
+        }
+        places.push((kind, corner));
+    }
+    let reached = jobs::run(kinds.len(), |i| reached(&kinds[i], width, tolerance));
+    let open = places.iter().flat_map(|&(kind, corner)| {
+        let shapes = reached[kind].iter();
+        shapes.map(move |shape| moved(shape, corner))
+    });
+    let open: Region = open.collect();
+    let filled = combine(&filled, &open, OverlayRule::Difference);
+    combine(&filled, area, OverlayRule::Union)
+}
+
+/// Rings in another place.
+fn moved(rings: &[Vec<Xy>], [x, y]: Xy) -> Vec<Vec<Xy>> {
+    let moved = |ring: &Vec<Xy>| ring.iter().map(|p| [p[0] + x, p[1] + y]).collect();
+    rings.iter().map(moved).collect()
+}
+
+/// Whether a disc of a width can fit in the box around an opening.
+fn is_wide(opening: &[Vec<Xy>], width: f64) -> bool {
+    let around = opening
+        .first()
+        .and_then(|ring| bounds(std::slice::from_ref(ring)));
+    around.is_some_and(|[x0, y0, x1, y1]| x1 - x0 >= width && y1 - y0 >= width)
+}
+
+/// What is inside the outermost outlines of an area, without its openings, and each opening as an area of its own, less the
+/// parts of the area that are in it.
+fn openings(area: &Region) -> (Region, Region) {
+    let holes = area.iter().flat_map(|shape| shape.iter().skip(1));
+    let mut found: Vec<(Option<Flat>, Vec<Vec<Xy>>)> = holes
+        .map(|ring| (bounds(std::slice::from_ref(ring)), vec![ring.clone()]))
+        .collect();
+    let mut around = Region::new();
+    for outline in area.iter().filter_map(|shape| shape.first()) {
+        let Some(&[x, y]) = outline.first() else {
+            continue;
+        };
+        // The innermost one that it is in. Its own holes are all inside of it and do not hold its corner.
+        let holding = found.iter_mut().filter(|(around, rings)| {
+            around.is_some_and(|b| overlaps(&b, &[x, y, x, y])) && ring_contains(&rings[0], [x, y])
+        });
+        let size = |(_, rings): &(Option<Flat>, Vec<Vec<Xy>>)| ring_area(&rings[0]).abs();
+        match holding.min_by(|a, b| size(a).total_cmp(&size(b))) {
+            Some((_, rings)) => rings.push(outline.clone()),
+            None => around.push(vec![outline.clone()]),
+        }
+    }
+    let mut openings: Region = found.into_iter().map(|(_, rings)| rings).collect();
+    crate::surface::wind(&mut openings);
+    crate::surface::wind(&mut around);
+    (around, openings)
+}
+
+/// What a disc of a width reaches of an opening.
+fn reached(opening: &[Vec<Xy>], width: f64, tolerance: f64) -> Region {
+    let Some([x0, y0, x1, y1]) = bounds(opening) else {
+        return Region::new();
+    };
+    let plate = vec![vec![crate::mesh::rectangle(
+        [x0 - width, y0 - width],
+        [x1 + width, y1 + width],
+    )]];
+    let area = combine(&plate, &vec![opening.to_vec()], OverlayRule::Difference);
+    let filled = bridged_at_once(&area, width, tolerance);
+    combine(&plate, &filled, OverlayRule::Difference)
+}
+
+/// An area that grew by a radius and shrank again, or the other way around with a radius of less than 0.
+fn grown_and_back(area: &Region, radius: f64, tolerance: f64) -> Region {
     use i_overlay::mesh::float::outline::offset::OutlineOffset;
     use i_overlay::mesh::float::style::{LineJoin, OutlineStyle};
-    let radius = width / 2.0;
     // The angle whose chord is `tolerance` from a circle of this radius.
-    let angle = 2.0 * (1.0 - (tolerance / radius).min(0.5)).acos();
+    let angle = 2.0 * (1.0 - (tolerance / radius.abs()).min(0.5)).acos();
     let style = |offset| OutlineStyle::new(offset).line_join(LineJoin::Round(angle));
-    let grown: Region = area.outline(&style(radius));
-    let filled: Region = grown.outline(&style(-radius));
+    let first: Region = area.outline(&style(radius));
+    first.outline(&style(-radius))
+}
+
+/// What is left of a shape without parts as thin as the rounding of polygon operations.
+pub(super) fn without_hairs(shape: &[Vec<Xy>]) -> Region {
+    grown_and_back(&vec![shape.to_vec()], -ON_LINE, ON_LINE)
+}
+
+/// [`bridged`] for an area with few openings.
+fn bridged_at_once(area: &Region, width: f64, tolerance: f64) -> Region {
+    let filled = grown_and_back(area, width / 2.0, tolerance);
     let filled = combine(&filled, area, OverlayRule::Union);
     let mouths = mouths(&filled, area, width, tolerance);
     if mouths.is_empty() {
@@ -761,6 +865,7 @@ fn mouths(filled: &Region, area: &Region, width: f64, tolerance: f64) -> Region 
 mod tests {
     use super::*;
     use crate::mesh::rectangle;
+    use crate::surface::clipped;
 
     /// Three bars of 1 × 8 in an area of 20 × 10, with ways up and down between them.
     fn maze() -> Space {
@@ -805,6 +910,7 @@ mod tests {
         assert!(maze.walls[1].holds([5.0, 3.0]) && !maze.walls[1].holds([4.9, 3.0]));
     }
 
+    /// PV-SPACE-3.6
     #[test]
     fn a_narrow_opening_is_filled_and_a_wide_one_stays() {
         let mut area = vec![vec![
@@ -820,5 +926,73 @@ mod tests {
         // The corners of the slot are rounded with half of the width.
         let round = (4.0 - std::f64::consts::PI) * 0.25;
         assert!((hole - (16.0 - round)).abs() < 0.01, "{hole}");
+    }
+
+    /// A round hole with its corners on the circle.
+    fn round([x, y]: Xy, radius: f64) -> Vec<Xy> {
+        crate::mesh::circle([x, y], radius, 40)
+    }
+
+    /// Areas of the two that the other lacks.
+    fn difference(a: &Region, b: &Region) -> f64 {
+        let size = |region: &Region| -> f64 {
+            let rings = region.iter().flatten();
+            rings.map(|ring| ring_area(ring)).sum::<f64>().abs()
+        };
+        size(&combine(a, b, OverlayRule::Xor))
+    }
+
+    /// PV-SPACE-3.6: openings of all kinds, one by one, are filled as when the whole area grows and shrinks.
+    #[test]
+    fn openings_are_filled_one_by_one_as_all_at_once() {
+        let corner = |x: f64, y: f64, a: f64, b: f64| {
+            vec![
+                [x, y],
+                [x + a, y],
+                [x + a, y + b],
+                [x + b, y + b],
+                [x + b, y + a],
+                [x, y + a],
+            ]
+        };
+        let plate = vec![vec![rectangle([0.0, 0.0], [30.0, 20.0])]];
+        let holes: Region = [
+            // Narrower than all widths, as wide as one of them, and wider.
+            round([3.0, 3.0], 0.1),
+            round([6.0, 3.0], 0.5),
+            round([9.0, 3.0], 1.2),
+            rectangle([12.0, 2.0], [12.2, 6.0]),
+            rectangle([14.0, 2.0], [15.2, 6.0]),
+            // Two arms of an L that are narrower than the widest.
+            corner(18.0, 2.0, 5.0, 1.1),
+            // Holes that run into each other, and that touch at a corner.
+            round([4.0, 10.0], 0.4),
+            round([4.6, 10.0], 0.4),
+            round([5.2, 10.0], 0.8),
+            rectangle([8.0, 9.0], [9.0, 10.0]),
+            rectangle([9.0, 10.0], [10.4, 11.4]),
+            // On the outline, as a notch with a narrow mouth, and one that only touches it.
+            rectangle([13.0, 18.0], [13.8, 21.0]),
+            round([20.0, 20.0], 0.6),
+            rectangle([27.0, 10.0], [30.0, 10.7]),
+            round([0.5, 15.0], 0.5),
+            // Around a part that hangs on nothing: a wide gap and a narrow one.
+            rectangle([22.0, 12.0], [26.0, 16.0]),
+        ]
+        .map(|ring| vec![ring])
+        .into();
+        let mut area = clipped(plate.clone(), &plate, &holes);
+        area.push(vec![rectangle([22.3, 12.3], [24.5, 14.5])]);
+        crate::surface::wind(&mut area);
+        for width in [0.25, 1.0, 1.5] {
+            let (own, all) = (
+                bridged(&area, width, 1e-3),
+                bridged_at_once(&area, width, 1e-3),
+            );
+            let off = difference(&own, &all);
+            assert!(off < 1e-4, "{off} mm² at {width}");
+            let lost = combine(&area, &own, OverlayRule::Difference);
+            assert!(difference(&lost, &Region::new()) < 1e-5, "at {width}");
+        }
     }
 }

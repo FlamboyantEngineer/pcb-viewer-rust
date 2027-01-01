@@ -43,7 +43,7 @@ Sources: `crates/pcb-scene3d/src/`. Tests: `crates/pcb-scene3d/tests/`, mainly `
   `copper` and `Cu` only alone (PV-BOARD-11.13). Each side has the finish that the stack-up gives it, with its
   colour when it has one: `mat::FINISH` on top and `mat::BOTTOM_FINISH` below. `finish_color` overrides both.
 - **3.6** Clear artwork, negative planes and knockout text follow PV-CONV-7. Clear artwork is taken away only where
-  it can meet what is drawn, which changes no shape.
+  it can meet what is drawn, and the plate of a knockout text is joined only with what it can meet, which changes no shape.
 - **3.7** `build_net_overlay(board, &options, &NetFilter)` builds the copper of one net, by layer and
   barrels. Knockout text cuts it as it cuts the board's copper.
 - **3.8** A polygon covers what its outline encloses by the non-zero rule, less its holes. Holes that
