@@ -464,3 +464,39 @@ fn many_edges_give_the_distance_of_the_nearest_two() {
         "{found:?} {least}"
     );
 }
+
+/// PV-DRAW-10.1, PV-DRAW-10.5: the side of a line ends at a bend where the next leg begins.
+#[test]
+fn an_edge_at_a_bend_is_on_the_outline_of_the_ink() {
+    for (points, closed) in [
+        (vec![[0.0, 10.0], [0.0, 0.0], [10.0, 0.0]], false),
+        (vec![[3.0, 10.0], [0.0, 0.0], [10.0, 0.0]], false),
+        (vec![[0.0, 3.0], [0.0, 0.0], [4.0, 0.0]], true),
+    ] {
+        let width = 0.4;
+        let mut d = board_drawing(&Board::default(), &BoardOptions::default());
+        let mut layer = DrawLayer::new("line", "Line", LayerKind::Other, Rgba::hex(0), true);
+        layer.items.push(Item::new(Prim::Stroke {
+            points: points.clone(),
+            width,
+            closed,
+        }));
+        d.layers.push(layer);
+        let bounds = d.item_bounds();
+        let mut edges = 0;
+        for i in 0..120 {
+            for k in 0..120 {
+                let pointer = [i, k].map(|v| v as f32 * 0.0073 - 0.43);
+                let place = d.place_near(&bounds, pointer, 0.1, &|_| true);
+                if place.snap != Some(Snap::Edge) {
+                    continue;
+                }
+                edges += 1;
+                let far = ecad_draw::dist_to_polyline(&points, closed, place.at);
+                assert!((far - width / 2.0).abs() < 2e-4, "{pointer:?}: {place:?}");
+                assert!(d.has_place(&bounds, &place, 1e-3), "{pointer:?}: {place:?}");
+            }
+        }
+        assert!(edges > 1000, "{edges}");
+    }
+}

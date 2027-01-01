@@ -268,7 +268,8 @@ Sources: `crates/ecad-draw/src/`. Tests: `crates/ecad-draw/tests/`, mainly `draw
 - **10.1** `Drawing::place_near` gives the nearest centre (of a pad, via, hole or circle), end, corner or middle of a
   side within a reach, and only without one of these the nearest place on a centre line or an edge, within 0.6 of the
   reach. Without any it is the point itself. A turn of 30 degrees or more is a corner; the chords of a curve have
-  neither corners nor middles. The edge of the substrate counts too. Hidden layers, texts, pictures, the dashes of
+  neither corners nor middles. The side of a line is an edge only where no other part of that line lies over it, as
+  the next leg does on the inner side of a bend. The edge of the substrate counts too. Hidden layers, texts, pictures, the dashes of
   keep-outs and missing connections do not.
 - **10.2** `Drawing::object_at` gives the object under a point: of several one on the layer that the host prefers, then
   a pad, a via or a hole before the track that ends in it, the copper of a pad or a via before its drill, then the smallest, then the one in front. A pad that is only
