@@ -299,7 +299,7 @@ fn unit_figure(style: LineEndingStyle, size: [f32; 2]) -> Vec<Pt> {
         LineEndingStyle::Circle => {
             // Whole quarters, so that the figure reaches its full length and width.
             let radius = f64::from(size[0].max(size[1])) / 2.0 * 1e6;
-            let steps = 4 * arc_steps(radius, 90.0, TOLERANCE).max(3);
+            let steps = 4 * arc_steps(radius, 90.0, TOLERANCE).max(4);
             (0..steps)
                 .map(|i| {
                     let (sin, cos) = (i as f32 / steps as f32 * std::f32::consts::TAU).sin_cos();

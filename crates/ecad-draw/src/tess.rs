@@ -206,8 +206,16 @@ impl Mesh2 {
 }
 
 /// A circle as the points of its [`segments`] chords, counter-clockwise from the right.
-pub(crate) fn circle_points(center: Pt, radius: f32) -> Vec<Pt> {
-    let n = segments(radius);
+fn circle_points(center: Pt, radius: f32) -> Vec<Pt> {
+    on_circle(center, radius, segments(radius))
+}
+
+/// A circle as a line or an area of the drawing, where its chords must not turn like corners: at least 16.
+pub(crate) fn circle_path(center: Pt, radius: f32) -> Vec<Pt> {
+    on_circle(center, radius, segments(radius).max(16))
+}
+
+fn on_circle(center: Pt, radius: f32, n: usize) -> Vec<Pt> {
     (0..n)
         .map(|i| {
             let a = i as f32 / n as f32 * std::f32::consts::TAU;

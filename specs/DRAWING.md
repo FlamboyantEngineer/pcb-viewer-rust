@@ -16,8 +16,8 @@ Sources: `crates/ecad-draw/src/`. Tests: `crates/ecad-draw/tests/`, mainly `draw
   circle, a text or an image.
 - **1.4** An `Item` has a colour, an `Owner` (pad, track, via, zone, component, hole, graphic, text,
   symbol, pin, wire, label and so on), a net, and flags for clear items (PV-CONV-7.2), lettering and keep-outs.
-- **1.5** Curves become chords within 5 µm; an arc uses 12 to 720 steps per turn, an ellipse 48 to
-  720, a Bézier 24 to 720.
+- **1.5** Curves become chords within 5 µm; an arc uses 16 to 720 steps per turn, an ellipse 48 to
+  720, a Bézier 24 to 720. The round ends of a stroke have at least 12 per turn.
 - **1.6** A hairline (width 0) has a nominal width of 0.05 mm.
 - **1.7** Dashed lines are cut into strokes: a dash of 11 line widths, a dot of 0.2, a gap of 4. A line
   that would need more than 20 000 marks is drawn solid. A line thinner than 0.1 mm has the dashes
@@ -266,8 +266,9 @@ Sources: `crates/ecad-draw/src/`. Tests: `crates/ecad-draw/tests/`, mainly `draw
   neither corners nor middles. The edge of the substrate counts too. Hidden layers, texts, pictures, the dashes of
   keep-outs and missing connections do not.
 - **10.2** `Drawing::object_at` gives the object under a point: of several one on the layer that the host prefers, then
-  the smallest, then the one in front. The tolerance only helps with what is thinner than it. All items of a pad, via, track, zone,
-  hole or graphic on a layer are one object, and so is the edge of the board with its cut-outs (`BOARD_EDGE`). The artwork of a
+  a pad, a via or a hole before the track that ends in it, then the smallest, then the one in front. A pad that is only
+  on the far side goes before what is on its own layer and not before what lies over it. The tolerance only helps with
+  what is thinner than it. All items of a pad, via, track, zone, hole or graphic on a layer are one object, and so is the edge of the board with its cut-outs (`BOARD_EDGE`). The artwork of a
   component is taken item by item.
 - **10.3** `Drawing::gap` is the least distance between two objects from edge to edge, with the nearest points and a
   tolerance: 5 µm for each of the two that is a curve drawn as chords (1.5), and none for straight edges, round pads, vias and
@@ -276,6 +277,9 @@ Sources: `crates/ecad-draw/src/`. Tests: `crates/ecad-draw/tests/`, mainly `draw
 - **10.4** The distance is seen from above, so objects on different layers can be compared. An object that is on the
   layer of the other one too, such as a via, is measured there. A hole is not the copper around it. The board ends at its edge or at
   the middle of its outline. What clear items take away is no part of an object.
+- **10.5** For another drawing of the same board, `Drawing::has_place` tells whether a place of the same kind is still
+  where one was, on a layer that is shown or hidden and whatever else lies there, and `Drawing::object_again` finds the
+  object that is where one was, also when its number has changed.
 
 ## Known gaps
 

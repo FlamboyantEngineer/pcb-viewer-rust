@@ -1508,19 +1508,25 @@ fn dist_to_segment(a: Pt, b: Pt, p: Pt) -> f32 {
 /// Chord tolerance used when flattening arcs, in nanometres.
 pub const TOLERANCE: f64 = 5_000.0;
 
+/// The chord tolerance of an arc of `radius` nanometres: [`TOLERANCE`], or a fiftieth of a small radius, which
+/// is at least 16 chords a turn. So a 0.1 mm drill does not collapse into a few chords, and no chord turns as
+/// far into the next one as a corner does ([`measure`]).
+fn arc_tolerance(radius: f64) -> f64 {
+    if radius > 0.0 {
+        TOLERANCE.min(radius / 50.0)
+    } else {
+        TOLERANCE
+    }
+}
+
 /// Flattens a contour into millimetre points. An arc with a non-finite sweep is drawn as its
 /// chord (CONTRACT D9: consumers never panic or loop on one).
 pub fn contour_pts(c: &Contour) -> Vec<Pt> {
-    // Small arcs (a 0.1 mm drill) keep a fiftieth of their radius as chord tolerance, so
-    // they do not collapse into a few chords at the fixed 5 µm.
     let mut tolerance = TOLERANCE;
     let mut from = c.start;
     for s in &c.segments {
         if let PathSegment::Arc { center, .. } = s {
-            let r = from.distance(*center);
-            if r > 0.0 {
-                tolerance = tolerance.min(r / 50.0);
-            }
+            tolerance = tolerance.min(arc_tolerance(from.distance(*center)));
         }
         from = s.end();
     }
@@ -1556,7 +1562,8 @@ pub fn flatten_shape(s: &Shape) -> Flat {
         } => {
             // Angles that are not finite count as 0, so such an arc is a point.
             let (start, sweep) = (finite_angle(*start_angle), finite_angle(*sweep));
-            let v = arc_points(*center, *radius, start, sweep, TOLERANCE);
+            let tolerance = arc_tolerance(radius.unsigned_abs() as f64);
+            let v = arc_points(*center, *radius, start, sweep, tolerance);
             Flat {
                 rings: vec![v.into_iter().map(pt).collect()],
                 closed: false,
@@ -1672,7 +1679,7 @@ pub fn dash_prim(p: Prim, dash: ecad_model::geometry::Dash) -> Vec<Prim> {
             center,
             radius,
             width,
-        } => (tess::circle_points(center, radius), width, true),
+        } => (tess::circle_path(center, radius), width, true),
         other => return vec![other],
     };
     dashed(&points, closed, &pattern)
