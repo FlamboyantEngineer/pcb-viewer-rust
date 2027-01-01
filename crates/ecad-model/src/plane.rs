@@ -53,39 +53,10 @@ pub fn negative_plane(board: &Board, layer: Layer) -> Option<NegativePlane> {
     if !is_negative_plane(board, layer) {
         return None;
     }
-    let zones: Vec<usize> = board
-        .zones
-        .iter()
-        .enumerate()
-        .filter(|(_, z)| z.layer == layer && z.keepout.is_none())
-        .map(|(i, _)| i)
-        .collect();
-    // Each zone's outline, then its holes: a point in a hole is not in the zone (KP18).
-    let rings: Vec<(BBox, Vec<Vec<Point>>)> = zones
-        .iter()
-        .map(|&i| {
-            let rings = flat_area(&board.zones[i]);
-            let outline = rings.first().into_iter().flatten();
-            (outline.copied().collect(), rings)
-        })
-        .collect();
-    // Many vias can lie in one split. Compare a pair of zones only once.
-    let mut winners = HashMap::new();
-    let mut plane_net = |p: Point| {
-        zones
-            .iter()
-            .zip(&rings)
-            // The cheap box test first: most zones are far from the hole.
-            .filter(|(_, (bounds, rings))| bounds.contains(p) && in_area(p, rings))
-            .map(|(&i, _)| i)
-            .reduce(|i, j| {
-                *winners
-                    .entry((i, j))
-                    .or_insert_with(|| if plane_zone_beats(board, j, i) { j } else { i })
-            })
-            .and_then(|i| board.zones[i].net)
+    let mut zones = PlaneZones::new(board, layer);
+    let mut connected = |net: Option<usize>, at: Point| {
+        net.is_some() && net == zones.at(at, None).and_then(|i| board.zones[i].net)
     };
-    let mut connected = |net: Option<usize>, at: Point| net.is_some() && net == plane_net(at);
     let clearance = board.plane_clearance.unwrap_or(PLANE_CLEARANCE).max(0);
     let around = clearance.saturating_mul(2);
     let grown = |d: Drill| Drill {
@@ -110,7 +81,57 @@ pub fn negative_plane(board: &Board, layer: Layer) -> Option<NegativePlane> {
             antipads.push(Contour::circle(v.position, r));
         }
     }
+    let zones = zones.indices;
     Some(NegativePlane { zones, antipads })
+}
+
+/// The zones that make up a negative plane, to find whose copper is at a point.
+pub(crate) struct PlaneZones<'a> {
+    board: &'a Board,
+    /// Indices into `Board.zones`, in board order.
+    indices: Vec<usize>,
+    /// Each zone's outline, then its holes: a point in a hole is not in the zone (KP18).
+    rings: Vec<(BBox, Vec<Vec<Point>>)>,
+    /// Many vias can lie in one split. A pair of zones is compared only once.
+    winners: HashMap<(usize, usize), usize>,
+}
+
+impl<'a> PlaneZones<'a> {
+    pub(crate) fn new(board: &'a Board, layer: Layer) -> Self {
+        let zones = board.zones.iter().enumerate();
+        let indices: Vec<usize> = zones
+            .filter(|(_, z)| z.layer == layer && z.keepout.is_none())
+            .map(|(i, _)| i)
+            .collect();
+        let rings = indices.iter().map(|&i| {
+            let rings = flat_area(&board.zones[i]);
+            let outline = rings.first().into_iter().flatten();
+            (outline.copied().collect(), rings)
+        });
+        Self {
+            board,
+            rings: rings.collect(),
+            indices,
+            winners: HashMap::new(),
+        }
+    }
+
+    /// The zone that wins at a point (see [`plane_zone_beats`]), as if the zone `without` were not there.
+    pub(crate) fn at(&mut self, p: Point, without: Option<usize>) -> Option<usize> {
+        let (board, winners) = (self.board, &mut self.winners);
+        let zones = self.indices.iter().zip(&self.rings);
+        zones
+            // The cheap box test first: most zones are far from the hole.
+            .filter(|(i, (bounds, rings))| {
+                Some(**i) != without && bounds.contains(p) && in_area(p, rings)
+            })
+            .map(|(&i, _)| i)
+            .reduce(|i, j| {
+                *winners
+                    .entry((i, j))
+                    .or_insert_with(|| if plane_zone_beats(board, j, i) { j } else { i })
+            })
+    }
 }
 
 /// The rings of a plane zone's area: its outline, then its holes (KP18), which are not
