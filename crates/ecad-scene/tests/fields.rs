@@ -167,3 +167,55 @@ fn a_grid_covers_the_board_whatever_mesh_has_no_points() -> Result<(), Failure> 
     assert_eq!(sampled(&scene)?, before);
     Ok(())
 }
+
+/// PV-FIELD-3.8
+#[test]
+fn copper_layers_that_nearly_touch_have_the_values_of_their_own_heights() -> Result<(), Failure> {
+    use pcb_scene3d::SceneLayer::{BottomCopper, InnerCopper, TopCopper, TopMask};
+    let flat = |name: &str, layer, z: f64| {
+        let mut mesh = Mesh::new(name, 0).on(layer);
+        let [a, b, c, d] =
+            [[0.0, 0.0], [10.0, 0.0], [10.0, 4.0], [0.0, 4.0]].map(|[x, y]| [x, y, z]);
+        mesh.triangle(a, b, c);
+        mesh.triangle(a, c, d);
+        mesh
+    };
+    let low = [0.0, 0.0, -0.05];
+    let mut scene = Scene3dData::board_only(&Scene {
+        meshes: vec![
+            flat("copper_top", TopCopper, 0.05),
+            flat("mask_top", TopMask, 0.07),
+            flat("copper_in1", InnerCopper(1), -0.03),
+            flat("copper_bottom", BottomCopper, -0.05),
+            Mesh::block("board_faces", low, [10.0, 4.0, 0.05]),
+        ],
+        thickness: 0.1,
+        ..Scene::default()
+    });
+    let body = scene.meshes.last_mut().ok_or("no body")?;
+    body.surface = ecad_scene::Surface::Laminate;
+    for lift in [0.0, 30.0] {
+        let there = ecad_scene::assembly::Pose::at([0.0, 0.0, lift]).transform()?;
+        let scene = Scene3dData::assembled([(3, &scene, there)])?;
+        // The lowest and the highest point of each question, for two meshes in one layer of values.
+        let asked = |second: usize| {
+            let scale = ColorScale::linear(-1.0, 1.0)?;
+            let mut layer = FieldLayer::new(&scene, FieldInfo::default(), scale);
+            let meshes = [0, second].map(|i| scene.meshes[i].id);
+            let mut asked = Vec::new();
+            Sampler::new(11, 1.0).put(&mut layer, &scene, meshes, |points| {
+                let heights: Vec<f32> = points.map(|p| (p[2] - lift) as f32).collect();
+                let ends = [f32::min, f32::max].map(|of| heights.iter().copied().reduce(of));
+                asked.push(ends.map(|z| (z.unwrap_or(f32::NAN) * 1000.0).round() as i32));
+                Samples::new(heights)
+            })?;
+            Ok::<_, Failure>(asked)
+        };
+        let top = [50, 50];
+        assert_eq!(asked(1)?, [top], "the mask has the values of its copper");
+        assert_eq!(asked(2)?, [top, [-30, -30]]);
+        assert_eq!(asked(3)?, [top, [-50, -50]]);
+        assert_eq!(asked(4)?, [top, [-50, 50]], "the body has both faces");
+    }
+    Ok(())
+}

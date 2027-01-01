@@ -148,7 +148,8 @@ Sources: `crates/pcb-scene3d/src/nearest.rs`, `measure.rs` and `measure/` in `cr
 - **7.10** Lines are cut at the eye and at the border of the picture, for drawing and for picking alike, so
   an edge with an end behind the eye is found, marked and measured. A dimension has its text at the middle
   of the part that is in the picture, and none when nothing of it is.
-- **7.11** Texts make room for each other within the picture, first upward and then downward.
+- **7.11** Texts make room for each other within the picture, first upward and then downward, and
+  lie over the lines of all dimensions.
 - **7.12** The steps need no view: `MeasureSession` takes the picks and has the state, and `Annotations` keeps the
   values, for a scene, its features and settings (`MeasureStage`). `Annotations::settle` waits for values that are
   pending, and tells the clicks that wait for one. A window of another kind does as the view: in each frame `turn` goes on

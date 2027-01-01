@@ -1,5 +1,7 @@
 //! Optional lab for host-owned placement and selection.
 
+use std::collections::BTreeSet;
+
 use ecad_egui::scene3d::{Placement, Scene3dEvents, Scene3dView, SetupAnchor, SetupMarker};
 use eframe::egui::Ui;
 
@@ -7,10 +9,17 @@ use eframe::egui::Ui;
 pub(crate) struct Lab {
     next: u64,
     pub(crate) unresolved: Vec<String>,
+    /// The solids and faces whose checkbox is clear, by their ID. They have no dot to switch off.
+    hidden: BTreeSet<String>,
+}
+
+/// Dots are for points. A solid and a face are highlighted.
+fn has_dot(anchor: SetupAnchor) -> bool {
+    matches!(anchor, SetupAnchor::World(_) | SetupAnchor::Local { .. })
 }
 
 impl Lab {
-    pub(crate) fn controls(&self, view: &mut Scene3dView, ui: &mut Ui) {
+    pub(crate) fn controls(&mut self, view: &mut Scene3dView, ui: &mut Ui) {
         ui.strong("Setup markers");
         ui.add_enabled_ui(!view.is_aligning(), |ui| {
             ui.horizontal(|ui| {
@@ -30,7 +39,20 @@ impl Lab {
         let mut focus = None;
         for m in &mut view.setup {
             ui.horizontal(|ui| {
-                ui.checkbox(&mut m.enabled, &m.id);
+                let mut is_shown = if has_dot(m.anchor) {
+                    m.enabled
+                } else {
+                    !self.hidden.contains(&m.id)
+                };
+                if ui.checkbox(&mut is_shown, &m.id).changed() {
+                    if has_dot(m.anchor) {
+                        m.enabled = is_shown;
+                    } else if is_shown {
+                        self.hidden.remove(&m.id);
+                    } else {
+                        self.hidden.insert(m.id.clone());
+                    }
+                }
                 if ui.selectable_label(m.selected, &m.label).clicked() {
                     focus = Some(m.id.clone());
                 }
@@ -45,6 +67,7 @@ impl Lab {
         }
         if !view.setup.is_empty() && ui.button("Clear markers").clicked() {
             view.setup.clear();
+            self.hidden.clear();
             view.set_highlight(None);
         }
         ui.separator();
@@ -79,8 +102,7 @@ impl Lab {
                 label: label.to_owned(),
                 anchor,
                 color,
-                // Dots are for points. A solid and a face are highlighted.
-                enabled: matches!(anchor, SetupAnchor::World(_) | SetupAnchor::Local { .. }),
+                enabled: has_dot(anchor),
                 selected: true,
             });
             view.placement = None;
@@ -89,7 +111,7 @@ impl Lab {
         let marked = view
             .setup
             .iter()
-            .find(|m| m.selected)
+            .find(|m| m.selected && !self.hidden.contains(&m.id))
             .map(|m| (m.anchor, m.color));
         let highlight = marked.and_then(|(anchor, color)| view.setup_highlight(anchor, color, 1.0));
         view.set_highlight(highlight.map(Into::into));

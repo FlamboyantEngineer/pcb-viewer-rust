@@ -64,7 +64,9 @@ Sources: `scene3d.rs` and `scene3d/` in `crates/ecad-scene/src/` and in `crates/
 - **2.12** `reuse_buffers` gives a scene that was built again the buffers of the meshes that are as they were, so
   that a view uploads only what is new.
 - **2.13** `Scene3dView::set_highlight` shows some meshes in colours of their own and fades the rest, over fields
-  and materials alike. The scene keeps its buffers and its revision. `PairLook` uses it for a pair of
+  and materials alike. The scene keeps its buffers and its revision. `HighlightedSurface::triangles` belong to
+  the geometry of the scene shown when they are given. They are not drawn while the mesh has another one or lacks a
+  corner that they name, and are so again when that geometry comes back or the host gives them anew. `PairLook` uses it for a pair of
   bodies (PV-CONTACT-6.4).
 - **2.14** `from_meshes` makes a scene of bodies that are no board, each with its material. Its bodies are models
   whatever they are named: `show_components`, `wireframe` and the layer of the models are for them, and they are
@@ -204,7 +206,8 @@ Sources: `scene3d.rs` and `scene3d/` in `crates/ecad-scene/src/` and in `crates/
   middle where there is none or where more than 200 lie together. Meshes that pass through each other have no right
   order. The face of a cut covers what is left of its part when the eye is on the open side of the plane, and is
   covered by it from the other side.
-- **4.13** Opaque copies of one mesh that differ only in place, colour and finish are drawn by one draw call.
+- **4.13** Opaque copies of one mesh that differ only in place, colour and finish are drawn by one draw call, and
+  so is each side of a light or a tint that lies on them.
 - **4.14** Seen from outside, half of the way to the scene is not drawn, so that the depths tell print
   from mask on a board of a metre too. Fields with planes or surfaces of their own, arrows and lines may lie there; with them only the
   first hundredth of the way to the target is left out.
@@ -221,7 +224,8 @@ Sources: `scene3d.rs` and `scene3d/` in `crates/ecad-scene/src/` and in `crates/
   part of its word, for the sake of plurals. Reasons that a host gave with its data are shown as they are. What a tool waits for (`MeasurePrompt`, `AlignStep`) and why
   it refused something is an enum with a `Display` in English.
 - **4.18** What a click would select lights up while the pointer rests on it, in `Scene3dLook::hovered` over the
-  colours that are there: all bodies of a component, or a body that is none, such as a housing. While an assembly
+  colours that are there: all bodies of a component, or a body that is none, such as a housing, also when it is in the
+  scene of a board. While an assembly
   is edited it is the instance, and while materials are shown the region. A board does not light up outside of
   assembly editing, and neither does the only part of a scene. Nothing does while the colours are those of field
   values. `highlight_hovered` turns it off. The measuring and alignment tools show the faces and edges that they
@@ -348,7 +352,9 @@ Sources: `scene3d.rs` and `scene3d/` in `crates/ecad-scene/src/` and in `crates/
   face of a `Surface`. A flat face of a board takes the copper, mask and print on it along, so that they
   do not hide it. The rest of the mesh keeps its look, and what is in front hides the face as it hides
   the mesh. `MeshHighlight::through` shows what is highlighted through what is before it, as
-  a source under a heat sink or the faces between two parts, and clicks still find what is before. The `strength` of `setup_highlight` tells a part that is selected, all in the colour,
+  a source under a heat sink or the faces between two parts, and clicks still find what is before. All that is
+  highlighted in one colour and strength is seen there as one surface, the nearest of it, so that it is equally strong all
+  over. Parts in other colours are seen through each other. The `strength` of `setup_highlight` tells a part that is selected, all in the colour,
   from one that is only set, which has a tint. `MeshHighlight::join` puts those of several markers in one highlight.
 - **10.3** With `placement` set to `Point`, `Surface`, `Solid`, `Component` or `Instance`, the pointer previews a pick on
   the physical scene, ignoring field samples. A primary click gives a `candidate` in that frame

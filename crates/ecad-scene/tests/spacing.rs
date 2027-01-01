@@ -221,13 +221,47 @@ fn a_component_without_a_model_or_a_lead_on_its_pad_is_noted() {
         component: 0,
     };
     assert_eq!(mixed.parts, [assumed, floating]);
-    // The lead that stands on no pad conducts and is no part of N.
-    let over = SceneConductor::Part {
-        instance: 0,
-        component: Some(0),
-    };
+    // The lead that stands on no pad is no part of N. The way goes along the board below it, which is nearer
+    // than over it, so it runs over no conductor.
     let creepage = found.creepage.expect("over the board");
-    assert!(creepage.length > 6.0 && (creepage.over == [over] || creepage.over.is_empty()));
+    close(creepage.length, 11.025);
+    assert_eq!(creepage.over, []);
+}
+
+/// PV-SPACE-6.3
+#[test]
+fn metal_that_a_creepage_path_runs_over_is_named() -> Result<(), Failure> {
+    let mut board = board();
+    board.cutouts = vec![Contour::rect(
+        Point::from_mm(-1.0, -9.0),
+        Point::from_mm(1.0, 9.0),
+    )];
+    let own = scene(&board, true);
+    // A bar fills the slot and ends with the faces of the board, so the way straight over it is the shortest.
+    for (metallic, conducts) in [(0.9, true), (0.0, false)] {
+        let bar = Mesh::block("bar", [-1.0, -9.0, -0.75], [1.0, 9.0, 0.75]);
+        let material = Material::from_srgb_f32("bar", [0.5, 0.5, 0.5, 1.0], metallic, 0.5);
+        let bar = Scene3dData::from_meshes([(bar, material)]);
+        let parts = [
+            (1, &own, Transform::IDENTITY),
+            (2, &bar, Transform::IDENTITY),
+        ];
+        let all = Scene3dData::assembled(parts)?;
+        let housing = Included {
+            packages: false,
+            others: true,
+        };
+        let found = find(&all, &[(1, &board)], [net(1, 0), net(1, 1)], housing);
+        let creepage = found.creepage.expect("over the bar");
+        close(creepage.length, 8.0);
+        let bar = SceneConductor::Part {
+            instance: 2,
+            component: None,
+        };
+        let over = conducts.then_some(bar);
+        assert_eq!(creepage.over, Vec::from_iter(over));
+    }
+    Ok(())
 }
 
 /// PV-SPACE-6.5
@@ -359,4 +393,18 @@ fn an_end_that_is_not_there_has_no_answer() {
     assert_eq!(ask(net(0, 0), net(0, 9)), None);
     assert_eq!(ask(net(3, 0), net(0, 0)), None);
     assert_eq!(ask(net(0, 0), part(3)), None);
+}
+
+/// PV-SPACE-6.1, 6.5
+#[test]
+fn a_board_that_is_not_in_the_scene_is_left_out() {
+    let board = board();
+    let scene = scene(&board, true);
+    let options = SpacingOptions::default();
+    let ask = |boards: &[(u32, &Board)], a| spacing(&scene, boards, [a, net(0, 1)], ALL, &options);
+    let alone = ask(&[(0, &board)], net(0, 0));
+    assert!(alone.is_some());
+    let both = [(7, &board), (0, &board)];
+    assert_eq!(ask(&both, net(0, 0)), alone);
+    assert_eq!(ask(&both, net(7, 0)), None);
 }

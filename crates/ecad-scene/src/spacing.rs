@@ -309,7 +309,11 @@ pub fn spacing(
     let is_wanted =
         |instance: u32| included.others || ends.iter().any(|e| e.instance() == instance);
     for (instance, board) in boards.iter().filter(|(i, _)| is_wanted(*i)) {
-        all.add_board(board, &board_place(scene, *instance)?);
+        // One that is not in the scene is in nobody's way.
+        let Some(place) = board_place(scene, *instance) else {
+            continue;
+        };
+        all.add_board(board, &place);
         names.boards.push(*instance);
     }
 
@@ -364,7 +368,7 @@ pub fn spacing(
     }
     let mut parts = BTreeSet::new();
     if included.packages {
-        for (instance, board) in boards.iter().filter(|(i, _)| is_wanted(*i)) {
+        for (instance, board) in boards.iter().filter(|(i, _)| names.boards.contains(i)) {
             let with_pads = board.pads.iter().filter_map(|p| p.component);
             let with_models = board.components.iter().enumerate();
             let with_models = with_models.filter(|(_, c)| c.all_models().next().is_some());

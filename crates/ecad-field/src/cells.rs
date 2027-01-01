@@ -109,6 +109,11 @@ impl Cuboid {
     }
 }
 
+/// Whether two boxes have a point in common.
+fn meets(a: &[V3; 2], b: &[V3; 2]) -> bool {
+    (0..3).all(|k| a[0][k] <= b[1][k] && a[1][k] >= b[0][k])
+}
+
 #[derive(Debug)]
 struct Node {
     bounds: [V3; 2],
@@ -181,18 +186,23 @@ impl Tree {
         }
     }
 
-    pub(crate) fn candidates(&self, [lo, hi]: [V3; 2]) -> impl Iterator<Item = usize> {
+    pub(crate) fn candidates(&self, within: [V3; 2]) -> impl Iterator<Item = usize> {
+        self.boxes(within).map(|(i, _)| i)
+    }
+
+    /// The cells whose boxes meet `within`, each with its box.
+    fn boxes(&self, within: [V3; 2]) -> impl Iterator<Item = (usize, [V3; 2])> {
         let mut cursor = 0;
         std::iter::from_fn(move || {
             loop {
                 let node = self.nodes.get(cursor)?;
-                if !(0..3).all(|i| lo[i] <= node.bounds[1][i] && hi[i] >= node.bounds[0][i]) {
+                if !meets(&within, &node.bounds) {
                     cursor = node.end;
                     continue;
                 }
                 cursor += 1;
                 if let Some(i) = node.cell {
-                    return Some(i);
+                    return Some((i, node.bounds));
                 }
             }
         })
