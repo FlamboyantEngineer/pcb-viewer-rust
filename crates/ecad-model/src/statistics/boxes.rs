@@ -99,6 +99,14 @@ impl Boxes {
 
     /// Calls `visit` with the numbers of the boxes that come within `margin` of `box_`, in no order.
     pub fn visit(&self, box_: [f64; 4], margin: f64, mut visit: impl FnMut(usize)) {
+        self.any(box_, margin, |i| {
+            visit(i);
+            false
+        });
+    }
+
+    /// Whether `is_it` holds for the number of one of the boxes that come within `margin` of `box_`.
+    pub fn any(&self, box_: [f64; 4], margin: f64, mut is_it: impl FnMut(usize) -> bool) -> bool {
         // The highest level has one node at most.
         let mut open = vec![(self.levels.len() - 1, 0)];
         while let Some((level, node)) = open.pop() {
@@ -106,10 +114,12 @@ impl Boxes {
             for (i, _) in boxes.filter(|(_, b)| is_near(**b, box_, margin)) {
                 match level.checked_sub(1) {
                     Some(below) => open.push((below, i)),
-                    None => self.tags.get(i).copied().into_iter().for_each(&mut visit),
+                    None if self.tags.get(i).is_some_and(|&tag| is_it(tag)) => return true,
+                    None => {}
                 }
             }
         }
+        false
     }
 
     /// The box that `measure` finds nearest to `box_`, no further than `limit`, and what it says of it: the distance,

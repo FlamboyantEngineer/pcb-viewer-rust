@@ -20,6 +20,7 @@ use crate::board::{Board, BoardText, FlatRegion, Graphic, NetId, StackRegion, Zo
 use crate::fabrication::{Flash, HoleRecord, LandDefinition, LandFunction, LandRecord};
 use crate::geometry::{Coord, Dash, Point};
 use crate::layer::{DEFAULT_BOARD_THICKNESS, Layer, Side, StackEntry, StackMaterial};
+use crate::plane2d::{length, less, nearest_on};
 use crate::{Diagnostic, Owner, jobs, outline, plane};
 
 /// Copper of one object on one layer, as drawn: with its holes, and as far as it leaves the board.
@@ -36,7 +37,8 @@ pub(super) struct Land {
     pub layer: Layer,
     pub net: Option<NetId>,
     pub position: Point,
-    /// Its copper as drawn, with its hole and without overlaps.
+    /// Its copper as drawn, without overlaps and with the holes drilled in it not taken out, also where it is drawn as a
+    /// ring around one.
     pub region: Region,
     pub function: Option<LandFunction>,
     pub definition: Option<LandDefinition>,
@@ -48,6 +50,55 @@ impl Land {
     /// Its centre of area, millimetres.
     pub fn center(&self) -> Xy {
         self.region.centroid().unwrap_or(millimetres(self.position))
+    }
+}
+
+/// The clear graphics of a layer, filed by place. What is drawn is asked for those after it, so that artwork which turns
+/// from dark to clear at every object takes no longer than other artwork.
+struct Clears {
+    /// In the order of the board, with the number of each there.
+    areas: Vec<(usize, Region)>,
+    filed: Boxes,
+}
+
+impl Clears {
+    fn new(areas: impl IntoIterator<Item = (usize, Region)>) -> Self {
+        let areas: Vec<(usize, Region)> = areas.into_iter().collect();
+        let filed = Boxes::new(areas.iter().map(|(_, a)| a.bounds()).enumerate());
+        Self { areas, filed }
+    }
+
+    /// The places in `areas` of those that come near a shape of `region` and have the number `from` or a higher one.
+    fn over(&self, region: &Region, from: usize) -> Vec<usize> {
+        let first = self.areas.partition_point(|(number, _)| *number < from);
+        if first == self.areas.len() {
+            return Vec::new();
+        }
+        let mut near = Vec::new();
+        for box_ in region.boxes() {
+            self.filed
+                .visit(box_, 0.0, |i| near.extend((i >= first).then_some(i)));
+        }
+        near.sort_unstable();
+        near.dedup();
+        near
+    }
+
+    /// Takes the graphics with the number `from` or a higher one away from what was drawn before them.
+    fn erase(&self, drawn: &mut Region, from: usize) {
+        // What is often drawn and wiped at one place is mostly gone after the first ones.
+        let mut count = 8;
+        let over = self.over(drawn, from);
+        let mut rest = over.as_slice();
+        while !rest.is_empty() && !drawn.is_empty() {
+            let (now, later) = rest.split_at(count.min(rest.len()));
+            let mut shapes = Region::default();
+            for (_, area) in now.iter().filter_map(|&i| self.areas.get(i)) {
+                shapes.add(area.clone());
+            }
+            drawn.erase(&shapes);
+            (rest, count) = (later, count * 4);
+        }
     }
 }
 
@@ -226,11 +277,17 @@ impl<'a> Measurements<'a> {
 
     /// The board where `layer` exists: areas with a stack of their own may lack it.
     pub(super) fn board_on(&self, layer: Layer) -> Option<Region> {
+        let board = self.board.clone()?;
+        Some(board.less(&self.absent(layer)))
+    }
+
+    /// Where an area with a stack of its own lacks `layer`.
+    fn absent(&self, layer: Layer) -> Region {
         let mut absent = Region::default();
         for region in self.without(layer) {
             absent.add(Region::polygon(&region.polygon, self.options.tolerance));
         }
-        self.board.clone().map(|b| b.less(&absent))
+        absent
     }
 
     /// The areas with a stack of their own that lack `layer`.
@@ -299,30 +356,32 @@ impl<'a> Measurements<'a> {
         out
     }
 
-    /// The graphics of a layer in their order, each run of one polarity together.
-    fn runs(&self, layer: Layer) -> Vec<Vec<(usize, &'a Graphic)>> {
+    /// The graphics of a layer in their order, with their numbers.
+    fn graphics_on(&self, layer: Layer) -> impl Iterator<Item = (usize, &'a Graphic)> {
         let graphics = self.source.graphics.iter().enumerate();
-        let on_layer: Vec<_> = graphics
-            .filter(|(_, g)| g.layer == layer && g.keepout.is_none())
-            .collect();
-        on_layer
-            .chunk_by(|(_, a), (_, b)| a.clear == b.clear)
-            .map(<[_]>::to_vec)
-            .collect()
+        graphics.filter(move |(_, g)| g.layer == layer && g.keepout.is_none())
+    }
+
+    fn clears(&self, layer: Layer) -> Clears {
+        let clear = self.graphics_on(layer).filter(|(_, g)| g.clear);
+        Clears::new(clear.map(|(i, g)| (i, self.graphic(g))))
     }
 
     /// The graphics of a layer in their order, over `drawn`. A clear one erases what came before it.
     fn graphics(&self, layer: Layer, mut drawn: Region) -> Region {
-        for run in self.runs(layer) {
+        let clears = self.clears(layer);
+        clears.erase(&mut drawn, 0);
+        let graphics: Vec<(usize, &Graphic)> = self.graphics_on(layer).collect();
+        for run in graphics.chunk_by(|(_, a), (_, b)| a.clear == b.clear) {
+            let Some(&(last, _)) = run.last().filter(|(_, g)| !g.clear) else {
+                continue;
+            };
             let mut shapes = Region::default();
-            for (_, graphic) in &run {
+            for (_, graphic) in run {
                 shapes.add(self.graphic(graphic));
             }
-            if run.first().is_some_and(|(_, g)| g.clear) {
-                drawn.erase(&shapes);
-            } else {
-                drawn.add(shapes);
-            }
+            clears.erase(&mut shapes, last + 1);
+            drawn.add(shapes);
         }
         drawn
     }
@@ -470,7 +529,7 @@ impl<'a> Measurements<'a> {
         let holes = self.holes(|b| b.opens(layer));
         let metal = match board {
             Some(board) => metal.within(&board),
-            None => metal,
+            None => metal.less(&self.absent(layer)),
         };
         Some(metal.less(&holes).merged())
     }
@@ -531,24 +590,15 @@ impl<'a> Measurements<'a> {
                 push(&mut out, Owner::Track(i), track.net, region);
             }
         }
-        for run in self.runs(layer) {
-            if run.first().is_some_and(|(_, g)| g.clear) {
-                let mut shapes = Region::default();
-                for (_, graphic) in &run {
-                    shapes.add(self.graphic(graphic));
-                }
-                let shapes = Pieces::of(&shapes);
-                for feature in &mut out {
-                    let near = shapes.gathered(feature.region.bounds());
-                    feature.region.erase(&near);
-                }
-                out.retain(|f| !f.region.is_empty());
-            } else {
-                for (i, graphic) in run {
-                    let region = self.graphic(graphic);
-                    push(&mut out, Owner::Graphic(i), graphic.net, region);
-                }
-            }
+        let clears = self.clears(layer);
+        for feature in &mut out {
+            clears.erase(&mut feature.region, 0);
+        }
+        out.retain(|f| !f.region.is_empty());
+        for (i, graphic) in self.graphics_on(layer).filter(|(_, g)| !g.clear) {
+            let mut region = self.graphic(graphic);
+            clears.erase(&mut region, i + 1);
+            push(&mut out, Owner::Graphic(i), graphic.net, region);
         }
         for (i, pad) in source.pads.iter().enumerate() {
             push(&mut out, Owner::Pad(i), pad.net, self.pad_land(i, layer));
@@ -579,13 +629,14 @@ impl<'a> Measurements<'a> {
                 .add(feature.region.clone());
         }
         let board = self.board_on(layer);
+        let absent = self.absent(layer);
         let holes = Pieces::of(&self.holes(|b| b.opens(layer)));
         for region in nets.values_mut() {
             let near = holes.gathered(region.bounds());
             let whole = std::mem::take(region);
             let inside = match &board {
                 Some(board) => whole.within(board),
-                None => whole,
+                None => whole.less(&absent),
             };
             *region = inside.less(&near).merged();
         }
@@ -684,7 +735,31 @@ impl<'a> Measurements<'a> {
                 Some(record),
             ));
         }
+        for land in out.iter_mut().filter(|l| l.region.has_cavities()) {
+            self.fill_drilled(&mut land.region, layer);
+        }
         out
+    }
+
+    /// Fills the cavities of a land that a hole takes away as a whole. Artwork often draws the land of a hole as a ring
+    /// whose inside is smaller than the drill, and what is left of that is the same as of a full land.
+    fn fill_drilled(&self, land: &mut Region, layer: Layer) {
+        let near = self.holes_near(land.bounds(), |b| b.span.contains(layer));
+        let holes: Vec<([Xy; 2], f64)> = near
+            .map(|(_, b)| {
+                let drilled = self.drilled(b).map_or(0.0, holes::Opening::radius);
+                (b.axis(), b.radius().max(drilled))
+            })
+            .collect();
+        // The edge of a cavity and that of the hole can be the same curve.
+        let hair = self.options.tolerance.max(1.0) / 1e6;
+        // A round hole or a slot has no dents, so a cavity whose corners are in it is in it.
+        let is_within = |ring: &[Xy], (axis, radius): &([Xy; 2], f64)| {
+            ring.iter()
+                .all(|&p| length(less(nearest_on(*axis, p), p)) <= radius + hair)
+        };
+        let is_drilled = |ring: &[Xy]| holes.iter().any(|hole| is_within(ring, hole));
+        *land = land.filled(is_drilled).merged();
     }
 
     /// Whether the source has a layer, even an empty one.
@@ -796,11 +871,13 @@ impl<'a> Measurements<'a> {
         self.holes(|b| bare(b) && b.protection.is_none())
     }
 
-    /// The finished copper that no solder mask covers, without overlaps. `None` when the source has no mask there.
+    /// The finished copper that no solder mask covers, without overlaps. `None` when the source has no mask there, and when
+    /// the copper is unknown. A side without a copper layer shows none.
     pub(super) fn exposed(&self, side: Side) -> Option<&Region> {
         let measure = || {
-            let none = Region::default();
-            let metal = self.copper_area(Layer::outer_copper(side)).unwrap_or(&none);
+            let layer = Layer::outer_copper(side);
+            let none = (!self.layers.contains_key(&layer)).then(Region::default);
+            let metal = self.copper_area(layer).or(none.as_ref())?;
             self.unmasked_face(side).map(|open| metal.within(&open))
         };
         self.exposed[side as usize].get_or_init(measure).as_ref()
@@ -980,7 +1057,7 @@ pub(super) fn notes<'a>(
 mod tests {
     use super::*;
     use crate::board::Via;
-    use crate::geometry::{Contour, mm};
+    use crate::geometry::{Contour, Shape, Stroke, mm};
     use crate::layer::LayerSpan;
 
     /// PV-STAT-1.4: the opening of a hole is made once, whatever asks for it.
@@ -1021,5 +1098,68 @@ mod tests {
         assert_eq!(area(&measured, top), area(&measured, inner));
         assert_eq!(area(&measured, top).1, 98.429);
         assert_eq!(area(&measured, bottom).1, 99.215);
+    }
+
+    /// PV-STAT-1.3: what is drawn is asked for the clear graphics near it and after it alone, and the copper is that of
+    /// erasing one after the other.
+    #[test]
+    fn clear_graphics_erase_what_came_before_near_them() {
+        let circle = |x: f64, y: f64, diameter: f64, clear| {
+            let shape = Shape::Circle {
+                center: Point::from_mm(x, y),
+                radius: mm(diameter / 2.0),
+            };
+            Graphic {
+                filled: true,
+                clear,
+                ..Graphic::new(Layer::TOP_COPPER, shape, Stroke::default())
+            }
+        };
+        let mut board = Board::new(2);
+        let mut state = 5_u64;
+        let mut next = |most: u64| {
+            state = state
+                .wrapping_mul(6_364_136_223_846_793_005)
+                .wrapping_add(1_442_695_040_888_963_407);
+            (state >> 33) % most
+        };
+        // Discs of both kinds over each other at 30 places, and a row of pairs far from each other.
+        for _ in 0..300 {
+            let [x, y, size, kind] = [6, 5, 20, 3].map(|n| next(n) as f64);
+            board
+                .graphics
+                .push(circle(x, y, 0.4 + size / 10.0, kind == 0.0));
+        }
+        let pairs = board.graphics.len();
+        for i in 0..50 {
+            let x = 20.0 + f64::from(i) * 2.0;
+            board.graphics.push(circle(x, 0.0, 1.0, false));
+            board.graphics.push(circle(x, 0.0, 0.5, true));
+        }
+        let measured = Measurements::new(&board, &StatisticsOptions::default());
+        let mut drawn = Region::default();
+        for graphic in &board.graphics {
+            let area = measured.graphic(graphic);
+            if graphic.clear {
+                drawn = drawn.less(&area);
+            } else {
+                drawn.add(area);
+            }
+        }
+        let layer = Layer::TOP_COPPER;
+        let copper = measured.copper_area(layer).expect("copper");
+        assert!((copper.area() - drawn.area()).abs() < 1e-5);
+        let mut features = Region::default();
+        for feature in measured.features(layer) {
+            features.add(feature.region.clone());
+        }
+        assert!((features.area() - drawn.area()).abs() < 1e-5);
+
+        let clears = measured.clears(layer);
+        for i in (pairs..board.graphics.len()).step_by(2) {
+            let disc = measured.graphic(&board.graphics[i]);
+            assert_eq!(clears.over(&disc, i + 1).len(), 1);
+            assert_eq!(clears.over(&disc, i + 2).len(), 0);
+        }
     }
 }

@@ -7,12 +7,12 @@ use serde::{Deserialize, Serialize};
 
 use super::area::{Moments, Region};
 use super::back_drills::Part;
-use super::holes::Bore;
+use super::holes::{Bore, full_sum};
 use super::inside::Inside;
 use super::measure::{SIDES, counted, note};
 use super::plating::{Plated, Section};
 use super::protection::{Cover, Openings};
-use super::solids::{self, Slab, Solid};
+use super::solids::{self, Slab, Solid, is_row_of};
 use super::{DetailOptions, Measurements, Provenance, percent};
 use crate::board::{HoleFill, PlatedEdge};
 use crate::fabrication::HoleFunction;
@@ -381,10 +381,7 @@ impl MassStatistics {
         } else {
             work.missing("stack-up", 1);
             work.bare_layers();
-            let board = Section {
-                region: None,
-                area: measured.board.clone(),
-            };
+            let board = Section::whole(measured);
             work.unlisted_coatings(&board, &[]);
             work.surface_finish(&[]);
             work.plated_finish(&[]);
@@ -475,6 +472,11 @@ fn specific_heat(name: &str, value: &str) -> Option<f64> {
     let is_number = |c: char| c.is_ascii_digit() || c == '.';
     let end = value.find(|c| !is_number(c)).unwrap_or(value.len());
     let (number, unit) = value.split_at(end);
+    // A digit before the unit is a part of the number, after a separator that can mean thousands or a decimal point.
+    let mut between = unit.chars().take_while(|c| !c.is_alphabetic());
+    if between.any(|c| c.is_ascii_digit()) {
+        return None;
+    }
     let factor = match plain(unit).as_str() {
         "jgk" | "jgc" | "kjkgk" | "kjkgc" => 1.0,
         "jkgk" | "jkgc" => 1e-3,
@@ -779,7 +781,7 @@ impl<'a, 'b> Work<'a, 'b> {
         for ((_, area), _) in self.cuts.iter().zip(spans).filter(|(_, passes)| **passes) {
             cut.add(area.clone());
         }
-        let area = section.area.clone()?;
+        let area = section.board()?.clone();
         Some(self.moments(&area.less(&cut)))
     }
 
@@ -845,7 +847,7 @@ impl<'a, 'b> Work<'a, 'b> {
         is_uniform: bool,
     ) -> Option<Moments> {
         let measured = self.measured;
-        let area = section.area.as_ref()?;
+        let area = section.board()?;
         let region = match slab.entry.layer? {
             Layer::SolderMask(side) => {
                 let is_outer = slabs
@@ -1020,8 +1022,12 @@ impl<'a, 'b> Work<'a, 'b> {
                 let mut solid = Solid::default();
                 for (section, slabs) in self.plated.sections.iter().zip(slabs) {
                     let own = section.clip(open);
-                    let foil = slabs.iter().find(|s| s.entry.layer == Some(layer));
-                    let heights = foil.and_then(|s| s.heights);
+                    let mut foils = slabs.iter().filter(|s| is_row_of(s.entry, layer));
+                    let outermost = match side {
+                        Side::Top => foils.next(),
+                        Side::Bottom => foils.next_back(),
+                    };
+                    let heights = outermost.and_then(|s| s.heights);
                     is_placed &= heights.is_some() || own.is_empty();
                     let [low, high] = heights.unwrap_or_default();
                     let faces = match side {
@@ -1441,7 +1447,7 @@ impl<'a, 'b> Work<'a, 'b> {
                 .filter(|p| p.has_area && p.part == *part && p.substance == *substance);
             let mut areas = own.map(|p| p.area).peekable();
             let has_layers = areas.peek().is_some();
-            row.area_mm2 = areas.sum::<Option<f64>>().filter(|_| has_layers);
+            row.area_mm2 = full_sum(areas).filter(|_| has_layers);
         }
         self.out.materials = rows.into_values().collect();
     }
@@ -1559,9 +1565,7 @@ impl<'a, 'b> Work<'a, 'b> {
 
     fn finish(mut self) -> MassStatistics {
         let layers = self.pieces.iter().filter(|p| p.part == MassPart::Copper);
-        let layers = layers
-            .map(|p| p.solid.map(|s| s.volume))
-            .sum::<Option<f64>>();
+        let layers = full_sum(layers.map(|p| p.solid.map(|s| s.volume)));
         let has_stack = !self.missing.contains_key("stack-up");
         let is_listed = has_stack && !self.missing.contains_key("copper-layer");
         self.interconnects();
@@ -1587,11 +1591,11 @@ impl<'a, 'b> Work<'a, 'b> {
             percent: percent(part, body.volume),
         };
         let plated = self.out.interconnects.iter().map(|i| i.volume_mm3);
-        let plated = plated.sum::<Option<f64>>().filter(|_| is_listed);
+        let plated = full_sum(plated).filter(|_| is_listed);
         let layers = layers.filter(|_| is_listed);
         let copper = self.out.materials.iter();
         let copper = copper.filter(|m| m.part == MassPart::Copper);
-        let copper_g = copper.map(|m| m.mass_g).sum::<Option<f64>>();
+        let copper_g = full_sum(copper.map(|m| m.mass_g));
         let copper = CopperMass {
             layers_mm3: layers,
             interconnects_mm3: plated,
@@ -1756,7 +1760,9 @@ fn part_of(material: StackMaterial) -> MassPart {
 /// The material that fills the space beside the copper at `at`, and its figures. A bonding film is one material and
 /// flows as such. Of a prepreg only the resin flows, whose figures no source has: on request it counts as the prepreg.
 fn filler(slabs: &[Slab<'_>], at: usize, options: &DetailOptions) -> (String, Figures) {
-    let is_body = |s: &&Slab<'_>| s.entry.material.structural();
+    // Of copper only the other row of the same layer lies here, such as its plating.
+    let is_body =
+        |s: &&Slab<'_>| s.entry.material.structural() && s.entry.material != StackMaterial::Copper;
     let above = slabs.iter().take(at).rev().find(is_body);
     let below = slabs.iter().skip(at + 1).find(is_body);
     let beside = || [above, below].into_iter().flatten().map(|s| s.entry);

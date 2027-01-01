@@ -31,7 +31,8 @@ Sources: `crates/ecad-model/src/statistics/density.rs` and `windows.rs`. Tests:
 - **12.9** The moment is the sum over the copper layers of `area × thickness × height` over the area of the board before
   drilling, in mm². The height is that of the middle of the foil above the middle of the structural layers of the
   stack-up: copper, dielectrics, adhesives and stiffeners. It is positive with more copper towards the top. Copper on the
-  walls of holes does not count. It is unknown when a structural layer has no thickness or one
+  walls of holes does not count. Of a layer in two rows (5.6) each has its own thickness and height. It is unknown when the
+  stack-up leaves out a dielectric (5.6), when a structural layer has no thickness or one
   that the reader filled in, a copper layer is not in the stack-up or the board has none (`model.statistics.moment-thickness`), and when parts of the board have a stack-up of
   their own (`model.statistics.moment-regions`).
 - **12.10** Without an outline nothing is known of the coverage (`model.statistics.no-outline`). A size that is not above 0

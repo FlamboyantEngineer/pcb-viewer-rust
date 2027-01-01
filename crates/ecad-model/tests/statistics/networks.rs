@@ -832,9 +832,10 @@ fn each_of_many_lands_belongs_to_its_own_hole() {
             };
             let land = b.graphics.len();
             b.graphics.push(drawn(layer, ring, 0.2, Some(net)));
-            b.fabrication
-                .lands
-                .push(LandRecord::new(Owner::Graphic(land)));
+            b.fabrication.lands.push(LandRecord {
+                function: Some(LandFunction::ThroughHole),
+                ..LandRecord::new(Owner::Graphic(land))
+            });
         }
         b.holes.push(Hole {
             position: place,

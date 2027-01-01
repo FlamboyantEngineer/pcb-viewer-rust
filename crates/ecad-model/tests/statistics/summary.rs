@@ -4,12 +4,12 @@ use ecad_model::board::{
     Drill, Graphic, Hole, Pad, PadKind, PadShape, StackRegion, Track, Via, ViaMask, ViaProtection,
     Zone,
 };
-use ecad_model::geometry::{Dash, Polygon, Shape, Size, Stroke, Text, mm};
+use ecad_model::geometry::{Coord, Dash, Polygon, Shape, Size, Stroke, Text, mm};
 use ecad_model::layer::{Layer, LayerInfo, LayerSpan, Side, StackEntry, StackMaterial};
 use ecad_model::stackup::{DielectricKind, Stackup};
 use ecad_model::statistics::{
-    BoardStatistics, BuildPart, DetailOptions, FinishedThickness, HolesToPlug, Measurements,
-    Provenance, StatisticsOptions, Surface, ThicknessSource, both_sides,
+    BoardStatistics, BuildPart, DetailOptions, DetailedStatistics, FinishedThickness, HolesToPlug,
+    Measurements, Provenance, StatisticsOptions, Surface, ThicknessSource, both_sides,
 };
 use ecad_model::{Board, Owner};
 
@@ -424,6 +424,7 @@ fn unknown_plugging_is_not_an_empty_list() {
     b.vias[0].protection.covered = [true; 2];
     let plug = BoardStatistics::of(&b).to_plug.unwrap();
     assert_eq!((plug.holes.len(), plug.volume_mm3), (0, Some(0.0)));
+    assert!(plug.volume_mm3.unwrap().is_sign_positive());
 }
 
 /// PV-STAT-5.1: the thickness says where it comes from.
@@ -861,4 +862,109 @@ fn a_missing_dielectric_leaves_the_thickness_partial() {
     assert_eq!(t.missing_dielectrics, 1);
     let rest = whole.stackup.map(|sum| sum - core);
     assert_eq!((t.stackup, t.partial), (None, rest));
+}
+
+/// PV-STAT-1.9: the round ends of a line have the area of their circle, and the line its width.
+#[test]
+fn round_line_ends_have_the_area_of_their_circle() {
+    for width in [0.2, 1.0, 3.0] {
+        let mut b = board(2);
+        let shape = Shape::Line {
+            start: at(5.0, 5.0),
+            end: at(5.5, 5.0),
+        };
+        b.tracks.push(Track::new(TOP, mm(width), shape));
+        let found = copper(&BoardStatistics::of(&b), TOP).unwrap().covered_mm2;
+        near(found, 0.5 * width + disc(width), 1e-5);
+    }
+}
+
+/// PV-STAT-1.7, 8.1: an area with a stack of its own has no copper on a layer that it lacks, with and without an outline.
+#[test]
+fn a_region_lacks_a_layer_without_an_outline_too() {
+    let mut b = board(2);
+    b.graphics.push(Graphic {
+        net: Some(0),
+        ..area(BOTTOM, rect(0.0, 0.0, 20.0, 10.0))
+    });
+    b.stack_regions.push(StackRegion {
+        name: "Tail".to_owned(),
+        stack_name: "Flex".to_owned(),
+        is_flex: true,
+        polygon: Polygon::simple(rect(15.0, 0.0, 5.0, 10.0)),
+        layers: vec![StackEntry {
+            layer: Some(TOP),
+            material: StackMaterial::Copper,
+            ..StackEntry::default()
+        }],
+        materials: Vec::new(),
+        top: 0,
+        bottom: 0,
+    });
+    for outlines in [b.outlines.clone(), Vec::new()] {
+        b.outlines = outlines;
+        let s = BoardStatistics::of(&b);
+        close(copper(&s, BOTTOM).unwrap().covered_mm2, 150.0);
+    }
+}
+
+/// PV-STAT-2.2: exposed copper of an unknown plane is unknown, and a side without a copper layer shows none.
+#[test]
+fn exposed_copper_of_an_unknown_plane_is_unknown() {
+    let mut b = board(2);
+    b.graphics.push(area(MASK, rect(1.0, 1.0, 2.0, 2.0)));
+    b.negative_planes = [TOP].into_iter().collect();
+    close(
+        BoardStatistics::of(&b).exposed_copper[0]
+            .unwrap()
+            .covered_mm2,
+        4.0,
+    );
+    b.outlines.clear();
+    let s = BoardStatistics::of(&b);
+    assert_eq!((copper(&s, TOP), s.exposed_copper[0]), (None, None));
+
+    // A board with copper on top only.
+    let mut b = board(1);
+    b.graphics.push(area(
+        Layer::SolderMask(Side::Bottom),
+        rect(1.0, 1.0, 2.0, 2.0),
+    ));
+    let s = BoardStatistics::of(&b);
+    assert_eq!(s.copper.len(), 1);
+    close(s.exposed_copper[1].unwrap().covered_mm2, 0.0);
+}
+
+/// PV-STAT-5.1: a thickness at the end of the range is bounded as that of `Stackup::thickness`, without a panic.
+#[test]
+fn an_extreme_thickness_is_bounded_and_does_not_panic() {
+    let foil = |layer| StackEntry {
+        layer: Some(layer),
+        material: StackMaterial::Copper,
+        thickness: 35_000,
+        ..StackEntry::default()
+    };
+    let core = StackEntry {
+        material: StackMaterial::Dielectric,
+        thickness: Coord::MAX,
+        ..StackEntry::default()
+    };
+    let mut b = board(2);
+    b.stackup = vec![foil(TOP), core.clone(), core, foil(BOTTOM)];
+    b.vias.push(Via {
+        protection: ViaProtection {
+            filled: true,
+            ..ViaProtection::default()
+        },
+        ..Via::new(at(3.0, 3.0), mm(0.6), mm(0.3))
+    });
+    let thickness = BoardStatistics::of(&b).thickness;
+    assert_eq!(thickness.value, b.stack().thickness());
+    assert_eq!(thickness.stackup, Some(Coord::MAX));
+    let details = DetailedStatistics::of(&b);
+    near(
+        details.drilling.depth_mm.map(|d| d.max),
+        Coord::MAX as f64 / 1e6,
+        1.0,
+    );
 }

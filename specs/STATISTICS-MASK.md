@@ -19,8 +19,8 @@ Sources: `crates/ecad-model/src/statistics/mask.rs`, `artwork.rs` and `measure.r
   `DetailOptions::reach_mm` are left out. Every width and distance is rounded as in 7.14.
 - **17.4** `web_widths` has the widths of the mask between two openings or two edges of one (7.5, gaps). The gap has mask
   over its whole width: where the profile, a cut-out, an area without mask (2.7) or an unplated hole that is not closed
-  lies between, there is no web. The narrowest web is also looked for as the shortest way between two separate openings,
-  whose middle has to be mask.
+  lies between, there is no web. The narrowest web is also looked for as the shortest way between two separate openings. It
+  counts when it runs over mask alone, wherever between the two a cut-out or hole lies.
 - **17.5** `min_opening_to_profile_um` is the shortest way from an opening to an edge of the board or of a cut-out, and 0 where
   an opening reaches it. `min_mask_to_profile_um` is the same from the finished mask. It is 0 unless openings run along the
   whole profile. Where an area with a stack of its own begins the board goes on, so its border is no edge.
@@ -78,3 +78,5 @@ Sources: `crates/ecad-model/src/statistics/mask.rs`, `artwork.rs` and `measure.r
   17.4 between two openings has no reach. When it is above the reach it is `Exact` only if no opening can have a web
   between two of its own edges; else it stands beside a `LowerBound`. One opening that does not turn back towards itself
   (14.15) has no pair.
+- **17.13** The openings of many lands can be one piece. A land, and the copper of a net, is compared only with the parts of
+  an opening that are near it, as in 16.12, so the time grows with the number of lands and not with its square.

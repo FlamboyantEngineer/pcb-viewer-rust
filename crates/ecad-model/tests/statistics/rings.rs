@@ -790,3 +790,72 @@ fn the_largest_land_of_a_hole_counts() {
         close(s.holes[0].min_ring_um, 400.0);
     }
 }
+
+/// A circle of copper at the middle of the hole with a smaller one left out of it, as artwork draws the land of a hole.
+fn donut(place: Point, outer: f64, inner: f64) -> Polygon {
+    Polygon {
+        outline: Contour::circle(place, mm(outer / 2.0)),
+        holes: vec![Contour::circle(place, mm(inner / 2.0))],
+    }
+}
+
+/// PV-STAT-15.2: a land that is drawn as a ring inside which the drill takes the rest is the same as a full one.
+#[test]
+fn a_land_drawn_as_a_ring_is_a_full_one() {
+    for inner in [0.0, 0.5, 0.9] {
+        let own = with_pad(pad(
+            PadShape::Custom {
+                polygons: vec![donut(Point::ZERO, 1.6, inner)],
+            },
+            1.6,
+            1.6,
+            round(0.9),
+        ));
+        let mut b = board(2);
+        b.graphics.push(Graphic {
+            shape: Shape::Polygon(donut(at(10.0, 10.0), 1.6, inner)),
+            ..area(TOP, rect(0.0, 0.0, 1.0, 1.0))
+        });
+        b.fabrication.lands = vec![LandRecord {
+            function: Some(LandFunction::ThroughHole),
+            ..LandRecord::new(Owner::Graphic(0))
+        }];
+        b.holes.push(hole(10.0, 10.0, round(0.9)));
+        for row in [own, first(&b)] {
+            assert_eq!((row.state, row.breakout), (HoleLand::Identified, None));
+            close(row.min_ring_um, 350.0);
+            close(row.max_ring_um, 350.0);
+        }
+    }
+    // The wall of a slot takes the inside away too, and plating makes the finished hole smaller than it.
+    let mut b = board(2);
+    b.plating.hole_wall = Some(mm(0.025));
+    b.graphics.push(Graphic {
+        shape: Shape::Polygon(Polygon {
+            outline: rect(8.0, 9.0, 4.0, 2.0),
+            holes: vec![rect(9.5, 9.6, 1.0, 0.8)],
+        }),
+        ..area(TOP, rect(0.0, 0.0, 1.0, 1.0))
+    });
+    b.fabrication.lands = vec![LandRecord::new(Owner::Graphic(0))];
+    b.holes.push(hole(
+        10.0,
+        10.0,
+        Drill {
+            slot_length: Some(mm(2.0)),
+            ..round(0.8)
+        },
+    ));
+    close(first(&b).min_ring_um, 600.0);
+
+    // A cavity that the hole does not fill is there, and the hole does not meet the copper.
+    let wide = pad(
+        PadShape::Custom {
+            polygons: vec![donut(Point::ZERO, 1.6, 1.2)],
+        },
+        1.6,
+        1.6,
+        round(0.9),
+    );
+    assert_eq!(with_pad(wide).breakout, Some(Breakout::Complete));
+}

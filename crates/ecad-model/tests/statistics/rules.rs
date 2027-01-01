@@ -1,7 +1,7 @@
 //! Questions that several groups ask have one answer in all of them (`specs/STATISTICS.md`, PV-STAT-8).
 use ecad_model::board::{Drill, EdgeContour, Graphic, Hole, Net, PadKind, PlatedEdge, Track, Via};
 use ecad_model::fabrication::{Evidence, HoleFunction, HoleRecord, LandFunction, LandRecord};
-use ecad_model::geometry::{Contour, Point, Shape, Stroke, mm};
+use ecad_model::geometry::{Contour, Point, Polygon, Shape, Stroke, mm};
 use ecad_model::layer::{Layer, LayerInfo, LayerSpan, Side, StackMaterial};
 use ecad_model::statistics::mass::InterconnectKind;
 use ecad_model::statistics::pads::PadMounting;
@@ -188,6 +188,33 @@ fn a_land_is_a_pad_in_every_group_or_in_none() {
     assert_eq!(pads(&b), ([0; 4], 0));
     b.fabrication.holes = vec![stated(HoleFunction::Component)];
     assert_eq!(pads(&b), ([1; 4], 0));
+}
+
+/// PV-STAT-15.2, 23.3, 24.4: a land that is drawn as a ring around its hole finds it, as a full one does.
+#[test]
+fn a_land_drawn_as_a_ring_has_its_hole_in_every_group() {
+    let mut b = board(2);
+    let ring = Polygon {
+        outline: Contour::circle(at(5.0, 5.0), mm(0.8)),
+        holes: vec![Contour::circle(at(5.0, 5.0), mm(0.25))],
+    };
+    b.graphics.push(Graphic {
+        net: Some(0),
+        shape: Shape::Polygon(ring),
+        ..dot(TOP, 5.0, 5.0, 1.6)
+    });
+    b.graphics.push(dot(MASK, 5.0, 5.0, 1.8));
+    b.graphics.push(dot(PASTE, 15.0, 5.0, 1.0));
+    b.fabrication.lands = vec![LandRecord::new(Owner::Graphic(0))];
+    b.holes.push(round_hole(5.0, 5.0, 0.9, true));
+    assert_eq!(pads(&b), ([0; 4], 1));
+    let paste = details(&b).paste.sides[0]
+        .as_ref()
+        .and_then(|p| p.pads.clone());
+    assert_eq!(
+        paste.map(|p| (p.surface_pads, p.without_paste)),
+        Some((0, 0))
+    );
 }
 
 /// PV-STAT-23.3: a file can draw the land of a hole twice. Neither is then without a hole.

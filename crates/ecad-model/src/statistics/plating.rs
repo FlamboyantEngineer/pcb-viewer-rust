@@ -21,16 +21,42 @@ const ROUNDING: f64 = 1e-6;
 pub(super) struct Section {
     /// The area with a stack of its own, by index. `None` for the stack of the board.
     pub region: Option<usize>,
-    /// The board there. `None` without an outline.
-    pub area: Option<Region>,
+    place: Place,
+}
+
+/// Where a section is.
+enum Place {
+    /// A part of a board with an outline.
+    Board(Region),
+    /// An area with a stack of its own on a board without an outline.
+    Inside(Region),
+    /// The rest of a board without an outline: all but the areas with a stack of their own.
+    Outside(Region),
 }
 
 impl Section {
-    /// The part of an area in this section, without overlaps.
+    /// All of the board with its own stack.
+    pub fn whole(measured: &Measurements<'_>) -> Self {
+        let board = measured.board.clone();
+        Self {
+            region: None,
+            place: board.map_or_else(|| Place::Outside(Region::default()), Place::Board),
+        }
+    }
+
+    /// The board there. `None` without an outline.
+    pub fn board(&self) -> Option<&Region> {
+        match &self.place {
+            Place::Board(area) => Some(area),
+            Place::Inside(_) | Place::Outside(_) => None,
+        }
+    }
+
+    /// The part of an area in this section, without overlaps. Each place is in one section.
     pub fn clip(&self, region: &Region) -> Region {
-        match &self.area {
-            Some(area) => region.within(area),
-            None => region.as_merged().into_owned(),
+        match &self.place {
+            Place::Board(area) | Place::Inside(area) => region.within(area),
+            Place::Outside(others) => region.clone().less(others).merged(),
         }
     }
 }
@@ -377,23 +403,36 @@ impl Plated {
 
 /// The areas with a stack of their own, after the rest of the board.
 fn sections(measured: &Measurements<'_>) -> Vec<Section> {
-    let mut rest = measured.board.clone();
+    let mut rest = Section::whole(measured).place;
     let mut out = Vec::new();
     for (i, region) in solids::regional_stacks(measured.source) {
         let own = Region::polygon(&region.polygon, measured.options.tolerance);
+        // Of areas that overlap the first one has the place.
+        let (place, left) = match rest {
+            Place::Board(board) => (
+                Place::Board(board.within(&own)),
+                Place::Board(board.less(&own).merged()),
+            ),
+            Place::Inside(others) | Place::Outside(others) => {
+                let mut taken = others.clone();
+                taken.add(own.clone());
+                (
+                    Place::Inside(own.less(&others)),
+                    Place::Outside(taken.merged()),
+                )
+            }
+        };
         out.push(Section {
             region: Some(i),
-            area: rest.as_ref().map(|r| r.within(&own)),
+            place,
         });
-        rest = rest.map(|r| r.less(&own).merged());
+        rest = left;
     }
-    out.insert(
-        0,
-        Section {
-            region: None,
-            area: rest,
-        },
-    );
+    let of_board = Section {
+        region: None,
+        place: rest,
+    };
+    out.insert(0, of_board);
     out
 }
 
@@ -405,9 +444,10 @@ fn foil(
     is_uniform: bool,
 ) -> Option<Region> {
     let copper = measured.copper_area(layer)?;
-    let own = match section.area.as_ref().filter(|_| !is_uniform) {
-        Some(area) => copper.within(area),
-        None => copper.clone(),
+    let own = if is_uniform {
+        copper.clone()
+    } else {
+        section.clip(copper)
     };
     let covered = measured.covered_holes(layer);
     if covered.is_empty() {

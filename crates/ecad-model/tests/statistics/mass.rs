@@ -3,8 +3,8 @@
 use ecad_model::Board;
 use ecad_model::Owner;
 use ecad_model::board::{
-    BoardText, Drill, EdgeContour, Hole, HoleFill, Pad, PadKind, PlatedEdge, StackRegion, Track,
-    Via, ViaMask, ViaProtection, Zone,
+    BoardText, Drill, EdgeContour, Graphic, Hole, HoleFill, Net, Pad, PadKind, PlatedEdge,
+    StackRegion, Track, Via, ViaMask, ViaProtection, Zone,
 };
 use ecad_model::fabrication::{DiameterBasis, Evidence, HoleFunction, HoleRecord};
 use ecad_model::geometry::{Polygon, Shape, Text, mm};
@@ -16,7 +16,7 @@ use ecad_model::statistics::mass::{
 };
 use ecad_model::statistics::{DetailOptions, Measurements, Provenance, StatisticsOptions};
 
-use crate::common::{BOTTOM, MASK, TOP, at, disc, entry, land, rect, round_hole};
+use crate::common::{BOTTOM, MASK, TOP, area, at, disc, entry, land, rect, round_hole};
 
 /// A dielectric of 2 g/cm³ and 1 J/(g·K).
 fn laminate(thickness: f64) -> StackEntry {
@@ -1476,4 +1476,160 @@ fn a_depth_from_the_thickness_of_the_board_is_inferred() {
     assert_eq!(known(&b), Provenance::Inferred);
     b.fabrication.thickness = Some(mm(1.2));
     assert_eq!(known(&b), Provenance::Stated);
+}
+
+/// PV-STAT-8.1, 21.1: without an outline too, each place has the copper of one stack.
+#[test]
+fn copper_counts_once_over_areas_with_their_own_stack() {
+    let mut b = board();
+    b.graphics.push(area(TOP, rect(10.0, 0.0, 20.0, 10.0)));
+    b.vias.push(Via::new(at(27.0, 5.0), mm(0.8), mm(0.4)));
+    b.plating.hole_wall = Some(mm(0.02));
+    // The two areas share 2 mm by 10 mm, which the first one has.
+    for x in [25.0, 22.0] {
+        b.stack_regions.push(StackRegion {
+            name: format!("Tail {x}"),
+            stack_name: "Flex".to_owned(),
+            is_flex: true,
+            polygon: Polygon::simple(rect(x, 0.0, 5.0, 10.0)),
+            layers: vec![foil(TOP, 0.1), laminate(0.2), foil(BOTTOM, 0.1)],
+            materials: Vec::new(),
+            top: mm(0.3),
+            bottom: mm(-0.1),
+        });
+    }
+    let found = [b.outlines.clone(), Vec::new()].map(|outlines| {
+        b.outlines = outlines;
+        let options = StatisticsOptions::default();
+        let measured = Measurements::new(&b, &options);
+        let m = measured.mass(&DetailOptions::default());
+        let rows = m.layers.iter();
+        let rows = rows.filter(|l| l.part == MassPart::Copper && l.layer == Some(TOP));
+        let areas: Vec<f64> = rows.map(|l| l.area_mm2.unwrap()).collect();
+        let whole = measured.summary().copper[0].surface.unwrap().covered_mm2;
+        near(areas.iter().sum::<f64>(), whole);
+        (areas, m.copper)
+    });
+    let [(with, copper), (without, same)] = found;
+    assert_eq!(with.len(), 3);
+    for (a, b) in with.iter().zip(&without) {
+        near(*a, *b);
+    }
+    near(copper.layers_mm3, same.layers_mm3.unwrap());
+    near(copper.interconnects_mm3, same.interconnects_mm3.unwrap());
+}
+
+/// PV-STAT-5.6, 13.6, 21.4, 21.10, 22.5: a foil and its plating are one layer: for the depth of a hole, for the copper of its net, for
+/// the finish on it and for what fills the space beside it.
+#[test]
+fn a_foil_and_its_plating_are_one_layer() {
+    let inner = Layer::Copper(1);
+    let single = vec![
+        foil(TOP, 0.05),
+        laminate(0.5),
+        foil(inner, 0.05),
+        laminate(0.5),
+        foil(BOTTOM, 0.05),
+    ];
+    let double = vec![
+        foil(TOP, 0.03),
+        foil(TOP, 0.02),
+        laminate(0.5),
+        foil(inner, 0.03),
+        foil(inner, 0.02),
+        laminate(0.5),
+        foil(BOTTOM, 0.02),
+        foil(BOTTOM, 0.03),
+    ];
+    let mut b = Board {
+        copper_layer_count: 3,
+        ..coated()
+    };
+    b.plating.hole_wall = Some(mm(0.02));
+    b.nets.push(Net {
+        name: "A".to_owned(),
+        class: None,
+        classes: Vec::new(),
+    });
+    b.pads[0].net = Some(0);
+    for layer in [TOP, inner, BOTTOM] {
+        b.graphics.push(Graphic {
+            net: Some(0),
+            ..area(layer, rect(12.0, 2.0, 4.0, 4.0))
+        });
+    }
+    b.graphics.push(area(
+        Layer::SolderMask(Side::Bottom),
+        rect(12.0, 2.0, 4.0, 4.0),
+    ));
+    b.finish_layers[1] = b.finish_layers[0].clone();
+    let mut via = Via::new(at(14.0, 4.0), mm(0.8), mm(0.4));
+    via.net = Some(0);
+    b.vias.push(via);
+    let found = [single, double].map(|stack| {
+        b.stackup = stack;
+        let options = StatisticsOptions::default();
+        let measured = Measurements::new(&b, &options);
+        let details = DetailOptions::default();
+        let [m, d, n, c] = [
+            measured.mass(&details).copper.layers_mm3,
+            measured.drilling(&details).depth_mm.map(|d| d.max),
+            measured.networks(&details).nets[0].layer_copper_mm3,
+            measured.construction(&details).stack.unwrap().structural_mm,
+        ];
+        near(d, c.unwrap());
+        near(n, m.unwrap());
+        let m = measured.mass(&details);
+        let finishes = m
+            .layers
+            .iter()
+            .filter(|l| l.part == MassPart::SurfaceFinish);
+        let heights: Vec<f64> = finishes.map(|l| l.center_mm.unwrap()[2]).collect();
+        let gap = m.layers.iter().filter(|l| l.part == MassPart::GapFill);
+        let gap: f64 = gap.map(|l| l.volume_mm3.unwrap()).sum();
+        (heights, gap, m.volume_mm3.unwrap())
+    });
+    let [one, two] = found;
+    assert_eq!((one.0.len(), two.0.len()), (2, 2));
+    for (a, b) in one.0.iter().zip(&two.0) {
+        close(*a, *b);
+    }
+    near(one.1, two.1);
+    near(one.2, two.2);
+}
+
+/// PV-STAT-21.5: a specific heat with a separator in its number is not read as a smaller one.
+#[test]
+fn a_specific_heat_with_a_separator_is_unknown() {
+    let heat = |value: &str| {
+        let mut b = board();
+        let other = &mut b.stackup[1].properties.other;
+        other.insert("SpecificHeat".to_owned(), value.to_owned());
+        row(&mass(&b), MassPart::Dielectric).specific_heat_j_gk
+    };
+    for odd in [
+        "1,100 J/(kg·K)",
+        "1 100 J/(kg·K)",
+        "1'100 J/(kg·K)",
+        "1,1 J/(g·K)",
+        "~950 J/(kg·K)",
+    ] {
+        assert_eq!(heat(odd), None, "{odd}");
+    }
+    for plain in [
+        "1100 J/(kg·K)",
+        "1100 J kg-1 K-1",
+        "1.1 J/(g·K)",
+        "1.1 kJ/(kg·K)",
+    ] {
+        close(heat(plain), 1.1);
+    }
+}
+
+/// PV-STAT-21.3: no copper in holes is 0 and not -0, which would be printed with its sign.
+#[test]
+fn nothing_between_the_layers_has_no_sign() {
+    let copper = mass(&board()).copper;
+    assert_eq!(copper.interconnects_mm3, Some(0.0));
+    assert!(copper.interconnects_mm3.unwrap().is_sign_positive());
 }
