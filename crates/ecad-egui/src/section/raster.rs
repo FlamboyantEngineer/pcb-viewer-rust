@@ -2,6 +2,7 @@
 
 use ecad_field::geometry::{V3, add, scaled};
 use ecad_field::{ColorScale, Ink};
+use ecad_model::plane2d;
 use egui::{Color32, ColorImage, Rect};
 
 use super::view::AWAY;
@@ -68,10 +69,21 @@ pub(super) fn picture(
             continue;
         };
         let samples = &b.part().samples;
+        let grid = if let SurfaceSamples::Grid { grid, .. } = samples {
+            let corners = grid.outline().map(|p| grid.locate(p).0);
+            Some((grid, plane2d::bounds(corners)))
+        } else {
+            None
+        };
         for (n, pixel) in pixels.iter_mut().enumerate() {
             let at = [n % size[0], n / size[0]];
             let p = place([0, 1].map(|j| (at[j] as f32 + 0.5) / size[j] as f32));
-            let reading = if let SurfaceSamples::Grid { .. } = samples {
+            let reading = if let Some((grid, [low, high])) = &grid {
+                // Beside the grid nothing is missing.
+                let here = grid.locate(p).0;
+                if (0..2).any(|k| here[k] < low[k] || here[k] > high[k]) {
+                    continue;
+                }
                 // The samples themselves, whose edge is that of the surface: a volume can take long
                 // to answer.
                 samples.read(on.mesh, 0, [0.0; 3], p, scale).0
@@ -175,6 +187,7 @@ mod tests {
         let image = picture_of(gaps, &plane, &camera);
         assert_eq!(at(&image, &camera, hole), magenta);
         assert_eq!(at(&image, &camera, [1.0, 1.0]), Color32::TRANSPARENT);
+        assert_eq!(at(&image, &camera, outside), Color32::TRANSPARENT);
 
         // Of triangles, with nothing beside them.
         let corners = [[0.0, 0.0], [4.0, 0.0], [0.0, 3.0]].map(|c| plane.point(c));

@@ -207,6 +207,10 @@ impl SectionView {
         ];
         let corners = boxes.into_iter().flatten().flat_map(|(a, b)| [a, b]);
         let out = ecad_draw::Bounds::of(corners.map(single));
+        if out.is_empty() {
+            // The first frame with something in the plane fits it.
+            return;
+        }
         self.camera = Camera2d::default();
         // Room for the names of the axes and the bar.
         self.camera
