@@ -7,7 +7,7 @@ use ecad_model::geometry::{Contour, Polygon, Shape, Size, Stroke, Text, mm};
 use ecad_model::layer::{Layer, Side};
 use ecad_model::schematic::{
     Field, FieldRole, LabelKind, NetLabel, Pin, PinStack, SchSymbol, Schematic, Sheet,
-    SheetInstance,
+    SheetInstance, SimProbe, SimProbeKind,
 };
 use ecad_model::{Design, Owner, Point};
 use ecad_project::{DesignIndex, Named, Project, compare_footprints};
@@ -64,6 +64,15 @@ fn schematic() -> Schematic {
     let sheet = Sheet {
         symbols: vec![symbol],
         labels: vec![label],
+        probes: vec![SimProbe {
+            kind: SimProbeKind::Current,
+            position: Point::ZERO,
+            name: "ISENSE".into(),
+            value: String::new(),
+            color: None,
+            inactive: false,
+            uid: None,
+        }],
         ..Sheet::default()
     };
     let instance = |path: &str| SheetInstance {
@@ -103,6 +112,8 @@ fn objects_of_a_sheet_are_named_as_they_are_read() {
             "U1 · Pin 5",
         ]
     );
+    let probe = named(0, Owner::Probe(0));
+    assert_eq!(probe.as_deref(), Some("Current probe ISENSE"));
     // The number of the pin itself is there for a program.
     let second = index.describe_sheet(schematic, 0, Owner::Pin { symbol: 0, pin: 1 });
     assert!(matches!(second, Some(Named::PinStack { number: "2", .. })));

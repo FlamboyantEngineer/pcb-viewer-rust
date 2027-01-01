@@ -126,6 +126,10 @@ in `ecad_project::codes`.
   `Display`, as a text: `R1 · Pad 3`, `U1 · Pin 3 · Pad 8` for a pin with another pad number, `U1 · Pins 1, 2` for pins that
   are drawn as one, `R1 · Value: 10k`, the net of copper and wires, the text of a label. A sheet that is used
   several times gives the designator of the use that is looked at.
+- **7.7** `place_signal` puts a probe (PV-SCH-7.5) where a signal of a circuit simulation is: `V(/out)` on the longest piece
+  of wire of its net on the first sheet that has it, `I(Q1:C)` on a pin, by number, name or the node that the field
+  `Sim.Pins` gives it, and `P(R1)` on a part. Names match without regard to case, with `_` for brackets, and with the letter
+  that SPICE may have in front of a designator.
 
 ## PV-PRJ-8 Comparing designs
 

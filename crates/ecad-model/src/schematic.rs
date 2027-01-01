@@ -750,6 +750,84 @@ pub struct Sheet {
         serde(default, skip_serializing_if = "Vec::is_empty")
     )]
     pub areas: Vec<SchArea>,
+    /// Probes of a circuit simulation: places where a signal is measured or shown. Altium has them as objects of the
+    /// sheet. KiCad saves only the names of its plotted signals, so a host places them.
+    #[cfg_attr(
+        feature = "serde",
+        serde(default, skip_serializing_if = "Vec::is_empty")
+    )]
+    pub probes: Vec<SimProbe>,
+}
+
+/// A probe of a circuit simulation on a sheet.
+#[derive(Debug, Clone, PartialEq)]
+#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
+pub struct SimProbe {
+    /// What it measures.
+    pub kind: SimProbeKind,
+    /// The point that it touches: on a wire for a voltage, on a pin for a current.
+    pub position: Point,
+    /// The name that is shown. Empty when it has none.
+    #[cfg_attr(
+        feature = "serde",
+        serde(default, skip_serializing_if = "String::is_empty")
+    )]
+    pub name: String,
+    /// The value that is shown behind the name, such as `3.3 V`. Empty when there is none.
+    #[cfg_attr(
+        feature = "serde",
+        serde(default, skip_serializing_if = "String::is_empty")
+    )]
+    pub value: String,
+    /// The colour of the probe and of its curve. `None` for the one of the drawing's theme.
+    #[cfg_attr(
+        feature = "serde",
+        serde(default, skip_serializing_if = "Option::is_none")
+    )]
+    pub color: Option<Color>,
+    /// Whether the simulation leaves it out. It is drawn faded.
+    #[cfg_attr(
+        feature = "serde",
+        serde(default, skip_serializing_if = "std::ops::Not::not")
+    )]
+    pub inactive: bool,
+    /// Identifier in the source file, if any.
+    #[cfg_attr(
+        feature = "serde",
+        serde(default, skip_serializing_if = "Option::is_none")
+    )]
+    pub uid: Option<String>,
+}
+
+/// What a [`SimProbe`] measures.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
+#[cfg_attr(feature = "serde", serde(rename_all = "snake_case"))]
+pub enum SimProbeKind {
+    /// The voltage of a net.
+    #[default]
+    Voltage,
+    /// The current into a pin.
+    Current,
+    /// The power of a part.
+    Power,
+    /// The positive side of a voltage between two nets.
+    DifferencePlus,
+    /// The negative side of a voltage between two nets.
+    DifferenceMinus,
+}
+
+impl SimProbeKind {
+    /// The sign that is drawn for it: `V`, `I`, `P`, `V+` or `V-`.
+    pub fn sign(self) -> &'static str {
+        match self {
+            Self::Voltage => "V",
+            Self::Current => "I",
+            Self::Power => "P",
+            Self::DifferencePlus => "V+",
+            Self::DifferenceMinus => "V-",
+        }
+    }
 }
 
 /// One use of a sheet as a page of the printed schematic, for [`Sheet::instance_pages`].
@@ -1020,6 +1098,9 @@ impl Sheet {
         for h in &self.hyperlinks {
             b.include(h.text.position);
         }
+        for p in &self.probes {
+            b.include(p.position);
+        }
         for a in &self.areas {
             b.union(&a.graphic.shape.bbox());
         }
@@ -1150,6 +1231,12 @@ pub struct SchSymbol {
     pub exclude_from_bom: bool,
     /// Excluded from the board.
     pub exclude_from_board: bool,
+    /// Left out of a circuit simulation.
+    #[cfg_attr(
+        feature = "serde",
+        serde(default, skip_serializing_if = "std::ops::Not::not")
+    )]
+    pub exclude_from_simulation: bool,
     /// Do not populate.
     pub do_not_populate: bool,
     /// Stable identifier from the source file, if any.

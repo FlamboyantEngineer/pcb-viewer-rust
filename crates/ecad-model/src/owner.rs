@@ -62,6 +62,8 @@ pub enum Owner {
     /// A text of a board, by index in `Board::texts`. A text of a footprint is drawn as part of
     /// its [`Owner::Component`].
     Text(usize),
+    /// A probe of a circuit simulation, by index in `Sheet::probes`.
+    Probe(usize),
 }
 
 /// The kind of object an [`Owner`] names.
@@ -100,6 +102,8 @@ pub enum OwnerKind {
     Graphic,
     /// [`Owner::Text`].
     Text,
+    /// [`Owner::Probe`].
+    Probe,
 }
 
 impl OwnerKind {
@@ -122,6 +126,7 @@ impl OwnerKind {
             OwnerKind::Hole => "hole",
             OwnerKind::Graphic => "graphic",
             OwnerKind::Text => "text",
+            OwnerKind::Probe => "probe",
         }
     }
 }
@@ -186,6 +191,7 @@ impl Owner {
             Owner::Hole(_) => OwnerKind::Hole,
             Owner::Graphic(_) => OwnerKind::Graphic,
             Owner::Text(_) => OwnerKind::Text,
+            Owner::Probe(_) => OwnerKind::Probe,
         }
     }
 
@@ -231,6 +237,7 @@ impl fmt::Display for Owner {
             | Owner::Zone(i)
             | Owner::Symbol(i)
             | Owner::Label(i)
+            | Owner::Probe(i)
             | Owner::Wire(i)
             | Owner::SheetSymbol(i)
             | Owner::StackLayer(i)
@@ -283,6 +290,7 @@ impl FromStr for Owner {
             ("field", &[symbol, field]) => Owner::Field { symbol, field },
             ("pin", &[symbol, pin]) => Owner::Pin { symbol, pin },
             ("label", &[i]) => Owner::Label(i),
+            ("probe", &[i]) => Owner::Probe(i),
             ("wire", &[i]) => Owner::Wire(i),
             ("sheet_symbol", &[i]) => Owner::SheetSymbol(i),
             ("sheet_pin", &[sheet, pin]) => Owner::SheetPin { sheet, pin },
@@ -329,6 +337,7 @@ mod tests {
             Owner::Field { symbol, field: 8 },
             Owner::Pin { symbol, pin: 7 },
             Owner::Label(9),
+            Owner::Probe(3),
             Owner::Wire(10),
             Owner::SheetSymbol(sheet),
             Owner::SheetPin { sheet, pin: 2 },

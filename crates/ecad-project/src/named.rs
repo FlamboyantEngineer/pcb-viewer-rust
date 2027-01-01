@@ -3,7 +3,7 @@
 use std::borrow::Cow;
 use std::fmt;
 
-use ecad_model::schematic::{FieldRole, Schematic};
+use ecad_model::schematic::{FieldRole, Schematic, SimProbeKind};
 use ecad_model::{Board, Owner};
 #[cfg(feature = "serde")]
 use serde::Serialize;
@@ -61,6 +61,13 @@ pub enum Named<'a> {
         /// Its name.
         net: &'a str,
     },
+    /// A probe of a circuit simulation: `Voltage probe OUT`.
+    Probe {
+        /// What it measures.
+        measures: SimProbeKind,
+        /// Its name, which can be empty.
+        name: &'a str,
+    },
     /// What a label, a port or an entry of a sheet symbol says.
     Label {
         /// Its text.
@@ -86,6 +93,21 @@ impl fmt::Display for Named<'_> {
             }
             Self::Field { part, name, value } => write!(f, "{part} · {name}: {value}"),
             Self::Net { net } => f.write_str(net),
+            Self::Probe { measures, name } => {
+                let what = match measures {
+                    SimProbeKind::Voltage => "Voltage",
+                    SimProbeKind::Current => "Current",
+                    SimProbeKind::Power => "Power",
+                    SimProbeKind::DifferencePlus => "Positive voltage",
+                    SimProbeKind::DifferenceMinus => "Negative voltage",
+                };
+                write!(f, "{what} probe")?;
+                if name.is_empty() {
+                    Ok(())
+                } else {
+                    write!(f, " {name}")
+                }
+            }
             Self::Label { text } => f.write_str(text),
         }
     }
@@ -175,6 +197,13 @@ impl DesignIndex {
             Owner::Label(label) => {
                 let text = &sheet.labels.get(label)?.text.text;
                 Some(Named::Label { text })
+            }
+            Owner::Probe(probe) => {
+                let probe = sheet.probes.get(probe)?;
+                Some(Named::Probe {
+                    measures: probe.kind,
+                    name: &probe.name,
+                })
             }
             Owner::SheetPin { sheet: at, pin } => {
                 let text = &sheet.sheet_symbols.get(at)?.pins.get(pin)?.text.text;

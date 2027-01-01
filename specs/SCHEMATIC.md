@@ -130,6 +130,8 @@ Sources: `crates/ecad-model/src/schematic.rs`. Tests: the test module in that fi
   opacity. Opacity that is not finite counts as 1, the rest is clamped to 0 to 1.
 - **7.4** `Schematic::labels_name_nets_before_power`, `ports_name_nets` and `higher_level_names_win`
   carry the source's net naming options (PV-NET-3).
+- **7.5** `Sheet::probes` are the probes of a circuit simulation: what each measures, its point, name, shown value and
+  colour, and whether the simulation leaves it out. `SchSymbol::exclude_from_simulation` is the same for a part.
 
 ## Known gaps
 
