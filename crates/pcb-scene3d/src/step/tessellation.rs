@@ -1,16 +1,18 @@
 //! Resource bounds for STEP trimming. Keep the CAD kernel's analytic surfaces
 //! and trim topology, but sample splines with finite budgets in each direction.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::f64::consts::TAU;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 
 use super::cone;
 use super::geometry::{Cone, Conic, Curve, ElementarySurface, StepSurface, SweptCurve};
-use super::normalize_spline_domain;
+use super::shell::Repeats;
+use super::{MAX_TRIANGLES, normalize_spline_domain};
+use crate::loaders::ModelError;
 use truck_geometry::prelude::{BSplineSurface, KnotVec, Processor, RevolutedCurve};
 use truck_meshalgo::prelude::*;
-use truck_topology::compress::{CompressedFace, CompressedShell};
+use truck_topology::compress::{CompressedEdge, CompressedFace, CompressedShell};
 
 type Range = (f64, f64);
 
@@ -21,6 +23,8 @@ const MAX_COORDINATE_MM: f64 = 1e6;
 /// Most chords of a full circle, and the finest tolerance of a sphere or torus in radii: either
 /// only matters for radii of metres.
 const MAX_CHORDS: f64 = 4096.0;
+/// Points of an edge that do not count as repeated: no spline has more, and only circles of some decimetres do.
+const USUAL_CHORDS: usize = 257;
 const MIN_RELATIVE_TOLERANCE: f64 = 1e-5;
 
 /// The mesh of a shell before its faces are placed.
@@ -37,11 +41,16 @@ pub(super) struct Kept {
 
 /// Makes a shell safe to mesh, and gives its remaining faces. `mm_per_unit` is
 /// the largest scale it is drawn at.
+///
+/// # Errors
+///
+/// [`ModelError::TooLarge`] when the edges of the file have too many chords.
 pub(super) fn prepare(
     mut shell: CompressedShell<Point3, Curve, StepSurface>,
     tol: f64,
     mm_per_unit: f64,
-) -> (CompressedShell<Point3, Curve, Surface>, Vec<Kept>) {
+    repeats: &mut Repeats,
+) -> Result<(CompressedShell<Point3, Curve, Surface>, Vec<Kept>), ModelError> {
     for edge in &mut shell.edges {
         let range = match &edge.curve {
             Curve::Conic(_) => Some(edge.curve.range_tuple()),
@@ -49,6 +58,7 @@ pub(super) fn prepare(
         };
         if let Some(range) = range {
             let samples = profile(&edge.curve, range, tol);
+            repeats.spend(samples.len().saturating_sub(USUAL_CHORDS))?;
             let points: Vec<_> = samples.into_iter().map(|t| edge.curve.subs(t)).collect();
             // Never feed a non-finite spline into recursive subdivision. If a
             // corrupt edge has no valid representation, join its STEP vertices.
@@ -109,53 +119,155 @@ pub(super) fn prepare(
             })
         })
         .collect();
-    (
-        CompressedShell {
-            vertices: shell.vertices,
-            edges: shell.edges,
-            faces,
+    let shell = CompressedShell {
+        vertices: shell.vertices,
+        edges: shell.edges,
+        faces,
+    };
+    Ok((shell, kept))
+}
+
+/// Triangles that the faces meshed at once may come to. Larger shells are meshed in parts, so that one with too many is
+/// given up before all of it is held.
+const BATCH: usize = 1_000_000;
+
+/// How many points a curve of a shell from [`prepare`] has.
+pub(super) fn chords(curve: &Curve) -> usize {
+    match curve {
+        Curve::Polyline(line) => line.len(),
+        _ => 2,
+    }
+}
+
+/// About the most triangles that a face from [`prepare`] can have.
+fn most_triangles(
+    face: &CompressedFace<Surface>,
+    edges: &[CompressedEdge<Curve>],
+    tol: f64,
+) -> usize {
+    let outline = face.boundaries.iter().flatten();
+    let outline: usize = outline.map(|e| chords(&edges[e.index].curve)).sum();
+    let inside = match &face.surface.0 {
+        // No more than 64 parts each way.
+        StepSurface::BSplineSurface(_) | StepSurface::NurbsSurface(_) => 2 * 64 * 64,
+        StepSurface::ElementarySurface(e) => match e.as_ref() {
+            ElementarySurface::Sphere(_) | ElementarySurface::Torus(_) => face.surface.grid(tol),
+            ElementarySurface::Plane(_)
+            | ElementarySurface::Cylinder(_)
+            | ElementarySurface::Cone(_) => 0,
         },
-        kept,
-    )
+        StepSurface::SweptCurve(s) => match s.as_ref() {
+            SweptCurve::Extruded(_) => 0,
+            SweptCurve::Revolved(_) => face.surface.grid(tol),
+        },
+    };
+    outline.saturating_add(inside)
 }
 
 /// Meshes a shell from [`prepare`]. The kernel panics on some faces; where panics unwind such a
 /// face gets no mesh and the others keep theirs.
-pub(super) fn mesh(shell: CompressedShell<Point3, Curve, Surface>, tol: f64) -> Option<Meshed> {
+///
+/// # Errors
+///
+/// [`ModelError::TooLarge`] for more triangles than a file may have.
+pub(super) fn mesh(
+    shell: CompressedShell<Point3, Curve, Surface>,
+    tol: f64,
+) -> Result<Option<Meshed>, ModelError> {
+    mesh_within(shell, tol, BATCH, MAX_TRIANGLES)
+}
+
+/// [`mesh`] with other limits than [`BATCH`] and [`MAX_TRIANGLES`].
+fn mesh_within(
+    shell: CompressedShell<Point3, Curve, Surface>,
+    tol: f64,
+    batch: usize,
+    most: usize,
+) -> Result<Option<Meshed>, ModelError> {
     let guarded = |shell: &CompressedShell<Point3, Curve, Surface>| {
         catch_unwind(AssertUnwindSafe(|| shell.robust_triangulation(tol))).ok()
     };
-    if let Some(meshed) = guarded(&shell) {
-        return Some(meshed);
-    }
-    // Which face it was is not known: mesh each with its own edges.
-    let faces = shell.faces.iter().map(|face| {
-        let mut face = face.clone();
-        let mut edges = Vec::new();
-        for edge in face.boundaries.iter_mut().flatten() {
-            edges.push(shell.edges[edge.index].clone());
-            edge.index = edges.len() - 1;
+    let size = |f| {
+        let size = || most_triangles(f, &shell.edges, tol);
+        catch_unwind(AssertUnwindSafe(size)).unwrap_or(batch)
+    };
+    let mut sizes: Vec<usize> = shell.faces.iter().map(size).collect();
+    if sizes.iter().fold(0, |sum: usize, n| sum.saturating_add(*n)) <= batch {
+        if let Some(meshed) = guarded(&shell) {
+            return Ok(Some(meshed));
         }
-        let single = CompressedShell {
+        // Which face it was is not known: mesh each alone.
+        sizes.fill(batch);
+    }
+    let CompressedShell {
+        vertices,
+        edges,
+        faces,
+    } = shell;
+    // Some faces with their own edges. What follows needs only the surface of each.
+    let meshed = |faces: &[CompressedFace<Surface>]| {
+        let mut places = HashMap::new();
+        let mut own = Vec::new();
+        let mut faces = faces.to_vec();
+        for edge in faces.iter_mut().flat_map(|f| &mut f.boundaries).flatten() {
+            edge.index = *places.entry(edge.index).or_insert_with(|| {
+                own.push(edges[edge.index].clone());
+                own.len() - 1
+            });
+        }
+        let part = CompressedShell {
             vertices: Vec::new(),
-            edges,
-            faces: vec![face.clone()],
+            edges: own,
+            faces,
         };
-        CompressedFace {
+        guarded(&part).map(|m| m.faces.into_iter().map(|f| f.surface).collect::<Vec<_>>())
+    };
+    let mut surfaces = Vec::with_capacity(faces.len());
+    let mut triangles = 0;
+    let (mut left, mut sizes) = (faces.as_slice(), sizes.as_slice());
+    while !left.is_empty() {
+        let mut sum = 0_usize;
+        let fits = sizes.iter().take_while(|n| {
+            sum = sum.saturating_add(**n);
+            sum <= batch
+        });
+        let part;
+        let taken = fits.count().max(1);
+        (part, left) = left.split_at(taken);
+        sizes = &sizes[taken..];
+        let made = meshed(part).unwrap_or_else(|| {
+            let alone = |f| {
+                meshed(std::slice::from_ref(f))
+                    .and_then(|mut m| m.pop())
+                    .flatten()
+            };
+            part.iter().map(alone).collect()
+        });
+        let counts = made
+            .iter()
+            .flatten()
+            .map(|m| m.faces().triangle_iter().count());
+        triangles += counts.sum::<usize>();
+        if triangles > most {
+            return Err(ModelError::TooLarge("triangles"));
+        }
+        surfaces.extend(made);
+    }
+    let faces = faces
+        .into_iter()
+        .zip(surfaces)
+        .map(|(face, surface)| CompressedFace {
             boundaries: Vec::new(),
             orientation: face.orientation,
-            surface: guarded(&single)
-                .and_then(|mut m| m.faces.pop())
-                .and_then(|f| f.surface),
-        }
-    });
+            surface,
+        });
     let faces = faces.collect();
     let edges = guarded(&CompressedShell {
-        vertices: shell.vertices,
-        edges: shell.edges,
+        vertices,
+        edges,
         faces: Vec::new(),
-    })?;
-    Some(CompressedShell { faces, ..edges })
+    });
+    Ok(edges.map(|edges| CompressedShell { faces, ..edges }))
 }
 
 /// Whether a sphere or torus has a radius to mesh by.
@@ -322,6 +434,15 @@ impl Surface {
             },
             _ => None,
         }
+    }
+
+    /// Twice the places of the grid over all of the surface, which are its most triangles. 0 where it has no end.
+    fn grid(&self, tol: f64) -> usize {
+        let (Some(u), Some(v)) = self.try_range_tuple() else {
+            return 0;
+        };
+        let (us, vs) = self.parameter_division((u, v), tol);
+        us.len().saturating_mul(vs.len()).saturating_mul(2)
     }
 
     fn spline(&self) -> bool {
@@ -506,7 +627,6 @@ impl ParametricSurface3D for Surface {
 mod tests {
     use super::*;
     use truck_geometry::prelude::{BSplineCurve, NurbsCurve, NurbsSurface, Plane};
-    use truck_topology::compress::CompressedEdge;
 
     fn plane() -> StepSurface {
         StepSurface::ElementarySurface(Box::new(ElementarySurface::Plane(Plane::new(
@@ -551,7 +671,7 @@ mod tests {
                 },
             ],
         };
-        let (safe, kept) = prepare(shell, 0.01, 1.0);
+        let (safe, kept) = prepare(shell, 0.01, 1.0, &mut Repeats::new()).unwrap();
         assert!(matches!(
             kept[..],
             [Kept {
@@ -578,6 +698,47 @@ mod tests {
                 .count()
                 >= 14
         );
+    }
+
+    /// PV-MOD-6.1: a shell is meshed in parts, so that too many triangles are never there at once.
+    #[test]
+    fn a_shell_in_parts_has_the_same_triangles() {
+        let corners = [(0., 0.), (4., 0.), (4., 3.), (0., 3.)].map(|(x, y)| Point3::new(x, y, 0.));
+        let edge = |a: usize, b: usize| CompressedEdge {
+            vertices: (a, b),
+            curve: Curve::Polyline(vec![corners[a], corners[b]].into()),
+        };
+        let face = |edges: [(usize, bool); 3]| CompressedFace {
+            boundaries: vec![edges.map(Into::into).to_vec()],
+            orientation: true,
+            surface: Surface(plane(), 0.01),
+        };
+        let shell = CompressedShell {
+            vertices: corners.to_vec(),
+            edges: vec![edge(0, 1), edge(1, 2), edge(2, 0), edge(2, 3), edge(3, 0)],
+            faces: vec![
+                face([(0, true), (1, true), (2, true)]),
+                face([(2, false), (3, true), (4, true)]),
+            ],
+        };
+        let mesh = |batch, most| mesh_within(shell.clone(), 0.01, batch, most);
+        let points = |meshed: Meshed| {
+            let faces = meshed.faces.iter().map(|f| {
+                let mesh = f.surface.as_ref().unwrap();
+                (
+                    mesh.positions().clone(),
+                    mesh.faces().triangle_iter().count(),
+                )
+            });
+            (faces.collect::<Vec<_>>(), meshed.edges.len())
+        };
+        let whole = points(mesh(1000, 2).unwrap().unwrap());
+        assert_eq!(whole.0.len(), 2);
+        for batch in [1, 6, 7] {
+            assert_eq!(points(mesh(batch, 2).unwrap().unwrap()), whole);
+            let refused = mesh(batch, 1).unwrap_err();
+            assert_eq!(refused, ModelError::TooLarge("triangles"));
+        }
     }
 
     #[test]
