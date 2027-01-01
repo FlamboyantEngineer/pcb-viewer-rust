@@ -509,6 +509,41 @@ fn copper_that_touches_is_0_apart() {
     close(length(found.creepage.as_ref()), 0.0, 0.0);
 }
 
+/// A hole from one layer to another.
+fn blind(x: f64, y: f64, diameter: f64, [from, to]: [Layer; 2]) -> Hole {
+    Hole {
+        span: Some(LayerSpan { from, to }),
+        ..hole(x, y, diameter)
+    }
+}
+
+/// The height from a face down to the foil in the middle, and to its far side.
+const DOWN: f64 = (BODY - FOIL) / 2.0;
+const THROUGH: f64 = DOWN + FOIL;
+
+/// The clearance and the creepage in [`Surroundings`] of the board alone.
+fn surrounded(board: &Board) -> [Option<f64>; 2] {
+    let mut all = Surroundings::new(&SpacingOptions::default());
+    let id = all.add_board(board, &rotate_y(30.0));
+    let [a, b] = [L, N].map(|net| SpacingEnd {
+        nets: vec![(id, net)],
+        ..SpacingEnd::default()
+    });
+    let found = all.between(&a, &b);
+    [found.clearance, found.creepage].map(|p| p.map(|p| p.length))
+}
+
+/// Both ways have a length, from one net to the other and back, and also in [`Surroundings`].
+#[track_caller]
+fn both_are(board: &Board, clearance: f64, creepage: f64, tolerance: f64) {
+    let found = spacing(board);
+    let all = surrounded(board);
+    close(length(found.clearance.as_ref()), clearance, tolerance);
+    close(length(found.creepage.as_ref()), creepage, tolerance);
+    close(all[0].expect("there is a clearance"), clearance, tolerance);
+    close(all[1].expect("there is a creepage"), creepage, tolerance);
+}
+
 /// PV-SPACE-3.6
 #[test]
 fn a_wider_bridge_never_makes_a_way_over_a_wide_opening_longer() {
@@ -556,4 +591,161 @@ fn a_wider_bridge_never_makes_a_way_over_a_wide_opening_longer() {
             }
         }
     }
+}
+
+/// PV-SPACE-3.6
+#[test]
+fn copper_in_the_walls_of_a_narrow_slot_is_as_far_apart_as_the_slot_is_wide() {
+    let mut board = with_inner(board());
+    board.zones = vec![
+        copper(L, INNER, [5.0, 8.0, 10.0, 12.0]),
+        copper(N, INNER, [10.5, 8.0, 20.0, 12.0]),
+    ];
+    let creepage = |board: &Board, bridged| {
+        let options = SpacingOptions {
+            bridged,
+            ..SpacingOptions::default()
+        };
+        let found = SpacingFinder::new(board, &options).between(L, N).unwrap();
+        length(found.creepage.as_ref())
+    };
+    board.cutouts = vec![rect(10.0, 2.0, 10.5, 18.0)];
+    close(creepage(&board, 1.0), 0.5, 1e-5);
+    assert!(
+        creepage(&board, 0.4) > 1.5,
+        "it goes over a face or around a wider one"
+    );
+}
+
+/// PV-SPACE-2.1, 3.3, 5.1
+#[test]
+fn a_plated_edge_counts_at_every_height_of_the_wall() {
+    let mut board = with_inner(board());
+    board.plated_edges = vec![PlatedEdge {
+        contour: EdgeContour::Outline(0),
+        part: Some([at(40.0, 0.0), at(40.0, 8.0)]),
+        net: Some(L),
+        span: LayerSpan::THROUGH,
+        thickness: Some(mm(0.025)),
+    }];
+    board.zones = vec![copper(N, INNER, [35.0, 8.5, 40.0, 15.0])];
+    both_are(&board, 0.5, 0.5, 1e-5);
+    let found = spacing(&board).creepage.unwrap();
+    assert_eq!(found.layers, [None, Some(INNER)]);
+    let level = |p: &[f64; 3]| (p[2] - found.points[0][2]).abs() < 1e-6;
+    assert!(found.points.iter().all(level), "{found:?}");
+}
+
+/// PV-SPACE-2.3, 3.9
+#[test]
+fn copper_in_the_walls_of_two_openings_has_ways_over_the_face_between() {
+    let mut board = with_inner(board());
+    board.zones = vec![
+        copper(L, INNER, [5.0, 5.0, 10.0, 15.0]),
+        copper(N, INNER, [12.0, 5.0, 20.0, 15.0]),
+    ];
+    board.holes = vec![hole(9.0, 10.0, 1.0), hole(13.0, 10.0, 1.0)];
+    both_are(&board, 3.0 + 2.0 * DOWN, 3.0 + 2.0 * DOWN, 3e-3);
+
+    // One at the edge of the board and the other in a hole.
+    board.zones = vec![
+        copper(L, INNER, [0.0, 5.0, 2.0, 15.0]),
+        copper(N, INNER, [3.0, 5.0, 20.0, 15.0]),
+    ];
+    board.holes = vec![hole(4.0, 10.0, 1.0)];
+    both_are(&board, 3.5 + 2.0 * DOWN, 3.5 + 2.0 * DOWN, 3e-3);
+
+    // On the two sides of a tongue, which is shorter to go over than around.
+    board.outlines = vec![rect(0.0, 0.0, 40.0, 3.0)];
+    board.zones = vec![
+        copper(L, INNER, [20.0, 0.0, 22.0, 1.0]),
+        copper(N, INNER, [20.0, 2.0, 22.0, 3.0]),
+    ];
+    board.holes.clear();
+    both_are(&board, 3.0 + 2.0 * DOWN, 3.0 + 2.0 * DOWN, 3e-3);
+}
+
+/// PV-SPACE-2.3, 3.10
+#[test]
+fn a_hole_that_ends_inside_the_board_opens_inner_copper() {
+    let mut board = with_inner(board());
+    board.zones = vec![
+        copper(L, TOP, [5.0, 5.0, 10.0, 15.0]),
+        copper(N, INNER, [11.0, 5.0, 20.0, 15.0]),
+    ];
+    board.holes = vec![blind(12.5, 10.0, 1.0, [TOP, INNER])];
+    both_are(&board, 2.0 + DOWN, 2.0 + DOWN, 3e-3);
+    let layers = spacing(&board).clearance.unwrap().layers;
+    assert_eq!(layers, [Some(TOP), Some(INNER)]);
+
+    // From the other side it is the same, and copper on the top has to come around the edge.
+    board.holes = vec![blind(12.5, 10.0, 1.0, [INNER, BOTTOM])];
+    board.zones[0] = copper(L, BOTTOM, [5.0, 5.0, 10.0, 15.0]);
+    both_are(&board, 2.0 + DOWN, 2.0 + DOWN, 3e-3);
+
+    // One that is filled opens nothing.
+    board.holes[0].protection = ViaProtection {
+        filled: true,
+        ..ViaProtection::default()
+    };
+    let found = spacing(&board);
+    assert!(found.clearance.is_none() && found.creepage.is_none());
+}
+
+/// PV-SPACE-3.10
+#[test]
+fn creepage_goes_over_the_floor_of_a_groove_and_air_straight_over_it() {
+    let mut board = with_inner(board());
+    board.zones = vec![
+        copper(L, TOP, [5.0, 5.0, 10.0, 15.0]),
+        copper(N, TOP, [13.0, 5.0, 20.0, 15.0]),
+    ];
+    let groove = blind(11.5, 10.0, 1.0, [TOP, INNER]);
+    board.holes = vec![Hole {
+        drill: Drill {
+            slot_length: Some(mm(19.0)),
+            slot_rotation: 90.0,
+            ..groove.drill
+        },
+        ..groove
+    }];
+    both_are(&board, 3.0, 3.0 + 2.0 * THROUGH, 3e-3);
+}
+
+/// PV-SPACE-3.10
+#[test]
+fn a_hole_with_a_step_has_ways_over_the_step() {
+    let mut board = with_inner(board());
+    // 2 mm from each net to the wide part of 4 mm, which ends at the foil in the middle, around a hole of 2 mm.
+    board.zones = vec![
+        copper(L, TOP, [10.0, 9.0, 16.0, 11.0]),
+        copper(N, BOTTOM, [10.0, 9.0, 16.0, 11.0]),
+    ];
+    board.holes = vec![hole(20.0, 10.0, 2.0), blind(20.0, 10.0, 4.0, [TOP, INNER])];
+    let below = BODY - THROUGH;
+    // Down the wide wall, over the step of 1 mm and down the narrow wall to copper 3 mm from that.
+    let creepage = 2.0 + THROUGH + 1.0 + below + 3.0;
+    // Air cuts the corner between the two edges.
+    let clearance = 2.0 + 1.0_f64.hypot(THROUGH) + below + 3.0;
+    both_are(&board, clearance, creepage, 3e-3);
+}
+
+/// PV-SPACE-3.8
+#[test]
+fn a_narrow_trace_at_the_edge_is_found_beside_a_farther_one() {
+    let mut board = with_inner(board());
+    let trace = |net, y| copper(net, INNER, [0.0, y, 3.0, y + 0.05]);
+    board.zones = vec![
+        copper(L, INNER, [0.0, 2.0, 3.0, 3.0]),
+        trace(N, 3.53),
+        trace(N, 15.03),
+    ];
+    both_are(&board, 0.53, 0.53, 1e-5);
+    board.zones = vec![
+        trace(L, 2.01),
+        trace(L, 10.01),
+        trace(N, 10.52),
+        trace(N, 18.02),
+    ];
+    both_are(&board, 0.46, 0.46, 1e-5);
 }

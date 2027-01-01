@@ -45,6 +45,7 @@ mod over;
 mod plan;
 mod rim;
 mod skin;
+mod sleeve;
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -63,14 +64,14 @@ use crate::analysis::{AnalysisOptions, Origin};
 use crate::drills::{Bore, is_through};
 use crate::edges::{Band, SAME_LINE, segments};
 use crate::levels::Levels;
-use crate::mesh::{Mesh, Xy, ring_area};
+use crate::mesh::{Xy, ring_area, triangulated};
 use crate::nearest::{Soup, V3};
 use crate::regions::{Section, is_built};
 use crate::surface::{Region, around, bounds, clipped, combine, overlaps};
 use crate::sweep::Flat;
 use crate::{Builder, SceneOptions, copper};
 use plan::{End, Field, Space, Wall, bridged, edges, flat};
-use rim::{Crossing, Leg, Level, Rim, Stop, crossing, drop_of};
+use rim::{Crossing, Leg, Level, Rim, Stop, Stretch, crossing, drop_of};
 
 pub use bodies::{BodyPath, BodySpacing, Conductor, On, SpacingEnd, Surroundings, pieces};
 
@@ -161,6 +162,28 @@ struct Void {
     rims: Vec<usize>,
 }
 
+/// The laminate between two heights with the same openings all the way.
+struct Tier {
+    bottom: f64,
+    top: f64,
+    area: Region,
+    /// The edges of the area.
+    walls: Soup,
+}
+
+/// Copper that shows in the wall below a rim.
+struct Strip {
+    rim: usize,
+    /// By index in [`Copper::sheets`].
+    sheet: usize,
+    /// The lowest and the highest place of it on the wall.
+    heights: [f64; 2],
+    /// Whether it comes up to copper on the faces.
+    faces: [bool; 2],
+    /// Where it begins and ends along the rim.
+    stretches: Vec<Stretch>,
+}
+
 /// The copper of one net at one height.
 struct Sheet {
     bottom: f64,
@@ -181,11 +204,32 @@ struct Copper {
     faces: [Soup; 2],
     /// The same divided among [`SpacingFinder::faces`].
     parts: [Vec<Soup>; 2],
+    /// What shows in the walls of openings through the board and at its edge.
+    strips: Vec<Strip>,
+}
+
+/// The surface of a part of the board in the frame of its scene.
+#[derive(Default)]
+struct Surface {
+    triangles: Vec<[V3; 3]>,
+    /// The rings with a wall below, each with the lowest and the highest place of that.
+    walls: Vec<(Vec<Xy>, [f64; 2])>,
+}
+
+/// The copper of a net as triangles in the frame of the board's scene.
+struct Shown {
+    /// On the faces.
+    faces: Vec<[V3; 3]>,
+    /// On walls.
+    walls: Vec<[V3; 3]>,
+    /// All of it, also what is inside the board.
+    all: Vec<[V3; 3]>,
 }
 
 /// Asks one board for the ways between its nets. What does not depend on the nets is made once.
 pub struct SpacingFinder<'a> {
     board: &'a Board,
+    asked: SpacingOptions,
     options: AnalysisOptions,
     scene: SceneOptions,
     section: Section<'a>,
@@ -202,6 +246,14 @@ pub struct SpacingFinder<'a> {
     /// For each rim the parts of the faces that end there.
     homes: Vec<[Option<usize>; 2]>,
     voids: Vec<Void>,
+    /// What is around each opening, from the top down. Openings that end inside the board make more than one.
+    tiers: Vec<Tier>,
+    /// The parts of the board that hang together.
+    solids: Vec<Space>,
+    /// The rims that an opening which ends inside the board cuts into, so that the wall below is not whole.
+    cut_rims: BTreeSet<usize>,
+    /// The edges of the openings that end inside the board, and the rims that they cut into.
+    blind: Soup,
     /// The scene's origin, board millimetres.
     origin: Xy,
     notes: Vec<SpacingNote>,
@@ -272,20 +324,37 @@ impl<'a> SpacingFinder<'a> {
         let (bands, _) = b.bands(&section.area);
 
         let last = slabs.len().saturating_sub(1);
+        let heights = [Side::Top, Side::Bottom].map(|s| levels.laminate(s));
         let mut openings: [Region; 3] = Default::default();
+        // Those that end inside the board, with the lowest and the highest place of each.
+        let mut blind: Vec<([f64; 2], &Vec<Xy>)> = Vec::new();
         for bore in bores.iter().filter(|b| !is_closed(b.protection)) {
             let is_all = is_through(bore.span);
             let Some((from, to)) = slab_range(bore.span, &section.stack, &slabs, is_all) else {
                 continue;
             };
             let reaches = [from == 0, to == last, from == 0 && to == last];
+            if reaches[0] != reaches[1] {
+                let (low, high) = if reaches[0] {
+                    (slabs[to].bottom.max(heights[1]), heights[0])
+                } else {
+                    (heights[1], slabs[from].top.min(heights[0]))
+                };
+                // One through an outer foil alone opens no laminate.
+                if high - low <= SAME_LINE {
+                    continue;
+                }
+                blind.push(([low, high], &bore.ring));
+            }
             for (openings, _) in openings.iter_mut().zip(reaches).filter(|(_, r)| *r) {
                 openings.push(vec![bore.ring.clone()]);
             }
         }
-        let [top, bottom, through] =
-            openings.map(|o| clipped(section.area.clone(), &section.area, &o));
+        let [top, bottom, through] = openings
+            .each_ref()
+            .map(|o| clipped(section.area.clone(), &section.area, o));
         let areas = [top, bottom];
+        let tiers = tiers(&section.area, &through, heights, &openings[2], &blind);
         let faces = areas.each_ref().map(|area| {
             let filled = (options.bridged > 0.0 && options.bridged.is_finite())
                 .then(|| bridged(area, options.bridged, tolerance));
@@ -298,6 +367,9 @@ impl<'a> SpacingFinder<'a> {
             .iter()
             .map(|rim| [0, 1].map(|side| home_of(&faces[side], rim.at(0.0))))
             .collect();
+        let cut_rims = rims_cut(&rims, &blind);
+        let edges_of_blind = blind.iter().map(|(_, ring)| *ring);
+        let blind = edges(edges_of_blind.chain(cut_rims.iter().map(|i| rims[*i].ring())));
         let mut notes = Vec::new();
         if b.limit.is_none() {
             notes.push(SpacingNote::NoOutline);
@@ -311,16 +383,21 @@ impl<'a> SpacingFinder<'a> {
         let origin = b.scene.origin;
         Self {
             board,
+            asked: *options,
             options: analysis,
             slabs,
             bores,
             bands,
             areas,
             faces,
-            heights: [Side::Top, Side::Bottom].map(|s| levels.laminate(s)),
+            heights,
             rims,
             homes,
             voids: voids(&through),
+            tiers,
+            solids: through.iter().map(|shape| Space::over(shape)).collect(),
+            cut_rims,
+            blind,
             origin: [origin.x as f64 / 1e6, origin.y as f64 / 1e6],
             notes,
             section,
@@ -345,16 +422,35 @@ impl<'a> SpacingFinder<'a> {
         let b = builder(self.board, &self.scene, &self.options);
         let [from, to] = nets.map(|net| self.copper(&b, net));
         let mut creepage = self.creepage(&from, &to);
+        let mut clearance = self.clearance(&from, &to);
+        if self.has_more(&from, &to, length_of(creepage.as_ref())) {
+            [clearance, creepage] = Surroundings::on_one_board(self, nets, [clearance, creepage]);
+        }
         if let Some(path) = &mut creepage {
             path.over = self.crossed(&b, path, &nets);
         }
         Some(Spacing {
             nets,
             gap: self.gap(&from, &to),
-            clearance: self.clearance(&from, &to),
+            clearance,
             creepage,
             notes: self.notes_for(&nets),
         })
+    }
+
+    /// Whether there can be ways of less than `limit` that go over more than one wall, or down into an opening that
+    /// ends inside the board. Those on the faces and by one rim are found without this.
+    fn has_more(&self, from: &Copper, to: &Copper, limit: f64) -> bool {
+        // Copper that comes up to a face has all its ways from there.
+        let is_inside = |copper: &Copper| copper.strips.iter().any(|s| s.faces == [false; 2]);
+        if is_inside(from) || is_inside(to) {
+            return true;
+        }
+        let near = |copper: &Copper| {
+            let near = copper.edges.nearest_in(&self.blind, limit);
+            near.map(|n| n.distance)
+        };
+        !self.blind.is_empty() && near(from).zip(near(to)).is_some_and(|(a, b)| a + b < limit)
     }
 
     /// What is left out or assumed when these nets are asked for.
@@ -373,14 +469,12 @@ impl<'a> SpacingFinder<'a> {
         [x + self.origin[0], y + self.origin[1], z]
     }
 
+    /// The copper layer on a face. `None` for a bare one.
     fn outer_layer(&self, side: usize) -> Option<Layer> {
-        let is_there = |s: &&Slab| s.foil.is_some();
-        let slab = if side == 0 {
-            self.slabs.iter().find(is_there)
-        } else {
-            self.slabs.iter().rfind(is_there)
-        };
-        Some(self.section.stack.get(slab?.foil?)?.layer)
+        let foils = self.slabs.iter().filter_map(|s| s.foil);
+        let mut foils = foils.filter_map(|foil| self.section.stack.get(foil));
+        let foil = foils.find(|f| f.face.is_some_and(|s| s as usize == side))?;
+        Some(foil.layer)
     }
 
     /// The copper of a net on foils, on the walls of its holes and on edges.
@@ -474,12 +568,62 @@ impl<'a> SpacingFinder<'a> {
             parts.into_iter().map(edges).collect()
         });
         Copper {
+            strips: self.strips(&sheets),
             edges: edges(sheets.iter().flat_map(|s| s.region.iter().flatten())),
             sheets,
             areas,
             faces,
             parts,
         }
+    }
+
+    /// What shows in the walls below the rims.
+    fn strips(&self, sheets: &[Sheet]) -> Vec<Strip> {
+        let [top, bottom] = self.heights;
+        let mut found: Vec<Strip> = Vec::new();
+        // Walls that are plated come first, as they hide the edges of planes of their net.
+        let mut order: Vec<usize> = (0..sheets.len()).collect();
+        order.sort_by_key(|i| sheets[*i].layer.is_some());
+        for sheet in order {
+            let of = &sheets[sheet];
+            let heights = [of.bottom.max(bottom), of.top.min(top)];
+            let ends = [
+                top - heights[1] <= SAME_LINE,
+                heights[0] - bottom <= SAME_LINE,
+            ];
+            let is_flat = heights[1] - heights[0] <= SAME_LINE;
+            // An outer foil is on the face and not on the wall.
+            if is_flat && ends != [false; 2] {
+                continue;
+            }
+            for (rim, ring) in self.rims.iter().enumerate() {
+                let Some(stretches) = ring.stretches(&of.edges) else {
+                    continue;
+                };
+                let is_on = |wall: &&Strip| {
+                    let edges = &sheets[wall.sheet].edges;
+                    let is_at = |at| edges.is_within(flat(ring.at(at)), SAME_LINE);
+                    wall.rim == rim
+                        && wall.heights[0] <= heights[0] + SAME_LINE
+                        && heights[1] - SAME_LINE <= wall.heights[1]
+                        && stretches
+                            .iter()
+                            .all(|(a, b)| is_at(*a) && is_at(*b) && is_at(f64::midpoint(*a, *b)))
+                };
+                let plated = found.iter().filter(|s| sheets[s.sheet].layer.is_none());
+                if of.layer.is_some() && plated.into_iter().any(|s| is_on(&s)) {
+                    continue;
+                }
+                found.push(Strip {
+                    rim,
+                    sheet,
+                    heights,
+                    faces: [0, 1].map(|side| ends[side] && self.outer_layer(side).is_some()),
+                    stretches,
+                });
+            }
+        }
+        found
     }
 
     /// The holes through a slab.
@@ -511,86 +655,100 @@ impl<'a> SpacingFinder<'a> {
         })
     }
 
-    /// The copper of a net as triangles in the frame of the board's scene: what is open to air or to the surface,
-    /// and all of it.
-    fn triangles_of(&self, copper: &Copper) -> [Vec<[V3; 3]>; 2] {
-        let mut open = Vec::new();
+    fn triangles_of(&self, copper: &Copper) -> Shown {
+        let mut faces = Vec::new();
+        let mut walls = Vec::new();
         let mut all = Vec::new();
         for side in 0..2 {
             flat_triangles(
-                &mut open,
+                &mut faces,
                 &copper.areas[side],
                 self.heights[side],
                 side == 0,
             );
         }
-        let [top, bottom] = self.heights;
-        let rims = edges(self.rims.iter().map(Rim::ring));
         for sheet in &copper.sheets {
             for z in [sheet.top, sheet.bottom] {
                 flat_triangles(&mut all, &sheet.region, z, true);
             }
-            let (low, high) = (sheet.bottom.max(bottom), sheet.top.min(top));
-            if high - low <= SAME_LINE {
-                continue;
-            }
-            for [a, b] in sheet.region.iter().flatten().flat_map(|r| segments(r)) {
-                let middle = [0, 1].map(|i| f64::midpoint(a[i], b[i]));
-                if rims.is_within(flat(middle), SAME_LINE) {
-                    open.extend(panel(a, b, low, high));
+            for tier in &self.tiers {
+                let (low, high) = (sheet.bottom.max(tier.bottom), sheet.top.min(tier.top));
+                if high - low <= SAME_LINE {
+                    continue;
+                }
+                for [a, b] in sheet.region.iter().flatten().flat_map(|r| segments(r)) {
+                    let middle = [0, 1].map(|i| f64::midpoint(a[i], b[i]));
+                    if tier.walls.is_within(flat(middle), SAME_LINE) {
+                        walls.extend(panel(a, b, low, high));
+                    }
                 }
             }
         }
-        all.extend_from_slice(&open);
-        [open, all]
+        all.extend_from_slice(&faces);
+        all.extend_from_slice(&walls);
+        Shown { faces, walls, all }
     }
 
-    /// The faces and walls of the board within a box, or just the spans across its narrow openings.
-    /// Spans can carry creepage but have no material and make no joint with a body in the opening.
-    fn faces_within(
-        &self,
-        limits: Option<Flat>,
-        copper: &[&Copper],
-        bridges: bool,
-    ) -> Vec<[V3; 3]> {
+    /// The spans across the narrow openings of the faces, within a box. They can carry creepage but have no material
+    /// and make no joint with a body in the opening.
+    fn bridges_within(&self, limits: Option<Flat>) -> Vec<[V3; 3]> {
         let mut found = Vec::new();
-        let limits = limits.map(|[x0, y0, x1, y1]| {
-            let ring: Vec<Xy> = crate::mesh::rectangle([x0, y0], [x1, y1]);
-            vec![vec![ring]]
-        });
         for side in 0..2 {
-            let mut area = if bridges {
-                let filled = self.faces[side]
-                    .iter()
-                    .map(|s| s.walls.iter().map(|w| w.ring.clone()).collect())
-                    .collect();
-                combine(&filled, &self.areas[side], OverlayRule::Difference)
-            } else {
-                self.areas[side].clone()
+            let filled = self.faces[side].iter().map(Space::rings).collect();
+            let spans = combine(&filled, &self.areas[side], OverlayRule::Difference);
+            let spans = cut(&spans, limits);
+            flat_triangles(&mut found, &spans, self.heights[side], side == 0);
+        }
+        found
+    }
+
+    /// The parts of the board that hang together, or what is in a box of them. The sides of the box close them where it
+    /// cuts. The outlines of `copper` become edges on the faces.
+    fn surfaces_within(&self, limits: Option<Flat>, copper: &[&Copper]) -> Vec<Surface> {
+        let mut found: Vec<Surface> = Vec::new();
+        found.resize_with(self.solids.len(), Surface::default);
+        let mut add = |area: &Region, z: f64, up: bool| {
+            for shape in area {
+                let corner = shape.first().and_then(|ring| ring.first());
+                let solid = corner.and_then(|p| home_of(&self.solids, *p));
+                if let Some(found) = solid.and_then(|i| found.get_mut(i)) {
+                    flat_triangles(&mut found.triangles, std::slice::from_ref(shape), z, up);
+                }
+            }
+        };
+        let areas: Vec<Region> = self.tiers.iter().map(|t| cut(&t.area, limits)).collect();
+        for (side, area) in [areas.first(), areas.last()].into_iter().enumerate() {
+            let Some(area) = area else {
+                continue;
             };
-            if let Some(limits) = &limits {
-                area = clipped(area, limits, &Region::new());
-            }
-            // The outlines of the copper become edges.
-            let own: Region = copper.iter().flat_map(|c| c.areas[side].clone()).collect();
             let z = self.heights[side];
-            if !own.is_empty() {
-                let under = clipped(own.clone(), &area, &Region::new());
-                flat_triangles(&mut found, &under, z, side == 0);
-                let all = area.clone();
-                area = clipped(area, &all, &own);
+            let own: Region = copper.iter().flat_map(|c| c.areas[side].clone()).collect();
+            if own.is_empty() {
+                add(area, z, side == 0);
+            } else {
+                add(&clipped(own.clone(), area, &Region::new()), z, side == 0);
+                add(&clipped(area.clone(), area, &own), z, side == 0);
             }
-            flat_triangles(&mut found, &area, z, side == 0);
         }
-        if bridges {
-            return found;
+        // The floors of the openings that end inside the board.
+        for (tiers, [above, below]) in self.tiers.array_windows::<2>().zip(areas.array_windows()) {
+            let z = tiers[1].top;
+            add(&combine(below, above, OverlayRule::Difference), z, true);
+            add(&combine(above, below, OverlayRule::Difference), z, false);
         }
-        let [top, bottom] = self.heights;
-        for [a, b] in self.rims.iter().flat_map(|r| segments(r.ring())) {
-            let around = bounds(&[vec![a, b]]);
-            let limits = limits.as_ref().and_then(|l| bounds(&l[0]));
-            if limits.zip(around).is_none_or(|(l, a)| overlaps(&l, &a)) {
-                found.extend(panel(a, b, bottom, top));
+        for (tier, area) in self.tiers.iter().zip(&areas) {
+            for shape in area {
+                let corner = shape.first().and_then(|ring| ring.first());
+                let solid = corner.and_then(|p| home_of(&self.solids, *p));
+                let Some(found) = solid.and_then(|i| found.get_mut(i)) else {
+                    continue;
+                };
+                let sides = shape.iter().flat_map(|ring| segments(ring));
+                let sides = sides.flat_map(|[a, b]| panel(a, b, tier.bottom, tier.top));
+                found.triangles.extend(sides);
+                let walls = shape.iter().filter(|ring| ring.len() > 2);
+                let walls = walls.map(|ring| (ring.clone(), [tier.bottom, tier.top]));
+                found.walls.extend(walls);
             }
         }
         found
@@ -641,59 +799,43 @@ impl<'a> SpacingFinder<'a> {
         best
     }
 
-    /// The copper of a net that shows in the wall below a rim, at the heights where it begins and ends. That on
-    /// a face is not among it.
-    fn in_wall<'c>(&self, copper: &'c Copper, rims: &[usize]) -> Vec<(f64, &'c Sheet)> {
-        let [top, bottom] = self.heights;
-        let mut found = Vec::new();
-        for sheet in &copper.sheets {
-            let heights = [sheet.top, sheet.bottom];
-            let mut inside = (heights.into_iter())
-                .filter(|z| bottom + SAME_LINE < *z && *z < top - SAME_LINE)
-                .peekable();
-            let shows = |&rim: &usize| {
-                let rim = &self.rims[rim].edges;
-                sheet.edges.nearest_in(rim, SAME_LINE).is_some()
-            };
-            if inside.peek().is_some() && rims.iter().any(shows) {
-                found.extend(inside.map(|z| (z, sheet)));
-            }
-        }
-        found
-    }
-
-    /// The levels of a net at a rim: its copper on the two faces, with how that reaches the rim, and what
-    /// shows in the wall.
+    /// The levels of a net at some rims: its copper on the two faces, with how that reaches the rims, and what
+    /// shows in the walls.
     fn levels<'c, 'f: 'c>(
         &self,
+        copper: &'c Copper,
         faces: [Option<(&'c Soup, Leg<'c, 'f>)>; 2],
-        shown: &'c [(f64, &'c Sheet)],
+        rims: &[usize],
     ) -> Vec<Level<'c, 'f>> {
         let faces = faces.into_iter().enumerate().filter_map(|(side, face)| {
             let (copper, leg) = face?;
             Some(Level {
-                key: side,
-                z: self.heights[side],
-                face: Some(side),
+                heights: [self.heights[side]; 2],
+                faces: [side == 0, side == 1],
+                layer: self.outer_layer(side),
                 copper,
                 leg,
+                marks: Vec::new(),
             })
         });
-        let walls = shown.iter().enumerate().map(|(key, (z, sheet))| Level {
-            key,
-            z: *z,
-            face: None,
-            copper: &sheet.edges,
-            leg: Leg::Wall,
-        });
-        faces.chain(walls).collect()
-    }
-
-    fn layer_of(&self, level: &Level<'_, '_>, shown: &[(f64, &Sheet)]) -> Option<Layer> {
-        match level.face {
-            Some(side) => self.outer_layer(side),
-            None => shown.get(level.key)?.1.layer,
+        let mut levels: Vec<_> = faces.collect();
+        // A sheet that shows at several rims is one level.
+        let mut walls: BTreeMap<usize, Level<'c, 'f>> = BTreeMap::new();
+        for strip in copper.strips.iter().filter(|s| rims.contains(&s.rim)) {
+            let sheet = &copper.sheets[strip.sheet];
+            let level = walls.entry(strip.sheet).or_insert_with(|| Level {
+                heights: strip.heights,
+                faces: strip.faces,
+                layer: sheet.layer,
+                copper: &sheet.edges,
+                leg: Leg::Wall,
+                marks: Vec::new(),
+            });
+            let ends = strip.stretches.iter().flat_map(|(from, to)| [*from, *to]);
+            level.marks.extend(ends.map(|at| (strip.rim, at)));
         }
+        levels.extend(walls.into_values());
+        levels
     }
 
     /// A way of no length where copper of one net lies in that of the other on a face.
@@ -727,11 +869,10 @@ impl<'a> SpacingFinder<'a> {
             }
         }
         for void in &self.voids {
-            let shown = [from, to].map(|c| self.in_wall(c, &void.rims));
-            let [starts, ends] = [(from, &shown[0]), (to, &shown[1])].map(|(copper, shown)| {
+            let [starts, ends] = [from, to].map(|copper| {
                 let faces = copper.faces.each_ref();
                 let faces = faces.map(|f| (!f.is_empty()).then_some((f, Leg::Air)));
-                self.levels(faces, shown)
+                self.levels(copper, faces, &void.rims)
             });
             if starts.is_empty() || ends.is_empty() {
                 continue;
@@ -775,10 +916,7 @@ impl<'a> SpacingFinder<'a> {
                 bends.push((*p, done / whole));
             }
             bends.pop();
-            nearer(
-                &mut best,
-                self.path(&found, [&starts, &ends], [&shown[0], &shown[1]], &bends),
-            );
+            nearer(&mut best, self.path(&found, [&starts, &ends], &bends));
         }
         best
     }
@@ -789,23 +927,23 @@ impl<'a> SpacingFinder<'a> {
         &self,
         found: &Crossing,
         levels: [&[Level<'_, '_>]; 2],
-        shown: [&[(f64, &Sheet)]; 2],
         bends: &[(Xy, f64)],
     ) -> SpacingPath {
         let [a, b] = [0, 1].map(|end| &levels[end][found.levels[end]]);
         let [p, q] = found.stops.map(|s| s.at);
         let mut points: Vec<V3> = Vec::new();
-        points.extend(a.way(p).into_iter().map(|p| self.place(p, a.z)));
-        points.push(self.place(p, a.z));
-        let height = |part: f64| a.z + (b.z - a.z) * part;
+        let [from, to] = a.nearest_heights(b);
+        points.extend(a.way(p).into_iter().map(|p| self.place(p, from)));
+        points.push(self.place(p, from));
+        let height = |part: f64| from + (to - from) * part;
         points.extend(bends.iter().map(|&(p, part)| self.place(p, height(part))));
-        points.push(self.place(q, b.z));
-        points.extend(b.way(q).into_iter().rev().map(|p| self.place(p, b.z)));
+        points.push(self.place(q, to));
+        points.extend(b.way(q).into_iter().rev().map(|p| self.place(p, to)));
         points.dedup_by(|a, b| crate::math::distance(*a, *b) < 1e-9);
         SpacingPath {
             length: found.cost,
             points,
-            layers: [self.layer_of(a, shown[0]), self.layer_of(b, shown[1])],
+            layers: [a.layer, b.layer],
             over: Vec::new(),
         }
     }
@@ -858,9 +996,11 @@ impl<'a> SpacingFinder<'a> {
         // The rims with the least that a way by them can cost, and what one by some of their places does.
         let mut open: Vec<(f64, f64, usize)> = Vec::new();
         for (i, rim) in self.rims.iter().enumerate() {
+            if self.cut_rims.contains(&i) {
+                continue;
+            }
             let limit = length_of(best.as_ref());
-            let shown = [from, to].map(|c| self.in_wall(c, &[i]));
-            let [starts, ends] = [0, 1].map(|net| self.levels(on_faces(net, i), &shown[net]));
+            let [starts, ends] = [0, 1].map(|net| self.levels(nets[net], on_faces(net, i), &[i]));
             let drop = drop_of(&starts, &ends);
             let rims = [(i, rim)];
             let legs = least_to(&starts, &rims, limit).zip(least_to(&ends, &rims, limit));
@@ -877,18 +1017,36 @@ impl<'a> SpacingFinder<'a> {
                 continue;
             }
             let rim = &self.rims[i];
-            let shown = [from, to].map(|c| self.in_wall(c, &[i]));
-            let [starts, ends] = [0, 1].map(|net| self.levels(on_faces(net, i), &shown[net]));
-            let run = |a: &Stop, b: &Stop, _: f64| Some(rim.between(a.along, b.along).abs());
+            let [starts, ends] = [0, 1].map(|net| self.levels(nets[net], on_faces(net, i), &[i]));
+            let run = |a: &Stop, b: &Stop, _: f64| {
+                let around = rim.between(a.along, b.along).abs();
+                Some(self.span(i, a, b).map_or(around, |long| long.min(around)))
+            };
             if let Some(found) = crossing(&[(i, rim)], &starts, &ends, limit, &run) {
-                let bends = rim.corners(found.stops[0].along, found.stops[1].along);
-                nearer(
-                    &mut best,
-                    self.path(&found, [&starts, &ends], [&shown[0], &shown[1]], &bends),
-                );
+                let [a, b] = &found.stops;
+                let bends = if self.span(i, a, b).is_some() {
+                    Vec::new()
+                } else {
+                    rim.corners(a.along, b.along)
+                };
+                nearer(&mut best, self.path(&found, [&starts, &ends], &bends));
             }
         }
         best
+    }
+
+    /// The straight way between two places on the wall of an opening, when it is narrow enough to be bridged there.
+    fn span(&self, rim: usize, a: &Stop, b: &Stop) -> Option<f64> {
+        let long = distance(a.at, b.at);
+        if long > self.asked.bridged {
+            return None;
+        }
+        let void = self.voids.iter().find(|v| v.rims.contains(&rim))?;
+        let is_filled = (0..2).any(|side| {
+            let part = self.homes[rim][side].and_then(|part| self.faces[side].get(part));
+            part.is_some_and(|face| face.bar(a.at, b.at).is_none())
+        });
+        (is_filled && void.space.bar(a.at, b.at).is_none()).then_some(long)
     }
 
     /// The other nets whose copper is under a creepage path.
@@ -979,15 +1137,88 @@ impl<'a> SpacingFinder<'a> {
 }
 
 /// Adds a flat area as triangles that look up or down.
-fn flat_triangles(found: &mut Vec<[V3; 3]>, area: &Region, z: f64, up: bool) {
-    let mut mesh = Mesh::new("", 0);
-    crate::surface::face(&mut mesh, area, z, up);
-    let corner = |i: &u32| mesh.positions.get(*i as usize).map(|p| p.map(f64::from));
-    let triangles = mesh.indices.as_chunks::<3>().0.iter();
-    found.extend(triangles.filter_map(|[a, b, c]| {
-        // The height is exact, so that the face and the copper on it are one plane.
-        Some([corner(a)?, corner(b)?, corner(c)?].map(|[x, y, _]| [x, y, z]))
-    }));
+fn flat_triangles(found: &mut Vec<[V3; 3]>, area: &[Vec<Vec<Xy>>], z: f64, up: bool) {
+    for shape in area {
+        triangulated(shape, &mut |corners, triangles| {
+            let corner = |i: u32| corners.get(i as usize).map(|[x, y]| [*x, *y, z]);
+            found.extend(triangles.as_chunks::<3>().0.iter().filter_map(|t| {
+                let [a, b, c] = [corner(t[0])?, corner(t[1])?, corner(t[2])?];
+                let is_up = ring_area(&[a, b, c].map(|p| [p[0], p[1]])) > 0.0;
+                Some(if is_up == up { [a, b, c] } else { [a, c, b] })
+            }));
+        });
+    }
+}
+
+/// The part of an area in a box.
+fn cut(area: &Region, limits: Option<Flat>) -> Region {
+    let Some([x0, y0, x1, y1]) = limits else {
+        return area.clone();
+    };
+    let limits = vec![vec![crate::mesh::rectangle([x0, y0], [x1, y1])]];
+    clipped(area.clone(), &limits, &Region::new())
+}
+
+/// The laminate of a board from the top down, divided where an opening ends. `through` is the area less the openings
+/// `holes`, which go through all of it.
+fn tiers(
+    area: &Region,
+    through: &Region,
+    [top, bottom]: [f64; 2],
+    holes: &Region,
+    blind: &[([f64; 2], &Vec<Xy>)],
+) -> Vec<Tier> {
+    let mut heights: Vec<f64> = blind.iter().flat_map(|(h, _)| *h).collect();
+    heights.extend([top, bottom]);
+    heights.sort_by(|a, b| b.total_cmp(a));
+    heights.dedup_by(|a, b| (*a - *b).abs() <= SAME_LINE);
+    let tier = |&[top, bottom]: &[f64; 2]| {
+        let middle = f64::midpoint(top, bottom);
+        let here = blind
+            .iter()
+            .filter(|([low, high], _)| *low < middle && middle < *high);
+        let here: Region = here.map(|(_, ring)| vec![(*ring).clone()]).collect();
+        let area = if here.is_empty() {
+            through.clone()
+        } else {
+            clipped(area.clone(), area, &[&holes[..], &here].concat())
+        };
+        Tier {
+            bottom,
+            top,
+            walls: edges(area.iter().flatten()),
+            area,
+        }
+    };
+    heights.array_windows().map(tier).collect()
+}
+
+/// The rims that openings which end inside the board cut into or are around.
+fn rims_cut(rims: &[Rim], blind: &[([f64; 2], &Vec<Xy>)]) -> BTreeSet<usize> {
+    let boxes = rims.iter().map(|rim| {
+        let [x0, y0, x1, y1] = bounds(std::slice::from_ref(rim.ring()))?;
+        Some([
+            x0 - SAME_LINE,
+            y0 - SAME_LINE,
+            x1 + SAME_LINE,
+            y1 + SAME_LINE,
+        ])
+    });
+    let boxes: Vec<Option<Flat>> = boxes.collect();
+    let mut found = BTreeSet::new();
+    for (_, ring) in blind {
+        let Some(around) = bounds(std::slice::from_ref(*ring)) else {
+            continue;
+        };
+        let own = edges([*ring]);
+        let near = rims.iter().zip(&boxes).enumerate();
+        let near = near.filter(|(_, (_, b))| b.is_some_and(|b| overlaps(&b, &around)));
+        let cut = near.filter(|(_, (rim, _))| {
+            rim.edges.nearest_in(&own, SAME_LINE).is_some() || ring_contains(ring, rim.at(0.0))
+        });
+        found.extend(cut.map(|(i, _)| i));
+    }
+    found
 }
 
 /// An upright wall that looks to the right of the way from `a` to `b`.

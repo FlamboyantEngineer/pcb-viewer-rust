@@ -6,7 +6,7 @@
 
 use std::cell::RefCell;
 use std::collections::{BTreeSet, HashMap};
-use std::ops::ControlFlow;
+use std::ops::{ControlFlow, Deref};
 use std::rc::Rc;
 use std::sync::OnceLock;
 
@@ -14,13 +14,14 @@ use ecad_model::board::{ComponentId, NetId};
 use ecad_model::layer::Layer;
 
 use crate::analysis::solids::{Rings, builder};
-use crate::math::{Mat4, apply, distance, rigid_inverse};
+use crate::math::{IDENTITY, Mat4, apply, distance, rigid_inverse};
 use crate::nearest::{Box3, Soup, V3, apart, around, moved};
 use crate::sweep::Flat;
 
 use super::air::Air;
-use super::over::{Ground, Land, Stop, TOUCH};
+use super::over::{Ground, Land, ON_SURFACE, Stop, TOUCH};
 use super::skin::Skin;
+use super::sleeve::Sleeve;
 use super::{Copper, SpacingFinder, SpacingNote, SpacingOptions, SpacingPath, flat_triangles};
 
 /// Lengths that differ by less are the same, millimetres.
@@ -119,11 +120,31 @@ pub struct BodySpacing {
     pub notes: Vec<(usize, SpacingNote)>,
 }
 
+/// Finds a way between copper of two nets on a board alone.
+type OnBoard<'f, 'a> = dyn Fn(&SpacingFinder<'a>, &Copper, &Copper) -> Option<SpacingPath> + 'f;
+
 /// The surfaces within a box, by board and whether they are bridges across openings.
 type KeptSkins = RefCell<HashMap<(usize, bool), (Flat, Rc<Vec<Skin>>)>>;
 
+/// A board that was prepared here or elsewhere.
+enum Held<'a> {
+    Own(Box<SpacingFinder<'a>>),
+    Lent(&'a SpacingFinder<'a>),
+}
+
+impl<'a> Deref for Held<'a> {
+    type Target = SpacingFinder<'a>;
+
+    fn deref(&self) -> &Self::Target {
+        match self {
+            Self::Own(finder) => finder,
+            Self::Lent(finder) => finder,
+        }
+    }
+}
+
 struct Placed<'a> {
-    finder: SpacingFinder<'a>,
+    finder: Held<'a>,
     /// From the frame of the board's scene to that of the bodies.
     place: Mat4,
 }
@@ -201,8 +222,9 @@ struct End {
     open: Soup,
     /// All of it.
     all: Soup,
-    /// The bodies alone.
-    bodies: Soup,
+    /// The same without the copper on faces of boards.
+    off_faces: Soup,
+    has_bodies: bool,
     /// What each triangle of the two is of.
     owners: [Vec<On>; 2],
 }
@@ -243,6 +265,10 @@ impl<'a> Surroundings<'a> {
     /// of the board, to the frame of the bodies. It turns and moves only.
     pub fn add_board(&mut self, board: &'a ecad_model::Board, place: &Mat4) -> usize {
         let finder = SpacingFinder::new(board, &self.options);
+        self.place(Held::Own(Box::new(finder)), place)
+    }
+
+    fn place(&mut self, finder: Held<'a>, place: &Mat4) -> usize {
         let [x, y] = finder.origin;
         let place = crate::math::mul(place, &crate::math::translate(x, y, 0.0));
         self.boards.push(Placed { finder, place });
@@ -373,6 +399,7 @@ impl<'a> Surroundings<'a> {
         let mut copper = Vec::new();
         let mut triangles = [Vec::new(), Vec::new()];
         let mut owners = [Vec::new(), Vec::new()];
+        let mut off_faces: Vec<[V3; 3]> = Vec::new();
         for &(board, net) in &of.nets {
             let Some(placed) = self.boards.get(board) else {
                 continue;
@@ -383,10 +410,16 @@ impl<'a> Surroundings<'a> {
             }
             let b = builder(finder.board, &finder.scene, &finder.options);
             let own = finder.copper(&b, net);
-            for (i, own) in finder.triangles_of(&own).into_iter().enumerate() {
+            let shown = finder.triangles_of(&own);
+            let on_walls = shown.walls.len();
+            for (i, own) in [[shown.faces, shown.walls].concat(), shown.all]
+                .iter()
+                .enumerate()
+            {
                 owners[i].extend(std::iter::repeat_n(On::Board { board }, own.len()));
                 triangles[i].extend(own.iter().map(|t| t.map(|p| apply(&placed.place, p))));
             }
+            off_faces.extend_from_slice(&triangles[0][triangles[0].len() - on_walls..]);
             copper.push((board, own));
         }
         for &body in &of.bodies {
@@ -397,19 +430,71 @@ impl<'a> Surroundings<'a> {
             }
         }
         let own = of.bodies.iter().filter_map(|b| self.triangles(*b));
-        let bodies = Soup::new(own.flatten().copied());
+        off_faces.extend(own.flatten());
         let [open, all] = triangles.map(Soup::new);
         End {
             copper,
             open,
             all,
-            bodies,
+            off_faces: Soup::new(off_faces),
+            has_bodies: !of.bodies.is_empty(),
             owners,
         }
     }
 
     /// The shortest ways between two ends. What is in both, or in one of them, stops no way and is no surface.
     pub fn between(&self, first: &SpacingEnd, second: &SpacingEnd) -> BodySpacing {
+        self.between_by(
+            first,
+            second,
+            [&SpacingFinder::clearance, &SpacingFinder::creepage],
+        )
+    }
+
+    /// The clearance and the creepage of two nets of a board, which are no longer than the `known` ones.
+    pub(super) fn on_one_board(
+        finder: &'a SpacingFinder<'a>,
+        nets: [NetId; 2],
+        known: [Option<SpacingPath>; 2],
+    ) -> [Option<SpacingPath>; 2] {
+        let [first, second] = nets.map(|net| SpacingEnd {
+            nets: vec![(0, net)],
+            bodies: Vec::new(),
+        });
+        let mut best = known;
+        // The ways without bridges come first and are still there with them, so that a bridge never makes one longer.
+        for bridged in [0.0, finder.asked.bridged] {
+            let mut all = Self::new(&SpacingOptions {
+                bridged,
+                ..finder.asked
+            });
+            all.place(Held::Lent(finder), &IDENTITY);
+            let [clearance, creepage] = best
+                .each_ref()
+                .map(|path| move |_: &SpacingFinder<'a>, _: &Copper, _: &Copper| path.clone());
+            let found = all.between_by(&first, &second, [&clearance, &creepage]);
+            best = [found.clearance, found.creepage].map(|path| {
+                path.map(|path| SpacingPath {
+                    length: path.length,
+                    points: path.points,
+                    layers: path.layers,
+                    over: Vec::new(),
+                })
+            });
+            if finder.asked.bridged <= 0.0 {
+                break;
+            }
+        }
+        best
+    }
+
+    /// `on_board` finds the clearance and the creepage on a board alone.
+    fn between_by(
+        &self,
+        first: &SpacingEnd,
+        second: &SpacingEnd,
+        on_board: [&OnBoard<'_, 'a>; 2],
+    ) -> BodySpacing {
         let ends = [self.end(first), self.end(second)];
         let ends = [&ends[0], &ends[1]];
         let is_end = |body: usize| first.bodies.contains(&body) || second.bodies.contains(&body);
@@ -423,7 +508,7 @@ impl<'a> Surroundings<'a> {
 
         let kept = KeptSkins::default();
         let has_bodies = (0..self.bodies.len()).any(|i| !is_end(i));
-        let mut creepage = self.on_boards(ends, SpacingFinder::creepage);
+        let mut creepage = self.on_boards(ends, on_board[1]);
         // Only a possible way can bound either search. A bridge across a slot on the bare
         // board may go through a rib or another board in the assembly.
         if self.options.bridged > 0.0 && (has_bodies || self.boards.len() > 1) {
@@ -465,9 +550,10 @@ impl<'a> Surroundings<'a> {
         }
 
         let limit = length_of(creepage.as_ref());
+        let alone = self.on_boards(ends, on_board[0]);
         let clearance = straight.and_then(|straight| {
             deepen(straight, limit, 4.0 * size, |most| {
-                match self.clearance(ends, &is_end, most, &kept) {
+                match self.clearance(ends, &is_end, most, alone.as_ref(), &kept) {
                     None => ControlFlow::Continue(()),
                     found => ControlFlow::Break(found),
                 }
@@ -523,11 +609,7 @@ impl<'a> Surroundings<'a> {
     }
 
     /// The best way on a board alone, for each board that both ends have copper on.
-    fn on_boards(
-        &self,
-        ends: [&End; 2],
-        find: impl Fn(&SpacingFinder<'a>, &Copper, &Copper) -> Option<SpacingPath>,
-    ) -> Option<BodyPath> {
+    fn on_boards(&self, ends: [&End; 2], find: &OnBoard<'_, 'a>) -> Option<BodyPath> {
         let mut best: Option<BodyPath> = None;
         for (i, a) in &ends[0].copper {
             for (_, b) in ends[1].copper.iter().filter(|(k, _)| k == i) {
@@ -591,15 +673,23 @@ impl<'a> Surroundings<'a> {
             let copper = ends.iter().flat_map(|e| &e.copper);
             let copper: Vec<&Copper> = copper.filter(|(b, _)| *b == i).map(|(_, c)| c).collect();
             let within = (!is_same(&limits, &all)).then_some(limits);
-            let mut own = placed.finder.faces_within(within, &copper, bridges);
-            for t in &mut own {
-                *t = t.map(|p| apply(&placed.place, p));
-            }
-            let mut skins = Skin::pieces(&own);
-            if !bridges {
-                // The box may cut it open. What is inside is known all the same.
-                skins.iter_mut().for_each(Skin::close);
-            }
+            let place = |own: Vec<[V3; 3]>| -> Vec<[V3; 3]> {
+                let placed = own.iter().map(|t| t.map(|p| apply(&placed.place, p)));
+                placed.collect()
+            };
+            let skins = if bridges {
+                Skin::pieces(&place(placed.finder.bridges_within(within)))
+            } else {
+                let solids = placed.finder.surfaces_within(within, &copper).into_iter();
+                let solids = solids.filter_map(|own| {
+                    let skin = Skin::solid(&place(own.triangles))?;
+                    let walls = own.walls.into_iter();
+                    let walls =
+                        walls.map(|(ring, heights)| Sleeve::new(ring, heights, &placed.place));
+                    Some(skin.with_sleeves(walls.collect()))
+                });
+                solids.collect()
+            };
             let skins = Rc::new(skins);
             kept.borrow_mut()
                 .insert((i, bridges), (limits, Rc::clone(&skins)));
@@ -624,15 +714,33 @@ impl<'a> Surroundings<'a> {
             TOUCH
         };
         // Bodies change nothing about a board that they are not near to.
-        let has_leads = ends.iter().any(|e| !e.bodies.is_empty());
+        let has_leads = ends.iter().any(|e| e.has_bodies);
         let is_one_board = self.boards.len() < 2;
-        if near.is_empty() && !has_leads && is_one_board {
+        let is_bare = near.is_empty() && !has_leads && is_one_board;
+        let has_more = || {
+            let mut pairs = (ends[0].copper.iter())
+                .flat_map(|(_, a)| ends[1].copper.iter().map(move |(i, b)| (i, a, b)));
+            pairs.any(|(i, a, b)| {
+                let placed = self.boards.get(*i);
+                placed.is_some_and(|placed| placed.finder.has_more(a, b, limit))
+            })
+        };
+        if is_bare && !has_more() {
             return Err(Apart);
         }
+        // Copper lies exactly on the surface, so nothing has to be brought together. What a way bridges on a board
+        // alone are its narrow openings, which have spans across them.
+        let (touch, reach) = if is_bare {
+            (ON_SURFACE, ON_SURFACE)
+        } else {
+            (TOUCH, reach)
+        };
         let boards = self.board_skins(ends, limit, false, kept);
         let coat = |on: On| match on {
-            On::Board { board } => (self.boards.get(board)).map_or(0.0, |b| b.finder.coat()),
-            On::Body { .. } | On::Air => 0.0,
+            On::Board { board } if !is_bare => {
+                (self.boards.get(board)).map_or(0.0, |b| b.finder.coat())
+            }
+            On::Board { .. } | On::Body { .. } | On::Air => 0.0,
         };
         let mut all: Vec<(On, &Skin)> = Vec::new();
         for (board, skins) in &boards {
@@ -651,9 +759,9 @@ impl<'a> Surroundings<'a> {
             all.extend(skins.iter().map(|s| (On::Air, s)));
         }
         let coats: Vec<f64> = all.iter().map(|(on, _)| coat(*on)).collect();
-        let reached = reached(&all, &coats, ends[0], reach);
+        let reached = reached(&all, &coats, ends[0], [touch, reach]);
         let leads_there = |i: &usize| {
-            let reach = reach.max(TOUCH + coats[*i]);
+            let reach = reach.max(touch + coats[*i]);
             let near = all[*i].1.soup.nearest_in(&ends[1].open, reach);
             near.is_some()
         };
@@ -669,7 +777,8 @@ impl<'a> Surroundings<'a> {
             grounds: grounds.collect(),
             solids,
             ends: [&ends[0].open, &ends[1].open],
-            end_bodies: [&ends[0].bodies, &ends[1].bodies].map(Clone::clone),
+            off_faces: [&ends[0].off_faces, &ends[1].off_faces],
+            touch,
             reach,
         };
         let of = |ground: Option<usize>| ground.map_or(On::Air, |g| all[reached[g]].0);
@@ -777,18 +886,18 @@ impl<'a> Surroundings<'a> {
         ends: [&End; 2],
         is_end: &dyn Fn(usize) -> bool,
         limit: f64,
+        alone: Option<&BodyPath>,
         kept: &KeptSkins,
     ) -> Option<BodyPath> {
         let boards = self.board_skins(ends, limit, false, kept);
         let air = self.air(ends, is_end, limit, &boards);
         // Even a way between nets on one board can be blocked by another board.
-        let alone = self
-            .on_boards(ends, SpacingFinder::clearance)
+        let alone = alone
             .filter(|path| path.length <= limit)
             .filter(|path| air.all_free(&path.points))
             .map(|path| BodyPath {
                 legs: vec![On::Air; path.legs.len()],
-                ..path
+                ..path.clone()
             });
         let limit = alone.as_ref().map_or(limit, |a| a.length);
         let Some((length, points)) = air.shortest(limit - SAME) else {
@@ -870,15 +979,15 @@ fn length_of(path: Option<&BodyPath>) -> f64 {
     path.map_or(f64::INFINITY, |p| p.length)
 }
 
-/// The surfaces that hang together with an end, over gaps of up to `reach` or the coats of both, by index.
-fn reached(all: &[(On, &Skin)], coats: &[f64], from: &End, reach: f64) -> Vec<usize> {
+/// The surfaces that hang together with an end, over gaps of up to `reach` or `touch` and the coats of both, by index.
+fn reached(all: &[(On, &Skin)], coats: &[f64], from: &End, [touch, reach]: [f64; 2]) -> Vec<usize> {
     let mut is_known = vec![false; all.len()];
     let mut found = Vec::new();
     let mut open: Vec<usize> = Vec::new();
     let bounds: Vec<Box3> = all.iter().map(|(_, s)| s.bounds()).collect();
     let mut spread = |soup: &Soup, around: &Box3, coat: f64, open: &mut Vec<usize>| {
         for (i, (_, skin)) in all.iter().enumerate() {
-            let reach = reach.max(TOUCH + coat + coats[i]);
+            let reach = reach.max(touch + coat + coats[i]);
             if !is_known[i]
                 && apart(around, &bounds[i]) <= reach * reach
                 && skin.soup.nearest_in(soup, reach).is_some()

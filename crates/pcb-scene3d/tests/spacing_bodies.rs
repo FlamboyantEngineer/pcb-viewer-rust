@@ -597,3 +597,75 @@ fn air_among_boxes_is_as_short_as_trying_every_line() {
         assert!(found > tried * 0.99, "{found} is less than {tried}");
     }
 }
+
+/// PV-SPACE-5.2
+#[test]
+fn air_goes_over_the_edge_of_a_board_of_any_size() {
+    for size in [12.0, 40.0, 100.0, 300.0] {
+        let middle = size / 2.0;
+        let pad = [size - 4.9, middle - 1.0, size - 2.9, middle + 1.0];
+        let mut board = board(vec![copper(L, TOP, pad)]);
+        board.outlines = vec![rect(0.0, 0.0, size, size)];
+        let mut all = Surroundings::new(&SpacingOptions::default());
+        all.add_board(&board, &IDENTITY);
+        // Beside the edge and 5 mm lower than the pad.
+        let low = [size + 7.1, middle - 3.0, -20.0];
+        let case = all.add_body(block(low, [size + 10.0, middle + 3.0, FACE - 5.0]), true);
+        let found = between(&all, &net(0, L), &bodies(&[case]));
+        close(length(found.clearance.as_ref()), 2.9 + 7.1_f64.hypot(5.0));
+    }
+}
+
+/// PV-SPACE-2.4, 5.5
+#[test]
+fn a_way_over_the_bare_side_of_a_board_runs_over_no_copper() {
+    let mut board = board(vec![copper(PE, TOP, [15.0, 5.0, 25.0, 15.0])]);
+    board.copper_layer_count = 1;
+    board.stackup.pop();
+    for (side, over) in [
+        (
+            1.0,
+            vec![Conductor::Copper {
+                board: 0,
+                net: Some(PE),
+            }],
+        ),
+        (-1.0, vec![]),
+    ] {
+        let mut all = Surroundings::new(&SpacingOptions::default());
+        all.add_board(&board, &IDENTITY);
+        let [a, b] = [10.0, 28.0].map(|x| {
+            let (low, high) = if side > 0.0 {
+                (FACE, 3.0)
+            } else {
+                (-3.0, -FACE)
+            };
+            all.add_body(block([x, 9.0, low], [x + 2.0, 11.0, high]), true)
+        });
+        let found = between(&all, &bodies(&[a]), &bodies(&[b]))
+            .creepage
+            .unwrap();
+        close(found.length, 16.0);
+        assert_eq!(found.over, over, "{found:?}");
+    }
+}
+
+/// PV-SPACE-3.6, 5.3
+#[test]
+fn a_bridge_among_bodies_crosses_narrow_openings_and_no_wide_ones() {
+    let mut board = board(two());
+    board.cutouts = vec![rect(16.0, 2.0, 16.8, 18.0), rect(19.0, 1.0, 23.0, 19.0)];
+    let options = SpacingOptions {
+        bridged: 1.0,
+        ..SpacingOptions::default()
+    };
+    let alone = SpacingFinder::new(&board, &options).between(L, N).unwrap();
+    let alone = alone.creepage.unwrap().length;
+    let mut all = Surroundings::new(&options);
+    all.add_board(&board, &IDENTITY);
+    // A small part that changes nothing.
+    all.add_body(block([17.0, 9.0, FACE], [18.0, 10.0, 1.5]), false);
+    let found = between(&all, &net(0, L), &net(0, N));
+    close(length(found.creepage.as_ref()), alone);
+    assert!(alone > 11.0, "{alone} goes around the wide one");
+}

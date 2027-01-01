@@ -211,6 +211,18 @@ impl Space {
         )
     }
 
+    /// The rings of its walls as a shape, with the openings wound against the outline.
+    pub fn rings(&self) -> Vec<Vec<Xy>> {
+        let wound = |wall: &Wall| {
+            let mut ring = wall.ring.clone();
+            if !wall.is_around {
+                ring.reverse();
+            }
+            ring
+        };
+        self.walls.iter().map(wound).collect()
+    }
+
     /// A wall that the straight way from `a` to `b` goes through.
     pub fn bar(&self, a: Xy, b: Xy) -> Option<usize> {
         let meets = |around: &(V3, V3)| is_near(around, a, b);
