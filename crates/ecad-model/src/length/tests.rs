@@ -76,6 +76,45 @@ fn stacked_microvias_share_only_their_common_copper_layer() {
     assert_eq!(pair.stubs.len(), 0);
 }
 
+/// PV-LEN-1.3: pads whose copper overlaps are joined, as the two parts of a land of one number. One does not branch off the
+/// other.
+#[test]
+fn pads_that_overlap_are_joined() {
+    let top = Layer::TOP_COPPER;
+    let mut b = base();
+    smd(&mut b, 0, "1", Point::ZERO, top);
+    smd(&mut b, 0, "1", Point::from_mm(0.8, 0.0), top);
+    smd(&mut b, 1, "1", Point::from_mm(10.0, 0.0), top);
+    line(
+        &mut b,
+        top,
+        Point::from_mm(0.8, 0.0),
+        Point::from_mm(10.0, 0.0),
+    );
+    // The track does not reach the first part.
+    let net = &compute(&b).nets[0];
+    assert!(net.unrouted.is_empty(), "{net:?}");
+    let found = net.pairs.iter().map(|p| (p.from.pad, p.to.pad, p.length));
+    let found: Vec<_> = found.collect();
+    assert_eq!(found, [(0, 1, mm(0.8)), (0, 2, mm(10.0)), (1, 2, mm(9.2))]);
+    let to_the_end = net.pairs.iter().filter(|p| p.to.pad == 2);
+    assert!(
+        to_the_end.flat_map(|p| &p.stubs).next().is_none(),
+        "{net:?}"
+    );
+
+    // One inside the other, side by side, and apart.
+    b.pads[0].size = Size::new(mm(0.2), mm(0.2));
+    for (x, missing) in [(0.8, 0), (0.2, 0), (0.1, 2)] {
+        b.pads[0].position = Point::from_mm(x, 0.0);
+        assert_eq!(compute(&b).nets[0].unrouted.len(), missing, "{x}");
+    }
+    // On the other side of the board.
+    b.pads[0].position = Point::from_mm(0.8, 0.0);
+    b.pads[0].copper = Some(LayerSpan::on(Layer::BOTTOM_COPPER));
+    assert_eq!(compute(&b).nets[0].unrouted.len(), 2);
+}
+
 #[test]
 fn a_wide_trace_at_a_shared_end_reaches_the_pad_in_either_order() {
     let mut b = base();
@@ -188,7 +227,7 @@ fn invalid_arcs_do_not_create_graph_edges() {
     let mut b = base();
     let top = Layer::TOP_COPPER;
     smd(&mut b, 0, "1", Point::from_mm(-1.0, 0.0), top);
-    smd(&mut b, 1, "1", Point::from_mm(0.0, -1.0), top);
+    smd(&mut b, 1, "1", Point::from_mm(0.0, -1.1), top);
     b.tracks.push(Track {
         net: Some(0),
         ..Track::new(
@@ -663,7 +702,8 @@ fn a_track_in_a_custom_pad_void_must_reach_its_rim() {
         }],
     };
     let end = Point::from_mm(0.6, 0.0);
-    smd(&mut b, 1, "1", end, layer);
+    let inner = smd(&mut b, 1, "1", end, layer);
+    b.pads[inner].size = Size::new(mm(0.6), mm(0.6));
     line(&mut b, layer, Point::ZERO, end);
     assert_eq!(compute(&b).nets[0].unrouted.len(), 1);
     b.tracks[0].width = mm(0.9);
@@ -677,7 +717,8 @@ fn comb(pads: usize) -> Board {
     let top = Layer::TOP_COPPER;
     for i in 0..pads {
         let x = i as Coord * mm(1.0);
-        smd(&mut b, 0, &(i + 1).to_string(), Point::new(x, mm(2.0)), top);
+        let pad = smd(&mut b, 0, &(i + 1).to_string(), Point::new(x, mm(2.0)), top);
+        b.pads[pad].size = Size::new(mm(0.8), mm(0.8));
         line(&mut b, top, Point::new(x, 0), Point::new(x, mm(2.0)));
         if i + 1 < pads {
             line(&mut b, top, Point::new(x, 0), Point::new(x + mm(1.0), 0));

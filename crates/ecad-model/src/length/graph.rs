@@ -9,6 +9,7 @@ use super::{LayerLength, MAX_STUB_PADS, NetLengths, PadToPad, Sets, Stub, pad_re
 use crate::board::{Board, FlatRegion, Track};
 use crate::geometry::{BBox, Coord, Point, Shape, arc_point};
 use crate::layer::{Layer, LayerSpan};
+use crate::plane2d::{Xy, between, length, less};
 
 /// End points within one micrometre on a layer share a node.
 const SNAP_NM: Coord = 1_000;
@@ -348,15 +349,7 @@ impl Graph {
             // it joins.
             let (reach, limit) = match anchor {
                 Anchor::End => (0.0, MAX_JOINTS),
-                Anchor::Pad(faces) => {
-                    let far = faces
-                        .iter()
-                        .flat_map(FlatRegion::rings)
-                        .flatten()
-                        .map(|v| v.distance(p))
-                        .fold(0.0, f64::max);
-                    (far + SNAP, usize::MAX)
-                }
+                Anchor::Pad(faces) => (reach_of(faces, p), usize::MAX),
                 Anchor::Via(reach) => (half(reach), MAX_JOINTS),
             };
             let (hits, limited) = near_tracks.find(layer, p, reach, limit, |k| {
@@ -500,6 +493,21 @@ impl Graph {
                     let ps = leg(&end_width, at.node, layer, w);
                     g.leg(at.node, c, w, ps, false);
                 }
+            }
+        }
+        // Pads whose copper overlaps, such as a land that is drawn in two parts.
+        for (i, (n, faces)) in pad_faces.iter().enumerate() {
+            let Node {
+                layer, point: p, ..
+            } = g.nodes[*n];
+            let (others, _) = near_pads.find(layer, p, reach_of(faces, p), usize::MAX, |k| {
+                let (other, own) = &pad_faces[k];
+                (k > i && overlap(faces, own)).then_some(*other)
+            });
+            for (_, other) in others {
+                let w = p.distance(g.nodes[other].point);
+                let ps = leg(&end_width, *n, layer, w);
+                g.leg(*n, other, w, ps, false);
             }
         }
         g.faces = pad_faces.into_iter().collect();
@@ -948,12 +956,12 @@ impl Graph {
                     if edge.kind != EdgeKind::Leg {
                         copper.join(edge.a, edge.b);
                     }
-                    pads.extend(
-                        [edge.a, edge.b]
-                            .iter()
-                            .filter_map(|n| self.nodes[*n].pad)
-                            .filter(|p| *p != a && *p != b),
-                    );
+                    let ends = [edge.a, edge.b].map(|n| self.nodes[n].pad);
+                    // Pads that overlap are one land, not a branch from one to the other.
+                    if edge.kind != EdgeKind::Leg || ends.contains(&None) {
+                        let ends = ends.into_iter().flatten();
+                        pads.extend(ends.filter(|p| *p != a && *p != b));
+                    }
                 }
                 // A leg adds length only where nothing shorter joins its ends already: pieces
                 // that overlap each other or the path are not longer for it.
@@ -1023,6 +1031,37 @@ fn touches(faces: &[FlatRegion], p: Point, margin: f64) -> bool {
                         .any(|(a, b)| segment_distance(p, *a, *b) <= margin + SNAP)
                 })
     })
+}
+
+/// How far from `p` the copper of a pad reaches.
+fn reach_of(faces: &[FlatRegion], p: Point) -> f64 {
+    let points = faces.iter().flat_map(FlatRegion::rings).flatten();
+    points.map(|v| v.distance(p)).fold(0.0, f64::max) + SNAP
+}
+
+/// Whether the copper of two pads overlaps or touches.
+fn overlap(a: &[FlatRegion], b: &[FlatRegion]) -> bool {
+    let edges = |faces: &[FlatRegion]| -> Vec<[Xy; 2]> {
+        let rings = faces.iter().flat_map(FlatRegion::rings);
+        let edges = rings.flat_map(|r| r.iter().zip(r.iter().cycle().skip(1)));
+        let at = |p: &Point| [p.x as f64, p.y as f64];
+        edges.map(|(from, to)| [at(from), at(to)]).collect()
+    };
+    let starts_in = |a: &[FlatRegion], b: &[FlatRegion]| {
+        let mut starts = a.iter().filter_map(|face| face.rings().next()?.first());
+        starts.any(|p| touches(b, *p, 0.0))
+    };
+    let meet = || {
+        let theirs = edges(b);
+        edges(a).into_iter().any(|own| {
+            let mut theirs = theirs.iter();
+            theirs.any(|other| {
+                let [from, to] = between(own, *other);
+                length(less(from, to)) <= SNAP
+            })
+        })
+    };
+    starts_in(a, b) || starts_in(b, a) || meet()
 }
 
 fn delta(end: Coord, start: Coord) -> f64 {

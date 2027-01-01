@@ -55,7 +55,7 @@ pub fn negative_plane(board: &Board, layer: Layer) -> Option<NegativePlane> {
     }
     let mut zones = PlaneZones::new(board, layer);
     let mut connected = |net: Option<usize>, at: Point| {
-        net.is_some() && net == zones.at(at, None).and_then(|i| board.zones[i].net)
+        net.is_some() && net == zones.at(at).and_then(|i| board.zones[i].net)
     };
     let clearance = board.plane_clearance.unwrap_or(PLANE_CLEARANCE).max(0);
     let around = clearance.saturating_mul(2);
@@ -116,21 +116,33 @@ impl<'a> PlaneZones<'a> {
         }
     }
 
-    /// The zone that wins at a point (see [`plane_zone_beats`]), as if the zone `without` were not there.
-    pub(crate) fn at(&mut self, p: Point, without: Option<usize>) -> Option<usize> {
-        let (board, winners) = (self.board, &mut self.winners);
+    /// The zones, by index into the board.
+    pub(crate) fn indices(&self) -> &[usize] {
+        &self.indices
+    }
+
+    /// The box of each zone's outline, and the rings of [`zone_area`].
+    pub(crate) fn rings(&self) -> impl Iterator<Item = &(BBox, Vec<Vec<Point>>)> {
+        self.rings.iter()
+    }
+
+    /// The zone that wins at a point (see [`plane_zone_beats`]).
+    pub(crate) fn at(&mut self, p: Point) -> Option<usize> {
+        // The cheap box test first: most zones are far from the hole.
         let zones = self.indices.iter().zip(&self.rings);
-        zones
-            // The cheap box test first: most zones are far from the hole.
-            .filter(|(i, (bounds, rings))| {
-                Some(**i) != without && bounds.contains(p) && in_area(p, rings)
-            })
-            .map(|(&i, _)| i)
-            .reduce(|i, j| {
-                *winners
-                    .entry((i, j))
-                    .or_insert_with(|| if plane_zone_beats(board, j, i) { j } else { i })
-            })
+        let there = zones.filter(|(_, (bounds, rings))| bounds.contains(p) && in_area(p, rings));
+        let there: Vec<usize> = there.map(|(&i, _)| i).collect();
+        self.winner(there)
+    }
+
+    /// The zone that wins over the others, which are in board order.
+    pub(crate) fn winner(&mut self, zones: impl IntoIterator<Item = usize>) -> Option<usize> {
+        let (board, winners) = (self.board, &mut self.winners);
+        zones.into_iter().reduce(|i, j| {
+            *winners
+                .entry((i, j))
+                .or_insert_with(|| if plane_zone_beats(board, j, i) { j } else { i })
+        })
     }
 }
 

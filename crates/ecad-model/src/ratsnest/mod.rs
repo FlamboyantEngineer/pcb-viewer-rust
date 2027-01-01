@@ -38,6 +38,7 @@ use crate::geometry::Point;
 
 mod copper;
 mod span;
+mod split;
 
 /// A line between two places of one net.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
