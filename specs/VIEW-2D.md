@@ -64,7 +64,8 @@ The same schemes in the 3D view (PV-V3D-3.2):
 | `SolidWorks` | wheel, Shift and middle drag | Ctrl and middle drag | middle drag |
 | `Fusion` | wheel | middle drag | Shift and middle drag |
 
-- **2.1** Pinch zooms in every scheme, also where Ctrl and the wheel do something else. Zooming keeps the
+- **2.1** Pinch zooms in every scheme, also where Ctrl and the wheel do something else. A wheel that
+  zooms comes closer when it turns forward, in every scheme and in the 3D view too. Zooming keeps the
   point under the pointer, a zooming drag the point where it began. Two fingers on a touch screen zoom about their
   middle and pan with it, in the 3D view too. Until both are up no drag pans, turns the board or draws a box, although
   egui takes the first finger for the left button.

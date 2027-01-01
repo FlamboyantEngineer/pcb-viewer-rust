@@ -36,7 +36,7 @@ impl Scene3dView {
             let speed = ctx.options(|o| o.input_options.scroll_zoom_speed);
             let scroll =
                 ctx.input(|i| navigation::scroll(i, speed, self.navigation, ViewKind::Scene));
-            let factor = scroll.zoom * (-scroll.zoom_points / 300.0).exp();
+            let factor = scroll.zoom * (scroll.zoom_points / 300.0).exp();
             if (factor - 1.0).abs() > 1e-4 {
                 self.camera.zoom_by(factor);
             }

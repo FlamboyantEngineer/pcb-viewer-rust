@@ -30,12 +30,18 @@ No earlier public name or signature changed here, but pictures, figures and leng
 - Stack-up: a KiCad board without a saved stack-up gets `In1.Cu` and on for added copper also when its copper layers
   have names of the user. Added copper gets no name that another layer has. `Board::stack` gives mask and silkscreen
   of an assumed stack-up their names in the board.
+<<<<<<< HEAD
 - Ratsnest and copper_islands: a negative plane is parted where a split runs from edge to edge, and zones of one net
   that meet beside a split hang together. A zone of which splits leave nothing is in no island.
 - Track lengths: pads whose copper overlaps or touches are joined, so they are no longer listed as unrouted.
 - Project checks: an unconnected pin with several pads is no longer reported as NET_SPLIT.
 - Place_signal finds a pin by its number before one by its name.
 - Report::changed_after no longer names the board when a moved part takes its drawings on the board edge along.
+=======
+- `DesignIndex`: a board net that has the name of one of its schematic nets keeps it and belongs to that net alone, so
+  one pad on the wrong net no longer renames a whole net or joins two. Otherwise the schematic net with the most pins on
+  the board net names it.
+>>>>>>> origin/dev
 
 **Board statistics**
 
@@ -94,6 +100,7 @@ Text on a negative plane is `Prim::Fill`, unless no font has one of its characte
 
 **The 3D view, fields and scenes**
 
+- The wheel comes closer when it turns forward, as in the 2D view. It went away before.
 - Parts highlighted with `MeshHighlight::through` are seen through others evenly: no seam and no double strength. What
   was doubled is lighter.
 - `HighlightedSurface::triangles` are not drawn while their mesh has another geometry than when they were given. Give
@@ -125,6 +132,10 @@ Text on a negative plane is `Prim::Fill`, unless no font has one of its characte
 - `Footprint::face` and `sheet` are on the outer face of the copper of a board at any height and on either side.
 - An area with more than 512 holes is divided before it is made into triangles: `Mesh2` has some more of them. New:
   `ecad_draw::tess::triangulated`.
+- `Difference::new` refuses two fields on grids or divided surfaces when the board they are on was moved between them,
+  also when the grids lie at the same place of the scene. A move of another board does not matter any more for divided
+  surfaces.
+- `LayerPlaces` and `ProfilePlaces` of one frame hold for frames that were made before or after a move of the board.
 
 **Model files**
 
@@ -142,6 +153,8 @@ Text on a negative plane is `Prim::Fill`, unless no font has one of its characte
   tantalum capacitors, metal cans, ball grid arrays and tactile switches. Some that took many seconds open at once.
 - Damaged files that made the reader panic or run without end now leave out the face alone.
 - The terminals of packages that show only their underside are no longer recommended for removal.
+- Faces on a straight line or parabola that is extruded or turned are drawn wherever they lie along it, and a turned
+  line that meets its axis ends there.
 
 **Clearance and creepage**
 
@@ -163,6 +176,12 @@ Text on a negative plane is `Prim::Fill`, unless no font has one of its characte
   away. A finder keeps the copper of the four nets asked for last.
 - Fixed: with `bridged`, the filled inner corner of a wide opening was sometimes not used, and the creepage was up to
   0.05 mm too long.
+- Creepage paths name the copper that they cross at a slant.
+- On a board of several parts, copper that is cut at the edge has its creepage.
+- Nets that touch in the plating of an open hole have a clearance and a creepage of 0, also in a hole that ends inside
+  the board.
+- Clearance no longer goes straight down through the material above the wall of a blind hole.
+- Surroundings gives the notes of every board, however far away it is.
 
 ### Measuring in a drawing
 
