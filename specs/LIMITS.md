@@ -36,7 +36,7 @@ panics. Constants named here are in the code of the crate given.
 | STEP text (`pcb-scene3d`) | nesting 64, integers of 64 bits, 48 million parameters, of which a record counts as 2 | model not loaded |
 | STEP curves and surfaces (`pcb-scene3d`) | spline degree and knot multiplicity 64 | model not loaded |
 | STEP meshes (`pcb-scene3d`) | 256 chords per spline edge or extruded or turned spline, 4096 per circle, spheres and tori to 1/100 000 of their size | coarser mesh |
-| Faces, outlines, curves and surfaces that a STEP file uses again (`pcb-scene3d`) | 10 million edges, points and chords, of which a face counts as 8 and the first 16 values of a curve or surface not at all; the chords of an edge from its third face on, and those over 257 of any edge | model not loaded |
+| Faces, outlines, curves and surfaces that a STEP file uses again (`pcb-scene3d`) | 10 million edges and points from the fifth use on, of which a face counts as 8 and the first 16 values of a curve or surface not at all; a chord counts as 4, from the ninth face of its edge on and where an edge has more than 257 | model not loaded |
 | STEP coordinates (`pcb-scene3d`) | 1 km from the origin | face left out |
 | STEP bodies of triangles (`pcb-scene3d`) | 2 million sets and faces and 50 million numbers in triangles, strips and fans, of which a face counts as 40 more, each as often as it is used, nesting 16 | model not loaded; for the nesting, set left out |
 | STEP assemblies (`pcb-scene3d`) | 200 000 placement steps, nesting 32, 10 million triangles | model not loaded |

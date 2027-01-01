@@ -41,9 +41,13 @@ fn faces<'a>(index: &Index<'a>, id: u64) -> Option<&'a [Parameter]> {
     list(args(shell).get(1))
 }
 
-/// What may be converted again. What is used once is as large as the file and is not counted: only files that use things
-/// again and again come near this.
+/// What may be converted again. The first uses are in proportion to the file and are not counted: only files that use
+/// things again and again come near this.
 const MAX_REPEATS: usize = 10_000_000;
+/// Uses of an entity that do not count. Bodies that touch can share their faces.
+const FREE_USES: usize = 4;
+/// What a chord takes: cutting a face along it is slow.
+const CHORD: usize = 4;
 /// What a face takes beside its edges.
 const FACE: usize = 8;
 /// Parameters of a curve or surface that do not count: planes and circles are shared by many faces.
@@ -51,7 +55,8 @@ const SMALL: usize = 16;
 
 /// The edges, points and chords that a file may still repeat, and the chords of very large circles.
 pub(super) struct Repeats {
-    seen: HashSet<u64>,
+    /// How often each entity was converted.
+    uses: HashMap<u64, usize>,
     /// How often each edge bounds a face.
     edges: HashMap<u64, usize>,
     left: usize,
@@ -60,24 +65,27 @@ pub(super) struct Repeats {
 impl Repeats {
     pub(super) fn new() -> Self {
         Self {
-            seen: HashSet::new(),
+            uses: HashMap::new(),
             edges: HashMap::new(),
             left: MAX_REPEATS,
         }
     }
 
-    pub(super) fn spend(&mut self, cost: usize) -> Result<(), ModelError> {
+    fn spend(&mut self, cost: usize) -> Result<(), ModelError> {
         let left = self.left.checked_sub(cost);
         self.left = left.ok_or(ModelError::TooLarge("repeated shapes"))?;
         Ok(())
     }
 
-    /// Counts an entity that was converted before. `cost` is what it takes.
+    /// Counts a use of an entity. `cost` is what it takes.
     fn take(&mut self, id: u64, cost: impl FnOnce() -> usize) -> Result<(), ModelError> {
-        if self.seen.insert(id) {
-            return Ok(());
+        let uses = self.uses.entry(id).or_default();
+        *uses += 1;
+        if *uses > FREE_USES {
+            self.spend(cost())
+        } else {
+            Ok(())
         }
-        self.spend(cost())
     }
 
     /// Counts a curve or surface, and the curve that a surface is swept from.
@@ -98,15 +106,20 @@ impl Repeats {
         Ok(())
     }
 
-    /// Counts the chords of an edge of a face. Two faces share an edge; more uses count.
+    /// Counts the chords of an edge of a face. Two faces of a body share an edge.
     pub(super) fn chords(&mut self, edge: u64, chords: usize) -> Result<(), ModelError> {
         let uses = self.edges.entry(edge).or_default();
         *uses += 1;
-        if *uses > 2 {
-            self.spend(chords)
+        if *uses > 2 * FREE_USES {
+            self.more_chords(chords)
         } else {
             Ok(())
         }
+    }
+
+    /// Counts chords in any case.
+    pub(super) fn more_chords(&mut self, chords: usize) -> Result<(), ModelError> {
+        self.spend(chords.saturating_mul(CHORD))
     }
 }
 

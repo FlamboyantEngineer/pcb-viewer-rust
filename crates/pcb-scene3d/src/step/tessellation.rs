@@ -27,6 +27,9 @@ const MAX_CHORDS: f64 = 4096.0;
 const USUAL_CHORDS: usize = 257;
 const MIN_RELATIVE_TOLERANCE: f64 = 1e-5;
 
+/// A shell that is safe to mesh.
+pub(super) type Prepared = CompressedShell<Point3, Curve, Surface>;
+
 /// The mesh of a shell before its faces are placed.
 pub(super) type Meshed = CompressedShell<Point3, PolylineCurve<Point3>, Option<PolygonMesh>>;
 
@@ -50,7 +53,7 @@ pub(super) fn prepare(
     tol: f64,
     mm_per_unit: f64,
     repeats: &mut Repeats,
-) -> Result<(CompressedShell<Point3, Curve, Surface>, Vec<Kept>), ModelError> {
+) -> Result<(Prepared, Vec<Kept>), ModelError> {
     for edge in &mut shell.edges {
         let range = match &edge.curve {
             Curve::Conic(_) => Some(edge.curve.range_tuple()),
@@ -58,7 +61,7 @@ pub(super) fn prepare(
         };
         if let Some(range) = range {
             let samples = profile(&edge.curve, range, tol);
-            repeats.spend(samples.len().saturating_sub(USUAL_CHORDS))?;
+            repeats.more_chords(samples.len().saturating_sub(USUAL_CHORDS))?;
             let points: Vec<_> = samples.into_iter().map(|t| edge.curve.subs(t)).collect();
             // Never feed a non-finite spline into recursive subdivision. If a
             // corrupt edge has no valid representation, join its STEP vertices.
@@ -170,23 +173,19 @@ fn most_triangles(
 /// # Errors
 ///
 /// [`ModelError::TooLarge`] for more triangles than a file may have.
-pub(super) fn mesh(
-    shell: CompressedShell<Point3, Curve, Surface>,
-    tol: f64,
-) -> Result<Option<Meshed>, ModelError> {
+pub(super) fn mesh(shell: Prepared, tol: f64) -> Result<Option<Meshed>, ModelError> {
     mesh_within(shell, tol, BATCH, MAX_TRIANGLES)
 }
 
 /// [`mesh`] with other limits than [`BATCH`] and [`MAX_TRIANGLES`].
 fn mesh_within(
-    shell: CompressedShell<Point3, Curve, Surface>,
+    shell: Prepared,
     tol: f64,
     batch: usize,
     most: usize,
 ) -> Result<Option<Meshed>, ModelError> {
-    let guarded = |shell: &CompressedShell<Point3, Curve, Surface>| {
-        catch_unwind(AssertUnwindSafe(|| shell.robust_triangulation(tol))).ok()
-    };
+    let guarded =
+        |shell: &Prepared| catch_unwind(AssertUnwindSafe(|| shell.robust_triangulation(tol))).ok();
     let size = |f| {
         let size = || most_triangles(f, &shell.edges, tol);
         catch_unwind(AssertUnwindSafe(size)).unwrap_or(batch)

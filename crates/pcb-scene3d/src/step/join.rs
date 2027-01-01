@@ -200,7 +200,7 @@ type ByName<K> = HashMap<K, Option<usize>>;
 
 /// The files of an archive by their names.
 struct Names<'a> {
-    names: &'a [&'a str],
+    paths: &'a [&'a str],
     /// The number of each folder by that of the one around it, 0 for the whole archive, and its name without case. A path
     /// is followed from the folder of its file, whose own length then does not count for each.
     folders: HashMap<(usize, String), usize>,
@@ -217,7 +217,7 @@ impl<'a> Names<'a> {
             place.and_modify(|i| *i = None).or_insert(Some(file));
         }
         let mut out = Self {
-            names,
+            paths: names,
             folders: HashMap::new(),
             there: Default::default(),
             anywhere: Default::default(),
@@ -240,12 +240,12 @@ impl<'a> Names<'a> {
     }
 
     fn count(&self) -> usize {
-        self.names.len()
+        self.paths.len()
     }
 
     /// The path of the folder of a file.
     fn folder(&self, file: usize) -> Vec<Step<'a>> {
-        let (folder, _) = self.names[file].rsplit_once('/').unwrap_or_default();
+        let (folder, _) = self.paths[file].rsplit_once('/').unwrap_or_default();
         // A path that leads out of the archive leads nowhere.
         self.follow(&[], folder).unwrap_or_default().1
     }

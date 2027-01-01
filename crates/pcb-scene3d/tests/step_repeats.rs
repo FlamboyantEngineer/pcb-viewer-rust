@@ -2,15 +2,15 @@
 
 use ecad_model::board::ModelFormat;
 use pcb_scene3d::loaders::{ModelError, read_bytes};
+use pcb_scene3d::mesh::Mesh;
 
 const REFUSED: Result<usize, ModelError> = Err(ModelError::TooLarge("repeated shapes"));
 
 /// The triangles of a file that has a triangle as face `#50` and `more`, all in the shells `shells`.
 fn read(more: &str, shells: &[&str]) -> Result<usize, ModelError> {
-    let mut shell = String::new();
-    for (i, faces) in shells.iter().enumerate() {
-        shell += &format!("#{}=OPEN_SHELL('',({faces}));\n", 900_000 + i);
-    }
+    let shells = (900_000..).zip(shells);
+    let shells = shells.map(|(id, faces)| format!("#{id}=OPEN_SHELL('',({faces}));\n"));
+    let shells: String = shells.collect();
     let text = format!(
         "ISO-10303-21;\nHEADER;\nENDSEC;\nDATA;
 #1=CARTESIAN_POINT('',(0.,0.,0.));
@@ -30,10 +30,10 @@ fn read(more: &str, shells: &[&str]) -> Result<usize, ModelError> {
 #15=EDGE_LOOP('',(#12,#13,#14));
 #16=FACE_BOUND('',#15,.T.);
 #50=ADVANCED_FACE('',(#16),#11,.T.);
-{more}{shell}ENDSEC;\nEND-ISO-10303-21;\n"
+{more}{shells}ENDSEC;\nEND-ISO-10303-21;\n"
     );
     let model = read_bytes(text.as_bytes(), ModelFormat::Step)?;
-    Ok(model.meshes.iter().map(|m| m.triangle_count()).sum())
+    Ok(model.meshes.iter().map(Mesh::triangle_count).sum())
 }
 
 fn many(what: &str, count: usize) -> String {
@@ -62,6 +62,18 @@ fn a_face_that_a_shell_names_twice_is_there_once() {
     assert_eq!(read("", &[&many("#50", 1000)]), Ok(1));
     // Every shell has its own.
     assert_eq!(read("", &["#50", "#50"]), Ok(2));
+}
+
+/// PV-MOD-6.1: bodies that touch can have a face in common, and the largest files have many edges.
+#[test]
+fn a_few_uses_do_not_count() {
+    // A face on no surface, which costs nothing more.
+    let face = format!(
+        "#21=EDGE_LOOP('',({}));\n#22=FACE_BOUND('',#21,.T.);\n#23=ADVANCED_FACE('',(#22),#1,.T.);\n",
+        many("#12", 4_000_000)
+    );
+    assert_eq!(read(&face, &["#50,#23"; 4]), Ok(4));
+    assert_eq!(read(&face, &["#50,#23"; 7]), REFUSED);
 }
 
 /// PV-MOD-6.1: an outline of many edges, in many faces.
