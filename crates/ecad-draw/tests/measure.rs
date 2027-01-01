@@ -500,3 +500,44 @@ fn an_edge_at_a_bend_is_on_the_outline_of_the_ink() {
         assert!(edges > 1000, "{edges}");
     }
 }
+
+/// PV-DRAW-10.1, PV-DRAW-10.5: the inner side of a tight arc has its edge all along, across its chords.
+#[test]
+fn the_inner_edge_of_a_tight_arc_has_no_gaps() {
+    for (radius, width, depth) in [
+        (0.5, 0.5, 0.06),
+        (0.5, 0.5, 0.11),
+        (0.3, 0.25, 0.03),
+        (0.5, 0.9, 0.06),
+        (1.0, 0.25, 0.03),
+        (5.0, 0.2, 0.03),
+    ] {
+        let arc = Shape::Arc {
+            center: p(0.0, 0.0),
+            radius: mm(radius),
+            start_angle: 0.0,
+            sweep: 90.0,
+        };
+        let board = Board {
+            tracks: vec![Track::new(Layer::TOP_COPPER, mm(width), arc)],
+            ..Board::default()
+        };
+        let d = board_drawing(&board, &BoardOptions::default());
+        let bounds = d.item_bounds();
+        let inner = radius - width / 2.0;
+        for i in 0..2000 {
+            let (s, c) = (5.0 + f64::from(i) * 0.04_f64).to_radians().sin_cos();
+            let pointer = [c, s].map(|v| (v * (inner + depth)) as f32);
+            // The ends and the middle of a line go before its edge.
+            let place = d.place_near(&bounds, pointer, depth as f32 * 2.0, &|l| l.visible);
+            let what = format!("{radius} {width} {depth}: {pointer:?} {place:?}");
+            if matches!(place.snap, Some(Snap::End | Snap::Middle)) {
+                continue;
+            }
+            assert_eq!(place.snap, Some(Snap::Edge), "{what}");
+            let far = f64::from(place.at[0]).hypot(place.at[1].into());
+            assert!((far - inner).abs() < 0.006, "{what}");
+            assert!(d.has_place(&bounds, &place, 1e-3), "{what}");
+        }
+    }
+}

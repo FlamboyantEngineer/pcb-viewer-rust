@@ -346,18 +346,27 @@ impl Search {
     }
 
     /// The edge of a line `half` as wide on each side of `on`, its nearest point. At a bend that side goes on inside
-    /// the next leg, where it is no edge.
+    /// the next leg, or the next chord of a curve. The edge is then the side of that one.
     fn rim(&mut self, edges: &Edges, on: P, half: f64) {
         /// How deep in the ink a place on its edge may be, in millimetres: more than its coordinates are rounded
         /// by, and less than is written.
         const DEPTH: f64 = 1e-4;
-        let far = distance(self.p, on);
-        if half > 0.0 && far > 0.0 {
-            let at = along(on, less(self.p, on), half / far);
-            let is_inside = |i| distance(nearest_on(edges.edge(i), at), at) < half - DEPTH;
-            if !(0..edges.len()).any(is_inside) {
-                self.offer(Snap::Edge, at);
+        /// How many legs are followed. One is enough at a turn of up to a right angle.
+        const STEPS: usize = 4;
+        let (mut from, mut on) = (self.p, on);
+        for _ in 0..STEPS {
+            let far = distance(from, on);
+            if half <= 0.0 || far <= 0.0 {
+                return;
             }
+            let at = along(on, less(from, on), half / far);
+            let legs = (0..edges.len()).map(|i| nearest_on(edges.edge(i), at));
+            let nearest = legs.min_by(|a, b| distance(*a, at).total_cmp(&distance(*b, at)));
+            let Some(inside) = nearest.filter(|leg| distance(*leg, at) < half - DEPTH) else {
+                self.offer(Snap::Edge, at);
+                return;
+            };
+            (from, on) = (at, inside);
         }
     }
 
