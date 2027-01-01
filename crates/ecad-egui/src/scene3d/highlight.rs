@@ -21,7 +21,7 @@ pub struct HighlightedMesh {
 
 impl HighlightedMesh {
     /// What is the same for all that is seen through others as one surface.
-    fn seen_as(&self) -> (Color32, u32) {
+    fn seen_as(self) -> (Color32, u32) {
         (self.color.to_opaque(), share(self.presence).to_bits())
     }
 }
@@ -97,10 +97,11 @@ fn is_geometry((vertices, indices): &Buffers, mesh: &CpuMesh) -> bool {
         && (Arc::ptr_eq(indices, &mesh.indices) || *indices == mesh.indices)
 }
 
+/// Triangles by their look.
+type Faces = Vec<(HighlightedMesh, Arc<[u32]>)>;
+
 /// The triangles of faces that look alike, each once, as one list.
-fn together<'a>(
-    faces: impl Iterator<Item = &'a HighlightedSurface>,
-) -> Vec<(HighlightedMesh, Arc<[u32]>)> {
+fn together<'a>(faces: impl Iterator<Item = &'a HighlightedSurface>) -> Faces {
     let mut kinds: Vec<(HighlightedMesh, Vec<&Arc<[u32]>>)> = Vec::new();
     let mut places = HashMap::new();
     for face in faces {
@@ -113,14 +114,14 @@ fn together<'a>(
             None => kinds.push((face.look, vec![list])),
         }
     }
-    let join = |(look, lists): (HighlightedMesh, Vec<&Arc<[u32]>>)| match lists.as_slice() {
-        [one] => (look, Arc::clone(one)),
-        _ => {
-            let mut known = HashSet::new();
-            let triangles = lists.iter().flat_map(|list| list.as_chunks::<3>().0);
-            let new = triangles.filter(|t| known.insert(**t)).flatten();
-            (look, new.copied().collect())
+    let join = |(look, lists): (HighlightedMesh, Vec<&Arc<[u32]>>)| {
+        if let [one] = lists.as_slice() {
+            return (look, Arc::clone(one));
         }
+        let mut known = HashSet::new();
+        let triangles = lists.iter().flat_map(|list| list.as_chunks::<3>().0);
+        let new = triangles.filter(|t| known.insert(**t)).flatten();
+        (look, new.copied().collect())
     };
     kinds.into_iter().map(join).collect()
 }
@@ -133,7 +134,7 @@ pub(super) struct Lit {
     /// than the scene has.
     surfaces: HashMap<MeshId, Vec<usize>>,
     /// The faces among them that are seen through others, by the mesh and the look.
-    ghosts: HashMap<MeshId, Vec<(HighlightedMesh, Arc<[u32]>)>>,
+    ghosts: HashMap<MeshId, Faces>,
     /// What the triangles count in, by the mesh. One that the scene did not have yet is not there.
     made_for: HashMap<MeshId, Buffers>,
     /// Whether the scene has a mesh that triangles do not fit.
