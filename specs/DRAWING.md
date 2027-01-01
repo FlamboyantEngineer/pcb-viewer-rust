@@ -167,7 +167,8 @@ Sources: `crates/ecad-draw/src/`. Tests: `crates/ecad-draw/tests/`, mainly `draw
   pads, sheet entries and fields; labels, probes, vias and holes; tracks and wires; components and symbols;
   zones; graphics and texts of a board; sheet symbols. Within a group the smallest comes first.
 - **4.2** Fields and pads are hit only inside their shape, without tolerance.
-- **4.3** Items of a hidden layer, and pads and parts of the far side, are not picked.
+- **4.3** Items of a hidden layer, parts of the far side and pads that are only on the far side are not picked. A pad
+  with a hole or with copper on the side in view is, whichever side its part is on.
 - **4.4** A component is hit inside its courtyard, or its silkscreen or fabrication outline when it has
   none, and on its pads.
 - **4.5** `intersecting` lists what a selection box touches, `enclosed_in` what lies wholly inside one.

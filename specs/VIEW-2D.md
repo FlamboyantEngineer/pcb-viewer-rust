@@ -96,7 +96,8 @@ The same schemes in the 3D view (PV-V3D-3.2):
   kind, with nothing on its artwork. A selection never hides what lies on or in the
   selected object: on sheets the body is lit in its place in the drawing order, on boards clear items
   still cut the selected artwork. A pad or via is marked on its foremost visible layer only, and a dashed
-  wire has grips on its vertices, not on its dashes.
+  wire has grips on its vertices, not on its dashes. A part on the other side of a board is marked around its pads that
+  come through to the side in view.
 - **3.3** `LayerStyle` sets the opacity of copper (0.8), and for a highlighted net the brightness (0.5)
   and opacity (0.5) of everything else and whether the net is drawn on top (yes).
 - **3.4** `Overlay` marks a point or a zone on top of the drawing, for findings. One without a place (an

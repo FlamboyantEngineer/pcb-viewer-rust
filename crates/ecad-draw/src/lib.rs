@@ -1128,7 +1128,8 @@ pub struct SelectionTargets {
     /// Painted outline overrides, e.g. a symbol with extended pins.
     #[cfg_attr(feature = "serde", serde(serialize_with = "saved::in_order"))]
     pub outlines: HashMap<Owner, Bounds>,
-    /// Objects mounted on the reverse side of the board.
+    /// Objects on the reverse side of the board: the components mounted there, and their pads that do not reach
+    /// the side in view.
     #[cfg_attr(feature = "serde", serde(serialize_with = "saved::set_in_order"))]
     pub opposite: std::collections::HashSet<Owner>,
     /// The component each part of a component belongs to (its pads). A component body is a

@@ -466,9 +466,16 @@ fn board_targets(board: &Board, layers: &[DrawLayer], front: Side) -> crate::Sel
     result
 }
 
-/// The components and pads mounted on the side away from `front`.
+/// The components mounted on the side away from `front`, and the pads that are only on that side.
 fn mounted_behind(board: &Board, front: Side) -> HashSet<Owner> {
+    let is_through = |pad: &Pad| {
+        pad.drill.is_some_and(|d| d.diameter > 0)
+            || pad.copper_on(Layer::outer_copper(front)).is_some()
+    };
     let pads = board.pads.iter().enumerate().filter(|(_, pad)| {
+        if is_through(pad) {
+            return false;
+        }
         let mount = pad
             .component
             .and_then(|id| board.components.get(id))
