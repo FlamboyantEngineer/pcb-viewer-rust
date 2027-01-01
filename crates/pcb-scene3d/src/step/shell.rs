@@ -13,15 +13,16 @@ use truck_topology::compress::{
 };
 
 use super::convert::{edge_curve, flag, list, surface, vertex};
+use super::ends::Part;
 use super::exchange::{self, Parameter};
-use super::geometry::{Curve, StepSurface};
+use super::geometry::StepSurface;
 use super::source::{Coedge, Loop};
 use super::{Index, args, as_ref};
 use crate::loaders::ModelError;
 
 /// A shell whose faces are all complete, and the `ADVANCED_FACE` of each.
 pub(super) struct Converted {
-    pub shell: CompressedShell<Point3, Curve, StepSurface>,
+    pub shell: CompressedShell<Point3, Part, StepSurface>,
     pub faces: Vec<u64>,
     /// The `EDGE_CURVE` of each edge.
     pub edges: Vec<u64>,
@@ -123,8 +124,8 @@ impl Repeats {
     }
 }
 
-/// Converts what can be converted of shell `id`. `trimmed` are the edges whose curve may go on
-/// beyond their vertices.
+/// Converts what can be converted of shell `id`. `trimmed` are the edges that lost a trim, of which a
+/// curve that does not meet their vertices is not taken.
 ///
 /// # Errors
 ///
@@ -189,7 +190,7 @@ struct Shell<'a> {
     /// Places in `made` by entity; an edge that does not convert has none.
     vertices: HashMap<u64, usize>,
     edges: HashMap<u64, Option<usize>>,
-    made: CompressedShell<Point3, Curve, StepSurface>,
+    made: CompressedShell<Point3, Part, StepSurface>,
 }
 
 impl Shell<'_> {
@@ -273,11 +274,12 @@ impl Shell<'_> {
                 vertex(self.index, vertices[0])?,
                 vertex(self.index, vertices[1])?,
             ];
-            let mut curve = guarded(|| edge_curve(self.index, edge, ends))?;
-            if self.trimmed.contains(&id) {
-                curve = guarded(|| between(curve, ends))?;
-            }
-            Some((curve, vertices, ends))
+            let must_meet = self.trimmed.contains(&id);
+            let part = guarded(|| {
+                let curve = edge_curve(self.index, edge, ends)?;
+                Part::between(curve, ends, must_meet)
+            })?;
+            Some((part, vertices, ends))
         });
         let place = edge.map(|(curve, [a, b], [p, q])| {
             let vertices = (self.vertex(a, p), self.vertex(b, q));
@@ -294,38 +296,6 @@ impl Shell<'_> {
             self.made.vertices.len() - 1
         })
     }
-}
-
-/// The part of a spline between two of its points. Lines and conics are
-/// cut at the vertices of an edge already, a spline is taken whole.
-fn between(mut curve: Curve, [from, to]: [Point3; 2]) -> Option<Curve> {
-    if !matches!(
-        curve,
-        Curve::BSplineCurve(_) | Curve::NurbsCurve(_) | Curve::Polyline(_)
-    ) {
-        return Some(curve);
-    }
-    let (start, end) = curve.range_tuple();
-    let near = 1e-3 * from.distance(to) + TOLERANCE;
-    let meets = |t: f64, p: Point3| curve.subs(t).distance(p) <= near;
-    if meets(start, from) && meets(end, to) {
-        return Some(curve);
-    }
-    let a = curve.search_nearest_parameter(from, None, 100)?;
-    let b = curve.search_nearest_parameter(to, None, 100)?;
-    if !(start <= a && a < b && b <= end && meets(a, from) && meets(b, to)) {
-        return None;
-    }
-    // Not next to an end, where nothing would be left on one side.
-    let step = 1e-9 * (end - start);
-    if b < end - step {
-        curve.cut(b);
-    }
-    Some(if a > start + step {
-        curve.cut(a)
-    } else {
-        curve
-    })
 }
 
 impl Index<'_> {

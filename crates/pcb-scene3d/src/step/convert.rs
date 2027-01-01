@@ -26,8 +26,8 @@ pub(super) fn vertex(index: &Index, id: u64) -> Option<Point3> {
     point(index, vertex.get(1))
 }
 
-/// The curve of an `EDGE_CURVE` between the points of its vertices, which cut a line or a conic. A
-/// spline or polyline is taken whole. Lines 2210-2328 and 2380-2384.
+/// The curve of an `EDGE_CURVE` in its direction. The points of its vertices cut a line or a conic; what
+/// it takes of a spline or polyline is for [`super::ends`]. Lines 2210-2328 and 2380-2384.
 pub(super) fn edge_curve(index: &Index, edge: &Record, [p, q]: [Point3; 2]) -> Option<Curve> {
     let a = args(edge);
     let id = a.get(3).and_then(as_ref)?;
@@ -62,7 +62,9 @@ fn swept_curve(index: &Index, id: u64) -> Option<Curve> {
 /// A polyline or spline.
 fn whole_curve(index: &Index, id: u64) -> Option<Curve> {
     if let Some(line) = index.record(id, "POLYLINE") {
-        return Some(Curve::Polyline(points(index, args(line).get(1))?.into()));
+        let points = points(index, args(line).get(1))?;
+        // One without a chord has no direction either.
+        return (points.len() > 1).then(|| Curve::Polyline(points.into()));
     }
     let spline = Spline::read(index, id, 1)?;
     let points = points(index, spline.shape.get(1))?;
@@ -149,7 +151,7 @@ impl UnplacedConic {
     }
 }
 
-fn placed<C>(unit: C, range: (f64, f64), place: Matrix4) -> Placed<C>
+pub(super) fn placed<C>(unit: C, range: (f64, f64), place: Matrix4) -> Placed<C>
 where
     Placed<C>: Transformed<Matrix4>,
     TrimmedCurve<C>: Clone,
@@ -189,7 +191,9 @@ pub(super) fn surface(index: &Index, id: u64) -> Option<StepSurface> {
                 ElementarySurface::Cylinder(turned(side, center, z))
             }
             "TOROIDAL_SURFACE" => {
-                let torus = Torus::new(Point3::origin(), length(2)?, length(3)?);
+                // The geometry library panics for other radii.
+                let radius = |i| length(i).filter(|r| r.is_finite() && *r > 0.0);
+                let torus = Torus::new(Point3::origin(), radius(2)?, radius(3)?);
                 ElementarySurface::Torus(Processor::new(torus).transformed(place()?))
             }
             "CONICAL_SURFACE" => {

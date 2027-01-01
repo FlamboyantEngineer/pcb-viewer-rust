@@ -3,10 +3,13 @@
 
 use std::collections::{HashMap, HashSet};
 use std::f64::consts::TAU;
+use std::ops::Bound;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 
 use super::cone;
+use super::ends::{Part, active};
 use super::geometry::{Cone, Conic, Curve, ElementarySurface, StepSurface, SweptCurve};
+use super::poles::{self, Ring};
 use super::shell::Repeats;
 use super::{MAX_TRIANGLES, normalize_spline_domain};
 use crate::loaders::ModelError;
@@ -26,6 +29,11 @@ const MAX_CHORDS: f64 = 4096.0;
 /// Points of an edge that do not count as repeated: no spline has more, and only circles of some decimetres do.
 const USUAL_CHORDS: usize = 257;
 const MIN_RELATIVE_TOLERANCE: f64 = 1e-5;
+/// Most places of a grid times chords of the outline around it. A face that would have more, as one whose edges lie far
+/// off its surface can, gets a coarser grid.
+const MAX_COMPARISONS: usize = 200_000_000;
+/// Most rows that are added to the grid of a straight surface.
+const MAX_ROWS: usize = 64;
 
 /// A shell that is safe to mesh.
 pub(super) type Prepared = CompressedShell<Point3, Curve, Surface>;
@@ -49,34 +57,28 @@ pub(super) struct Kept {
 ///
 /// [`ModelError::TooLarge`] when the edges of the file have too many chords.
 pub(super) fn prepare(
-    mut shell: CompressedShell<Point3, Curve, StepSurface>,
+    shell: CompressedShell<Point3, Part, StepSurface>,
     tol: f64,
     mm_per_unit: f64,
     repeats: &mut Repeats,
 ) -> Result<(Prepared, Vec<Kept>), ModelError> {
-    for edge in &mut shell.edges {
-        let range = match &edge.curve {
-            Curve::Conic(_) => Some(edge.curve.range_tuple()),
-            curve => spline_range(curve),
-        };
-        if let Some(range) = range {
-            let samples = profile(&edge.curve, range, tol);
-            repeats.more_chords(samples.len().saturating_sub(USUAL_CHORDS))?;
-            let points: Vec<_> = samples.into_iter().map(|t| edge.curve.subs(t)).collect();
-            // Never feed a non-finite spline into recursive subdivision. If a
-            // corrupt edge has no valid representation, join its STEP vertices.
-            edge.curve = Curve::Polyline(if points.iter().all(|p| p.to_vec().is_finite()) {
-                points.into()
-            } else {
-                let (a, b) = edge.vertices;
-                vec![shell.vertices[a], shell.vertices[b]].into()
-            });
-        }
-    }
+    let CompressedShell {
+        vertices,
+        edges,
+        faces,
+    } = shell;
+    let edge = |edge: CompressedEdge<Part>| {
+        let (a, b) = edge.vertices;
+        let curve = chords_of(edge.curve, [vertices[a], vertices[b]], tol, repeats);
+        curve.map(|curve| CompressedEdge {
+            vertices: edge.vertices,
+            curve,
+        })
+    };
+    let edges: Vec<_> = edges.into_iter().map(edge).collect::<Result<_, _>>()?;
     let limit = MAX_COORDINATE_MM / mm_per_unit;
     let near = |p: &Point3| [p.x, p.y, p.z].iter().all(|v| v.abs() <= limit);
-    let edges_near: Vec<bool> = shell
-        .edges
+    let edges_near: Vec<bool> = edges
         .iter()
         .map(|e| match &e.curve {
             Curve::Polyline(line) => line.iter().all(near),
@@ -84,8 +86,7 @@ pub(super) fn prepare(
         })
         .collect();
     let mut kept = Vec::new();
-    let faces = shell
-        .faces
+    let faces = faces
         .into_iter()
         .enumerate()
         .filter_map(|(i, mut f)| {
@@ -106,9 +107,16 @@ pub(super) fn prepare(
             {
                 let used = || f.boundaries.iter().flatten().map(|e| e.index);
                 let is_joined = used().collect::<HashSet<_>>().len() < used().count();
-                let edges = used().map(|e| &shell.edges[e].curve);
+                let edges = used().map(|e| &edges[e].curve);
                 tip = cone::start_at_tip(cone, edges, is_joined);
             }
+            poles::prepare(&mut f.surface, &mut f.boundaries, &edges);
+            let outline = f
+                .boundaries
+                .iter()
+                .flatten()
+                .map(|e| chords(&edges[e.index].curve))
+                .sum();
             // A surface with no finite frame (a plane with a degenerate reference
             // direction) never finishes meshing (S4-2); leave the face out.
             if !has_size(&f.surface) || !evaluates(&f.surface) || !spline_near(&f.surface, near) {
@@ -118,16 +126,54 @@ pub(super) fn prepare(
             Some(CompressedFace {
                 boundaries: f.boundaries,
                 orientation: f.orientation,
-                surface: Surface(f.surface, tol),
+                surface: Surface::new(f.surface, tol, outline).within(limit),
             })
         })
         .collect();
     let shell = CompressedShell {
-        vertices: shell.vertices,
-        edges: shell.edges,
+        vertices,
+        edges,
         faces,
     };
     Ok((shell, kept))
+}
+
+/// The chords of an edge between its vertices, or the straight edge that it is.
+fn chords_of(
+    part: Part,
+    ends: [Point3; 2],
+    tol: f64,
+    repeats: &mut Repeats,
+) -> Result<Curve, ModelError> {
+    let curve = &part.curve;
+    if matches!(curve, Curve::Line(_)) {
+        return Ok(part.curve);
+    }
+    let mut points: Vec<Point3> = Vec::new();
+    for range in part.pieces() {
+        let samples = profile(curve, range, tol);
+        // The second piece starts at the seam, where the first one ends.
+        let known = usize::from(!points.is_empty());
+        points.extend(samples.into_iter().skip(known).map(|t| curve.subs(t)));
+    }
+    // The points of a polyline are those of the file.
+    if !matches!(curve, Curve::Polyline(_)) {
+        repeats.more_chords(points.len().saturating_sub(USUAL_CHORDS))?;
+    }
+    // Never feed a non-finite spline into recursive subdivision. If a
+    // corrupt edge has no valid representation, join its STEP vertices.
+    if points.len() < 2 || !points.iter().all(|p| p.to_vec().is_finite()) {
+        return Ok(Curve::Polyline(ends.to_vec().into()));
+    }
+    // The next edge starts at the vertex. Where this one goes a hair past it, the outline would turn
+    // back on itself, and the mesher would join a corner to one far away.
+    let last = points.len() - 1;
+    for (place, end) in [(0, ends[0]), (last, ends[1])] {
+        if points[place].distance(end) <= tol {
+            points[place] = end;
+        }
+    }
+    Ok(Curve::Polyline(points.into()))
 }
 
 /// Triangles that the faces meshed at once may come to. Larger shells are meshed in parts, so that one with too many is
@@ -150,7 +196,7 @@ fn most_triangles(
 ) -> usize {
     let outline = face.boundaries.iter().flatten();
     let outline: usize = outline.map(|e| chords(&edges[e.index].curve)).sum();
-    let inside = match &face.surface.0 {
+    let inside = match &face.surface.shape {
         // No more than 64 parts each way.
         StepSurface::BSplineSurface(_) | StepSurface::NurbsSurface(_) => 2 * 64 * 64,
         StepSurface::ElementarySurface(e) => match e.as_ref() {
@@ -184,15 +230,16 @@ fn mesh_within(
     batch: usize,
     most: usize,
 ) -> Result<Option<Meshed>, ModelError> {
-    let guarded =
-        |shell: &Prepared| catch_unwind(AssertUnwindSafe(|| shell.robust_triangulation(tol))).ok();
     let size = |f| {
         let size = || most_triangles(f, &shell.edges, tol);
         catch_unwind(AssertUnwindSafe(size)).unwrap_or(batch)
     };
     let mut sizes: Vec<usize> = shell.faces.iter().map(size).collect();
     if sizes.iter().fold(0, |sum: usize, n| sum.saturating_add(*n)) <= batch {
-        if let Some(meshed) = guarded(&shell) {
+        if let Some(mut meshed) = guarded(&shell, tol) {
+            for (face, made) in shell.faces.iter().zip(&mut meshed.faces) {
+                add_rows(face, &shell.edges, tol, &mut made.surface);
+            }
             return Ok(Some(meshed));
         }
         // Which face it was is not known: mesh each alone.
@@ -204,23 +251,7 @@ fn mesh_within(
         faces,
     } = shell;
     // Some faces with their own edges. What follows needs only the surface of each.
-    let meshed = |faces: &[CompressedFace<Surface>]| {
-        let mut places = HashMap::new();
-        let mut own = Vec::new();
-        let mut faces = faces.to_vec();
-        for edge in faces.iter_mut().flat_map(|f| &mut f.boundaries).flatten() {
-            edge.index = *places.entry(edge.index).or_insert_with(|| {
-                own.push(edges[edge.index].clone());
-                own.len() - 1
-            });
-        }
-        let part = CompressedShell {
-            vertices: Vec::new(),
-            edges: own,
-            faces,
-        };
-        guarded(&part).map(|m| m.faces.into_iter().map(|f| f.surface).collect::<Vec<_>>())
-    };
+    let meshed = |faces: &[CompressedFace<Surface>]| surfaces_of(faces, &edges, tol);
     let mut surfaces = Vec::with_capacity(faces.len());
     let mut triangles = 0;
     let (mut left, mut sizes) = (faces.as_slice(), sizes.as_slice());
@@ -234,7 +265,7 @@ fn mesh_within(
         let taken = fits.count().max(1);
         (part, left) = left.split_at(taken);
         sizes = &sizes[taken..];
-        let made = meshed(part).unwrap_or_else(|| {
+        let mut made = meshed(part).unwrap_or_else(|| {
             let alone = |f| {
                 meshed(std::slice::from_ref(f))
                     .and_then(|mut m| m.pop())
@@ -242,6 +273,9 @@ fn mesh_within(
             };
             part.iter().map(alone).collect()
         });
+        for (face, made) in part.iter().zip(&mut made) {
+            add_rows(face, &edges, tol, made);
+        }
         let counts = made
             .iter()
             .flatten()
@@ -261,12 +295,84 @@ fn mesh_within(
             surface,
         });
     let faces = faces.collect();
-    let edges = guarded(&CompressedShell {
+    let edges = CompressedShell {
         vertices,
         edges,
         faces: Vec::new(),
-    });
+    };
+    let edges = guarded(&edges, tol);
     Ok(edges.map(|edges| CompressedShell { faces, ..edges }))
+}
+
+fn guarded(shell: &Prepared, tol: f64) -> Option<Meshed> {
+    catch_unwind(AssertUnwindSafe(|| shell.robust_triangulation(tol))).ok()
+}
+
+/// The meshes of some faces, each with its own edges. `None` where the kernel panics on one of them.
+fn surfaces_of(
+    faces: &[CompressedFace<Surface>],
+    edges: &[CompressedEdge<Curve>],
+    tol: f64,
+) -> Option<Vec<Option<PolygonMesh>>> {
+    let mut places = HashMap::new();
+    let mut own = Vec::new();
+    let mut faces = faces.to_vec();
+    for edge in faces.iter_mut().flat_map(|f| &mut f.boundaries).flatten() {
+        edge.index = *places.entry(edge.index).or_insert_with(|| {
+            own.push(edges[edge.index].clone());
+            own.len() - 1
+        });
+    }
+    let part = CompressedShell {
+        vertices: Vec::new(),
+        edges: own,
+        faces,
+    };
+    let meshed = guarded(&part, tol)?;
+    Some(meshed.faces.into_iter().map(|f| f.surface).collect())
+}
+
+/// Meshes a face again with more rows where a triangle cuts through its body, see [`Surface::with_rows`].
+fn add_rows(
+    face: &CompressedFace<Surface>,
+    edges: &[CompressedEdge<Curve>],
+    tol: f64,
+    made: &mut Option<PolygonMesh>,
+) {
+    /// Times that the rows are halved. Few faces need more than one.
+    const ROUNDS: usize = 4;
+    let Some(axis) = face.surface.straight() else {
+        return;
+    };
+    let mut rows = Vec::new();
+    for _ in 0..ROUNDS {
+        if !made
+            .as_ref()
+            .is_some_and(|m| face.surface.is_cut_through(m))
+        {
+            return;
+        }
+        if rows.is_empty() {
+            let outline = face.boundaries.iter().flatten();
+            let curves = outline.map(|e| &edges[e.index].curve);
+            let corners = curves.flat_map(|c| [c.front(), c.back()]);
+            rows = face.surface.heights(axis, corners);
+        }
+        let between = rows.windows(2).map(|r| r[0].midpoint(r[1]));
+        rows.extend(between.collect::<Vec<_>>());
+        rows.sort_by(f64::total_cmp);
+        if rows.len() > MAX_ROWS {
+            return;
+        }
+        let denser = CompressedFace {
+            surface: face.surface.with_rows(rows.clone()),
+            ..face.clone()
+        };
+        let again = surfaces_of(&[denser], edges, tol).and_then(|mut m| m.pop());
+        if let Some(again) = again.flatten() {
+            *made = Some(again);
+        }
+    }
 }
 
 /// Whether a sphere or torus has a radius to mesh by.
@@ -314,17 +420,6 @@ fn evaluates(surface: &StepSurface) -> bool {
     [(0.5, 0.5), (0.25, 0.75), (0.75, 0.25)]
         .iter()
         .any(|&(u, v)| surface.subs(u, v).to_vec().is_finite() && surface.normal(u, v).is_finite())
-}
-
-/// Non-clamped spline knots extend past the drawable interval. Outside that
-/// interval a rational basis can have zero weight and return a non-finite point.
-fn spline_range(curve: &Curve) -> Option<Range> {
-    let active = |k: &[f64], degree| (k[degree], k[k.len() - 1 - degree]);
-    Some(match curve {
-        Curve::BSplineCurve(c) => active(c.knot_vec(), c.degree()),
-        Curve::NurbsCurve(c) => active(c.knot_vec(), c.degree()),
-        _ => return None,
-    })
 }
 
 /// Refine a family of cross sections along a single axis. Splitting both
@@ -421,12 +516,103 @@ fn revolved<C: ParametricCurve3D>(
 }
 
 #[derive(Clone)]
-pub(super) struct Surface(StepSurface, f64);
+pub(super) struct Surface {
+    shape: StepSurface,
+    tol: f64,
+    ring: Option<Ring>,
+    /// The range of each parameter along which a spline surface is closed, as a tube is.
+    closed: [Option<Range>; 2],
+    /// The points of the outline of its face, with those that the mesher can add along the ends of the surface.
+    chords: usize,
+    /// Whether it has ends along which the mesher may close an open outline.
+    has_ends: bool,
+    /// Parameters along the straight lines of the surface at which the grid has a row.
+    rows: Vec<f64>,
+}
 
 impl Surface {
+    fn new(shape: StepSurface, tol: f64, chords: usize) -> Self {
+        Self {
+            ring: Ring::of(&shape),
+            closed: closed(&shape),
+            shape,
+            tol,
+            chords,
+            has_ends: true,
+            rows: Vec::new(),
+        }
+    }
+
+    /// The surface for a mesher that closes an open outline along the ends of the surface, by chords. Around a radius
+    /// above `limit`, or where a rational spline goes off to infinity, these would be without end.
+    fn within(mut self, limit: f64) -> Self {
+        let reach = reach(&self.shape);
+        self.has_ends = reach <= limit && has_one_sign(&self.shape);
+        if reach > 0.0 && self.has_ends {
+            let chord = 2.0 * (1.0 - (self.tol / reach).min(0.5)).acos();
+            self.chords += (4.0 * TAU / chord) as usize;
+        }
+        self
+    }
+
+    /// Whether the surface is made of straight lines along its first or its second parameter. A plane needs no grid.
+    fn straight(&self) -> Option<Axis> {
+        let of = |is_along: bool| Some(if is_along { Axis::First } else { Axis::Second });
+        match &self.shape {
+            StepSurface::ElementarySurface(e) => match e.as_ref() {
+                ElementarySurface::Cylinder(s) | ElementarySurface::Cone(s) => of(s.orientation()),
+                ElementarySurface::Plane(_)
+                | ElementarySurface::Sphere(_)
+                | ElementarySurface::Torus(_) => None,
+            },
+            StepSurface::SweptCurve(s) => match s.as_ref() {
+                SweptCurve::Extruded(_) => of(false),
+                SweptCurve::Revolved(_) => None,
+            },
+            StepSurface::BSplineSurface(_) | StepSurface::NurbsSurface(_) => None,
+        }
+    }
+
+    /// Whether a side of a triangle is further off the surface than chords may be.
+    fn is_cut_through(&self, mesh: &PolygonMesh) -> bool {
+        let (places, points) = (mesh.uv_coords(), mesh.positions());
+        let is_off = |a: usize, b: usize| {
+            let (Some(p), Some(q)) = (places.get(a), places.get(b)) else {
+                return false;
+            };
+            let middle = (p + q) / 2.0;
+            let chord = points[a].midpoint(points[b]);
+            self.subs(middle.x, middle.y).distance(chord) > 3.0 * self.tol
+        };
+        let mut triangles = mesh.faces().triangle_iter();
+        triangles.any(|t| (0..3).any(|i| is_off(t[i].pos, t[(i + 1) % 3].pos)))
+    }
+
+    /// The surface with more rows in its grid. The grid of a straight surface has no point between its ends, so that
+    /// without them a triangle can reach from one side of a cylinder to the other.
+    fn with_rows(&self, rows: Vec<f64>) -> Self {
+        Self {
+            rows,
+            ..self.clone()
+        }
+    }
+
+    /// The parameters of some points along the straight lines of the surface, each once.
+    fn heights(&self, axis: Axis, points: impl Iterator<Item = Point3>) -> Vec<f64> {
+        let height = |p: Point3| {
+            let found = self.search_parameter(p, SPHint2D::None, 100);
+            let (u, v) = found.or_else(|| self.search_nearest_parameter(p, SPHint2D::None, 100))?;
+            Some(if axis == Axis::First { u } else { v })
+        };
+        let mut out: Vec<f64> = points.filter_map(height).collect();
+        out.sort_by(f64::total_cmp);
+        out.dedup_by(|b, a| (*b - *a).so_small());
+        out
+    }
+
     /// The surface, when it is a cone up to its tip.
     fn cone(&self) -> Option<&Cone> {
-        match &self.0 {
+        match &self.shape {
             StepSurface::ElementarySurface(e) => match e.as_ref() {
                 ElementarySurface::Cone(cone) => cone::has_tip(cone).then_some(cone),
                 _ => None,
@@ -446,36 +632,265 @@ impl Surface {
 
     fn spline(&self) -> bool {
         matches!(
-            self.0,
+            self.shape,
             StepSurface::BSplineSurface(_) | StepSurface::NurbsSurface(_)
         )
+    }
+
+    /// The parameters of the point next to `point`, where they are worked out without a search.
+    fn known(&self, point: Point3, hint: SPHint2D) -> Option<(f64, f64)> {
+        match &self.shape {
+            StepSurface::SweptCurve(s) => match s.as_ref() {
+                SweptCurve::Revolved(turned) => poles::at_pole(turned, point, hint)
+                    .or_else(|| self.ring.as_ref()?.parameters(point)),
+                SweptCurve::Extruded(_) => None,
+            },
+            StepSurface::ElementarySurface(e) => match e.as_ref() {
+                ElementarySurface::Torus(torus) => poles::on_torus(torus, point, hint),
+                ElementarySurface::Plane(_)
+                | ElementarySurface::Sphere(_)
+                | ElementarySurface::Cylinder(_)
+                | ElementarySurface::Cone(_) => None,
+            },
+            StepSurface::BSplineSurface(_) | StepSurface::NurbsSurface(_) => None,
+        }
+    }
+
+    /// Parameters on a closed surface brought to the one turn that it is there for.
+    fn turned_back(&self, (u, v): (f64, f64)) -> (f64, f64) {
+        let back = |at: f64, closed: Option<Range>| match closed {
+            Some((from, to)) if at < from || at > to => from + (at - from).rem_euclid(to - from),
+            _ => at,
+        };
+        (back(u, self.closed[0]), back(v, self.closed[1]))
+    }
+
+    /// Whether the mesher can take these parameters. It compares them, which panics for one that is not a number. Where
+    /// an edge is not on the surface the search can end any number of turns away, and the mesher would follow each.
+    fn is_usable(&self, &(u, v): &(f64, f64)) -> bool {
+        let straight = self.straight();
+        let is_near = |at: f64, range: Option<Range>, axis: Axis| {
+            let Some((from, to)) = range.filter(|_| straight != Some(axis)) else {
+                return at.is_finite();
+            };
+            (at - from.midpoint(to)).abs() <= MAX_LENGTHS_OUTSIDE * (to - from)
+        };
+        let is_plane = matches!(&self.shape, StepSurface::ElementarySurface(e)
+            if matches!(e.as_ref(), ElementarySurface::Plane(_)));
+        let (us, vs) = if is_plane {
+            (None, None)
+        } else {
+            self.shape.try_range_tuple()
+        };
+        is_near(u, us, Axis::First) && is_near(v, vs, Axis::Second)
+    }
+
+    /// Parameters moved into the knots of a spline surface, which has no shape of its own outside them.
+    fn clamped(&self, (u, v): (f64, f64)) -> (f64, f64) {
+        match knots(&self.shape) {
+            Some((us, vs)) => (u.clamp(us.0, us.1), v.clamp(vs.0, vs.1)),
+            None => (u, v),
+        }
+    }
+
+    /// The place next to `point` within the knots, from one at their edge: along each direction in turn, since
+    /// Newton's method leaves them again.
+    fn beside(&self, point: Point3, mut at: (f64, f64)) -> (f64, f64) {
+        /// A surface that is next to flat there needs one.
+        const STEPS: usize = 8;
+        let step = |off: Vector3, along: Vector3| {
+            let square = along.magnitude2();
+            if square.so_small() {
+                0.0
+            } else {
+                off.dot(along) / square
+            }
+        };
+        for _ in 0..STEPS {
+            let before = at;
+            at.1 += step(point - self.subs(at.0, at.1), self.vder(at.0, at.1));
+            at = self.clamped(at);
+            at.0 += step(point - self.subs(at.0, at.1), self.uder(at.0, at.1));
+            at = self.clamped(at);
+            if (at.0 - before.0).so_small() && (at.1 - before.1).so_small() {
+                break;
+            }
+        }
+        at
+    }
+
+    /// A hint in the order that the geometry library wants: it swaps what it finds on a surface that is turned
+    /// over, and not the hint.
+    fn own_hint(&self, hint: SPHint2D) -> SPHint2D {
+        let is_over = match &self.shape {
+            StepSurface::SweptCurve(s) => match s.as_ref() {
+                SweptCurve::Revolved(s) => !s.orientation(),
+                SweptCurve::Extruded(_) => false,
+            },
+            StepSurface::ElementarySurface(e) => match e.as_ref() {
+                ElementarySurface::Sphere(s) => !s.orientation(),
+                ElementarySurface::Torus(s) => !s.orientation(),
+                ElementarySurface::Cylinder(s) | ElementarySurface::Cone(s) => !s.orientation(),
+                ElementarySurface::Plane(_) => false,
+            },
+            StepSurface::BSplineSurface(_) | StepSurface::NurbsSurface(_) => false,
+        };
+        match hint {
+            SPHint2D::Parameter(u, v) if is_over => SPHint2D::Parameter(v, u),
+            SPHint2D::Range(u, v) if is_over => SPHint2D::Range(v, u),
+            hint => hint,
+        }
     }
 }
 
 impl ParameterDivision2D for Surface {
-    fn parameter_division(&self, (u, v): (Range, Range), tol: f64) -> (Vec<f64>, Vec<f64>) {
-        match &self.0 {
+    fn parameter_division(&self, range: (Range, Range), tol: f64) -> (Vec<f64>, Vec<f64>) {
+        let (mut us, mut vs) = self.lines(range, tol);
+        let along = match self.straight() {
+            Some(Axis::First) => &mut us,
+            _ => &mut vs,
+        };
+        let inside = |row: &&f64| {
+            along.first().is_some_and(|a| a < *row) && along.last().is_some_and(|b| *row < b)
+        };
+        let rows: Vec<f64> = self.rows.iter().filter(inside).copied().collect();
+        along.splice(1..1, rows);
+        // The mesher compares each place of the grid with each chord of the outline.
+        let most = MAX_COMPARISONS / self.chords.max(1);
+        if us.len().saturating_mul(vs.len()) > most {
+            let share = (most as f64 / (us.len() as f64 * vs.len() as f64)).sqrt();
+            us = evenly(us.clone(), (us.len() as f64 * share) as usize);
+            vs = evenly(vs, most / us.len());
+        }
+        (us, vs)
+    }
+}
+
+/// Whether the weights of a rational spline have one sign, so that it stays among its control points. True for others.
+fn has_one_sign(shape: &StepSurface) -> bool {
+    fn same<'a>(mut points: impl Iterator<Item = &'a Vector4> + Clone) -> bool {
+        points.clone().all(|p| p.w > 0.0) || points.all(|p| p.w < 0.0)
+    }
+    let of_curve = |curve: &Curve| match curve {
+        Curve::NurbsCurve(c) => same(c.control_points().iter()),
+        Curve::Line(_) | Curve::Polyline(_) | Curve::Conic(_) | Curve::BSplineCurve(_) => true,
+    };
+    match shape {
+        StepSurface::NurbsSurface(s) => same(s.control_points().iter().flatten()),
+        StepSurface::SweptCurve(s) => match s.as_ref() {
+            SweptCurve::Extruded(s) => of_curve(s.entity_curve()),
+            SweptCurve::Revolved(s) => of_curve(s.entity().entity_curve()),
+        },
+        StepSurface::ElementarySurface(_) | StepSurface::BSplineSurface(_) => true,
+    }
+}
+
+/// How far a round surface goes from its axis, or a sphere from its centre. 0 for other surfaces.
+fn reach(shape: &StepSurface) -> f64 {
+    fn turned<C: ParametricCurve3D + BoundedCurve>(
+        surface: &Processor<RevolutedCurve<C>, Matrix4>,
+    ) -> f64 {
+        let (body, curve) = (surface.entity(), surface.entity().entity_curve());
+        let (from, to) = curve.range_tuple();
+        let away = |k: u32| {
+            let t = from + (to - from) * f64::from(k) / 8.0;
+            (curve.subs(t) - body.origin())
+                .cross(body.axis())
+                .magnitude()
+        };
+        (0..=8).map(away).fold(0.0, f64::max)
+    }
+    match shape {
+        StepSurface::ElementarySurface(e) => match e.as_ref() {
+            ElementarySurface::Plane(_) => 0.0,
+            ElementarySurface::Sphere(s) => s.entity().0.radius(),
+            ElementarySurface::Torus(t) => t.entity().large_radius() + t.entity().small_radius(),
+            ElementarySurface::Cylinder(s) | ElementarySurface::Cone(s) => turned(s),
+        },
+        StepSurface::SweptCurve(s) => match s.as_ref() {
+            SweptCurve::Revolved(s) => turned(s),
+            SweptCurve::Extruded(_) => 0.0,
+        },
+        StepSurface::BSplineSurface(_) | StepSurface::NurbsSurface(_) => 0.0,
+    }
+}
+
+/// The ranges of the parameters along which a spline surface ends where it starts.
+fn closed(shape: &StepSurface) -> [Option<Range>; 2] {
+    let Some((us, vs)) = knots(shape) else {
+        return [None; 2];
+    };
+    let at = |(from, to): Range, part: f64| from + (to - from) * part;
+    let meets = |ends: &dyn Fn(f64) -> [Point3; 3]| {
+        let [starts, middles, ends] = [0, 1, 2].map(|k| {
+            let parts = [0.0, 0.3, 0.5, 0.8, 1.0];
+            parts.map(|part| ends(part)[k])
+        });
+        let same = |a: [Point3; 5], b: [Point3; 5]| a.iter().zip(&b).all(|(a, b)| a.near(b));
+        same(starts, ends) && !same(starts, middles)
+    };
+    let along_u = meets(&|part| [0.0, 0.5, 1.0].map(|u| shape.subs(at(us, u), at(vs, part))));
+    let along_v = meets(&|part| [0.0, 0.5, 1.0].map(|v| shape.subs(at(us, part), at(vs, v))));
+    [along_u.then_some(us), along_v.then_some(vs)]
+}
+
+/// The parameters for which a spline surface is there.
+fn knots(shape: &StepSurface) -> Option<(Range, Range)> {
+    let (us, vs) = match shape {
+        StepSurface::BSplineSurface(s) => (
+            active(s.uknot_vec(), s.udegree()),
+            active(s.vknot_vec(), s.vdegree()),
+        ),
+        StepSurface::NurbsSurface(s) => (
+            active(s.uknot_vec(), s.udegree()),
+            active(s.vknot_vec(), s.vdegree()),
+        ),
+        StepSurface::ElementarySurface(_) | StepSurface::SweptCurve(_) => return None,
+    };
+    (us.0 < us.1 && vs.0 < vs.1).then_some((us, vs))
+}
+
+/// Some of the lines of a grid, at most `most` and always the first and the last one.
+fn evenly(lines: Vec<f64>, most: usize) -> Vec<f64> {
+    let (last, parts) = (lines.len().saturating_sub(1), most.max(2) - 1);
+    if last <= parts {
+        return lines;
+    }
+    (0..=parts).map(|i| lines[i * last / parts]).collect()
+}
+
+impl Surface {
+    /// The lines of the grid before rows are added and before it is made coarser.
+    fn lines(&self, (u, v): (Range, Range), tol: f64) -> (Vec<f64>, Vec<f64>) {
+        match &self.shape {
             StepSurface::BSplineSurface(_) | StepSurface::NurbsSurface(_) => {}
             StepSurface::ElementarySurface(e) => {
-                // The kernel refuses tolerances that are too large or small for a radius.
-                let tol = match e.as_ref() {
-                    ElementarySurface::Plane(_) => tol,
-                    ElementarySurface::Sphere(s) => {
-                        let r = s.entity().0.radius();
-                        tol.min(0.5 * r).max(MIN_RELATIVE_TOLERANCE * r)
-                    }
-                    ElementarySurface::Torus(t) => {
-                        let (r, reach) = (
-                            t.entity().small_radius(),
-                            t.entity().small_radius() + t.entity().large_radius(),
-                        );
-                        tol.min(0.5 * r).max(MIN_RELATIVE_TOLERANCE * reach)
-                    }
-                    ElementarySurface::Cylinder(s) | ElementarySurface::Cone(s) => {
-                        return revolved(s, (u, v), tol, |_, (a, b)| vec![a, b]);
+                // Worked out here: the kernel panics for tolerances that are too large or small for a radius.
+                let angle = |radius: f64| {
+                    2.0 * (1.0 - (tol / radius).clamp(MIN_RELATIVE_TOLERANCE, 0.5)).acos()
+                };
+                let in_order = |is_along: bool, along: f64, around: f64| {
+                    if is_along {
+                        (even(u, along), even(v, around))
+                    } else {
+                        (even(u, around), even(v, along))
                     }
                 };
-                return self.0.parameter_division((u, v), tol);
+                return match e.as_ref() {
+                    ElementarySurface::Plane(_) => (vec![u.0, u.1], vec![v.0, v.1]),
+                    ElementarySurface::Sphere(s) => {
+                        let chord = angle(s.entity().0.radius());
+                        in_order(true, chord, chord)
+                    }
+                    ElementarySurface::Torus(t) => {
+                        let (torus, small) = (t.entity(), t.entity().small_radius());
+                        let reach = torus.large_radius() + small;
+                        in_order(t.orientation(), angle(reach), angle(small))
+                    }
+                    ElementarySurface::Cylinder(s) | ElementarySurface::Cone(s) => {
+                        revolved(s, (u, v), tol, |_, (a, b)| vec![a, b])
+                    }
+                };
             }
             StepSurface::SweptCurve(s) => {
                 return match s.as_ref() {
@@ -538,6 +953,12 @@ fn nearest_of_grid<P: control_point::ControlPoint<f64>>(
     nearest
 }
 
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Axis {
+    First,
+    Second,
+}
+
 impl SearchParameter<D2> for Surface {
     type Point = Point3;
     fn search_parameter<H: Into<SPHint2D>>(
@@ -546,27 +967,60 @@ impl SearchParameter<D2> for Surface {
         hint: H,
         trials: usize,
     ) -> Option<(f64, f64)> {
+        let hint = hint.into();
         if let Some(cone) = self.cone() {
-            return cone::parameters(cone, point, hint.into());
+            return cone::parameters(cone, point, hint);
+        }
+        if let Some(found) = self.known(point, hint) {
+            return Some(found);
         }
         if !self.spline() {
-            return self.0.search_parameter(point, hint, trials);
+            let found = self
+                .shape
+                .search_parameter(point, self.own_hint(hint), trials);
+            return found.filter(|found| self.is_usable(found));
         }
-        let hint = match (hint.into(), &self.0) {
+        let is_led = matches!(hint, SPHint2D::Parameter(..));
+        let hint = match (hint, &self.shape) {
             (SPHint2D::None, StepSurface::BSplineSurface(s)) => {
                 nearest_of_grid(s, point, |p| p).into()
             }
             (SPHint2D::None, StepSurface::NurbsSurface(s)) => {
                 nearest_of_grid(s.non_rationalized(), point, Homogeneous::to_point).into()
             }
+            (SPHint2D::Parameter(u, v), _) => self.turned_back((u, v)).into(),
             (hint, _) => hint,
         };
         // A CAD edge can be within the requested tolerance without lying
         // exactly on its supporting surface. Reuse the preceding UV solution.
-        let (u, v) = self
-            .0
+        let found = self
+            .shape
             .search_nearest_parameter(point, hint, trials.min(16))?;
-        (self.subs(u, v).distance2(point) <= self.1 * self.1).then_some((u, v))
+        let back = self.turned_back(found);
+        let found = if back == found {
+            found
+        } else {
+            // Past the seam the search left the surface.
+            (self.shape)
+                .search_nearest_parameter(point, back, trials.min(16))
+                .unwrap_or(back)
+        };
+        // Where a side of the surface has next to no length, its parameter can come out anywhere.
+        let is_near =
+            |(u, v): &(f64, f64)| self.subs(*u, *v).distance2(point) <= self.tol * self.tol;
+        let inside = self.clamped(found);
+        let inside = if inside == found {
+            found
+        } else {
+            self.beside(point, inside)
+        };
+        let found = Some(inside).filter(is_near).or(Some(found).filter(is_near));
+        let found = found.filter(|found| self.is_usable(found));
+        // The search does not get around a corner of the surface. Then look everywhere.
+        found.or_else(|| {
+            let anew = || self.search_parameter(point, SPHint2D::None, trials);
+            is_led.then(anew).flatten()
+        })
     }
 }
 
@@ -581,50 +1035,78 @@ impl SearchNearestParameter<D2> for Surface {
         if self.spline() {
             return None;
         }
-        self.0.search_nearest_parameter(point, hint, trials)
+        let hint = hint.into();
+        if let Some(found) = self.known(point, hint) {
+            return Some(found);
+        }
+        let found = self
+            .shape
+            .search_nearest_parameter(point, self.own_hint(hint), trials);
+        found.filter(|found| self.is_usable(found))
     }
 }
+
+/// How many lengths of its range a parameter along a curve may lie outside of it. Around an axis that is a few turns.
+const MAX_LENGTHS_OUTSIDE: f64 = 4.0;
 
 impl ParametricSurface for Surface {
     type Point = Point3;
     type Vector = Vector3;
     fn subs(&self, u: f64, v: f64) -> Point3 {
-        self.0.subs(u, v)
+        let (u, v) = self.turned_back((u, v));
+        self.shape.subs(u, v)
     }
     fn uder(&self, u: f64, v: f64) -> Vector3 {
-        self.0.uder(u, v)
+        let (u, v) = self.turned_back((u, v));
+        self.shape.uder(u, v)
     }
     fn vder(&self, u: f64, v: f64) -> Vector3 {
-        self.0.vder(u, v)
+        let (u, v) = self.turned_back((u, v));
+        self.shape.vder(u, v)
     }
     fn uuder(&self, u: f64, v: f64) -> Vector3 {
-        self.0.uuder(u, v)
+        let (u, v) = self.turned_back((u, v));
+        self.shape.uuder(u, v)
     }
     fn uvder(&self, u: f64, v: f64) -> Vector3 {
-        self.0.uvder(u, v)
+        let (u, v) = self.turned_back((u, v));
+        self.shape.uvder(u, v)
     }
     fn vvder(&self, u: f64, v: f64) -> Vector3 {
-        self.0.vvder(u, v)
+        let (u, v) = self.turned_back((u, v));
+        self.shape.vvder(u, v)
     }
     fn parameter_range(&self) -> (ParameterRange, ParameterRange) {
-        self.0.parameter_range()
+        if !self.has_ends {
+            return (
+                (Bound::Unbounded, Bound::Unbounded),
+                (Bound::Unbounded, Bound::Unbounded),
+            );
+        }
+        self.shape.parameter_range()
     }
     fn u_period(&self) -> Option<f64> {
-        self.0.u_period()
+        self.shape
+            .u_period()
+            .or_else(|| self.closed[0].map(|(from, to)| to - from))
     }
     fn v_period(&self) -> Option<f64> {
-        self.0.v_period()
+        self.shape
+            .v_period()
+            .or_else(|| self.closed[1].map(|(from, to)| to - from))
     }
 }
 impl ParametricSurface3D for Surface {
     fn normal(&self, u: f64, v: f64) -> Vector3 {
-        self.0.normal(u, v)
+        let (u, v) = self.turned_back((u, v));
+        self.shape.normal(u, v)
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::step::geometry::Sphere;
     use truck_geometry::prelude::{BSplineCurve, NurbsCurve, NurbsSurface, Plane};
 
     fn plane() -> StepSurface {
@@ -650,12 +1132,13 @@ mod tests {
             Vector4::new(1., 0., 0., 1.),
         ];
         let curve = Curve::NurbsCurve(NurbsCurve::new(BSplineCurve::new(knots, control)));
-        assert_eq!(spline_range(&curve), Some((0., 3.)));
+        let part = Part::whole(curve);
+        assert_eq!(part.pieces().collect::<Vec<_>>(), [(0., 3.)]);
         let shell = CompressedShell {
             vertices: vec![Point3::new(1., 0., 0.)],
             edges: vec![CompressedEdge {
                 vertices: (0, 0),
-                curve,
+                curve: part,
             }],
             faces: vec![
                 CompressedFace {
@@ -710,7 +1193,7 @@ mod tests {
         let face = |edges: [(usize, bool); 3]| CompressedFace {
             boundaries: vec![edges.map(Into::into).to_vec()],
             orientation: true,
-            surface: Surface(plane(), 0.01),
+            surface: Surface::new(plane(), 0.01, 3),
         };
         let shell = CompressedShell {
             vertices: corners.to_vec(),
@@ -748,10 +1231,76 @@ mod tests {
                 .map(|x| vec![Point3::new(x, 0., x * x), Point3::new(x, 7., x * x)])
                 .to_vec(),
         );
-        let surface = Surface(StepSurface::BSplineSurface(Box::new(surface)), 1e-6);
+        let surface = Surface::new(StepSurface::BSplineSurface(Box::new(surface)), 1e-6, 4);
         let (xs, ys) = surface.parameter_division(((0., 1.), (0., 1.)), 1e-6);
         assert_eq!(xs.len(), 65);
         assert_eq!(ys, [0., 1.]);
+    }
+
+    /// PV-MOD-3.9: the work for one face is bounded, whatever its surface and its outline are like.
+    #[test]
+    fn a_grid_gets_coarser_for_a_long_outline() {
+        let ball = |radius: f64| {
+            let ball = Sphere(truck_geometry::prelude::Sphere::new(
+                Point3::origin(),
+                radius,
+            ));
+            let ball = ElementarySurface::Sphere(Processor::new(ball));
+            StepSurface::ElementarySurface(Box::new(ball))
+        };
+        let whole = ((0.0, TAU), (-TAU / 4.0, TAU / 4.0));
+        let places = |radius: f64, chords: usize| {
+            let surface = Surface::new(ball(radius), 0.01, chords).within(1e6);
+            let (us, vs) = surface.parameter_division(whole, 0.01);
+            assert_eq!((us[0], us[us.len() - 1]), whole.0);
+            assert_eq!((vs[0], vs[vs.len() - 1]), whole.1);
+            (us.len() * vs.len(), surface.chords)
+        };
+        let (fine, _) = places(20.0, 40);
+        for (radius, chords) in [(20.0, 40), (20.0, 1_000_000), (9e5, 4), (1e9, 50_000)] {
+            let (places, compared) = places(radius, chords);
+            let most = MAX_COMPARISONS.max(4 * compared);
+            assert!(places * compared <= most, "{radius} {chords}: {places}");
+        }
+        assert!(places(20.0, 1_000_000).0 < fine);
+        // No chords without end around what is larger than a component can be.
+        assert!(Surface::new(ball(9e5), 0.01, 4).within(1e6).has_ends);
+        assert!(!Surface::new(ball(1e300), 0.01, 4).within(1e6).has_ends);
+    }
+
+    /// PV-MOD-3.9: an outline goes on across the seam of a closed spline surface, in either direction.
+    #[test]
+    fn a_search_goes_on_across_a_seam() {
+        // A square tube: beyond the seam the first side would go on straight.
+        let corners = [(0., 0.), (1., 0.), (1., 1.), (0., 1.), (0., 0.)];
+        let rows = corners.map(|(x, y)| vec![Point3::new(x, y, 0.), Point3::new(x, y, 3.)]);
+        let knots = KnotVec::from(vec![0., 0., 1., 2., 3., 4., 4.]);
+        let tube = |is_open: bool| {
+            let rows = rows[..if is_open { 4 } else { 5 }].to_vec();
+            let knots = if is_open {
+                KnotVec::from(vec![0., 0., 1., 2., 3., 3.])
+            } else {
+                knots.clone()
+            };
+            let tube = BSplineSurface::new((knots, KnotVec::bezier_knot(1)), rows);
+            Surface::new(StepSurface::BSplineSurface(Box::new(tube)), 0.01, 4)
+        };
+        let surface = tube(false);
+        assert_eq!((surface.u_period(), surface.v_period()), (Some(4.), None));
+        assert_eq!(tube(true).u_period(), None);
+        for (point, from, want) in [
+            (Point3::new(0., 0.1, 1.), (0.05, 0.3), 3.9),
+            (Point3::new(0.1, 0., 1.), (3.95, 0.3), 0.1),
+        ] {
+            let found = surface.search_parameter(point, from, 100);
+            let (u, v) = found.expect("the point is on the tube");
+            assert!(
+                (u - want).abs() < 1e-6 && (v - 1. / 3.).abs() < 1e-6,
+                "{u} {v}"
+            );
+            // The mesher takes the same place a turn away.
+            assert!(surface.subs(u - 4., v).near(&point));
+        }
     }
 
     #[test]
