@@ -11,7 +11,7 @@ use ecad_field::{
 use super::{
     FieldLayer, FieldPlane, ResultSurface, SurfaceMesh, SurfaceSamples, surface::local_origin,
 };
-use crate::scene3d::{MeshId, Scene3dData};
+use crate::scene3d::{CpuMesh, MeshId, Scene3dData};
 
 pub(super) fn cell_origin([low, high]: [V3; 2]) -> V3 {
     local_origin(std::array::from_fn(|i| {
@@ -84,9 +84,22 @@ pub(super) fn check_unit(info: &FieldInfo, scale: &ColorScale) -> Result<(), Fie
     }
 }
 
+/// How far the corners of a mesh can be from where the host put them, in millimetres: they are in single
+/// precision in the frame of the mesh, and so is the transform of a part on its board. Without this the
+/// face of a board of 1.6 mm lies outside of a cell of 1.6 mm.
+fn rounding(mesh: &CpuMesh, place: &Transform) -> f64 {
+    let own = mesh.positions().map(|p| p.map(f64::from));
+    let largest = own.fold(0.0_f64, |most, p| {
+        let all = p.into_iter().chain(place.point(p));
+        all.fold(most, |most, v| most.max(v.abs()))
+    });
+    4.0 * f64::from(f32::EPSILON) * largest
+}
+
 impl CellSurface {
     /// Clip the selected scene meshes to the occupied cells in scene millimetres.
-    /// Each piece follows the visibility of its mesh.
+    /// Each piece follows the visibility of its mesh. A surface on the side of a cell belongs to it, also
+    /// where single precision puts the corners of the mesh just outside.
     ///
     /// # Errors
     /// [`FieldError::Revision`] for another scene revision, [`FieldError::Index`] for a missing
@@ -129,7 +142,8 @@ impl CellSurface {
                 .iter()
                 .filter_map(|&ids| mesh.corners(ids))
                 .map(|t| t.map(|p| place.point(p)));
-            let pieces = cells.clip(world)?;
+            let pieces =
+                cells.clip_rounded(world, rounding(mesh, &scene.place_in_instance(mesh)))?;
             if pieces.is_empty() {
                 continue;
             }

@@ -9,14 +9,14 @@ mod screen;
 use std::collections::BTreeSet;
 use std::sync::Arc;
 
-use ecad_egui::field::{FieldLayer, ResultSurface, SurfaceSamples};
+use ecad_egui::field::{FieldLayer, ResultSurface, SurfaceMesh, SurfaceSamples};
 use ecad_egui::material::{Assignment, MaterialMap};
 use ecad_egui::scene3d::{
     HighlightedMesh, HighlightedSurface, MeshHighlight, MeshId, Scene3dData, Scene3dView,
     ViewPreset,
 };
 use ecad_egui::{Clip, InstanceLook, Projection};
-use ecad_field::{ColorScale, FieldInfo, Plane, Samples, Transform};
+use ecad_field::{ColorScale, FieldInfo, Grid2, Palette, Plane, Reading, Samples, Transform};
 use ecad_model::Board;
 use ecad_model::board::Track;
 use ecad_model::geometry::{Color, Contour, Shape, mm};
@@ -768,4 +768,56 @@ fn a_face_lights_up_while_materials_are_shown_and_wireframe_waits() {
     view.wireframe = true;
     assert!(faces > 1000, "{faces}");
     assert_eq!(red_pixels(&mut screen, &mut view), faces);
+}
+
+/// PV-ASM-1.4, PV-FIELD-4.4: values that are red on one half of a plate and blue on the other.
+#[test]
+fn values_are_painted_where_their_board_has_moved() {
+    let Some(mut screen) = Screen::new(Api::Desktop) else {
+        return;
+    };
+    let plate = block("plate", [-8.0, -8.0, 0.0], [8.0, 8.0, 1.0], GRAY);
+    let data = assembled(&[(&plate, [0.0; 3])]);
+    let level = Plane::across([0.0, 0.0, 1.0], [0.0, 0.0, 1.0]).unwrap();
+    let grid = Grid2::over(&level, [-8.0; 2], [8.0; 2], [17, 17], |p| {
+        Reading::Value(if p[0] < 0.0 { 1.0 } else { 0.0 })
+    });
+    let scale = ColorScale::linear(0.0, 1.0).unwrap();
+    let scale = scale.with_palette(Palette::Custom(&[[0, 0, 255], [255, 0, 0]]));
+    let mut layer = FieldLayer::new(&data, FieldInfo::default(), scale);
+    let plate = data.meshes[0].id;
+    let mut divided = layer.clone();
+    (layer.on_grid(&data, plate, &Arc::new(grid.unwrap()), 0.1)).unwrap();
+    let surface = SurfaceMesh::divided(&data, plate, 1.0).unwrap();
+    let values = surface.points().map(|p| if p[0] < 0.0 { 1.0 } else { 0.0 });
+    let values = SurfaceSamples::Vertices(Samples::new(values.collect::<Vec<f32>>()));
+    divided.on(&data, &surface, values).unwrap();
+    for layer in [layer, divided] {
+        stays_on_its_plate(&mut screen, view_of(data.clone()), layer);
+    }
+}
+
+fn stays_on_its_plate(screen: &mut Screen, mut view: Scene3dView, layer: FieldLayer) {
+    view.set_fields(vec![Arc::new(layer)]);
+    view.camera.preset(ViewPreset::Top);
+    view.camera.projection = Projection::Parallel;
+    let mut uploads = None;
+    for (x, turn) in [(0.0, 0.0), (6.0, 0.0), (-4.0, 180.0), (0.0, 0.0)] {
+        let pose = ecad_egui::assembly::Pose {
+            position: [x, 0.0, 0.0],
+            rotation: [0.0, 0.0, turn],
+        };
+        view.set_instance_pose(1, pose).unwrap();
+        let picture = screen.picture(&mut view, &BTreeSet::new());
+        for (own, value) in [(-4.0, 1.0), (4.0, 0.0)] {
+            let there = pose.transform().unwrap().point([own, 2.0, 1.0]);
+            let on_screen = view.project(there.map(|v| v as f32)).unwrap();
+            let seen = picture.at(on_screen);
+            assert_eq!((is_red(seen), is_blue(seen)), (value > 0.5, value < 0.5));
+            let probe = view.probe_at(on_screen).unwrap();
+            assert_eq!(probe.reading, Reading::Value(value), "{own} in {pose:?}");
+        }
+        let now = view.uploads();
+        assert_eq!(*uploads.get_or_insert(now), now, "a move uploads nothing");
+    }
 }

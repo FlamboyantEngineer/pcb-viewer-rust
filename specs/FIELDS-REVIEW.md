@@ -93,8 +93,8 @@ modules under `scene3d/`, and `field-viewer --verify` for the pixels.
   `Difference::turned` gives it at another phase without subtracting again. The difference of two
   lengths is made anew for each phase. When the frames of the fields differ, the second keeps its own but
   for the phase, and the name says both.
-- **43.10** A difference on surfaces of the fields is shown where and while the fields are: not while an
-  instance is elsewhere than when they were made. Two fields made for different places have none.
+- **43.10** A difference on surfaces of the fields is shown where and while the fields are: on triangles of the host not
+  while an instance is elsewhere than when they were made (PV-ASM-1.6). Two fields made for different places have none.
 
 ## PV-FIELD-44 Saved views
 

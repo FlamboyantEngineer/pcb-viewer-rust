@@ -116,7 +116,7 @@ impl Sampler {
             };
         }
         if let Some(known) = made.surfaces.get(&id) {
-            return Ok(known.clone());
+            return Ok(known.as_ref().map(|surface| surface.in_scene(scene)));
         }
         let surface = SurfaceMesh::divided(scene, id, self.step)?;
         let surface = Some(surface).filter(SurfaceMesh::is_divided);

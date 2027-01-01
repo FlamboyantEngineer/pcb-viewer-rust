@@ -23,6 +23,9 @@ pub struct Footprint {
 /// Most cells of a footprint: a board of 400 mm in cells of 0.05 mm.
 const MOST_CELLS: usize = 1 << 26;
 
+/// Reaches that differ by less are equal, in millimetres: heights far from the origin are rounded.
+const SAME: f64 = 1e-4;
+
 impl Footprint {
     /// That of `meshes` where they are in the scene, in cells `cell` millimetres wide.
     ///
@@ -47,13 +50,24 @@ impl Footprint {
             return Err(FieldError::Size);
         }
         let size = [columns.ceil() as usize, rows.ceil() as usize];
-        let z = if high[2] >= -low[2] { high[2] } else { low[2] };
+        // How far they reach over and under the middle of their own board, wherever that is.
+        let (mut over, mut under) = (f64::NEG_INFINITY, f64::NEG_INFINITY);
+        for mesh in &found {
+            let middle = scene.instance_transform(mesh.id.instance).point([0.0; 3])[2];
+            over = over.max(f64::from(mesh.bounds.1[2]) - middle);
+            under = under.max(middle - f64::from(mesh.bounds.0[2]));
+        }
+        let (z, up) = if over + SAME >= under {
+            (high[2], 1.0)
+        } else {
+            (low[2], -1.0)
+        };
         let mut made = Self {
             low: [low[0], low[1]],
             cell,
             size,
             cells: vec![false; size[0] * size[1]],
-            face: Plane::across([0.0, 0.0, z], [0.0, 0.0, z.signum()])?,
+            face: Plane::across([0.0, 0.0, z], [0.0, 0.0, up])?,
             meshes: meshes.to_vec(),
         };
         for m in found {
@@ -186,5 +200,42 @@ mod tests {
             Footprint::of(&scene, &[id], 0.0).map(|_| ()),
             Err(FieldError::Range)
         );
+    }
+    /// PV-FIELD-31.8: the copper of both sides of a board of 1.6 mm, 0.04 mm thick.
+    #[test]
+    fn the_outer_face_is_told_from_the_middle_of_the_board_wherever_it_is() {
+        use crate::assembly::Pose;
+        use pcb_scene3d::SceneLayer::{BottomCopper, TopCopper};
+        use pcb_scene3d::mesh::Mesh;
+        let foil = |name: &str, layer, low: f64| {
+            Mesh::block(name, [-5.0, -4.0, low], [5.0, 4.0, low + 0.04]).on(layer)
+        };
+        let board = Scene3dData::board_only(&pcb_scene3d::Scene {
+            meshes: vec![
+                foil("top", TopCopper, 0.76),
+                foil("bottom", BottomCopper, -0.8),
+            ],
+            thickness: 1.6,
+            ..pcb_scene3d::Scene::default()
+        });
+        for lift in [0.0, 20.0, -20.0, 0.3] {
+            for (flip, sign) in [(0.0, 1.0), (180.0, -1.0)] {
+                let pose = Pose {
+                    position: [3.0, 2.0, lift],
+                    rotation: [flip, 0.0, 0.0],
+                };
+                let mut scene = Scene3dData::default();
+                (scene.append(&board, &pose.transform().unwrap(), 1, 0)).unwrap();
+                for (mesh, side) in scene.meshes.iter().zip([sign, -sign]) {
+                    let made = Footprint::of(&scene, &[mesh.id], 0.5).unwrap();
+                    assert_eq!(made.face().normal(), [0.0, 0.0, side], "{pose:?}");
+                    let height = made.face().origin()[2] - lift;
+                    assert!((height - side * 0.8).abs() < 1e-5, "{height} in {pose:?}");
+                }
+                let both = [scene.meshes[0].id, scene.meshes[1].id];
+                let made = Footprint::of(&scene, &both, 0.5).unwrap();
+                assert_eq!(made.face().normal(), [0.0, 0.0, 1.0], "{pose:?}");
+            }
+        }
     }
 }
