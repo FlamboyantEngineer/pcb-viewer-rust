@@ -4,8 +4,8 @@ The shortest ways between the copper of two nets of a board, in 3D, and on reque
 housings and other boards around it.
 
 Sources: `crates/pcb-scene3d/src/spacing.rs` and `spacing/`, `crates/ecad-scene/src/spacing.rs`,
-`crates/ecad-egui/src/route.rs`. Tests: `crates/pcb-scene3d/tests/spacing.rs`, `spacing_bodies.rs`,
-`crates/ecad-scene/tests/spacing.rs`, `crates/ecad-egui/tests/routes.rs`.
+`crates/ecad-egui/src/route.rs`. Tests: `crates/pcb-scene3d/tests/spacing.rs`, `spacing_bodies.rs` and
+`spacing_by_trying.rs`, `crates/ecad-scene/tests/spacing.rs`, `crates/ecad-egui/tests/routes.rs`.
 
 ## PV-SPACE-1 Use
 
@@ -118,5 +118,7 @@ Sources: `crates/pcb-scene3d/src/spacing.rs` and `spacing/`, `crates/ecad-scene/
   way.
 - The result is geometry. Voltages, pollution degrees, material groups and the limits of a standard are the host's.
 - In 3D, a way is over the picture also where a component hides it.
+- On a very large or dense board, a creepage that has another way of nearly the same length can be longer than 5.6 says: the last
+  look for such ways is left out when there are too many places to try.
 - Two nets at opposite corners of a board with hundreds of holes in between can take some seconds. Nets close to each other
   take well under one, or up to a few among thousands of vias that end inside the board. With hundreds of packages in the way it can take some seconds more.
