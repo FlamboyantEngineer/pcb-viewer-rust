@@ -11,7 +11,7 @@ protocol, and what it reports can grow without breaking a program.
 
 ### Results that changed
 
-No public name or signature changed here, but pictures, figures and lengths can differ from before.
+No earlier public name or signature changed here, but pictures, figures and lengths can differ from before.
 
 **Boards, sheets and edits**
 
@@ -23,7 +23,7 @@ No public name or signature changed here, but pictures, figures and lengths can 
 - A finish such as `ENIG (RoHS)` or `Immersion tin, lead-free` is found as that finish and not as solder or nothing.
 - Ratsnest: a hole in a split of another net on a negative plane is no longer joined to the plane around it, so the
   missing connection is drawn.
-- Ecad-edit: new tracks and vias without a net may touch other copper without a net. `Report::board` and
+- `ecad-edit`: new tracks and vias without a net may touch other copper without a net. `Report::board` and
   `Report::changed_after` are filled when a burst could not be taken back.
 - `place_signal` finds nets by the names KiCad gives to ngspice (overbars, subscripts, `< > % ,`) and uses the pins of
   the unit that a sheet instance shows.
@@ -68,7 +68,8 @@ No public name or signature changed here, but pictures, figures and lengths can 
 - Labels of routes and 2D dimensions lie over all lines of their kind.
 
 New: `lettering::ink_with`, `board::board_drawing_with`, `Drawing::has_place` and `Drawing::object_again` in `ecad-draw`.
-Text on a negative plane is `Prim::Fill`, unless no font has one of its characters. `SelectionTargets::opposite` holds only pads that do not reach the side in view.
+Text on a negative plane is `Prim::Fill`, unless no font has one of its characters.
+`SelectionTargets::opposite` holds only pads that do not reach the side in view.
 
 **The 3D view, fields and scenes**
 
