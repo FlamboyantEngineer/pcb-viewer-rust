@@ -71,8 +71,10 @@ Sources: `crates/pcb-scene3d/src/`. Tests: `crates/pcb-scene3d/tests/`, mainly `
   a legend (an inner foil has the name the board gives it) and the `Layer` that the 2D views show. Its
   order is that of a legend, from the component side to the solder side.
 - **3.17** A plated edge (PV-BOARD-12.1) is copper on the outside of the board, the mesh `edge_plating` in
-  layer `vias`, over its part of the contour and its layers. The laminate ends behind it. A net overlay
-  has the plated edges of its net.
+  layer `vias`, over its part of the contour and its layers, with the finish of the top. The laminate ends behind it. A net overlay
+  has the plated edges of its net. They are the edges of PV-DRAW-9, so also those that are estimated when a
+  source only says that the edge is plated. Solids for analysis, distances and exported boards have the
+  stated ones alone.
 - **3.18** Without plated edges the scene is the same as before, whatever `Board::plating` says.
 - **3.19** Outlines that enclose nothing are treated as if there were none: the board is the box around its
   content, and nothing is left out for lying outside.

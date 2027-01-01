@@ -1086,10 +1086,11 @@ impl DrawLayer {
 
     /// Whether a picture of `layers` shows this layer: one of them, or without a choice those
     /// that are [visible](Self::visible) when a drawing opens. The drill holes follow `holes`
-    /// alone, and pad labels are shown whenever the drawing has them.
+    /// alone, plated edges go with the outline, and pad labels are shown whenever the drawing has them.
     pub fn is_chosen(&self, layers: Option<&[Layer]>, holes: bool) -> bool {
         match (self.key.as_str(), layers, self.layer) {
             (board::HOLES_KEY, ..) => holes,
+            (board::EDGE_PLATING_KEY, Some(chosen), _) => chosen.contains(&Layer::BoardOutline),
             (board::PAD_LABELS_KEY, ..) | (_, None, _) => self.visible,
             (_, Some(chosen), Some(layer)) => chosen.contains(&layer),
             (_, Some(_), None) => false,

@@ -6,8 +6,9 @@ use common::{EDGE, GND, HEIGHT, IN1, SIG, at, board};
 use ecad_model::board::{Board, Plating, StackRegion};
 use ecad_model::geometry::{Contour, Polygon, mm};
 use ecad_model::layer::{Layer, LayerSpan, StackEntry, StackMaterial};
+use pcb_scene3d::analysis::{AnalysisOptions, Role};
 use pcb_scene3d::mesh::Mesh;
-use pcb_scene3d::{NetFilter, Scene, SceneOptions, build_net_overlay, build_scene};
+use pcb_scene3d::{NetFilter, Scene, SceneOptions, build_net_overlay, build_scene, mat};
 
 fn mesh<'a>(scene: &'a Scene, name: &str) -> &'a Mesh {
     let mut meshes = scene.meshes.iter();
@@ -52,7 +53,11 @@ fn copper_covers_the_plated_part_of_an_edge_and_laminate_the_rest() {
     // The outer copper runs over the plating to the edge.
     let foil = facing(mesh(&scene, "copper_edges_top"), [0.0, -1.0, 0.0], front);
     assert!((foil - 6.0 * 0.035).abs() < 1e-4, "{foil}");
-    assert_eq!(mesh(&scene, "edge_plating").layer.id(), "vias");
+    let plating = mesh(&scene, "edge_plating");
+    assert_eq!(
+        (plating.layer.id(), plating.material),
+        ("vias", mat::FINISH)
+    );
 }
 
 /// PV-SCN-3.17
@@ -125,4 +130,28 @@ fn a_board_without_plated_edges_looks_as_it_does_without_plating_data() {
     assert!(!a.meshes.iter().any(|m| m.name == "edge_plating"));
     let edge = mesh(&a, "board_edges").bounds().unwrap();
     assert!((f64::from(edge.0[1]) + 5.0).abs() < EDGE / 100.0);
+}
+
+/// PV-SCN-3.17, PV-DRAW-9.4: a source that says only that the edge is plated. The picture has the edge that GND reaches
+/// on both sides, the overlay of GND too, and the solids for analysis have none.
+#[test]
+fn an_edge_that_is_only_said_to_be_plated_is_where_copper_reaches_it() {
+    let mut b = board();
+    b.plated_edges.clear();
+    b.build.edge_plating = true;
+    for layer in [Layer::TOP_COPPER, Layer::BOTTOM_COPPER] {
+        let strip = Contour::rect(at(4.0, -5.0), at(9.0, -4.8));
+        b.zones.push(common::zone(layer, GND, strip, Vec::new()));
+    }
+    let options = SceneOptions::default();
+    let scene = build_scene(&b, &options);
+    let (lo, hi) = mesh(&scene, "edge_plating").bounds().unwrap();
+    assert!((lo[0] - 4.0).abs() < 2e-3 && (hi[0] - 9.0).abs() < 2e-3);
+    let has = |net| {
+        let overlay = build_net_overlay(&b, &options, &NetFilter::all(net));
+        overlay.meshes.iter().any(|m| m.name == "edge_plating")
+    };
+    assert!(has(GND) && !has(SIG));
+    let analysis = pcb_scene3d::analysis::build(&b, &AnalysisOptions::default());
+    assert!(!analysis.solids.iter().any(|s| s.role == Role::EdgePlating));
 }

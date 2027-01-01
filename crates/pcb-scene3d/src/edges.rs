@@ -174,7 +174,7 @@ impl Builder<'_> {
     pub(crate) fn bands(&self, area: &Region) -> (Vec<Band>, Vec<(usize, EdgeProblem)>) {
         let mut bands = Vec::new();
         let mut problems = Vec::new();
-        for (edge, plated) in self.board.plated_edges.iter().enumerate() {
+        for (edge, plated) in self.plated_edges.iter().enumerate() {
             if !self.on_net(plated.net) {
                 continue;
             }
