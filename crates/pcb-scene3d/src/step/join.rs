@@ -6,6 +6,7 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fmt::Write as _;
+use std::rc::Rc;
 
 use ecad_model::board::ModelFormat;
 
@@ -18,11 +19,18 @@ use crate::loaders::ModelError;
 /// The bytes of each file by its number, with its shapes that are in others and the numbers of these.
 type Files = BTreeMap<usize, (Vec<u8>, Vec<(u64, usize)>)>;
 
-/// A shape without geometry, and the path of the file that has it.
+/// A shape without geometry, and the path of the file that has it. Many shapes can have one path.
 struct Reference {
     shape: u64,
-    path: String,
+    path: Rc<str>,
 }
+
+/// Pairs of a shape and a document that are looked at in one file. The products and the documents of a reference, and
+/// the files of a document, are lists that multiply each other.
+const MAX_LINKS: usize = 1_000_000;
+
+/// Longest path, in bytes: no name in an archive is longer.
+const MAX_PATH: usize = u16::MAX as usize;
 
 /// Makes one STEP file of those of an archive. The first `roots` of the `names` are where to start; without any it
 /// is the one file that no other one names.
@@ -43,16 +51,23 @@ pub(crate) fn join(
     } else {
         (0..roots).collect()
     };
+    let names = Names::new(names);
     while let Some(at) = open.pop() {
         if files.contains_key(&at) {
             continue;
         }
         let bytes = read(at)?;
         let mut named = Vec::new();
-        for Reference { shape, path } in references(&decode(&bytes))? {
-            if let Some(to) = find(names, names[at], &path).filter(|to| *to != at) {
+        // Where each path leads, by its address: reading it again for each of its shapes takes too long.
+        let mut known: HashMap<*const u8, Option<usize>> = HashMap::new();
+        let references = references(&decode(&bytes))?;
+        for Reference { shape, path } in &references {
+            let to = known.entry(path.as_ptr());
+            let to = *to.or_insert_with(|| names.find(at, path).filter(|to| *to != at));
+            if let Some(to) = to {
+                let shape = *shape;
                 named.push((shape, to));
-            } else if ModelFormat::from_path(&path) == ModelFormat::Step {
+            } else if ModelFormat::from_path(path) == ModelFormat::Step {
                 // A missing drawing can be incidental. A missing shape changes the assembly.
                 return Err(ModelError::Damaged);
             }
@@ -64,7 +79,7 @@ pub(crate) fn join(
         .values()
         .flat_map(|(_, named)| named.iter().map(|(_, to)| *to))
         .collect();
-    if roots == 0 && names.len() - inner.len() != 1 {
+    if roots == 0 && names.count() - inner.len() != 1 {
         return Err(ModelError::Unsupported);
     }
     if files.len() == 1 {
@@ -172,25 +187,49 @@ fn plain(name: &str) -> &str {
     name.strip_suffix(['z', 'Z']).unwrap_or(name)
 }
 
-/// The file that a path in the file `from` means: the one there, or else the one with that name wherever it is.
-fn find(names: &[&str], from: &str, path: &str) -> Option<usize> {
-    fn filename(path: &str) -> &str {
-        path.rsplit('/').next().unwrap_or_default()
+fn filename(path: &str) -> &str {
+    path.rsplit('/').next().unwrap_or_default()
+}
+
+/// The ways to compare a path, the strictest first.
+const KEYS: [fn(&str) -> &str; 4] = [|path| path, plain, filename, |p| plain(filename(p))];
+
+/// The files of an archive by their names.
+struct Names<'a> {
+    names: &'a [&'a str],
+    /// For each of [`KEYS`] the file, or `None` where several are called so.
+    by_key: [HashMap<String, Option<usize>>; 4],
+}
+
+impl<'a> Names<'a> {
+    fn new(names: &'a [&'a str]) -> Self {
+        let by_key = KEYS.map(|key| {
+            let mut out = HashMap::new();
+            for (i, name) in names.iter().enumerate() {
+                let place = out.entry(key(name).to_ascii_lowercase());
+                place.and_modify(|i| *i = None).or_insert(Some(i));
+            }
+            out
+        });
+        Self { names, by_key }
     }
-    let path = path.replace('\\', "/");
-    let folder = from.rfind('/').map_or("", |end| &from[..=end]);
-    let there = normalized(&format!("{folder}{path}"))?;
-    // Only move to a weaker match if none exist at this level. Two parts
-    // with the same spelling must not be selected by ZIP directory order.
-    let keys: [fn(&str) -> &str; 4] = [|path| path, plain, filename, |p| plain(filename(p))];
-    for key in keys {
-        let wanted = key(&there);
-        let mut matches = (0..names.len()).filter(|&i| key(names[i]).eq_ignore_ascii_case(wanted));
-        if let Some(first) = matches.next() {
-            return matches.next().is_none().then_some(first);
-        }
+
+    fn count(&self) -> usize {
+        self.names.len()
     }
-    None
+
+    /// The file that a path in the file `from` means: the one there, or else the one with that name wherever it is.
+    fn find(&self, from: usize, path: &str) -> Option<usize> {
+        let path = path.replace('\\', "/");
+        let from = self.names[from];
+        let folder = from.rfind('/').map_or("", |end| &from[..=end]);
+        let there = normalized(&format!("{folder}{path}"))?;
+        // Only move to a weaker match if none exist at this level. Two parts
+        // with the same spelling must not be selected by ZIP directory order.
+        let mut levels = KEYS.iter().zip(&self.by_key);
+        let found = levels.find_map(|(key, files)| files.get(&key(&there).to_ascii_lowercase()));
+        found.copied().flatten()
+    }
 }
 
 fn text(p: Option<&Parameter>) -> Option<&str> {
@@ -217,7 +256,13 @@ fn references(file: &str) -> Result<Vec<Reference>, ModelError> {
         out
     };
     // The path of each document that is a file.
-    let mut paths: BTreeMap<u64, String> = BTreeMap::new();
+    let mut paths: BTreeMap<u64, Rc<str>> = BTreeMap::new();
+    let decoded = |path: &str| -> Result<Rc<str>, ModelError> {
+        let path = super::parts::decoded(path);
+        (path.len() <= MAX_PATH)
+            .then(|| path.into())
+            .ok_or(ModelError::Damaged)
+    };
     // What stands for a document of the kind that is a product of its own: its versions, and the files of these.
     let mut versions: HashMap<u64, Vec<u64>> = HashMap::new();
     let mut contents: HashMap<u64, Vec<u64>> = HashMap::new();
@@ -229,7 +274,7 @@ fn references(file: &str) -> Result<Vec<Reference>, ModelError> {
                 "DOCUMENT_FILE" => {
                     // The external identification can supply the whole path, even for an empty id.
                     let path = text(args(r).first()).unwrap_or_default();
-                    paths.entry(id).or_insert_with(|| path.to_owned());
+                    paths.insert(id, decoded(path)?);
                 }
                 "DOCUMENT_PRODUCT_EQUIVALENCE" => {
                     if let (Some(document), Some(version)) = (id_at(r, 2), id_at(r, 3)) {
@@ -279,25 +324,31 @@ fn references(file: &str) -> Result<Vec<Reference>, ModelError> {
         if path.is_empty() {
             continue;
         }
+        let path = decoded(&path)?;
         for document in listed(r, 3) {
             if let Some(known) = paths.get_mut(&document) {
-                known.clone_from(&path);
+                *known = Rc::clone(&path);
             }
         }
     }
     paths.retain(|_, path| !path.is_empty());
+    let mut left = MAX_LINKS;
+    let mut look_at = |links: usize| -> Result<(), ModelError> {
+        left = (left.checked_sub(links)).ok_or(ModelError::TooLarge("references"))?;
+        Ok(())
+    };
     let files_of = |document: u64| {
         let versions = versions.get(&document).into_iter().flatten();
         let within = versions.filter_map(|v| contents.get(v)).flatten().copied();
-        within.chain([document]).collect::<Vec<_>>()
+        within.chain([document]).take(MAX_LINKS + 1)
     };
     let mut found: BTreeSet<(u64, u64)> = BTreeSet::new();
     for (&id, records) in &index.records {
         for r in *records {
             let (products, documents) = match r.name.as_str() {
                 "APPLIED_DOCUMENT_REFERENCE" => {
-                    let document = id_at(r, 0).into_iter().flat_map(files_of);
-                    (listed(r, 2), document.collect())
+                    let documents = id_at(r, 0).into_iter().flat_map(files_of);
+                    (listed(r, 2), documents.collect::<Vec<u64>>())
                 }
                 "PRODUCT_DEFINITION_WITH_ASSOCIATED_DOCUMENTS" => (vec![id], listed(r, 4)),
                 "PROPERTY_DEFINITION_REPRESENTATION" => {
@@ -312,11 +363,14 @@ fn references(file: &str) -> Result<Vec<Reference>, ModelError> {
                 }
                 _ => continue,
             };
+            look_at(documents.len())?;
             for linked in products.iter().filter_map(|p| shapes.get(p)) {
+                look_at(documents.len() * linked.len().max(1))?;
                 if linked.is_empty()
-                    && documents.iter().filter_map(|d| paths.get(d)).any(|path| {
-                        ModelFormat::from_path(&super::parts::decoded(path)) == ModelFormat::Step
-                    })
+                    && documents
+                        .iter()
+                        .filter_map(|d| paths.get(d))
+                        .any(|path| ModelFormat::from_path(path) == ModelFormat::Step)
                 {
                     return Err(ModelError::Damaged);
                 }
@@ -328,26 +382,40 @@ fn references(file: &str) -> Result<Vec<Reference>, ModelError> {
     }
     // The document of a product whose shape is here is another form of it, such as the file of a CAD program.
     let mut named = Vec::new();
+    // Of a shape with many documents: whether it is a representation, and whether it has nothing but frames.
+    let mut last = None;
     for (shape, document) in found {
         let Some(path) = paths.get(&document) else {
             continue;
         };
-        let path = super::parts::decoded(path);
-        let records = index.records.get(&shape).copied().unwrap_or_default();
-        let mut representations = records
-            .iter()
-            .filter(|r| super::is_representation(r))
-            .peekable();
-        if representations.peek().is_none() {
-            if ModelFormat::from_path(&path) == ModelFormat::Step {
+        let (is_shape, is_empty) = match last {
+            Some((known, kind)) if known == shape => kind,
+            _ => kind_of(&index, shape),
+        };
+        last = Some((shape, (is_shape, is_empty)));
+        if !is_shape {
+            if ModelFormat::from_path(path) == ModelFormat::Step {
                 return Err(ModelError::Damaged);
             }
             continue;
         }
-        let mut items = representations.flat_map(|r| listed(r, 1));
-        if items.all(|i| index.record(i, "AXIS2_PLACEMENT_3D").is_some()) {
+        if is_empty {
+            let path = Rc::clone(path);
             named.push(Reference { shape, path });
         }
     }
     Ok(named)
+}
+
+/// Whether an entity is a representation, and whether that has nothing but frames.
+fn kind_of(index: &Index, shape: u64) -> (bool, bool) {
+    let records = index.records.get(&shape).copied().unwrap_or_default();
+    let representations = || records.iter().filter(|r| super::is_representation(r));
+    let mut items = Vec::new();
+    for list in representations().filter_map(|r| args(r).get(1)) {
+        refs(list, &mut items);
+    }
+    let mut items = items.into_iter();
+    let is_empty = items.all(|i| index.record(i, "AXIS2_PLACEMENT_3D").is_some());
+    (representations().next().is_some(), is_empty)
 }
