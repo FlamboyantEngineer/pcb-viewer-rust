@@ -42,7 +42,8 @@ Sources: `crates/pcb-scene3d/src/spacing.rs` and `spacing/`, `crates/ecad-scene/
 - **3.4** Air that has the board in its way bends around its corners.
 - **3.5** An open plated hole is an opening, also one of another net. One that is filled, capped or plugged is closed.
 - **3.6** `SpacingOptions::bridged` is a width: creepage crosses slots, holes and notches narrower than that in a straight line, as
-  IEC 60664-1 has it for its distance X. The default is 0, which follows every wall.
+  IEC 60664-1 has it for its distance X. The default is 0, which follows every wall. Wider openings stay as they are, and a
+  greater width never makes a way longer.
 - **3.7** Between boards that do not hang together there is a clearance and no creepage.
 - **3.8** The way found is the shortest there is, not the first good one. The search looks at the possible ways in the order of
   the least they can cost.

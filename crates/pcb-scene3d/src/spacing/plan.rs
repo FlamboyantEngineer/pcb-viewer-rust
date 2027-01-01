@@ -12,11 +12,12 @@ use std::collections::{BTreeSet, BinaryHeap};
 use std::ops::ControlFlow;
 
 use ecad_model::plane2d::{distance, ring_contains};
+use i_overlay::core::overlay_rule::OverlayRule;
 
 use crate::math::IDENTITY;
 use crate::mesh::{Xy, ring_area};
 use crate::nearest::{Soup, V3, on_triangle, walk};
-use crate::surface::{Region, bounds, overlaps};
+use crate::surface::{Region, bounds, combine, overlaps};
 use crate::sweep::Flat;
 
 /// Points this near to a line are on it, millimetres. Polygon operations round by less.
@@ -672,7 +673,8 @@ fn wider(most: f64, nearest: f64) -> f64 {
     nearest + (2.0 * (most - nearest)).max(0.1)
 }
 
-/// Fills openings narrower than `width`.
+/// Fills openings narrower than `width`. Nothing of the area is lost: growing and shrinking it alone can leave the
+/// side of a wider opening a little inside the board, and the ways down its wall would begin behind that.
 pub(super) fn bridged(area: &Region, width: f64, tolerance: f64) -> Region {
     use i_overlay::mesh::float::outline::offset::OutlineOffset;
     use i_overlay::mesh::float::style::{LineJoin, OutlineStyle};
@@ -681,7 +683,8 @@ pub(super) fn bridged(area: &Region, width: f64, tolerance: f64) -> Region {
     let angle = 2.0 * (1.0 - (tolerance / radius).min(0.5)).acos();
     let style = |offset| OutlineStyle::new(offset).line_join(LineJoin::Round(angle));
     let grown: Region = area.outline(&style(radius));
-    grown.outline(&style(-radius))
+    let filled: Region = grown.outline(&style(-radius));
+    combine(&filled, area, OverlayRule::Union)
 }
 
 #[cfg(test)]

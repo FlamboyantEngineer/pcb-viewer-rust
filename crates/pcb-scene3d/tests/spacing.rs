@@ -508,3 +508,52 @@ fn copper_that_touches_is_0_apart() {
     close(length(found.clearance.as_ref()), 0.0, 0.0);
     close(length(found.creepage.as_ref()), 0.0, 0.0);
 }
+
+/// PV-SPACE-3.6
+#[test]
+fn a_wider_bridge_never_makes_a_way_over_a_wide_opening_longer() {
+    // The opening stays, as it is far wider than what is bridged. The short way is down its long side.
+    for turned in [0.0_f64, 17.0, 33.0, 71.0] {
+        for corner in [90.0_f64, 84.0, 66.0] {
+            let (sin, cos) = turned.to_radians().sin_cos();
+            let place = |x: f64, y: f64| at(30.0 + x * cos - y * sin, 30.0 + x * sin + y * cos);
+            let slant = 8.0 / corner.to_radians().tan();
+            let mut board = board();
+            board.outlines = vec![rect(0.0, 0.0, 60.0, 60.0)];
+            board.cutouts = vec![Contour::from_points(&[
+                place(-4.0, -10.0 - slant),
+                place(4.0, -10.0),
+                place(4.0, 10.0),
+                place(-4.0, 10.0 - slant),
+            ])];
+            let pad = |net, layer, y| Track {
+                net: Some(net),
+                ..Track::new(
+                    layer,
+                    mm(1.0),
+                    Shape::Line {
+                        start: place(6.5, y),
+                        end: place(6.5, y + 0.5),
+                    },
+                )
+            };
+            board.tracks = vec![pad(L, TOP, -2.0), pad(N, BOTTOM, 2.0)];
+            let creepage = |bridged| {
+                let options = SpacingOptions {
+                    bridged,
+                    ..SpacingOptions::default()
+                };
+                let found = SpacingFinder::new(&board, &options).between(L, N).unwrap();
+                length(found.creepage.as_ref())
+            };
+            let open = creepage(0.0);
+            for bridged in [1.5, 1.8, 2.0, 4.0] {
+                let found = creepage(bridged);
+                assert!(
+                    found <= open + 1e-6,
+                    "{found} with {bridged} and {open} without, turned by {turned} with {corner}"
+                );
+            }
+        }
+    }
+}
