@@ -198,3 +198,72 @@ fn malformed_geometry_or_unbound_values_never_reach_the_sampler() {
         Err(FieldError::Length { .. })
     ));
 }
+
+/// A plate of 10 by 10 mm, the first or the last element, below `n` by `n` bricks with nodes of their own.
+fn plate_under_bricks(n: u32, is_first: bool) -> ElementMesh {
+    let mut nodes = Vec::new();
+    let mut elements = Vec::new();
+    let mut brick = |region, [x, y, z]: V3, [u, v, w]: V3| {
+        let first = nodes.len() as u32;
+        for z in [z, w] {
+            nodes.extend([[x, y, z], [u, y, z], [u, v, z], [x, v, z]]);
+        }
+        elements.push(Element {
+            region,
+            connectivity: Connectivity::Hex(std::array::from_fn(|k| first + k as u32)),
+        });
+    };
+    let plate = (1, [0., 0., -1.], [10., 10., 0.]);
+    if is_first {
+        brick(plate.0, plate.1, plate.2);
+    }
+    let at = |i: u32| f64::from(i) * 10. / f64::from(n);
+    for (i, j) in (0..n).flat_map(|i| (0..n).map(move |j| (i, j))) {
+        brick(2, [at(i), at(j), 0.], [at(i + 1), at(j + 1), 1.]);
+    }
+    if !is_first {
+        brick(plate.0, plate.1, plate.2);
+    }
+    ElementMesh::new(1, nodes, elements).unwrap()
+}
+
+/// PV-FIELD-1.13, PV-FIELD-50.8
+#[test]
+fn a_cut_at_the_contact_of_one_large_and_many_small_elements_is_found_in_few_steps() {
+    use crate::cells::clip::STEPS;
+    let plane = Plane::across([0.; 3], [0., 0., 1.]).unwrap();
+    for (n, is_first) in [4, 48, 96]
+        .into_iter()
+        .flat_map(|n| [(n, true), (n, false)])
+    {
+        let mesh = plate_under_bricks(n, is_first);
+        let mut area = 0.;
+        let mut owners = std::collections::BTreeMap::<usize, usize>::new();
+        STEPS.set(0);
+        mesh.sections(
+            &plane,
+            |_| true,
+            |i, polygon| {
+                let mut own = 0.;
+                for edge in polygon[1..].windows(2) {
+                    let [a, b] = [edge[0], edge[1]].map(|p| sub(p, polygon[0]));
+                    own += length(cross(a, b)) * 0.5;
+                }
+                area += own;
+                // Rounding leaves strips of no width along the rim.
+                if own > 1e-9 {
+                    *owners.entry(mesh.elements()[i].region).or_default() += 1;
+                }
+            },
+        )
+        .unwrap();
+        // The lower ID owns the trace, and that of the plate has a part below each brick.
+        let cells = (n * n) as usize;
+        assert!((area - 100.).abs() < 1e-6, "{n}: {area}");
+        let owner = if is_first { 1 } else { 2 };
+        let parts = owners[&owner];
+        assert!((cells..2 * cells).contains(&parts), "{n}: {parts}");
+        assert_eq!(owners.len(), 1);
+        assert!(STEPS.get() < 40 * cells, "{} for {cells}", STEPS.get());
+    }
+}

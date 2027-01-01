@@ -49,7 +49,9 @@ modules in those files, and `field-viewer --verify` for the pixels.
   value and its probe reading, including partial contacts. Holes have no triangles. The
   surface retains its registration and may be reused for another frame of that mesh.
   A changed revision or placement prevents reuse. Clipping is bounded to 1,048,576 output
-  triangles per surface or section and 16,777,216 clipping operations per mesh.
+  triangles per surface or section and 16,777,216 clipping operations per mesh. A part of a face
+  is clipped only by the cells whose boxes meet it, so a contact of one large and many small cells
+  takes a number of clips that grows as their number.
 - **1.13** `elements::ElementMesh` shares the spatial index, limits and section clipper of
   1.10-1.12. It accepts up to eight nodes per allowed element, in world mm. The array index
   identifies the original element. The host assigns the physical region. A tet starts at
@@ -121,7 +123,7 @@ modules in those files, and `field-viewer --verify` for the pixels.
 - **3.7** `FieldLayer::turned` gives the layer of a `Cycle` at the phase of another frame, with the same
   scale. Samples that are not of a cycle and a frame without a phase are refused.
 - **3.8** `Sampler` takes a function to any meshes: a grid for what lies flat in the board, shared by all
-  layers at one height, a divided surface for other large triangles, and else the vertices. It keeps the
+  layers at one height and by a copper layer with its coating, however near the next copper layer is, a divided surface for other large triangles, and else the vertices. It keeps the
   divided surfaces while the scene has the same revision. A mesh without points does not count for the size of a grid.
 - **3.9** `FieldLayer::stats` reads the samples at the first call only. Clones and the same layer in other
   colours share the counts, and samples that are added are counted at the next call.
