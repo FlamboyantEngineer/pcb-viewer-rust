@@ -14,6 +14,7 @@ use std::ops::ControlFlow;
 use ecad_model::plane2d::{distance, ring_contains};
 use i_overlay::core::overlay_rule::OverlayRule;
 
+use crate::jobs;
 use crate::math::IDENTITY;
 use crate::mesh::{Xy, ring_area};
 use crate::nearest::{Soup, V3, on_triangle, walk};
@@ -704,9 +705,10 @@ fn wider(most: f64, nearest: f64) -> f64 {
 pub(super) fn bridged(area: &Region, width: f64, tolerance: f64) -> Region {
     let (around, openings) = openings(area);
     let filled = bridged_at_once(&around, width, tolerance);
-    // Most holes of a board are of a few sizes, and what is reached in one is the same wherever it is.
-    let mut known: HashMap<Vec<[i64; 2]>, Region> = HashMap::new();
-    let mut open = Region::new();
+    // Many holes of a board are of a few sizes, and what is reached in one is the same wherever it is.
+    let mut known: HashMap<Vec<[i64; 2]>, usize> = HashMap::new();
+    let mut kinds: Region = Vec::new();
+    let mut places: Vec<(usize, Xy)> = Vec::new();
     for opening in openings.iter().filter(|o| is_wide(o, width)) {
         let Some(&corner) = opening.first().and_then(|ring| ring.first()) else {
             continue;
@@ -717,11 +719,18 @@ pub(super) fn bridged(area: &Region, width: f64, tolerance: f64) -> Region {
             let points = ring.iter().map(|p| p.map(|v| (v * 1e9).round() as i64));
             std::iter::once([ring.len() as i64, 0]).chain(points)
         });
-        let reached = known
-            .entry(key.collect())
-            .or_insert_with(|| reached(own, width, tolerance));
-        open.extend(reached.iter().map(|shape| moved(shape, corner)));
+        let kind = *known.entry(key.collect()).or_insert(kinds.len());
+        if kind == kinds.len() {
+            kinds.push(own);
+        }
+        places.push((kind, corner));
     }
+    let reached = jobs::run(kinds.len(), |i| reached(&kinds[i], width, tolerance));
+    let open = places.iter().flat_map(|&(kind, corner)| {
+        let shapes = reached[kind].iter();
+        shapes.map(move |shape| moved(shape, corner))
+    });
+    let open: Region = open.collect();
     let filled = combine(&filled, &open, OverlayRule::Difference);
     combine(&filled, area, OverlayRule::Union)
 }
@@ -769,29 +778,38 @@ fn openings(area: &Region) -> (Region, Region) {
 }
 
 /// What a disc of a width reaches of an opening.
-fn reached(opening: Vec<Vec<Xy>>, width: f64, tolerance: f64) -> Region {
-    let Some([x0, y0, x1, y1]) = bounds(&opening) else {
+fn reached(opening: &[Vec<Xy>], width: f64, tolerance: f64) -> Region {
+    let Some([x0, y0, x1, y1]) = bounds(opening) else {
         return Region::new();
     };
     let plate = vec![vec![crate::mesh::rectangle(
         [x0 - width, y0 - width],
         [x1 + width, y1 + width],
     )]];
-    let area = combine(&plate, &vec![opening], OverlayRule::Difference);
+    let area = combine(&plate, &vec![opening.to_vec()], OverlayRule::Difference);
     let filled = bridged_at_once(&area, width, tolerance);
     combine(&plate, &filled, OverlayRule::Difference)
 }
 
-/// [`bridged`] for an area with few openings.
-fn bridged_at_once(area: &Region, width: f64, tolerance: f64) -> Region {
+/// An area that grew by a radius and shrank again, or the other way around with a radius of less than 0.
+fn grown_and_back(area: &Region, radius: f64, tolerance: f64) -> Region {
     use i_overlay::mesh::float::outline::offset::OutlineOffset;
     use i_overlay::mesh::float::style::{LineJoin, OutlineStyle};
-    let radius = width / 2.0;
     // The angle whose chord is `tolerance` from a circle of this radius.
-    let angle = 2.0 * (1.0 - (tolerance / radius).min(0.5)).acos();
+    let angle = 2.0 * (1.0 - (tolerance / radius.abs()).min(0.5)).acos();
     let style = |offset| OutlineStyle::new(offset).line_join(LineJoin::Round(angle));
-    let grown: Region = area.outline(&style(radius));
-    let filled: Region = grown.outline(&style(-radius));
+    let first: Region = area.outline(&style(radius));
+    first.outline(&style(-radius))
+}
+
+/// What is left of a shape without parts as thin as the rounding of polygon operations.
+pub(super) fn without_hairs(shape: &[Vec<Xy>]) -> Region {
+    grown_and_back(&vec![shape.to_vec()], -ON_LINE, ON_LINE)
+}
+
+/// [`bridged`] for an area with few openings.
+fn bridged_at_once(area: &Region, width: f64, tolerance: f64) -> Region {
+    let filled = grown_and_back(area, width / 2.0, tolerance);
     let filled = combine(&filled, area, OverlayRule::Union);
     let mouths = mouths(&filled, area, width, tolerance);
     if mouths.is_empty() {

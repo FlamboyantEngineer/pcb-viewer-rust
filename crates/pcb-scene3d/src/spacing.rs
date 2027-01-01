@@ -75,7 +75,7 @@ use crate::regions::{Section, is_built};
 use crate::surface::{Region, around, bounds, clipped, combine, overlaps, wind};
 use crate::sweep::Flat;
 use crate::{Builder, SceneOptions, copper};
-use plan::{End, Field, Space, Wall, bridged, edges, flat};
+use plan::{End, Field, Space, Wall, bridged, edges, flat, without_hairs};
 use rim::{Crossing, Leg, Level, Rim, Stop, Stretch, crossing, drop_of};
 use span::Spans;
 
@@ -1426,7 +1426,6 @@ impl<'a> SpacingFinder<'a> {
 /// The parts that `filled` has more than `area`. Rounding and the chords of an arc leave thinner ones beside the walls of wide
 /// openings, which are left out.
 fn fillings(filled: &Region, area: &Region, tolerance: f64) -> Vec<Arc<Space>> {
-    let all = combine(filled, area, OverlayRule::Difference).into_iter();
     let is_wide = |shape: &Vec<Vec<Xy>>| {
         let long = |ring: &Vec<Xy>| -> f64 {
             let next = ring.iter().cycle().skip(1);
@@ -1437,9 +1436,19 @@ fn fillings(filled: &Region, area: &Region, tolerance: f64) -> Vec<Arc<Space>> {
         let area = shape.first().map_or(0.0, |ring| ring_area(ring).abs()) - holes;
         area > tolerance / 2.0 * around
     };
-    all.filter(is_wide)
-        .map(|shape| Arc::new(Space::over(&shape)))
-        .collect()
+    let all = combine(filled, area, OverlayRule::Difference);
+    let found = jobs::run(all.len(), |i| {
+        let shape = &all[i];
+        if is_wide(shape) {
+            return vec![shape.clone()];
+        }
+        // The filled corner of a wide opening can have such a thin part along the whole wall, which makes it look thin.
+        let mut parts = without_hairs(shape);
+        parts.retain(is_wide);
+        parts
+    });
+    let found = found.iter().flatten();
+    found.map(|shape| Arc::new(Space::over(shape))).collect()
 }
 
 /// Adds a flat area as triangles that look up or down.
@@ -1830,5 +1839,27 @@ mod tests {
             let own = SpacingFinder::new(&board, &options).between(0, net);
             assert_eq!(&own, known, "net {net}");
         }
+    }
+
+    /// PV-SPACE-3.6: the filled corner of a wide opening counts also where rounding leaves a hair of it along the wall.
+    #[test]
+    fn a_filled_corner_with_a_hair_along_the_wall_is_kept() {
+        let plate = crate::mesh::rectangle([-5.0, -5.0], [15.0, 15.0]);
+        let hole = crate::mesh::rectangle([0.0, 0.0], [9.0, 9.0]);
+        let filled = vec![[0.1, 1e-7], [9.0, 0.0], [9.0, 9.0], [0.0, 9.0], [0.0, 0.1]];
+        let [area, filled] = [hole, filled].map(|ring| {
+            let mut area = vec![vec![plate.clone(), ring]];
+            wind(&mut area);
+            area
+        });
+        let found = fillings(&filled, &area, 1e-3);
+        let boxes: Vec<&Flat> = found.iter().map(|f| f.walls[0].bounds()).collect();
+        assert_eq!(boxes.len(), 1, "{boxes:?}");
+        assert!(boxes[0][2] < 0.11 && boxes[0][3] < 0.11, "{boxes:?}");
+        // The hair alone is nothing that is filled.
+        let hole = vec![[0.0, 1e-7], [9.0, 0.0], [9.0, 9.0], [0.0, 9.0]];
+        let mut hair = vec![vec![plate, hole]];
+        wind(&mut hair);
+        assert!(fillings(&hair, &area, 1e-3).is_empty());
     }
 }
