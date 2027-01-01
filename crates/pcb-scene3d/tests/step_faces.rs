@@ -103,6 +103,14 @@ impl Records {
         self.edge(line, from, to, true)
     }
 
+    /// The surface of a curve turned around Z.
+    fn turned(&mut self, profile: usize) -> usize {
+        let start = self.triple("CARTESIAN_POINT", ORIGIN);
+        let axis = self.triple("DIRECTION", Z);
+        let axis = self.add(&format!("AXIS1_PLACEMENT('',#{start},#{axis})"));
+        self.add(&format!("SURFACE_OF_REVOLUTION('',#{profile},#{axis})"))
+    }
+
     /// A face with its loops counter-clockwise around the normal of the surface. The same face with the other normal
     /// has them the other way round.
     fn face(&mut self, surface: usize, is_along: bool, loops: &[&[Side]]) {
@@ -199,6 +207,148 @@ impl Seen {
 fn round(radius: f64, height: f64, degrees: f64) -> Point {
     let (sin, cos) = degrees.to_radians().sin_cos();
     [radius * cos, radius * sin, height]
+}
+
+/// Where faces of 5 mm are on a line or a curve, from the point that it starts at. Its vector has a length of 1 mm.
+const STARTS: [f64; 5] = [0.0, 2.0, 5.0, 20.0, -30.0];
+
+/// PV-MOD-3.9: a straight line has no end, so a face on a swept one can be anywhere along it.
+#[test]
+fn a_swept_line_has_its_face_anywhere() {
+    for is_along in [true, false] {
+        for from in STARTS {
+            let mut r = Records::default();
+            let line = r.line(ORIGIN, X);
+            let way = r.triple("DIRECTION", Y);
+            let way = r.add(&format!("VECTOR('',#{way},1.)"));
+            let surface = r.add(&format!("SURFACE_OF_LINEAR_EXTRUSION('',#{line},#{way})"));
+            let (to, low, high) = (from + 5.0, from / 2.0, from / 2.0 + 3.0);
+            let corners = [[from, low], [to, low], [to, high], [from, high]];
+            let corners = corners.map(|[x, y]| [x, y, 0.0]);
+            let sides: Vec<Side> = (0..4)
+                .map(|k| (r.straight(corners[k], corners[(k + 1) % 4]), true))
+                .collect();
+            r.face(surface, is_along, &[&sides]);
+            let what = format!("plate {from} {is_along}");
+            let seen = r.seen();
+            seen.assert_area(&what, 15.0);
+            seen.assert_box(&what, corners[0], corners[2]);
+        }
+    }
+}
+
+/// PV-MOD-3.9: nor has one that is turned around an axis. The rims have a seam between them or not.
+#[test]
+fn a_turned_line_has_its_face_anywhere() {
+    for (is_along, has_seam, slope) in [true, false]
+        .into_iter()
+        .flat_map(|a| [true, false].map(|b| (a, b)))
+        .flat_map(|(a, b)| [0.0, 0.1].map(|slope| (a, b, slope)))
+    {
+        for from in STARTS {
+            let mut r = Records::default();
+            let at = |height: f64| [4.0 + slope * height, 0.0, height];
+            let profile = r.line(at(0.0), at(1.0));
+            let surface = r.turned(profile);
+            let ends = [at(from), at(from + 5.0)];
+            let rims = ends.map(|end| {
+                let rim = r.circle([0.0, 0.0, end[2]], Z, X, end[0]);
+                r.edge(rim, end, end, true)
+            });
+            // The line turned around Z goes up, so its surface looks away from the axis.
+            if has_seam {
+                let seam = r.straight(ends[0], ends[1]);
+                let [low, high] = rims;
+                let sides = [(low, true), (seam, true), (high, false), (seam, false)];
+                r.face(surface, is_along, &[&sides]);
+            } else {
+                let [low, high] = rims;
+                r.face(surface, is_along, &[&[(low, true)], &[(high, false)]]);
+            }
+            let what = format!("slope {slope}, {from} {is_along} {has_seam}");
+            let length = 5.0 * (1.0 + slope * slope).sqrt();
+            let seen = r.seen();
+            seen.assert_area(&what, PI * (ends[0][0] + ends[1][0]) * length);
+            let reach = ends[0][0].max(ends[1][0]);
+            let (lo, hi) = ([-reach, -reach, from], [reach, reach, from + 5.0]);
+            seen.assert_box(&what, lo, hi);
+        }
+    }
+}
+
+/// PV-MOD-3.10: a turned line that meets its axis is a cone or a disc. Its face ends there, wherever the line starts.
+#[test]
+fn a_turned_line_ends_on_its_axis() {
+    // The height of a rim with a radius of 3 mm over the tip.
+    for height in [5.0, 0.0] {
+        for (from, way) in STARTS.into_iter().flat_map(|f| [(f, 1.0), (f, -1.0)]) {
+            // Past the axis the same line has the other side of a disc.
+            if height == 0.0 && (from < 0.0 || (from == 0.0 && way < 0.0)) {
+                continue;
+            }
+            for (is_along, has_seam) in [(true, true), (true, false), (false, true), (false, false)]
+            {
+                let mut r = Records::default();
+                let at = |part: f64| [3.0 * part, 0.0, height * part];
+                let profile = r.line(at(from), at(from + way));
+                let surface = r.turned(profile);
+                let rim = r.circle([0.0, 0.0, height], Z, X, 3.0);
+                let rim = (r.edge(rim, at(1.0), at(1.0), true), way < 0.0);
+                if has_seam {
+                    let seam = r.straight(at(0.0), at(1.0));
+                    r.face(surface, is_along, &[&[(seam, true), rim, (seam, false)]]);
+                } else {
+                    r.face(surface, is_along, &[&[rim]]);
+                }
+                let what = format!("height {height}, {from} {way} {is_along} {has_seam}");
+                let seen = r.seen();
+                seen.assert_area(&what, PI * 3.0 * f64::hypot(3.0, height));
+                seen.assert_box(&what, [-3.0, -3.0, 0.0], [3.0, 3.0, height]);
+            }
+        }
+    }
+}
+
+/// PV-MOD-3.9: a parabola and a hyperbola have no end either. A strip of each, 2 mm wide, that is far out on its curve.
+#[test]
+fn an_open_conic_has_its_face_anywhere() {
+    let parabola: fn(f64) -> Point = |t| [0.5 * t * t, t, 0.0];
+    let hyperbola: fn(f64) -> Point = |t| [0.1 * t.cosh(), 0.1 * t.sinh(), 0.0];
+    let curves = [
+        ("PARABOLA('',#,0.5)", parabola, [-1.5, 1.5]),
+        ("PARABOLA('',#,0.5)", parabola, [12.0, 15.0]),
+        ("HYPERBOLA('',#,0.1,0.1)", hyperbola, [-1.5, 1.5]),
+        ("HYPERBOLA('',#,0.1,0.1)", hyperbola, [-3.5, -2.0]),
+    ];
+    for is_along in [true, false] {
+        for (record, at, [from, to]) in curves {
+            let mut r = Records::default();
+            let mut conic = |origin: Point| {
+                let place = r.place(origin, Z, X);
+                r.add(&record.replace('#', &format!("#{place}")))
+            };
+            let [low, high] = [conic(ORIGIN), conic([0.0, 0.0, 2.0])];
+            let way = r.triple("DIRECTION", Z);
+            let way = r.add(&format!("VECTOR('',#{way},1.)"));
+            let surface = r.add(&format!("SURFACE_OF_LINEAR_EXTRUSION('',#{low},#{way})"));
+            let up = |[x, y, _]: Point| [x, y, 2.0];
+            let sides = [
+                (r.edge(low, at(from), at(to), true), true),
+                (r.straight(at(to), up(at(to))), true),
+                (r.edge(high, up(at(from)), up(at(to)), true), false),
+                (r.straight(at(from), up(at(from))), false),
+            ];
+            r.face(surface, is_along, &[&sides]);
+            let step = |k: u32| at(from + (to - from) * f64::from(k) / 1000.0);
+            let chord = |k: u32| {
+                let ([ax, ay, _], [bx, by, _]) = (step(k), step(k + 1));
+                (ax - bx).hypot(ay - by)
+            };
+            let length: f64 = (0..1000).map(chord).sum();
+            let what = format!("{record} {from} {is_along}");
+            r.seen().assert_area(&what, 2.0 * length);
+        }
+    }
 }
 
 /// PV-MOD-3.8: the spline of an edge goes on beyond both of its vertices, or runs through the start of a closed one.
@@ -434,7 +584,7 @@ fn a_ball_with_a_seam_alone_is_whole() {
         let center = [3.0, -5.75, 0.17];
         let place = r.place(center, Z, X);
         let ball = r.add(&format!("SPHERICAL_SURFACE('',#{place},0.5)"));
-        let [low, high] = [-0.5, 0.5].map(|up| [center[0], center[1], center[2] + up]);
+        let [low, high] = [-1.5, 1.5].map(|up| [center[0], center[1], center[2] + up]);
         let seam = r.circle(center, X, [0.0, 0.0, -1.0], 0.5);
         let seam = r.edge(seam, low, high, true);
         r.face(ball, is_along, &[&[(seam, true), (seam, false)]]);
