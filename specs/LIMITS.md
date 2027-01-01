@@ -13,6 +13,7 @@ panics. Constants named here are in the code of the crate given.
 | Spectrum of one object (`ecad-model`) | 256 bands | not read, fault `invalid`; the text stays |
 | Spectrum of a net (`ecad-model`) | 256 bands | the nearest are joined, `bands_joined` |
 | Track lengths (`ecad-model`) | 64 pads per net, 32 for stubs | net skipped, or stubs left out |
+| Zones on a negative plane for missing connections (`ecad-model`) | 10 million steps per layer and 64 for each edge of a zone, of which round splits take about 20; each crossing of two edges takes some, more with many zones over each other | each zone is one piece, splits do not part it |
 | Arcs and Bézier curves (`ecad-model`, used by all) | 720 chords each | coarser curve |
 | Track lengths (`ecad-model`) | 32 tracks and 32 vias of one size joined at one point, 64 stretches of a track tried in a pad | the nearest are used, `joints_limited` |
 | Dashes (`ecad-draw`) | 20 000 marks per line | drawn solid |

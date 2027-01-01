@@ -24,6 +24,9 @@ Sources: `crates/ecad-model/src/ratsnest/`, `crates/ecad-draw/src/board/ratsnest
   A hole joins the piece at its centre when the zone that wins there has its net, so a hole that is drawn with an antipad
   joins nothing. Lines to such a piece end at those corners of its zones that are on it. Other objects there, which are gaps
   in the copper, join nothing.
+  A plane whose zones cross too often to be cut ([limits](LIMITS.md)) is not: each zone there is one piece, and a hole joins
+  the zone that wins at its centre. Then zones of one net that only meet on the plane have a line between them, and a split
+  from edge to edge has none across it.
 - **1.5** Graphics on copper with a net are copper: their line, and the area inside when filled. The edge of a
   circle or an ellipse is where `Shape::lines` has it, at most 1 µm from the curve.
 - **1.6** Pads of one `Jumper` on one net hang together. `Ratsnest::jumpers` holds a line from each of them to the next when

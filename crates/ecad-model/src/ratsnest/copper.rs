@@ -70,7 +70,12 @@ impl<'a> Planes<'a> {
         let planes = layers.filter(|&layer| is_negative_plane(board, layer));
         let planes = planes.map(|layer| {
             let mut zones = PlaneZones::new(board, layer);
-            let pieces = Pieces::of(board, &mut zones);
+            let vias = board.vias.iter().filter(|via| via.span.contains(layer));
+            let pads = board.pads.iter();
+            let pads = pads.filter(|pad| pad.copper.is_some_and(|span| span.contains(layer)));
+            let pads = pads.filter_map(|pad| Some(pad.drill?.center(pad.position, pad.rotation)));
+            let holes = vias.map(|via| via.position).chain(pads);
+            let pieces = Pieces::of(board, &mut zones, holes);
             (layer, (zones, pieces))
         });
         Self {
@@ -79,12 +84,12 @@ impl<'a> Planes<'a> {
         }
     }
 
-    /// The piece of copper at a point of a plane, when the zone that wins there has the net.
+    /// The piece of copper around a hole in a plane, when the zone that wins there has the net.
     fn piece(&mut self, layer: Layer, at: Point, net: Option<NetId>) -> Option<PlanePiece> {
         let (zones, pieces) = self.layers.get_mut(&layer)?;
-        let winner = self.board.zones.get(zones.at(at)?)?;
-        let net = net.filter(|_| winner.net == net)?;
-        Some((layer, pieces.at(at, net)?))
+        let winner = zones.at(at)?;
+        let net = net.filter(|_| self.board.zones.get(winner).is_some_and(|z| z.net == net))?;
+        Some((layer, pieces.at(at, net, winner)?))
     }
 }
 

@@ -596,3 +596,49 @@ fn lines_are_json_with_their_ends() {
     assert_eq!(json["open"][0]["to_owner"], "pad-1", "{json}");
     assert_eq!(serde_json::from_value::<Ratsnest>(json).unwrap(), lines);
 }
+
+/// Two combs of different nets across each other, each with a number of teeth. The one of the second net wins.
+fn crossing_combs(teeth: i32) -> Board {
+    let (pitch, end) = (300.0 / f64::from(teeth), 300.0);
+    // The teeth hang together beside the other comb.
+    let back = [(end, -1.0), (0.0, -1.0)];
+    let tooth = |i: i32| {
+        let from = f64::from(i) * pitch;
+        let to = from + pitch / 2.0;
+        [(from, 1.0), (from, end), (to, end), (to, 1.0)]
+    };
+    let comb: Vec<_> = (0..teeth).flat_map(tooth).chain(back).collect();
+    let zone = |net, points: Vec<Point>| Zone {
+        net: Some(net),
+        priority: i32::try_from(net).unwrap(),
+        ..Zone::new(Layer::Copper(1), Contour::from_points(&points))
+    };
+    let upright = comb.iter().map(|&(x, y)| at(x, y)).collect();
+    let level = comb.iter().map(|&(x, y)| at(y, x)).collect();
+    on_plane(vec![zone(0, upright), zone(1, level)], &[])
+}
+
+/// PV-RAT-1.4, PV-LIMIT-1.2: two zones that cross more often than can be looked at are one piece each.
+#[test]
+fn zones_that_cross_too_often_stay_whole() {
+    let parts = |b: &Board, net| copper_islands(b).iter().filter(|i| i.net == net).count();
+    let few = crossing_combs(4);
+    // The winning comb hangs together. It leaves four pieces of each tooth of the other, and one of its back.
+    assert_eq!([parts(&few, 0), parts(&few, 1)], [17, 1]);
+
+    let mut many = crossing_combs(5000);
+    assert!(many.zones[0].outline.segments.len() >= 20_000);
+    // A hole joins the zone that wins at its centre.
+    many.vias = vec![
+        via(150.015, 150.045, LayerSpan::THROUGH),
+        via(90.015, 90.015, LayerSpan::THROUGH),
+    ];
+    let islands = copper_islands(&many).into_iter();
+    let islands: Vec<_> = islands.map(|i| (i.net, i.items)).collect();
+    let whole = [
+        (0, vec![Owner::Via(0), Owner::Zone(0)]),
+        (0, vec![Owner::Via(1)]),
+        (1, vec![Owner::Zone(1)]),
+    ];
+    assert_eq!(islands, whole);
+}
