@@ -21,6 +21,8 @@ const MAX_ITEMS: usize = 2_000_000;
 /// Numbers in the triangles, strips and fans of one file, those of a face each time it is used. A file of ten million
 /// triangles has fewer.
 pub(super) const MAX_READ: usize = 50_000_000;
+/// What the mesh of a face takes beside its triangles, in numbers.
+const FACE: usize = 40;
 
 /// A face made of triangles.
 #[derive(Debug, Clone, Copy)]
@@ -210,18 +212,19 @@ impl Index<'_> {
         walk.path.pop();
     }
 
-    /// How many numbers [`Self::triangles`] looks at, sound or not.
+    /// What [`Self::triangles`] takes: the numbers that it looks at, sound or not, and [`FACE`].
     pub(super) fn triangle_numbers(&self, face: Face) -> usize {
         let Some((r, at)) = self.triangulated(face.id) else {
             return 0;
         };
         let [first, second] = [at + 1, at + 2].map(|at| list(args(r).get(at)));
-        if r.name.starts_with("COMPLEX") {
+        let numbers: usize = if r.name.starts_with("COMPLEX") {
             let strips = first.iter().chain(second);
             strips.map(|s| 1 + list(Some(s)).len()).sum()
         } else {
             3 * first.len()
-        }
+        };
+        FACE + numbers
     }
 
     /// The triangles of a face, in the coordinates of its representation. Those that name a point which is not there
@@ -368,6 +371,6 @@ mod tests {
         let want = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
         assert_eq!(second.each_ref().map(own), want);
         // What is looked at counts, also where no triangle comes of it.
-        assert_eq!([2, 3].map(|id| index.triangle_numbers(face(id))), [6, 12]);
+        assert_eq!([2, 3].map(|id| index.triangle_numbers(face(id))), [46, 52]);
     }
 }

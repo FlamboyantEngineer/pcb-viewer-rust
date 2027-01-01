@@ -37,7 +37,7 @@ panics. Constants named here are in the code of the crate given.
 | STEP curves and surfaces (`pcb-scene3d`) | spline degree and knot multiplicity 64 | model not loaded |
 | STEP meshes (`pcb-scene3d`) | 256 chords per spline edge or extruded or turned spline, 4096 per circle, spheres and tori to 1/100 000 of their size | coarser mesh |
 | STEP coordinates (`pcb-scene3d`) | 1 km from the origin | face left out |
-| STEP bodies of triangles (`pcb-scene3d`) | 2 million sets and faces and 50 million numbers in triangles, strips and fans, each as often as it is used, nesting 16 | model not loaded; for the nesting, set left out |
+| STEP bodies of triangles (`pcb-scene3d`) | 2 million sets and faces and 50 million numbers in triangles, strips and fans, of which a face counts as 40 more, each as often as it is used, nesting 16 | model not loaded; for the nesting, set left out |
 | STEP assemblies (`pcb-scene3d`) | 200 000 placement steps, nesting 32, 10 million triangles | model not loaded |
 | Names of parts and bodies of a STEP file (`pcb-scene3d`) | 64 MiB, a shared name as often as it is given | parts not listed, file not opened for editing |
 | Styles of a STEP file (`pcb-scene3d`) | 64 entities and 4096 parameters for one colour | no colour |
