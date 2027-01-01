@@ -12,7 +12,9 @@ Sources: `crates/ecad-edit/src`. Tests: `crates/ecad-edit/tests/edit.rs`. Target
 - **1.2** `Snapshot::with` gives the board after a list of changes. All ids are those of the board before the first
   change, so that the order of removals does not matter. Of several moves of one part the last one counts.
 - **1.3** An item without an id cannot be changed, nor one whose id is there twice. Sources give none to what is locked or part of something else.
-- **1.4** A moved part takes its pads, tracks, vias, holes, drawings, texts, zones and bodies along. It stays on its side.
+- **1.4** A moved part takes its pads, tracks, vias, holes, drawings, texts, zones and bodies along. It stays on its side. Drawings on
+  the edge of the board are among them. `Board::outlines`, `Board::cutouts` and plated edges stay as they are, also in a
+  `preview`: a tool whose outline is made of these drawings changes it when it writes the part.
 - **1.5** A change for an unknown item or net, or without a sensible size or layer, is an error. So are new copper on a negative
   plane, places and sizes over 10 m, an arc without a sweep or with a full turn, and a via on one layer. `copper` makes two
   halves of a ring.
@@ -111,7 +113,9 @@ New copper and moved parts are checked against the board as it is now.
 - **5.8** `Report::board` is the board as it was read last: after the burst, after it was taken back, or as it is when
   nothing fitted or the burst could not be taken back. `Report::changed_after` names the areas that someone else changed
   after the burst, such as while the tool's own check ran. Rounding by up to 100 nm of what the burst itself made is no change, including
-  the position of a moved jumper's pads. A net that the tool drops with the last item on it is no change either.
+  the position of a moved jumper's pads. Where the outline is made of the drawings on the edge and a moved part has some of
+  them, the outline that follows from the new places is no change, and any other drawing on the edge that differs is one of
+  the board. A net that the tool drops with the last item on it is no change either.
 - **5.9** `preview` goes the same way as `run`, bonded nets, planning again and 5.7 included, and stops before the first
   check and the burst. Its report has what would be applied, left out and warned about.
 - **5.10** After a check of the tool, `Report::written` has the board from right after the burst, before the check. It tells
