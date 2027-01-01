@@ -30,6 +30,12 @@ No earlier public name or signature changed here, but pictures, figures and leng
 - Stack-up: a KiCad board without a saved stack-up gets `In1.Cu` and on for added copper also when its copper layers
   have names of the user. Added copper gets no name that another layer has. `Board::stack` gives mask and silkscreen
   of an assumed stack-up their names in the board.
+- Ratsnest and `copper_islands`: a negative plane is parted where a split runs from edge to edge, and zones of one net
+  that meet beside a split hang together. A zone of which splits leave nothing is in no island.
+- Track lengths: pads whose copper overlaps or touches are joined, so they are no longer listed as unrouted.
+- Project checks: an unconnected pin with several pads is no longer reported as NET_SPLIT.
+- `place_signal` finds a pin by its number before one by its name.
+- `Report::changed_after` no longer names the board when a moved part takes its drawings on the board edge along.
 - `DesignIndex`: a board net that has the name of one of its schematic nets keeps it and belongs to that net alone, so
   one pad on the wrong net no longer renames a whole net or joins two. Otherwise the schematic net with the most pins on
   the board net names it.
@@ -48,6 +54,11 @@ No earlier public name or signature changed here, but pictures, figures and leng
   outlines with many corners.
 - Sides at exactly 30 degrees to each other always have a width, whatever the rounding of their coordinates. Sampled
   widths and gaps of copper and mask can change a little.
+- The narrowest place of a board is found beside a notch at any angle of the board, and when the notch is a cut-out
+  over the edge.
+- The largest copper-free area no longer joins areas that copper up to the board edge separates.
+- A rigid-flex board keeps the centre and inertia of its surface finish when copper ends at the border of an area
+  without copper.
 
 **Drawings and the 2D view**
 
@@ -73,6 +84,12 @@ No earlier public name or signature changed here, but pictures, figures and leng
   without the feature liberation-fonts.
 - KiCad knockout text in an outline font without a frame has its plate in 2D, with stroke letters, as in 3D.
 - Labels of routes and 2D dimensions lie over all lines of their kind.
+- Translucent copper no longer has darker patches at tight curves in views without the GPU, and in Mesh2 and
+  net_coats.
+- Highlighting a plane with thousands of holes takes less than half the time in the 2D view without the GPU.
+- The ruler no longer snaps to an edge inside the ink at the bend of a wide line.
+- A press on the scroll bar of a contact list or layer list that has just become empty no longer panics.
+- A drag ends without a click when another mouse button was pressed on the way, in the 2D, 3D and section views.
 
 New: `lettering::ink_with`, `board::board_drawing_with`, `Drawing::has_place` and `Drawing::object_again` in `ecad-draw`.
 Text on a negative plane is `Prim::Fill`, unless no font has one of its characters.
@@ -99,6 +116,23 @@ Text on a negative plane is `Prim::Fill`, unless no font has one of its characte
 - `spacing` leaves out a listed board that is not in the scene instead of returning `None`.
 - `ElementInspection::new` refuses a colour scale in another unit than the field.
 - Many faces highlighted in one colour are seen through others as the nearest surface.
+- Boards with many knockout texts open faster; each text is joined only with the artwork that it meets.
+- Values on a grid (`FieldLayer::on_grid`), on `SurfaceMesh::divided` and from a `Sampler` go along when the instance
+  of their mesh moves. Before, a grid stayed in the scene and the copper showed the values of other places, and
+  divided surfaces showed none.
+- A `Sampler` that is used again after an instance moved asks for values at the new places of the bodies it has
+  divided.
+- `CellSurface` gives a face on the side of a cell the value of that cell, also where single precision puts the face a
+  little outside. New: `CellMesh::clip_rounded`.
+- `SurfaceMesh::divided` makes far fewer triangles of long, thin ones, so that a `Sampler` takes boards with many
+  holes at a step of 1 mm.
+- `Footprint::face` and `sheet` are on the outer face of the copper of a board at any height and on either side.
+- An area with more than 512 holes is divided before it is made into triangles: `Mesh2` has some more of them. New:
+  `ecad_draw::tess::triangulated`.
+- `Difference::new` refuses two fields on grids or divided surfaces when the board they are on was moved between them,
+  also when the grids lie at the same place of the scene. A move of another board does not matter any more for divided
+  surfaces.
+- `LayerPlaces` and `ProfilePlaces` of one frame hold for frames that were made before or after a move of the board.
 
 **Model files**
 
@@ -112,6 +146,12 @@ Text on a negative plane is `Prim::Fill`, unless no font has one of its characte
   of exhausting memory; a face that a shell names twice is drawn once.
 - VRML files with very long material names, and STEP archives with very long folder names, no longer take seconds to
   minutes.
+- Many ordinary parts that were torn, had bulges or missed faces are drawn right, among them axial inductors, disc and
+  tantalum capacitors, metal cans, ball grid arrays and tactile switches. Some that took many seconds open at once.
+- Damaged files that made the reader panic or run without end now leave out the face alone.
+- The terminals of packages that show only their underside are no longer recommended for removal.
+- Faces on a straight line or parabola that is extruded or turned are drawn wherever they lie along it, and a turned
+  line that meets its axis ends there.
 
 **Clearance and creepage**
 
@@ -128,6 +168,17 @@ Text on a negative plane is `Prim::Fill`, unless no font has one of its characte
 - With `SpacingOptions::bridged`, creepage along an edge or a wall crosses the mouth of a narrow notch in a straight
   line, and narrow openings at any height also between copper in the walls of two openings. Such creepages get shorter
   than before.
+- Preparing a board with `bridged` takes about a second at most on boards with ten thousand holes, where it took up to
+  48. Nets close to each other no longer start the search over several walls because of inner copper that shows far
+  away. A finder keeps the copper of the four nets asked for last.
+- Fixed: with `bridged`, the filled inner corner of a wide opening was sometimes not used, and the creepage was up to
+  0.05 mm too long.
+- Creepage paths name the copper that they cross at a slant.
+- On a board of several parts, copper that is cut at the edge has its creepage.
+- Nets that touch in the plating of an open hole have a clearance and a creepage of 0, also in a hole that ends inside
+  the board.
+- Clearance no longer goes straight down through the material above the wall of a blind hole.
+- Surroundings gives the notes of every board, however far away it is.
 
 ### Measuring in a drawing
 

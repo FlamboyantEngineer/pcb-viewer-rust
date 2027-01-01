@@ -153,6 +153,20 @@ impl Rim {
         Some(found)
     }
 
+    /// Whether stretches of it leave no part of it bare.
+    pub fn is_covered(&self, stretches: &[Stretch]) -> bool {
+        let mut order = stretches.to_vec();
+        order.sort_by(|a, b| a.0.total_cmp(&b.0));
+        let mut reached = 0.0;
+        for (from, to) in order {
+            if from > reached + SAME_LINE {
+                return false;
+            }
+            reached = to.max(reached);
+        }
+        reached + SAME_LINE >= self.length()
+    }
+
     /// How far along the ring a point is. `None` when it is farther from the ring than `limit`.
     pub fn along_at(&self, p: Xy, limit: f64) -> Option<f64> {
         let near = self.edges.nearest_to(flat(p), limit)?;

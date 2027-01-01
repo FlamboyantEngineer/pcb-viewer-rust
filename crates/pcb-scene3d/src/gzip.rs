@@ -48,7 +48,7 @@ pub fn gunzip(bytes: &[u8], limit: usize) -> Result<Vec<u8>, ModelError> {
         let size = u32::from_le_bytes([s0, s1, s2, s3]);
         let member = &out[start..written];
         // ISIZE is the length modulo 2^32.
-        if crc32(member) != crc || (member.len() & 0xffff_ffff) as u32 != size {
+        if crc32(member) != crc || (member.len() as u64 & 0xffff_ffff) as u32 != size {
             return Err(ModelError::Damaged);
         }
         rest = &body[used + 8..];

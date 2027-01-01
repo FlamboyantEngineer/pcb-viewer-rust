@@ -345,11 +345,28 @@ impl Search {
         Some(on)
     }
 
-    /// The edge of a line `half` as wide on each side of `on`, its nearest point.
-    fn rim(&mut self, on: P, half: f64) {
-        let far = distance(self.p, on);
-        if half > 0.0 && far > 0.0 {
-            self.offer(Snap::Edge, along(on, less(self.p, on), half / far));
+    /// The edge of a line `half` as wide on each side of `on`, its nearest point. At a bend that side goes on inside
+    /// the next leg, or the next chord of a curve. The edge is then the side of that one.
+    fn rim(&mut self, edges: &Edges, on: P, half: f64) {
+        /// How deep in the ink a place on its edge may be, in millimetres: more than its coordinates are rounded
+        /// by, and less than is written.
+        const DEPTH: f64 = 1e-4;
+        /// How many legs are followed. One is enough at a turn of up to a right angle.
+        const STEPS: usize = 4;
+        let (mut from, mut on) = (self.p, on);
+        for _ in 0..STEPS {
+            let far = distance(from, on);
+            if half <= 0.0 || far <= 0.0 {
+                return;
+            }
+            let at = along(on, less(from, on), half / far);
+            let legs = (0..edges.len()).map(|i| nearest_on(edges.edge(i), at));
+            let nearest = legs.min_by(|a, b| distance(*a, at).total_cmp(&distance(*b, at)));
+            let Some(inside) = nearest.filter(|leg| distance(*leg, at) < half - DEPTH) else {
+                self.offer(Snap::Edge, at);
+                return;
+            };
+            (from, on) = (at, inside);
         }
     }
 
@@ -377,9 +394,10 @@ impl Search {
                 width,
                 closed,
             } => {
-                let on = self.edges(&Edges::new(points, *closed), Snap::Line);
+                let edges = Edges::new(points, *closed);
+                let on = self.edges(&edges, Snap::Line);
                 if let Some(on) = on.filter(|_| !is_outline) {
-                    self.rim(on, f64::from(*width) / 2.0);
+                    self.rim(&edges, on, f64::from(*width) / 2.0);
                 }
             }
             Prim::Fill { rings } => {

@@ -37,7 +37,8 @@ computes a field quantity.
   and keeps its length; one longer than the region is cut and counted. `Arrow::at` stays the place of
   the sample.
 - **31.8** `Footprint` says where some meshes are seen from above, wherever their instances lie, and
-  puts samples on their outer face. Holes and clearances are open.
+  puts samples on their outer face: the one farther from the middle of their own board, also of a board that is
+  lifted or turned over. Holes and clearances are open.
 
 ## PV-FIELD-32 Lines
 

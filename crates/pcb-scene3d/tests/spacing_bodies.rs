@@ -8,7 +8,8 @@ use ecad_model::layer::{Layer, LayerSpan, StackEntry, StackMaterial};
 use pcb_scene3d::math::{IDENTITY, Mat4, mul, rotate_x, rotate_y, translate};
 use pcb_scene3d::mesh::Mesh;
 use pcb_scene3d::spacing::{
-    BodyPath, BodySpacing, Conductor, On, SpacingEnd, SpacingFinder, SpacingOptions, Surroundings,
+    BodyPath, BodySpacing, Conductor, On, SpacingEnd, SpacingFinder, SpacingNote, SpacingOptions,
+    Surroundings,
 };
 
 type V3 = [f64; 3];
@@ -367,6 +368,31 @@ fn a_board_through_a_slot_blocks_the_way_across_it() {
             2.0 * (5.0 - FACE).hypot(3.0) + BODY,
         );
         assert!(length(found.creepage.as_ref()) <= 12.01, "{found:?}");
+    }
+}
+
+/// PV-SPACE-5.1
+#[test]
+fn what_is_assumed_of_another_board_is_noted_however_far_away_it_is() {
+    let own = board(two());
+    let bare = Board {
+        outlines: Vec::new(),
+        stackup: Vec::new(),
+        ..board(two())
+    };
+    for up in [3.0, 300.0] {
+        let mut all = Surroundings::new(&SpacingOptions::default());
+        all.add_board(&own, &IDENTITY);
+        all.add_board(&bare, &translate(0.0, 0.0, up));
+        let found = between(&all, &net(0, L), &net(0, N));
+        assert_eq!(
+            found.notes,
+            [
+                (1, SpacingNote::NoOutline),
+                (1, SpacingNote::AssumedHeights)
+            ],
+            "{up} mm up"
+        );
     }
 }
 
@@ -767,4 +793,34 @@ fn a_bridge_among_bodies_crosses_narrow_openings_and_no_wide_ones() {
     let found = between(&all, &net(0, L), &net(0, N));
     close(length(found.creepage.as_ref()), alone);
     assert!(alone > 11.0, "{alone} goes around the wide one");
+}
+
+/// PV-SPACE-5.1
+#[test]
+fn a_question_takes_in_what_was_added_since_the_last_one() {
+    let board = board(two());
+    let mut all = Surroundings::new(&SpacingOptions::default());
+    all.add_board(&board, &IDENTITY);
+    let ask = |all: &Surroundings<'_>| between(all, &net(0, L), &net(0, N));
+    let alone = ask(&all);
+    close(length(alone.clearance.as_ref()), 10.0);
+    // Far from both nets, so it changes nothing.
+    all.add_body(
+        block([5.0, 5.0, FACE + 30.0], [35.0, 15.0, FACE + 31.0]),
+        true,
+    );
+    let with_far = ask(&all);
+    assert_eq!(with_far, alone);
+    // The end is not there before its body is.
+    let wire = bodies(&[1]);
+    assert!(between(&all, &net(0, L), &wire).gap.is_none());
+    let low = FACE + 2.0;
+    assert_eq!(
+        all.add_body(block([9.0, 9.0, low], [11.0, 11.0, low + 1.0]), true),
+        1
+    );
+    close(
+        length(between(&all, &net(0, L), &wire).clearance.as_ref()),
+        2.0,
+    );
 }

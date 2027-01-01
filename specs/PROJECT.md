@@ -91,7 +91,8 @@ in `ecad_project::codes`.
   from the board are not reported as missing there.
 - **5.2** Checks run after the variant is applied, except `VALUE_MISMATCH`, which compares the saved
   values.
-- **5.3** Net names alone may differ between schematic and board; only the grouping of pins counts.
+- **5.3** Net names alone may differ between schematic and board; only the grouping of pins counts. An unconnected pin whose pads
+  each have an `unconnected-(…)` net of their own on the board, as KiCad gives them, is not split.
 - **5.4** Pins from test points count in the net check like pads.
 - **5.5** A diagnostic of the reader keeps its file, line, items, layer, place and count.
 - **5.6** A check gives the rows of its parts in `components`. A net check names the nets in `nets`, the one it is about
@@ -129,9 +130,9 @@ in `ecad_project::codes`.
   are drawn as one, `R1 · Value: 10k`, the net of copper and wires, the text of a label. A sheet that is used
   several times gives the designator of the use that is looked at.
 - **7.7** `place_signal` puts a probe (PV-SCH-7.5) where a signal of a circuit simulation is: `V(/out)` on the longest piece
-  of wire of its net on the first sheet that has it, `I(Q1:C)` on a pin, by number, name or the node that the field
-  `Sim.Pins` gives it, and `P(R1)` on a part. A pin is one of the unit that the symbol shows on that sheet instance. Names match
-  without regard to case and with the letter that SPICE may have in front of a designator. A net is found by its own name
+  of wire of its net on the first sheet that has it, `I(Q1:C)` on a pin, by the node that the field
+  `Sim.Pins` gives it, or without one by its number and then by its name, and `P(R1)` on a part. A pin is one of the unit
+  that the symbol shows on that sheet instance. Names match without regard to case and with the letter that SPICE may have in front of a designator. A net is found by its own name
   first, then by the one KiCad gives to ngspice: text markup is taken out, so `V_{OUT}` is `VOUT` and `~{CLK}` is `~CLK`, and
   each of `% ( ) , [ ] < > ~`, a space and any other brace is `_`.
 

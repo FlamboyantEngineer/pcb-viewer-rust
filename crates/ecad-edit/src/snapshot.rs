@@ -156,6 +156,8 @@ pub(crate) struct Except {
     pub(crate) tracks: HashSet<usize>,
     pub(crate) vias: HashSet<usize>,
     pub(crate) nets: HashSet<usize>,
+    /// The outlines, the cut-outs and the places of plated edges on them.
+    pub(crate) outline: bool,
 }
 
 impl Except {
@@ -275,14 +277,15 @@ impl Snapshot {
         let mut add = |area, items| {
             out.insert(area, items);
         };
-        let shape = (&b.outlines, &b.cutouts, &b.stack_regions, b.thickness);
+        let outline = (!except.outline).then_some((&b.outlines, &b.cutouts));
+        let shape = (outline, &b.stack_regions, b.thickness);
         let look = (&b.mask_color, &b.silkscreen_color, &b.finish);
         let build = (&b.finish_layers, &b.build, &b.via_spans);
         let planes = (&b.negative_planes, b.plane_clearance);
         let stack = (&b.stackup, b.copper_layer_count, planes, build);
         let edges = b.plated_edges.iter().map(|e| {
-            let place = (e.contour, e.part, e.span, e.thickness);
-            hashed(&(place, self.net(e.net)))
+            let place = (!except.outline).then_some((e.contour, e.part));
+            hashed(&(place, e.span, e.thickness, self.net(e.net)))
         });
         let plating = (sorted(edges), &b.plating);
         let jumpers = b.jumpers.iter().map(|jumper| {

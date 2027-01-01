@@ -6,7 +6,7 @@ use std::sync::Arc;
 use ecad_field::geometry::{add, cross, dot, length, scaled, sub};
 use ecad_field::{FieldInfo, Reading, Transform, V3, Validity};
 
-use super::layer::{FieldLayer, Place};
+use super::layer::{FieldLayer, Part, Place, Placed};
 use super::places::mixed;
 use super::plane::{FieldPlane, NOTHING};
 use crate::scene3d::picking::{self, Picker};
@@ -65,6 +65,8 @@ pub struct Bound {
     pub layer: Arc<FieldLayer>,
     /// Its place among the parts of the layer.
     pub part: usize,
+    /// The part as it is now, when its samples had to move with its instance.
+    moved: Option<Arc<Part>>,
     /// Index in the scene. `None` for a surface that depends on no mesh.
     pub mesh: Option<usize>,
     /// The plane that the layer is of.
@@ -73,8 +75,9 @@ pub struct Bound {
 
 impl Bound {
     /// The place and its samples.
-    pub fn part(&self) -> &super::layer::Part {
-        &self.layer.parts()[self.part]
+    pub fn part(&self) -> &Part {
+        let as_made = || &self.layer.parts()[self.part];
+        self.moved.as_deref().unwrap_or_else(as_made)
     }
 
     /// The triangles that carry the samples.
@@ -118,7 +121,8 @@ impl Bound {
 }
 
 /// Finds the meshes of the layers in a scene. Parts whose mesh is filtered out are left out, and
-/// so are layers made for another scene.
+/// so are layers made for another scene. Grids and divided surfaces are where the instance of their mesh
+/// took them, so that what is drawn and what is read are the same.
 pub fn bind(scene: &Scene3dData, layers: &[Arc<FieldLayer>]) -> Vec<Bound> {
     let shown = layers
         .iter()
@@ -126,10 +130,18 @@ pub fn bind(scene: &Scene3dData, layers: &[Arc<FieldLayer>]) -> Vec<Bound> {
     let mut bound = Vec::new();
     for layer in shown {
         for (part, p) in layer.parts().iter().enumerate() {
-            // A surface of its own does not go along when the instance of its mesh moves.
-            if (layer.outlines().is_some() || matches!(p.place, Place::Own { on: Some(_), .. }))
-                && layer.arrangement() != scene.arrangement()
-            {
+            // Triangles that a host gave do not go along when the instance of their mesh moves.
+            let waits = match p.place {
+                Place::Own {
+                    on: Some(_),
+                    follows: false,
+                    ..
+                } => !p.placed.is_arranged_as(&Placed::of(scene, None)),
+                Place::Own { .. } | Place::Mesh(_) => false,
+            };
+            let is_stale =
+                || layer.outlines().is_some() && layer.arrangement() != scene.arrangement();
+            if waits || is_stale() {
                 continue;
             }
             let mesh = match p.place {
@@ -139,9 +151,13 @@ pub fn bind(scene: &Scene3dData, layers: &[Arc<FieldLayer>]) -> Vec<Bound> {
                 },
                 Place::Own { on: None, .. } => None,
             };
+            let Ok(moved) = p.moved(scene).transpose() else {
+                continue;
+            };
             bound.push(Bound {
                 layer: Arc::clone(layer),
                 part,
+                moved: moved.map(Arc::new),
                 mesh,
                 plane: None,
             });

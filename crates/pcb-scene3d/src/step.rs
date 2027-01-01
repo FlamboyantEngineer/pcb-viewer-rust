@@ -8,10 +8,12 @@
 
 mod cone;
 mod convert;
+mod ends;
 mod exchange;
 mod geometry;
 mod join;
 mod parts;
+mod poles;
 mod refine;
 mod repair;
 mod shell;

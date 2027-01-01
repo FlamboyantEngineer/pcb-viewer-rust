@@ -1116,6 +1116,23 @@ fn a_click_in_a_section_counts_where_it_was_made() {
     assert_eq!(click(empty, empty), None);
     assert_eq!(click(body, empty), there);
     assert_eq!(click(empty, body), None);
+
+    // A drag with another button pressed on the way is none.
+    let second = |pressed| egui::Event::PointerButton {
+        pos: body,
+        button: egui::PointerButton::Secondary,
+        pressed,
+        modifiers: egui::Modifiers::NONE,
+    };
+    harness.hover(empty.x, empty.y);
+    harness.primary(empty.x, empty.y, true);
+    frame(&mut harness, &mut flat);
+    harness.hover(body.x, body.y);
+    frame(&mut harness, &mut flat);
+    harness.event(second(true));
+    frame(&mut harness, &mut flat);
+    harness.primary(body.x, body.y, false);
+    assert!(!frame(&mut harness, &mut flat).clicked);
 }
 
 #[test]

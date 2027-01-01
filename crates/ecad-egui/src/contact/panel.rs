@@ -98,8 +98,10 @@ impl ContactPanel {
                 Word::NotStarted
             };
             ui.weak(say(ui.ctx(), why));
+        } else {
+            // egui panics at a press on the bar of an area that has lost all its rows.
+            self.rows(ui, &name, &mut events);
         }
-        self.rows(ui, &name, &mut events);
         ui.separator();
         if let Some(pair) = self.result(report) {
             details(ui, report, pair, self.unit, &name);

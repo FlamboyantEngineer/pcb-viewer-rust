@@ -12,7 +12,7 @@ use std::ops::Bound;
 
 use truck_geometry::prelude::*;
 use truck_geotrait::{
-    BoundedCurve, Cut, Invertible, ParameterDivision1D, ParameterDivision2D, ParametricCurve,
+    BoundedCurve, Invertible, ParameterDivision1D, ParameterDivision2D, ParametricCurve,
     ParametricSurface3D, SearchNearestParameterD1, SearchNearestParameterD2, SearchParameterD1,
     SearchParameterD2,
 };
@@ -30,7 +30,6 @@ pub(super) type Placed<C> = Processor<TrimmedCurve<C>, Matrix4>;
     Debug,
     ParametricCurve,
     BoundedCurve,
-    Cut,
     Invertible,
     ParameterDivision1D,
     SearchParameterD1,
@@ -48,7 +47,6 @@ pub(super) enum Conic {
     Debug,
     ParametricCurve,
     BoundedCurve,
-    Cut,
     Invertible,
     ParameterDivision1D,
     SearchParameterD1,
@@ -155,14 +153,20 @@ impl ParametricSurface3D for Sphere {
 
 impl SearchNearestParameter<D2> for Sphere {
     type Point = Point3;
+    /// Worked out here, since the geometry library gives no number at a pole.
     fn search_nearest_parameter<H: Into<SPHint2D>>(
         &self,
         point: Point3,
         hint: H,
-        trials: usize,
+        _: usize,
     ) -> Option<(f64, f64)> {
-        let (from_pole, around) = self.0.search_nearest_parameter(point, hint, trials)?;
-        Some((around, PI / 2.0 - from_pole))
+        let out = (point - self.0.center()).normalize();
+        let latitude = out.z.clamp(-1.0, 1.0).asin();
+        let around = match hint.into() {
+            SPHint2D::Parameter(around, _) if out.x.hypot(out.y).so_small() => around,
+            _ => out.y.atan2(out.x).rem_euclid(TAU),
+        };
+        out.is_finite().then_some((around, latitude))
     }
 }
 
@@ -174,6 +178,13 @@ impl SearchParameter<D2> for Sphere {
         hint: H,
         trials: usize,
     ) -> Option<(f64, f64)> {
+        // At a pole the longitude is that of the hint.
+        let hint = match hint.into() {
+            SPHint2D::Parameter(around, latitude) => {
+                SPHint2D::Parameter(PI / 2.0 - latitude, around)
+            }
+            _ => SPHint2D::None,
+        };
         let (from_pole, around) = self.0.search_parameter(point, hint, trials)?;
         Some((around, PI / 2.0 - from_pole))
     }

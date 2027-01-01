@@ -9,8 +9,8 @@ use std::sync::Arc;
 use ecad_draw::board::{BoardOptions, board_drawing};
 use ecad_draw::{Bounds, Owner};
 use ecad_egui::{
-    Camera2d, DrawingView, FitArea, Highlight, Overlay, OverlayKind, OverlayLook, OwnerKind,
-    OwnerKinds, ViewEvents, ViewPadLabels,
+    Camera2d, DrawingView, FitArea, Highlight, NavigationScheme, Overlay, OverlayKind, OverlayLook,
+    OwnerKind, OwnerKinds, ViewEvents, ViewPadLabels,
 };
 use ecad_model::Board;
 use ecad_model::layer::{Layer, Side};
@@ -87,7 +87,7 @@ fn owners_that_may_not_be_picked_are_transparent() {
 fn a_selection_box_leaves_out_what_may_not_be_picked() {
     let mut h = Harness::new();
     let mut v = board_view(&board(4, 3));
-    v.navigation = ecad_egui::NavigationScheme::KiCad;
+    v.navigation = NavigationScheme::KiCad;
     v.pickable = [OwnerKind::Component].into_iter().collect();
     show(&mut h, &mut v, &[]);
     h.hover(10.0, 10.0);
@@ -110,7 +110,7 @@ fn a_selection_box_leaves_out_what_may_not_be_picked() {
 fn a_click_counts_where_it_was_made_and_a_box_ends_where_the_button_was_let_go() {
     let mut h = Harness::new();
     let mut v = board_view(&board(4, 3));
-    v.navigation = ecad_egui::NavigationScheme::KiCad;
+    v.navigation = NavigationScheme::KiCad;
     show(&mut h, &mut v, &[]);
     v.camera = Camera2d {
         center: [11.0, 3.0],
@@ -532,10 +532,7 @@ fn a_host_keeps_gestures_for_itself() {
     let mut v = board_view(&board(4, 3));
     let (from, to) = (pos2(300.0, 200.0), pos2(500.0, 350.0));
     show(&mut h, &mut v, &[]);
-    for scheme in [
-        ecad_egui::NavigationScheme::Default,
-        ecad_egui::NavigationScheme::KiCad,
-    ] {
+    for scheme in [NavigationScheme::Default, NavigationScheme::KiCad] {
         v.navigation = scheme;
         v.gestures = ecad_egui::Gestures::default();
         v.gestures.drag = false;
@@ -576,7 +573,7 @@ fn a_box_is_told_with_its_direction() {
         };
         let mut h = Harness::new();
         let mut v = DrawingView::new(arc(board_drawing(&b, &options)));
-        v.navigation = ecad_egui::NavigationScheme::KiCad;
+        v.navigation = NavigationScheme::KiCad;
         show(&mut h, &mut v, &[]);
         let owner = b.components.iter().position(|c| c.side == side).unwrap();
         let owner = Owner::Component(owner);
@@ -658,4 +655,85 @@ fn a_region_is_fitted_and_kept_in_a_new_size() {
     let kept = v.camera;
     size(&mut h, &mut v, vec2(300.0, 200.0));
     assert_eq!(v.camera, kept, "off by default");
+}
+
+/// Presses a button on a board, moves far away, presses and lets go the other buttons there and lets the first go.
+fn drag_with_others(scheme: NavigationScheme, others: &[PointerButton]) -> Vec<ViewEvents> {
+    let mut h = Harness::new();
+    let mut v = board_view(&board(4, 3));
+    v.navigation = scheme;
+    let (from, to) = (pos2(300.0, 200.0), pos2(500.0, 350.0));
+    let button = |pos, button, pressed| Event::PointerButton {
+        pos,
+        button,
+        pressed,
+        modifiers: Modifiers::NONE,
+    };
+    let mut events = vec![
+        Event::PointerMoved(from),
+        button(from, PointerButton::Primary, true),
+        Event::PointerMoved(to),
+    ];
+    events.extend(others.iter().map(|b| button(to, *b, true)));
+    events.push(button(to, PointerButton::Primary, false));
+    events.extend(others.iter().map(|b| button(to, *b, false)));
+    show(&mut h, &mut v, &[]);
+    let mut told: Vec<ViewEvents> = Vec::new();
+    for event in events {
+        h.event(event);
+        told.push(show(&mut h, &mut v, &[]));
+    }
+    // The next click is one again.
+    press(&mut h, to, PointerButton::Primary);
+    assert!(show(&mut h, &mut v, &[]).clicked.is_some());
+    told
+}
+
+/// PV-V2D-1.5: a drag is no click, whatever else is pressed on the way.
+#[test]
+fn a_drag_with_another_button_pressed_on_the_way_ends_without_a_click() {
+    let second = [PointerButton::Secondary];
+    for others in [&[][..], &second, &[PointerButton::Middle]] {
+        for (scheme, is_box) in [
+            (NavigationScheme::Default, false),
+            (NavigationScheme::KiCad, true),
+        ] {
+            let told = drag_with_others(scheme, others);
+            let no_click = |e: &ViewEvents| {
+                e.clicked.is_none() && e.double_clicked.is_none() && e.context.is_none()
+            };
+            assert!(told.iter().all(no_click), "{scheme:?} {others:?}");
+            let boxes = told.iter().filter(|e| e.boxed.is_some()).count();
+            assert_eq!(boxes, usize::from(is_box), "{scheme:?} {others:?}");
+        }
+    }
+}
+
+/// PV-V2D-1.5: in a slow frame a drag can end and a click follow it, or all of the drag pass.
+#[test]
+fn a_click_after_a_drag_in_one_frame_counts() {
+    let mut h = Harness::new();
+    let mut v = board_view(&board(4, 3));
+    show(&mut h, &mut v, &[]);
+    let (from, to) = (pos2(300.0, 200.0), pos2(500.0, 350.0));
+    h.hover(from.x, from.y);
+    h.primary(from.x, from.y, true);
+    show(&mut h, &mut v, &[]);
+    h.hover(to.x, to.y);
+    show(&mut h, &mut v, &[]);
+    h.primary(to.x, to.y, false);
+    press(&mut h, to, PointerButton::Primary);
+    assert!(show(&mut h, &mut v, &[]).clicked.is_some());
+
+    h.hover(from.x, from.y);
+    h.primary(from.x, from.y, true);
+    h.hover(to.x, to.y);
+    h.event(Event::PointerButton {
+        pos: to,
+        button: PointerButton::Secondary,
+        pressed: true,
+        modifiers: Modifiers::NONE,
+    });
+    h.primary(to.x, to.y, false);
+    assert!(show(&mut h, &mut v, &[]).clicked.is_none());
 }

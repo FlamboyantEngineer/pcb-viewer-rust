@@ -915,7 +915,9 @@ impl DrawingView {
             .gpu_choice
             .unwrap_or_else(|| crate::gpu_default(ui.ctx()));
         self.turn_gpu(gpu);
-        let (rect, response) = ui.allocate_exact_size(ui.available_size(), Sense::click_and_drag());
+        let (rect, mut response) =
+            ui.allocate_exact_size(ui.available_size(), Sense::click_and_drag());
+        navigation::drop_click_of_drag(&mut response);
         let mut ev = ViewEvents {
             response: Some(response.clone()),
             ..ViewEvents::default()

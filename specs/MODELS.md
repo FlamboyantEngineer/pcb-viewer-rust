@@ -77,12 +77,20 @@ Sources: `crates/pcb-scene3d/src/{loaders,kicad,step,iges,vrml,archive,gzip}.rs`
   X, or Y when its axis is X.
 - **3.8** Edges run along lines, conics, polylines and B-splines, also inside a `TRIMMED_CURVE`,
   `SURFACE_CURVE`, `SEAM_CURVE` or `INTERSECTION_CURVE`. The spatial curve is used. An edge that names
-  only a `PCURVE` does not convert (3.5). The parts of a complex spline may stand in any order.
+  only a `PCURVE` does not convert (3.5). The parts of a complex spline may stand in any order. An edge takes the part of
+  its spline or polyline that lies between its vertices, also against the direction of the curve and through the start of
+  a closed one. Where a curve misses its vertices by less than the chord tolerance, the edge still ends in them.
 - **3.9** Faces lie on planes, spheres, cylinders, cones, tori, B-spline surfaces, and curves of 3.8 that are
-  extruded or turned about an axis.
+  extruded or turned about an axis. A face keeps the area and the box that its outline gives it: when edges meet in
+  the pole of a sphere or on the axis of a turned curve, when a seam is its only outline, when a closed spline surface
+  starts again at its seam, when a turned arc is far larger than the face, and when one end of a spline surface is next
+  to nothing wide. No triangle goes through the inside of a cylinder, cone or extruded curve.
+  A straight line, a parabola and a hyperbola have no end, so a face can be anywhere along one that is swept,
+  whatever the length of its `VECTOR`.
 - **3.10** A conical face that is bounded by one circle, or by edges that meet in the tip, ends at the tip,
   whichever way its axis points and wherever on the cone its surface is given. A `VERTEX_LOOP` at the tip
   changes nothing.
+  A turned line that meets its axis is such a cone, or a disc when it is square to the axis.
 - **3.11** A file may have several `DATA` sections. All are read as one, and what `step::recolor` adds goes into the last.
 - **3.12** All of the reader takes bytes, compressed ones too; `step::recolor` gives a file that is not compressed. A file that is not UTF-8 is read as ISO 8859-1, and `step::recolor` keeps every byte
   that it does not change.
@@ -118,7 +126,8 @@ Sources: `crates/pcb-scene3d/src/{loaders,kicad,step,iges,vrml,archive,gzip}.rs`
 ## PV-MOD-6 Damaged files
 
 - **6.1** A damaged or hostile file gives no model, never a panic. The limits are in
-  [LIMITS.md](LIMITS.md); a file that needs more is refused whole, and 1.4 says so.
+  [LIMITS.md](LIMITS.md); a file that needs more is refused whole, and 1.4 says so. A STEP surface with a number that it
+  cannot have, as a torus with a radius of 0, leaves out its face alone (3.5).
 - **6.2** A model with a coordinate that is not finite is not used.
 - **6.3** Where a STEP file breaks the grammar, `ModelError::DamagedAt` has the line, counted from 1 in the unpacked file.
   `is_damaged` is true of it and of `Damaged`.

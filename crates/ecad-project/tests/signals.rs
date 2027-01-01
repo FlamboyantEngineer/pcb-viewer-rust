@@ -78,6 +78,23 @@ fn signals_are_found_on_nets_pins_and_parts() {
     }
 }
 
+/// PV-PRJ-7.7: the number of a pin goes before the name of another.
+#[test]
+fn a_pin_is_found_by_its_number_before_a_name() {
+    let mut design = design();
+    let part = &mut design.schematic.as_mut().unwrap().sheets[0].symbols[1];
+    part.properties.clear();
+    for (pin, (number, name)) in part.pins.iter_mut().zip([("7", "A1"), ("A1", "VDDQ")]) {
+        (pin.number, pin.name) = (number.into(), name.into());
+    }
+    assert_eq!(place(&design, "I(U1:a1)"), Some(Point::from_mm(45.0, 0.0)));
+    assert_eq!(place(&design, "I(U1:7)"), Some(Point::from_mm(35.0, 0.0)));
+    assert_eq!(
+        place(&design, "I(U1:vddq)"),
+        Some(Point::from_mm(45.0, 0.0))
+    );
+}
+
 /// Where the probe for a signal is, on the first sheet instance.
 fn place(design: &Design, signal: &str) -> Option<Point> {
     let project = Project::analyze(design, None);

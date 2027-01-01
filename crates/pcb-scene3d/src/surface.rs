@@ -259,10 +259,35 @@ impl Reach {
     }
 }
 
+/// The boxes around the shapes of a region that only grows, but for what is taken out with this.
+#[derive(Default)]
+struct Boxed(Vec<Option<Flat>>);
+
+impl Boxed {
+    /// Takes out the shapes that can meet a box.
+    fn take(&mut self, region: &mut Region, around: &Flat) -> Region {
+        let new = region.iter().skip(self.0.len());
+        self.0.extend(new.map(|shape| bounds(shape)));
+        let mut found = Region::new();
+        // From the last one on, so that what moves into a gap was looked at.
+        for i in (0..self.0.len()).rev() {
+            if self.0[i].is_some_and(|own| overlaps(&own, around)) {
+                self.0.swap_remove(i);
+                found.push(region.swap_remove(i));
+            }
+        }
+        #[cfg(test)]
+        TAKEN.set(TAKEN.get() + found.len());
+        found
+    }
+}
+
 #[cfg(test)]
 thread_local! {
     /// How many clear shapes were taken from artwork on this thread.
     static ERASED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    /// How many shapes were joined with the plate of a text.
+    static TAKEN: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 #[cfg(test)]
@@ -361,6 +386,7 @@ impl Builder<'_> {
         }
         // Board text belongs to no net, so a net overlay draws none. Knockout text still
         // erases the net's copper, as clear artwork does.
+        let mut boxed = Boxed::default();
         let erase_only = !every_net && !self.on_net(None) && layer.is_copper();
         for t in self
             .board
@@ -415,16 +441,19 @@ impl Builder<'_> {
                         .collect(),
                 ];
                 wind(&mut plate);
-                wind(&mut merged);
                 wind(&mut glyphs);
+                let drawn = if erase_only { Region::new() } else { plate };
+                let around = hull((drawn.iter().chain(&glyphs)).filter_map(|shape| bounds(shape)));
+                // What it does not meet stays as it is: a board can have hundreds of such texts.
+                let mut here = around.map_or_else(Region::new, |b| boxed.take(&mut merged, &b));
+                wind(&mut here);
                 if !erase_only {
-                    merged = combine(&merged, &plate, OverlayRule::Union);
+                    here = combine(&here, &drawn, OverlayRule::Union);
                 }
-                let glyph_box = || hull(glyphs.iter().filter_map(|shape| bounds(shape)));
-                if !is_part || glyph_box().is_some_and(|b| Reach::of(&merged).meets(&b)) {
+                if !here.is_empty() {
                     #[cfg(test)]
                     count_erased(glyphs.len());
-                    merged = combine(&merged, &glyphs, OverlayRule::Difference);
+                    merged.extend(combine(&here, &glyphs, OverlayRule::Difference));
                 }
             } else if !erase_only {
                 merged.extend(glyphs);
@@ -918,8 +947,8 @@ impl Builder<'_> {
 mod tests {
     use std::num::NonZeroUsize;
 
-    use ecad_model::board::{Graphic, Track};
-    use ecad_model::geometry::{Contour, Stroke, mm};
+    use ecad_model::board::{BoardText, Graphic, Track};
+    use ecad_model::geometry::{Contour, Stroke, Text, TextStyle, mm};
 
     use super::*;
     use crate::analysis::{AnalysisOptions, Part, build};
@@ -982,5 +1011,66 @@ mod tests {
             let area = own[0].area();
             assert!((area - (2.0 + round - cut)).abs() < 1e-3, "{net}: {area}");
         }
+    }
+
+    /// PV-SCN-3.6: each knockout text is cut from what it meets, and plates that overlap become one with both texts cut.
+    #[test]
+    fn a_knockout_text_is_joined_only_with_what_it_meets() {
+        let text = |x: f64, y: f64| BoardText {
+            knockout: true,
+            ..BoardText::new(
+                Layer::Silkscreen(Side::Top),
+                Text {
+                    text: "-".into(),
+                    position: Point::from_mm(x, y),
+                    rotation: 0.0,
+                    style: TextStyle {
+                        height: mm(2.0),
+                        ..TextStyle::default()
+                    },
+                    visible: true,
+                },
+            )
+        };
+        let drawn = |texts: Vec<BoardText>| {
+            let board = Board {
+                copper_layer_count: 2,
+                outlines: vec![Contour::rect(
+                    Point::from_mm(-5.0, -5.0),
+                    Point::from_mm(205.0, 205.0),
+                )],
+                texts,
+                ..Board::default()
+            };
+            let options = SceneOptions::default();
+            TAKEN.set(0);
+            let ink = Builder::new(&board, &options, None).artwork(Layer::Silkscreen(Side::Top));
+            (ink, TAKEN.get())
+        };
+        let size = |region: &Region| -> f64 {
+            let rings = region.iter().flatten();
+            rings.map(|ring| ring_area(ring)).sum()
+        };
+        let (one, _) = drawn(vec![text(0.0, 0.0)]);
+        assert!(size(&one) > 0.1);
+        let apart = |i: usize| text((i % 10) as f64 * 20.0, (i / 10) as f64 * 20.0);
+        let (many, taken) = drawn((0..100).map(apart).collect());
+        assert_eq!(taken, 0, "none meets another one");
+        assert!((size(&many) - 100.0 * size(&one)).abs() < 1e-3);
+        // Two that overlap, in each order, and one apart.
+        let pair = [text(0.0, 0.0), text(0.3, 0.1)];
+        let (both, taken) = drawn(vec![pair[0].clone(), text(50.0, 50.0), pair[1].clone()]);
+        assert_eq!(taken, one.len(), "the plate of the first");
+        // What the second leaves of the first, with both texts cut.
+        let (second, _) = drawn(vec![pair[1].clone()]);
+        let plate: Region = second.iter().map(|shape| shape[..1].to_vec()).collect();
+        let glyphs = combine(&plate, &second, OverlayRule::Difference);
+        let joined = combine(&one, &plate, OverlayRule::Union);
+        let (apart, _) = drawn(vec![text(50.0, 50.0)]);
+        let mut expected = combine(&joined, &glyphs, OverlayRule::Difference);
+        expected.extend(apart);
+        assert!(size(&joined) < 2.0 * size(&one), "they overlap");
+        let off = size(&combine(&both, &expected, OverlayRule::Xor));
+        assert!(off < 1e-6, "{off} mm²");
     }
 }

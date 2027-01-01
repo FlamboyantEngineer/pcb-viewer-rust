@@ -3,6 +3,7 @@
 use std::collections::{BTreeMap, HashMap};
 
 use ecad_model::Severity;
+use ecad_model::nets::is_unconnected;
 
 use crate::{Check, PinRow, Project, check, codes, natural_cmp};
 
@@ -65,6 +66,10 @@ impl Project {
         for (net, sides) in broken(&self.pins, |p| {
             (p.schematic_net.as_ref(), p.board_net.as_ref())
         }) {
+            // KiCad gives each pad of an unconnected pin a net of its own.
+            if is_unconnected(net) && sides.iter().all(|(name, _)| is_unconnected(name)) {
+                continue;
+            }
             let names: Vec<&str> = sides.iter().map(|(name, _)| *name).collect();
             let text = format!(
                 "Schematic net {net} is split on the board between {}.",

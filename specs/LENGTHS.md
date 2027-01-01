@@ -20,7 +20,8 @@ Sources: `crates/ecad-model/src/length/`. Tests: `crates/ecad-model/src/length/t
 - **1.3** A track end joins a track, pad or via when it lies inside that copper on the same layer,
   within 1 µm. A track also joins a pad when its centre line crosses the pad's copper, however far from
   the centre: the leg goes to the nearest point of the line in the copper. A via joins a pad or
-  another via that its land overlaps on the same layer.
+  another via that its land overlaps on the same layer. Pads whose copper overlaps or touches on a layer are joined from
+  centre to centre, as the parts of a land that is drawn as several pads. One of them alone is no stub of the other.
 - **1.4** Copper pours conduct nothing here. Pads joined only by a pour are listed in
   `NetLengths::unrouted`.
 - **1.5** Copper that branches off a path is a stub: its length, and the distance from both ends of

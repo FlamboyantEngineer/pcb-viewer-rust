@@ -5,10 +5,13 @@ use std::collections::hash_map::Entry;
 use std::sync::{Arc, OnceLock};
 
 use ecad_field::{
-    ColorScale, FieldError, FieldInfo, FrameId, Grid2, Reading, Samples, Stats, V3, Validity, blend,
+    ColorScale, FieldError, FieldInfo, FrameId, Grid2, Reading, Samples, Stats, Transform, V3,
+    Validity, blend,
 };
 
 use super::{Inspect, ResultSurface, SampleId, SurfaceMesh};
+use crate::scene3d::instance::turned;
+use crate::scene3d::picking::padded;
 use crate::scene3d::{CpuMesh, MeshId, Scene3dData};
 
 /// Samples and how they belong to the surface they are on.
@@ -28,7 +31,8 @@ pub enum SurfaceSamples {
     },
     /// The grid where the surface comes within `reach` millimetres of it.
     Grid {
-        /// The values, placed in the scene.
+        /// The values, placed in the scene as it is when the layer gets them. They go along when the
+        /// instance of a mesh that they were put on moves.
         grid: Arc<Grid2>,
         /// How far the surface may lie from the plane of the grid.
         reach: f64,
@@ -138,6 +142,8 @@ pub enum Place {
     Own {
         mesh: Arc<CpuMesh>,
         on: Option<MeshId>,
+        /// Whether it is the surface of that mesh in smaller triangles, which goes where the mesh goes.
+        follows: bool,
     },
 }
 
@@ -159,10 +165,98 @@ impl Place {
     }
 }
 
+/// Where the instance of a surface was when something was made for it in coordinates of the scene.
+#[derive(Debug, Clone, Copy)]
+pub struct Placed {
+    instance: u32,
+    arrangement: u64,
+    placement: Transform,
+}
+
+impl Placed {
+    /// That of a mesh of the scene, or of none, which never moves.
+    pub(super) fn of(scene: &Scene3dData, mesh: Option<MeshId>) -> Self {
+        let instance = mesh.map_or(0, |id| id.instance);
+        Self {
+            instance,
+            arrangement: scene.arrangement(),
+            placement: scene.instance_transform(instance),
+        }
+    }
+
+    /// Whether all instances were where they were for `other`.
+    pub(super) fn is_arranged_as(&self, other: &Self) -> bool {
+        self.arrangement == other.arrangement
+    }
+
+    /// Whether the instance was where it was for `other`, whatever the other instances did. A turn and
+    /// its undo can give the matrix other last bits.
+    pub(super) fn is_at(&self, other: &Self) -> bool {
+        let pairs = || self.placement.matrix().iter().zip(other.placement.matrix());
+        let same = |a: f64, b: f64| (a - b).abs() <= 1e-12 * a.abs().max(1.0);
+        self.is_arranged_as(other) || pairs().all(|(a, b)| same(*a, *b))
+    }
+
+    /// What takes a point there to where it is now. `None` when nothing moved.
+    pub(super) fn travel(&self, scene: &Scene3dData) -> Option<Transform> {
+        let now = Self {
+            arrangement: scene.arrangement(),
+            placement: scene.instance_transform(self.instance),
+            ..*self
+        };
+        (!self.is_at(&now)).then(|| now.placement.after(&self.placement.inverse()))
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct Part {
     pub place: Place,
     pub samples: SurfaceSamples,
+    /// Where the instance was when the part was made.
+    pub placed: Placed,
+}
+
+impl Part {
+    /// The part with what goes along where the instance is now: its grid and its divided surface. Samples on
+    /// a mesh of the scene do not know where they are, and triangles of a host stay. `None` when it is right
+    /// as it is.
+    pub(super) fn moved(&self, scene: &Scene3dData) -> Option<Result<Self, FieldError>> {
+        let has_grid = matches!(self.samples, SurfaceSamples::Grid { .. });
+        if !has_grid && !matches!(self.place, Place::Own { follows: true, .. }) {
+            return None;
+        }
+        let travel = self.placed.travel(scene)?;
+        Some(self.taken(&travel, scene))
+    }
+
+    fn taken(&self, travel: &Transform, scene: &Scene3dData) -> Result<Self, FieldError> {
+        let mut part = self.clone();
+        part.placed = Placed::of(scene, self.place.on());
+        if let SurfaceSamples::Grid { grid, .. } = &mut part.samples {
+            *grid = Arc::new(grid.placed(travel)?);
+        }
+        if let Place::Own {
+            mesh,
+            on,
+            follows: true,
+        } = &mut part.place
+        {
+            let mut there = CpuMesh::clone(mesh);
+            there.transform = on
+                .and_then(|id| scene.mesh(id))
+                .map_or_else(|| after(travel, &mesh.transform), |m| m.transform);
+            // A box that is a little too large does, and a step of a drag does not read every vertex.
+            let travel = travel.matrix().map(|v| v as f32);
+            there.bounds = padded(&turned(&mesh.bounds, &travel));
+            *mesh = Arc::new(there);
+        }
+        Ok(part)
+    }
+}
+
+/// The transform of a mesh that goes along.
+pub(super) fn after(travel: &Transform, transform: &[f32; 16]) -> [f32; 16] {
+    pcb_scene3d::math::mul(travel.matrix(), &transform.map(f64::from)).map(|v| v as f32)
 }
 
 /// One field on some surfaces of one scene, with its colour scale. Making one copies no geometry
@@ -343,6 +437,7 @@ impl FieldLayer {
             parts.push(Part {
                 place: part.place.clone(),
                 samples,
+                placed: part.placed,
             });
         }
         Ok(Self {
@@ -373,6 +468,7 @@ impl FieldLayer {
         self.add(Part {
             place: Place::Mesh(id),
             samples,
+            placed: Placed::of(scene, Some(id)),
         });
         Ok(())
     }
@@ -426,7 +522,8 @@ impl FieldLayer {
 
     /// Puts a grid on every part of a mesh within `reach` millimetres of it. The mesh's holes and
     /// clearances stay open. This is the way for a field that bends within a large triangle, as
-    /// those of a copper plane are.
+    /// those of a copper plane are. The grid lies where it is right for `scene` and goes along when the
+    /// instance of the mesh moves.
     ///
     /// # Errors
     /// As [`Self::on_vertices`], and [`FieldError::Range`] when `reach` is not usable.
@@ -444,7 +541,8 @@ impl FieldLayer {
     /// Puts samples on a [`SurfaceMesh`]. Layers that use one share its triangles, so new samples
     /// upload themselves only. It lies a trace nearer to the eye than a surface of the scene at the
     /// same place. One that belongs to a mesh is shown, hidden and cut with it, and its probes name
-    /// that mesh.
+    /// that mesh. Triangles of the host are not shown while the instances are elsewhere than they were. Those
+    /// of [`SurfaceMesh::divided`] go along.
     ///
     /// # Errors
     /// [`FieldError::Revision`] for another scene, and what [`Self::on_vertices`],
@@ -459,12 +557,15 @@ impl FieldLayer {
             return Err(FieldError::Revision);
         }
         samples.check(&surface.mesh)?;
+        let surface = surface.in_scene(scene);
         self.add(Part {
             place: Place::Own {
                 mesh: Arc::clone(&surface.mesh),
                 on: surface.on,
+                follows: surface.divides,
             },
             samples,
+            placed: Placed::of(scene, surface.on),
         });
         Ok(())
     }

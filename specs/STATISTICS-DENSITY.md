@@ -23,7 +23,8 @@ Sources: `crates/ecad-model/src/statistics/density.rs` and `windows.rs`. Tests:
   Copper that ends at a hole or at the edge of the board has a boundary there. A boundary that lies on the line between
   two windows belongs to one of them.
 - **12.6** `largest_copper_free` is the largest connected piece of the drilled board less the copper of the layer, with a
-  place inside it and its box. It is `None` where copper covers everything.
+  place inside it and its box. It is `None` where copper covers everything. Copper up to the edge of the board or of a hole
+  parts it: a hair of a few nanometres that rounding leaves between the two joins nothing.
 - **12.7** Opposing layers are those that lie equally many copper layers from the top and from the bottom. The middle one of
   an odd number has none. `difference_points` is the coverage of the upper one less that of the lower one.
 - **12.8** Local differences are taken in windows that count on both layers. `peak_points` is the largest one without its

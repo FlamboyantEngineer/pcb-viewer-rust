@@ -17,8 +17,13 @@ Sources: `crates/pcb-scene3d/src/spacing.rs` and `spacing/`, `crates/ecad-scene/
 - **1.3** `SpacingPath` has the length and the corners from the first net to the second: x and y in board millimetres, and
   the height above the middle of the board. The length is that of the line through the corners. `layers` names
   the copper at each end, `None` for the wall of a hole or an edge.
-- **1.4** Copper that touches or overlaps has a length of 0.
+- **1.4** Copper that touches or overlaps has a length of 0. Clearance and creepage have it too where the copper comes to a face
+  or runs into the plating of an open hole, also of one that ends inside the board.
 - **1.5** A length is as exact as the outlines: curves are chords within `tolerance`, 0.001 mm by default.
+- **1.6** A finder keeps the copper of the four nets asked for last, and `Surroundings` the last two ends with their
+  triangles, so that a list of nets against the same one puts that together once. Neither changes an answer. A finder
+  borrows its board, which cannot change meanwhile: a changed board needs a new finder. `add_board` and `add_body` forget
+  the ends that are kept.
 
 ## PV-SPACE-2 What counts
 
@@ -31,7 +36,7 @@ Sources: `crates/pcb-scene3d/src/spacing.rs` and `spacing/`, `crates/ecad-scene/
 - **2.3** Copper inside the board has a gap only, unless it shows in the wall of a hole or at an edge. The hole may end inside
   the board.
 - **2.4** Copper of other nets, or of none, counts as bare surface. `SpacingPath::over` names the nets that a creepage path runs
-  over. A face without a copper layer has none to name.
+  over, also those that it only touches. A face without a copper layer has none to name.
 - **2.5** A zone without its poured copper is left out, with `ZoneWithoutFill`. Areas with a stack of their own count with the
   heights of the rest, with `StackRegions`.
 
@@ -47,12 +52,15 @@ Sources: `crates/pcb-scene3d/src/spacing.rs` and `spacing/`, `crates/ecad-scene/
   IEC 60664-1 has it for its distance X. The default is 0, which follows every wall. Wider openings stay as they are but for
   their inner corners, and a greater width never makes a way longer. The width is that of the opening and not the distance of the
   copper. A way along a wall crosses a narrow part at any height too: along an edge it goes straight over the mouth of a
-  notch, also on its way between copper in the walls of two openings.
+  notch, also on its way between copper in the walls of two openings. What stays open is what a disc of that width can reach,
+  and each opening is looked at by itself.
 - **3.7** Between boards that do not hang together there is a clearance and no creepage.
 - **3.8** The way found is the shortest there is, not the first good one. The search looks at the possible ways in the order of
   the least they can cost. Copper in a wall counts however narrow it is.
 - **3.9** Copper that shows in the walls of two openings, or at an edge and in an opening, has ways up one wall, over a face and
-  down the other, also by a third opening. Such ways, and those of 3.10, come from the search on triangles of 5.6.
+  down the other, also by a third opening. Such ways, and those of 3.10, come from the search on triangles of 5.6. That
+  search is left out where the copper of the other net is farther from each place where inner copper shows, seen from above,
+  than the way that is known already is long.
 - **3.10** A hole that ends inside the board has a wall and a floor. Creepage goes down, over the floor and up where that is shorter
   than around, also over the step of a hole with two widths. Air goes straight over it. One that meets no other
   opening and is at least as deep as a quarter of its round, such as a blind via, cannot shorten a way. It is searched only
@@ -75,7 +83,7 @@ Sources: `crates/pcb-scene3d/src/spacing.rs` and `spacing/`, `crates/ecad-scene/
 
 - **5.1** `Surroundings` holds any number of boards, each at its place, and bodies as triangles. `between` takes two ends, each made
   of nets and bodies, and gives a `BodySpacing` with the same three lengths. With one board and no body, or with others too far
-  away to matter, they are those of `SpacingFinder`.
+  away to matter, they are those of `SpacingFinder`. `notes` has those of every board, wherever it is.
 - **5.2** A closed body is solid: air goes around it, and creepage over its surface. So is a board of any size, however little
   of it is near to the ends. Other boards also block air between nets
   of the same board. A sheet, which encloses nothing, stops air and carries creepage.
@@ -132,5 +140,6 @@ Sources: `crates/pcb-scene3d/src/spacing.rs` and `spacing/`, `crates/ecad-scene/
 - Among many bodies, or on a very large or dense board, a creepage that has another way of nearly the same length can be longer
   than 5.6 says: the last looks for such ways are made with places farther apart, and left out where those are still too many.
 - Two nets at opposite corners of a board with hundreds of holes in between can take some seconds, and so can nets with a wide
-  groove between them or with copper in two openings. Other nets close to each other take well under one. With another board or
-  a package close to both, or with hundreds of packages in the way, it can take some seconds more.
+  groove between them or with copper in two openings. Other nets close to each other take well under one, and about one for
+  the first question about a plane of a board with ten thousand holes. With another board or a package close to both, or with
+  hundreds of packages in the way, it can take some seconds more.

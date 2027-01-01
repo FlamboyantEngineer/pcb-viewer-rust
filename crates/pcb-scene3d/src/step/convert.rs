@@ -26,8 +26,8 @@ pub(super) fn vertex(index: &Index, id: u64) -> Option<Point3> {
     point(index, vertex.get(1))
 }
 
-/// The curve of an `EDGE_CURVE` between the points of its vertices, which cut a line or a conic. A
-/// spline or polyline is taken whole. Lines 2210-2328 and 2380-2384.
+/// The curve of an `EDGE_CURVE` in its direction. The points of its vertices cut a line or a conic; what
+/// it takes of a spline or polyline is for [`super::ends`]. Lines 2210-2328 and 2380-2384.
 pub(super) fn edge_curve(index: &Index, edge: &Record, [p, q]: [Point3; 2]) -> Option<Curve> {
     let a = args(edge);
     let id = a.get(3).and_then(as_ref)?;
@@ -62,7 +62,9 @@ fn swept_curve(index: &Index, id: u64) -> Option<Curve> {
 /// A polyline or spline.
 fn whole_curve(index: &Index, id: u64) -> Option<Curve> {
     if let Some(line) = index.record(id, "POLYLINE") {
-        return Some(Curve::Polyline(points(index, args(line).get(1))?.into()));
+        let points = points(index, args(line).get(1))?;
+        // One without a chord has no direction either.
+        return (points.len() > 1).then(|| Curve::Polyline(points.into()));
     }
     let spline = Spline::read(index, id, 1)?;
     let points = points(index, spline.shape.get(1))?;
@@ -149,7 +151,7 @@ impl UnplacedConic {
     }
 }
 
-fn placed<C>(unit: C, range: (f64, f64), place: Matrix4) -> Placed<C>
+pub(super) fn placed<C>(unit: C, range: (f64, f64), place: Matrix4) -> Placed<C>
 where
     Placed<C>: Transformed<Matrix4>,
     TrimmedCurve<C>: Clone,
@@ -189,7 +191,9 @@ pub(super) fn surface(index: &Index, id: u64) -> Option<StepSurface> {
                 ElementarySurface::Cylinder(turned(side, center, z))
             }
             "TOROIDAL_SURFACE" => {
-                let torus = Torus::new(Point3::origin(), length(2)?, length(3)?);
+                // The geometry library panics for other radii.
+                let radius = |i| length(i).filter(|r| r.is_finite() && *r > 0.0);
+                let torus = Torus::new(Point3::origin(), radius(2)?, radius(3)?);
                 ElementarySurface::Torus(Processor::new(torus).transformed(place()?))
             }
             "CONICAL_SURFACE" => {
@@ -212,7 +216,13 @@ pub(super) fn surface(index: &Index, id: u64) -> Option<StepSurface> {
                 let axis = args(index.record(a.get(2).and_then(as_ref)?, "AXIS1_PLACEMENT")?);
                 let origin = point(index, axis.get(1))?;
                 let along = direction(index, axis.get(2), Vector3::unit_z())?;
-                let swept = turned(curve, origin, along.normalize());
+                let along = along.normalize();
+                if let Curve::Line(side) = curve
+                    && let Some(known) = turned_line(side, origin, along)
+                {
+                    return Some(StepSurface::ElementarySurface(Box::new(known)));
+                }
+                let swept = turned(curve, origin, along);
                 return Some(StepSurface::SweptCurve(Box::new(SweptCurve::Revolved(
                     swept,
                 ))));
@@ -233,6 +243,57 @@ fn turned<C: Clone>(
     let mut surface = Processor::new(RevolutedCurve::by_revolution(curve, origin, axis));
     surface.invert();
     surface
+}
+
+/// The cone of a line that meets the axis it is turned about at a slant, and the plane of one that is square to it. A
+/// face on it can reach the axis, which the range of a turned line tells nothing of.
+fn turned_line(side: Line<Point3>, origin: Point3, axis: Vector3) -> Option<ElementarySurface> {
+    let along = (side.1 - side.0).normalize();
+    // A cone opens along its own axis, so that a line that goes down has one that points down.
+    let is_up = along.dot(axis) >= 0.0;
+    let up = if is_up { axis } else { -axis };
+    let center = origin + up * (side.0 - origin).dot(up);
+    let (from, rise) = (side.0 - center, along.dot(up));
+    let slant = along - up * rise;
+    let out = if from.so_small() { slant } else { from }.normalize();
+    let beside = up.cross(out);
+    let meets = !slant.so_small() && slant.dot(beside).so_small();
+    if !meets {
+        return None;
+    }
+    if rise.so_small() {
+        // Where the line starts, the surface looks along the axis if the line goes in, and against it if it goes out.
+        // Past the axis it would look the other way. A face is on the side of the start.
+        let beside = if (slant.dot(out) > 0.0) == is_up {
+            -beside
+        } else {
+            beside
+        };
+        return Some(ElementarySurface::Plane(Plane::new(
+            center,
+            center + out,
+            center + beside,
+        )));
+    }
+    let length = (side.1 - side.0).magnitude();
+    let from = Point3::new(from.dot(out), 0.0, 0.0);
+    let side = Line(
+        from,
+        from + Vector3::new(slant.dot(out), 0.0, rise) * length,
+    );
+    let place = Matrix4::from_cols(
+        out.extend(0.0),
+        beside.extend(0.0),
+        up.extend(0.0),
+        center.to_homogeneous(),
+    );
+    let turned = RevolutedCurve::by_revolution(side, Point3::origin(), Vector3::unit_z());
+    let mut cone = Processor::new(turned).transformed(place);
+    // Turned the other way round, the surface looks to its other side.
+    if is_up {
+        cone.invert();
+    }
+    Some(ElementarySurface::Cone(cone))
 }
 
 /// Lines 1734-1973.
@@ -394,5 +455,51 @@ pub(super) fn flag(p: Option<&Parameter>) -> Option<bool> {
         Some(Parameter::Enumeration(v)) if v == "T" => Some(true),
         Some(Parameter::Enumeration(v)) if v == "F" => Some(false),
         _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// PV-MOD-3.10: the cone or disc of a turned line looks to the same side as the line turned about its axis.
+    #[test]
+    fn a_turned_line_looks_to_its_own_side() {
+        let (origin, axis) = (Point3::new(1.0, 2.0, 3.0), Vector3::unit_y());
+        for (radius, out, rise) in [
+            (2.0, 0.5, 1.0),
+            (2.0, 0.5, -1.0),
+            (2.0, -0.5, 1.0),
+            (2.0, -0.5, -1.0),
+            (0.0, 0.5, 1.0),
+            (0.0, 0.5, -1.0),
+            (2.0, 0.5, 0.0),
+            (2.0, -0.5, 0.0),
+            (0.0, 0.5, 0.0),
+        ] {
+            let from = origin + Vector3::new(radius, 4.0, 0.0);
+            let side = Line(from, from + Vector3::new(out, rise, 0.0));
+            let what = format!("{radius} {out} {rise}");
+            let before = turned(side, origin, axis);
+            let after = turned_line(side, origin, axis).expect(&what);
+            for (angle, along) in [(0.3, 0.5), (4.0, 1.5)] {
+                let point = before.subs(angle, along);
+                let (u, v) = after
+                    .search_parameter(point, SPHint2D::None, 100)
+                    .expect(&what);
+                let (want, normal) = (before.normal(angle, along), after.normal(u, v));
+                assert!(normal.near(&want), "{what}: {normal:?}, not {want:?}");
+            }
+        }
+        let skew = Line(
+            origin + Vector3::unit_x(),
+            origin + Vector3::new(1.0, 1.0, 1.0),
+        );
+        assert!(turned_line(skew, origin, axis).is_none());
+        let even = Line(
+            origin + Vector3::unit_x(),
+            origin + Vector3::new(1.0, 1.0, 0.0),
+        );
+        assert!(turned_line(even, origin, axis).is_none());
     }
 }

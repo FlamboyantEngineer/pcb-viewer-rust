@@ -38,8 +38,10 @@ fn a_fill_with_thousands_of_holes_is_triangulated_quickly() {
     let mut mesh = Mesh2::default();
     mesh.fill(&rings, Rgba([255; 4]));
     let took = t.elapsed();
-    // A polygon with holes triangulates into vertices + 2 * holes - 2 triangles.
-    assert_eq!(mesh.triangle_count(), vertices + 2 * holes - 2);
+    // A polygon with holes triangulates into vertices + 2 * holes - 2 triangles, and a few more where it is divided.
+    let least = vertices + 2 * holes - 2;
+    let count = mesh.triangle_count();
+    assert!((least..least + least / 100).contains(&count), "{count}");
     let area: f64 = mesh
         .indices
         .as_chunks::<3>()

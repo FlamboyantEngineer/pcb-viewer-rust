@@ -251,6 +251,105 @@ fn a_split_isolates_the_holes_in_it() {
     assert_eq!(open(&b), []);
 }
 
+/// A rectangle of a net on a negative plane, without a fill.
+fn plane_zone(net: usize, priority: i32, from: (f64, f64), to: (f64, f64)) -> Zone {
+    Zone {
+        net: Some(net),
+        priority,
+        ..Zone::new(
+            Layer::Copper(1),
+            Contour::rect(at(from.0, from.1), at(to.0, to.1)),
+        )
+    }
+}
+
+/// Vias of the first net on a negative plane of some zones.
+fn on_plane(zones: Vec<Zone>, vias: &[(f64, f64)]) -> Board {
+    let mut b = board(Vec::new());
+    b.copper_layer_count = 4;
+    b.negative_planes.push(Layer::Copper(1));
+    b.zones = zones;
+    let vias = vias.iter().map(|&(x, y)| via(x, y, LayerSpan::THROUGH));
+    b.vias = vias.collect();
+    b
+}
+
+/// PV-RAT-1.4: two zones of one net hang together where their copper does, also when a split takes the corners of one that
+/// lie in the other.
+#[test]
+fn zones_of_a_plane_join_beside_a_split() {
+    let plane = || plane_zone(0, 0, (0.0, 0.0), (12.0, 12.0));
+    let bar = vec![
+        plane(),
+        plane_zone(1, 1, (8.0, 4.0), (10.0, 9.0)),
+        plane_zone(0, 0, (9.0, 6.0), (14.0, 8.0)),
+    ];
+    assert_eq!(open(&on_plane(bar, &[(11.0, 7.0), (2.0, 2.0)])), []);
+    let corner = vec![
+        plane(),
+        plane_zone(1, 1, (8.0, 4.0), (10.0, 8.0)),
+        plane_zone(0, 0, (9.0, 6.0), (12.0, 12.0)),
+    ];
+    assert_eq!(open(&on_plane(corner, &[(11.0, 9.0), (2.0, 2.0)])), []);
+}
+
+/// PV-RAT-1.4, PV-RAT-1.9: a split from edge to edge parts the plane, at any angle and with the rounding of a file.
+#[test]
+fn a_split_from_edge_to_edge_parts_a_plane() {
+    let zones = vec![
+        plane_zone(0, 0, (0.0, 0.0), (12.0, 12.0)),
+        plane_zone(1, 1, (5.0, 0.0), (7.0, 12.0)),
+    ];
+    let b = on_plane(zones, &[(2.0, 6.0), (10.0, 6.0)]);
+    assert_eq!(open(&b), [(at(2.0, 6.0), at(10.0, 6.0))]);
+    let islands = copper_islands(&b).into_iter().filter(|i| i.net == 0);
+    let islands: Vec<_> = islands.map(|i| i.items).collect();
+    assert_eq!(
+        islands,
+        [0, 1].map(|via| vec![Owner::Via(via), Owner::Zone(0)])
+    );
+    for degrees in (0..180).map(f64::from) {
+        let turned = |p: Point| p.rotated(at(3.0, 4.0), degrees);
+        for stops_short in [false, true] {
+            let mut b = b.clone();
+            if stops_short {
+                b.zones[1].outline = Contour::rect(at(5.0, 0.0), at(7.0, 11.99));
+            }
+            for zone in &mut b.zones {
+                zone.outline = zone.outline.mapped(turned, false);
+            }
+            for via in &mut b.vias {
+                via.position = turned(via.position);
+            }
+            let missing = usize::from(!stops_short);
+            assert_eq!(open(&b).len(), missing, "{degrees} {stops_short}");
+        }
+    }
+}
+
+/// PV-RAT-1.2, PV-RAT-1.4: zones of a plane up to 1 µm apart are one piece, and a line to a part of a zone ends on that part.
+#[test]
+fn a_line_ends_on_the_part_of_a_plane_that_it_joins() {
+    let beside = |gap: f64| {
+        vec![
+            plane_zone(0, 0, (0.0, 0.0), (5.0, 9.0)),
+            plane_zone(0, 0, (5.0 + gap, 0.0), (9.0, 9.0)),
+        ]
+    };
+    for (gap, missing) in [(0.0, 0), (0.001, 0), (0.01, 1)] {
+        let b = on_plane(beside(gap), &[(2.0, 6.0), (8.0, 6.0)]);
+        assert_eq!(open(&b).len(), missing, "{gap}");
+    }
+    // The left part has the nearer corner and no hole, so the pad on top misses the right one.
+    let zones = vec![
+        plane_zone(0, 0, (0.0, 0.0), (20.0, 4.0)),
+        plane_zone(1, 1, (5.0, 0.0), (7.0, 4.0)),
+    ];
+    let mut b = on_plane(zones, &[(19.0, 2.0)]);
+    b.pads = vec![pad(TOP, 6.5, 0.0)];
+    assert_eq!(open(&b), [(at(6.5, 0.0), at(19.0, 2.0))]);
+}
+
 /// PV-RAT-1.5: copper graphics with a net carry it, filled or as lines.
 #[test]
 fn graphics_on_copper_join_too() {
@@ -496,4 +595,50 @@ fn lines_are_json_with_their_ends() {
     let json = serde_json::to_value(&lines).unwrap();
     assert_eq!(json["open"][0]["to_owner"], "pad-1", "{json}");
     assert_eq!(serde_json::from_value::<Ratsnest>(json).unwrap(), lines);
+}
+
+/// Two combs of different nets across each other, each with a number of teeth. The one of the second net wins.
+fn crossing_combs(teeth: i32) -> Board {
+    let (pitch, end) = (300.0 / f64::from(teeth), 300.0);
+    // The teeth hang together beside the other comb.
+    let back = [(end, -1.0), (0.0, -1.0)];
+    let tooth = |i: i32| {
+        let from = f64::from(i) * pitch;
+        let to = from + pitch / 2.0;
+        [(from, 1.0), (from, end), (to, end), (to, 1.0)]
+    };
+    let comb: Vec<_> = (0..teeth).flat_map(tooth).chain(back).collect();
+    let zone = |net, points: Vec<Point>| Zone {
+        net: Some(net),
+        priority: i32::try_from(net).unwrap(),
+        ..Zone::new(Layer::Copper(1), Contour::from_points(&points))
+    };
+    let upright = comb.iter().map(|&(x, y)| at(x, y)).collect();
+    let level = comb.iter().map(|&(x, y)| at(y, x)).collect();
+    on_plane(vec![zone(0, upright), zone(1, level)], &[])
+}
+
+/// PV-RAT-1.4, PV-LIMIT-1.2: two zones that cross more often than can be looked at are one piece each.
+#[test]
+fn zones_that_cross_too_often_stay_whole() {
+    let parts = |b: &Board, net| copper_islands(b).iter().filter(|i| i.net == net).count();
+    let few = crossing_combs(4);
+    // The winning comb hangs together. It leaves four pieces of each tooth of the other, and one of its back.
+    assert_eq!([parts(&few, 0), parts(&few, 1)], [17, 1]);
+
+    let mut many = crossing_combs(5000);
+    assert!(many.zones[0].outline.segments.len() >= 20_000);
+    // A hole joins the zone that wins at its centre.
+    many.vias = vec![
+        via(150.015, 150.045, LayerSpan::THROUGH),
+        via(90.015, 90.015, LayerSpan::THROUGH),
+    ];
+    let islands = copper_islands(&many).into_iter();
+    let islands: Vec<_> = islands.map(|i| (i.net, i.items)).collect();
+    let whole = [
+        (0, vec![Owner::Via(0), Owner::Zone(0)]),
+        (0, vec![Owner::Via(1)]),
+        (1, vec![Owner::Zone(1)]),
+    ];
+    assert_eq!(islands, whole);
 }

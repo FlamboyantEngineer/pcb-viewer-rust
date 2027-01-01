@@ -1047,6 +1047,37 @@ fn what_is_set_into_a_face_is_not_recommended() {
             assert_eq!(found.recommended().remove, none, "{format:?} {has_pockets}");
         }
     }
+    // Of terminals that fill their pockets, one file has the outer side alone, level with the face.
+    let pockets = Text {
+        letters: "LTU%",
+        up: -0.1,
+        ..Text::default()
+    };
+    let mut faces = block(&[pockets]);
+    let is_floor = |f: &&Face| (f.rings[0].iter()).all(|p| (p[2] - TOP + 0.1).abs() < 1e-9);
+    let covers = faces.iter().filter(is_floor).map(|f| Face {
+        rings: vec![(f.rings[0].iter()).map(|p| [p[0], p[1], TOP]).collect()],
+        solid: 1,
+    });
+    let covers: Vec<_> = covers.collect();
+    assert_eq!(covers.len(), 4);
+    faces.extend(covers);
+    for is_below in [false, true] {
+        let colors = ["0.1 0.1 0.1", "0.75 0.75 0.75"];
+        for (bytes, format) in [
+            (step(&faces, &[BLACK, GRAY]).into_bytes(), Step),
+            (wrl(&faces, &colors).into_bytes(), Wrl),
+        ] {
+            let found = survey(&bytes, format).unwrap();
+            assert!(!found.marks.is_empty(), "{format:?}");
+            // On the top it is writing filled with paint.
+            let removed = found.recommended().remove;
+            assert_eq!(removed.is_empty(), is_below, "{format:?} {removed:?}");
+        }
+        for p in faces.iter_mut().flat_map(|f| f.rings.iter_mut().flatten()) {
+            *p = [p[0], SIZE[1] - p[1], TOP - p[2]];
+        }
+    }
     // Letters that go a little into the face, to have no gap, are writing.
     for (bytes, format) in plates(0.04, false) {
         let found = survey(&bytes, format).unwrap();

@@ -298,7 +298,7 @@ impl Plated {
                 return;
             };
             let metal = section.clip(&group.metal);
-            if metal.is_empty() {
+            if metal.is_rounding() {
                 continue;
             }
             let filed = filed(measured, &group.items);

@@ -47,18 +47,37 @@ thread_local! {
     pub(crate) static STEPS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
-impl ClipCell for Cuboid {
+/// A cell, and how far outside of it a triangle may lie and still be on its side.
+struct Rounded<'a> {
+    cell: &'a Cuboid,
+    tolerance: f64,
+}
+
+impl<'a> Rounded<'a> {
+    /// For corners that are rounded by no more than `rounding`. A thin cell allows less, so that its two
+    /// sides stay apart.
+    fn new(cell: &'a Cuboid, rounding: f64) -> Self {
+        let thinnest = cell.size_mm.into_iter().fold(f64::INFINITY, f64::min);
+        Self {
+            cell,
+            tolerance: rounding.min(thinnest / 8.0).max(cell.roundoff()),
+        }
+    }
+}
+
+impl ClipCell for Rounded<'_> {
     fn tolerance(&self) -> f64 {
-        self.roundoff()
+        self.tolerance
     }
 
     fn planes(&self) -> impl Iterator<Item = (V3, V3, f64)> {
+        let cell = self.cell;
         (0..3).flat_map(move |k| {
             [-1., 1.].map(|sign| {
                 (
-                    self.center_mm,
-                    scaled(self.axes[k], sign),
-                    self.size_mm[k] * 0.5,
+                    cell.center_mm,
+                    scaled(cell.axes[k], sign),
+                    cell.size_mm[k] * 0.5,
                 )
             })
         })
@@ -138,9 +157,28 @@ impl CellMesh {
         &self,
         triangles: impl IntoIterator<Item = [V3; 3]>,
     ) -> Result<Vec<CellTriangle>, FieldError> {
+        self.clip_rounded(triangles, 0.0)
+    }
+
+    /// As [`Self::clip`] for corners that are off by up to `rounding` millimetres, as those of a mesh in
+    /// single precision are. A triangle so near to the side of a cell lies in it, and where the cell
+    /// beside it has the same side the lowest ID owns it. In a cell less than eight times as thick, an
+    /// eighth of its thickness counts.
+    ///
+    /// # Errors
+    /// As [`Self::clip`], and [`FieldError::Range`] when `rounding` is not a number of at least 0.
+    pub fn clip_rounded(
+        &self,
+        triangles: impl IntoIterator<Item = [V3; 3]>,
+        rounding: f64,
+    ) -> Result<Vec<CellTriangle>, FieldError> {
+        if !(rounding.is_finite() && rounding >= 0.0) {
+            return Err(FieldError::Range);
+        }
         let mut out = Vec::new();
         self.0.tree.polygons(
-            |i| self.cells()[i],
+            |i| Rounded::new(&self.cells()[i], rounding),
+            rounding,
             triangles,
             |_| true,
             |i, part| {
@@ -171,9 +209,8 @@ impl CellMesh {
         visible: impl Fn(usize) -> bool,
         visit: impl FnMut(usize, &[V3]),
     ) -> Result<(), FieldError> {
-        self.0
-            .tree
-            .sections(|i| self.cells()[i], plane, visible, visit)
+        let cell = |i: usize| Rounded::new(&self.cells()[i], 0.0);
+        self.0.tree.sections(cell, plane, visible, visit)
     }
 }
 
@@ -227,24 +264,30 @@ impl Tree {
             return Ok(());
         };
         let rectangle = [[x, y], [u, y], [u, v], [x, v]].map(|p| plane.point(p));
-        self.polygons(shape, [rectangle], visible, visit)
+        self.polygons(shape, 0.0, [rectangle], visible, visit)
     }
 
     fn polygons<C: ClipCell, const N: usize>(
         &self,
         shape: impl Fn(usize) -> C,
+        rounding: f64,
         polygons: impl IntoIterator<Item = [V3; N]>,
         visible: impl Fn(usize) -> bool,
         mut visit: impl FnMut(usize, &[V3]),
     ) -> Result<(), FieldError> {
         let mut remaining = MAX_TRIANGLES;
         let mut budget = Budget(16 * MAX_TRIANGLES);
+        // A cell that a polygon is only just beside counts too.
+        let reach = |points: &[V3]| {
+            let [low, high] = around(points.iter().copied());
+            [low.map(|v| v - rounding), high.map(|v| v + rounding)]
+        };
         for polygon in polygons {
             budget.take()?;
             if !polygon.as_flattened().iter().all(|f| f.is_finite()) {
                 return Err(FieldError::Transform);
             }
-            for i in self.candidates(around(polygon)).filter(|&i| visible(i)) {
+            for i in self.candidates(reach(&polygon)).filter(|&i| visible(i)) {
                 budget.take()?;
                 let cell = shape(i);
                 let polygon = cell.clip(polygon.to_vec(), None);
@@ -254,7 +297,7 @@ impl Tree {
                 // A contact may cover only part of a face. Remove earlier cells from this
                 // polygon before triangulating, so opaque and translucent paint agree.
                 let near: Vec<Near> = if cell.on_face(&polygon) {
-                    self.boxes(around(polygon.iter().copied()))
+                    self.boxes(reach(&polygon))
                         .filter(|&(j, _)| j != i && (j < i || C::PARTITION_TRACES) && visible(j))
                         .collect()
                 } else {
@@ -275,7 +318,7 @@ impl Tree {
                     };
                     for piece in pieces.into_iter().rev() {
                         budget.compare(later.len())?;
-                        let bounds = around(piece.iter().copied());
+                        let bounds = reach(&piece);
                         let near = later.iter().filter(|(_, other)| meets(&bounds, other));
                         parts.push((piece, near.copied().collect()));
                     }

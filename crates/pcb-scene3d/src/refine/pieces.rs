@@ -48,7 +48,7 @@ pub struct ModelFace {
 #[non_exhaustive]
 pub struct ModelPart {
     /// `1`, `2`, … for the bodies and `1.1`, `1.2`, … for what stands on body 1. In a STEP file these are
-    /// the ids of [`StepPart`](crate::step::StepPart).
+    /// the ids of `step::StepPart`.
     pub id: String,
     /// The name in the file; may be empty.
     pub name: String,

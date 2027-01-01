@@ -46,7 +46,9 @@ in `crates/pcb-scene3d/examples/`.
 - **3.3** Size alone never makes a mark. Pieces that look alike, rectangles, circles, plus signs, groups of one or
   two letters (`ON`, pin numbers), deep pieces, and loose pieces that lie on nothing are not recommended
   for removal, and most of them are not listed at all. Nor are loose pieces recommended that go more than 0.05 mm into the
-  face that they lie on, and the pockets that such pieces fill: terminals without leads are held so.
+  face that they lie on, and the pockets that such pieces fill: terminals without leads are held so. Some files have
+  only the side of a terminal that is seen, so that pockets that are covered on the side that faces the board (-Z) are not
+  recommended either.
 - **3.4** A single shallow piece with an outline of more than six corners is a sign. It is recommended when it is
   beside writing that is recommended, as a logo is, and otherwise only listed. The same bytes give the same ids.
 

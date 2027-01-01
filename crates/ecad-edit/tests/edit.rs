@@ -1562,6 +1562,113 @@ fn rounding_a_moved_jumper_keeps_its_connections() {
     assert_eq!(report.changed_after, [Area::Board]);
 }
 
+/// Makes the outline of a board from its drawings on the edge, as a tool does that has no other outline.
+fn draw_outline(s: &mut Snapshot) {
+    use ecad_model::outline::{DEFAULT_TOLERANCE, assemble};
+    let edges = s.board.graphics.iter();
+    let edges = edges.filter(|g| g.layer == Layer::BoardOutline);
+    let shapes: Vec<Shape> = edges.map(|g| g.shape.clone()).collect();
+    let found = assemble(&shapes, DEFAULT_TOLERANCE);
+    (s.board.outlines, s.board.cutouts) = (found.outlines, found.cutouts);
+}
+
+/// PV-EDIT-5.8: the slot of a part moves with it, which nobody else did. Another change of the edge is still named.
+#[test]
+fn a_part_takes_its_edge_along_and_another_edge_is_a_change() {
+    let edge = |shape, component| Graphic {
+        component,
+        ..Graphic::new(Layer::BoardOutline, shape, Stroke::default())
+    };
+    let mut base = board();
+    let corners = [(0.0, 0.0), (20.0, 0.0), (20.0, 20.0), (0.0, 20.0)].map(|(x, y)| at(x, y));
+    let sides = (0..4).map(|i| line(corners[i], corners[(i + 1) % 4]));
+    base.board.graphics = sides.map(|side| edge(side, None)).collect();
+    let slot = Shape::Circle {
+        center: at(3.0, 10.0),
+        radius: mm(0.5),
+    };
+    base.board.graphics.push(edge(slot, Some(0)));
+    let drawing = base.board.graphics.len() - 1;
+    draw_outline(&mut base);
+    assert_eq!(
+        (base.board.outlines.len(), base.board.cutouts.len()),
+        (1, 1)
+    );
+
+    let plan = vec![shift("r1", at(6.0, 10.0), 90.0)];
+    let after = |base: &Snapshot, meanwhile: fn(&mut Snapshot)| {
+        let mut tool = Tool::new(base.clone());
+        tool.meanwhile = Some(meanwhile);
+        let options = Options::default();
+        let report = run(&mut tool, base, plan.clone(), &options, |_, _| vec![]).unwrap();
+        assert_eq!(report.applied, plan);
+        let now = report.board.unwrap();
+        (
+            report.changed_after,
+            now.board.cutouts != base.board.cutouts,
+        )
+    };
+    let moved = |s: &mut Snapshot| {
+        // The tool rounds what it is given.
+        let Some(Graphic {
+            shape: Shape::Circle { center, .. },
+            ..
+        }) = s.board.graphics.last_mut()
+        else {
+            panic!("the slot");
+        };
+        center.x += 3;
+        draw_outline(s);
+    };
+    assert_eq!(after(&base, moved), (vec![], true));
+
+    // Someone else makes the board longer, or the slot of the part wider, or takes it away.
+    let longer = |s: &mut Snapshot| {
+        for g in &mut s.board.graphics[..4] {
+            g.shape = match g.shape {
+                Shape::Line { start, end } => {
+                    let far = |p: Point| Point::new(p.x, p.y.min(mm(19.0)));
+                    line(far(start), far(end))
+                }
+                _ => panic!("a side"),
+            };
+        }
+        draw_outline(s);
+    };
+    assert_eq!(after(&base, longer).0, [Area::Board, Area::Graphics]);
+    let wider = |s: &mut Snapshot| {
+        if let Some(Graphic {
+            shape: Shape::Circle { radius, .. },
+            ..
+        }) = s.board.graphics.last_mut()
+        {
+            *radius += mm(0.1);
+        }
+        draw_outline(s);
+    };
+    assert_eq!(after(&base, wider).0, [Area::Board]);
+    let gone = |s: &mut Snapshot| {
+        s.board.graphics.pop();
+        draw_outline(s);
+    };
+    assert_eq!(after(&base, gone).0, [Area::Board]);
+    // The thickness is no part of the outline.
+    let thicker = |s: &mut Snapshot| {
+        draw_outline(s);
+        s.board.thickness += 1;
+    };
+    assert_eq!(after(&base, thicker).0, [Area::Board]);
+
+    // A part without an edge, and an outline that the source has as an item of its own.
+    let cut = |s: &mut Snapshot| s.board.cutouts.clear();
+    let mut plain = base.clone();
+    plain.board.graphics[drawing].component = None;
+    assert_eq!(after(&plain, cut).0, [Area::Board]);
+    let mut own = base.clone();
+    own.board.outlines = vec![Contour::rect(at(-1.0, 0.0), at(20.0, 20.0))];
+    assert_eq!(after(&own, cut).0, [Area::Board]);
+}
+
 #[test]
 fn what_the_user_does_during_the_check_is_named() {
     // PV-EDIT-5.8

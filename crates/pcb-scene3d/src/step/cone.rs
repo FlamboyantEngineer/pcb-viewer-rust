@@ -12,6 +12,7 @@ use truck_geometry::prelude::*;
 use truck_geotrait::SPHint2D;
 
 use super::geometry::{Cone, Curve};
+use super::poles::{self, End};
 
 /// Furthest tip, in millimetres or radii of the given circle. A narrower cone is meshed as it is
 /// given: no face of a component reaches that tip.
@@ -65,7 +66,11 @@ pub(super) fn start_at_tip<'a>(
 /// Whether the range of a cone ends at its tip.
 pub(super) fn has_tip(cone: &Cone) -> bool {
     let side = cone.entity().entity_curve();
-    [side.0, side.1].iter().any(|p| p.x == 0.0 && p.y == 0.0)
+    is_tip(side.0) || is_tip(side.1)
+}
+
+fn is_tip(p: Point3) -> bool {
+    p.x == 0.0 && p.y == 0.0
 }
 
 /// The parameters of the point next to `point` on a cone that [`has_tip`], on the side of its range.
@@ -79,15 +84,16 @@ pub(super) fn parameters(cone: &Cone, point: Point3, hint: SPHint2D) -> Option<(
     let from_axis = at.x.hypot(at.y);
     let x = if is_beyond { -from_axis } else { from_axis };
     let t = Vector3::new(x - side.0.x, 0.0, at.z - side.0.z).dot(along) / along.magnitude2();
-    let angle = if from_axis.so_small() {
-        match hint {
-            SPHint2D::Parameter(_, v) if cone.orientation() => v,
-            SPHint2D::Parameter(u, _) => u,
-            _ => 0.0,
-        }
-    } else {
-        (at.y.atan2(at.x) + if is_beyond { PI } else { 0.0 }).rem_euclid(TAU)
-    };
+    if from_axis.so_small() {
+        let end = if is_tip(side.0) {
+            End::Front
+        } else {
+            End::Back
+        };
+        let found = poles::parameters(end, t, cone.orientation(), hint);
+        return t.is_finite().then_some(found);
+    }
+    let angle = (at.y.atan2(at.x) + if is_beyond { PI } else { 0.0 }).rem_euclid(TAU);
     let found = if cone.orientation() {
         (t, angle)
     } else {

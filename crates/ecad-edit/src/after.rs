@@ -2,7 +2,10 @@
 
 use std::collections::{BTreeSet, HashMap};
 
+use ecad_model::board::{Board, Graphic};
 use ecad_model::geometry::{Coord, Point, Shape, degrees_apart};
+use ecad_model::layer::Layer;
+use ecad_model::outline::{DEFAULT_TOLERANCE, assemble};
 
 use crate::change::{Lookup, Made};
 use crate::snapshot::{Except, id_at};
@@ -10,6 +13,9 @@ use crate::{Area, Change, Snapshot};
 
 /// How far a file or a tool may round what it was given, in nanometres.
 const ROUNDING: Coord = 100;
+
+/// How far the lines that two curves are compared by may lie from them, in nanometres.
+const CHORD: f64 = 1_000.0;
 
 fn near(a: Point, b: Point) -> bool {
     a.distance(b) <= ROUNDING as f64
@@ -43,6 +49,59 @@ fn used_nets(on: &Snapshot) -> BTreeSet<&str> {
     let areas = b.zones.iter().map(|z| z.net);
     let areas = areas.chain(b.graphics.iter().map(|g| g.net));
     copper.chain(areas).filter_map(|net| on.net(net)).collect()
+}
+
+/// The drawings on the edge of a board.
+fn edges(board: &Board) -> impl Iterator<Item = &Graphic> {
+    let graphics = board.graphics.iter();
+    graphics.filter(|g| g.layer == Layer::BoardOutline && !g.clear)
+}
+
+/// Whether the outline of a board is what its drawings on the edge make. In some sources it is an item of its own.
+fn is_drawn(board: &Board) -> bool {
+    let shapes: Vec<Shape> = edges(board).map(|g| g.shape.clone()).collect();
+    let found = assemble(&shapes, DEFAULT_TOLERANCE);
+    (&found.outlines, &found.cutouts) == (&board.outlines, &board.cutouts)
+}
+
+/// Whether two boards have the same drawings on the edge, apart from rounding.
+fn same_edges(a: &Board, b: &Board) -> bool {
+    let mut left: Vec<&Shape> = edges(b).map(|g| &g.shape).collect();
+    let mut take = |is: &dyn Fn(&Shape) -> bool| {
+        let found = left.iter().position(|shape| is(shape));
+        found.map(|i| left.remove(i)).is_some()
+    };
+    // Those that are equal go first, so that none of them is taken for its neighbour.
+    let moved: Vec<&Shape> = edges(a)
+        .map(|g| &g.shape)
+        .filter(|shape| !take(&|other| other == *shape))
+        .collect();
+    let all_found = moved
+        .into_iter()
+        .all(|shape| take(&|other| same_shape(shape, other)));
+    all_found && left.is_empty()
+}
+
+fn same_shape(a: &Shape, b: &Shape) -> bool {
+    match (a, b) {
+        (Shape::Line { .. } | Shape::Arc { .. }, _)
+        | (_, Shape::Line { .. } | Shape::Arc { .. }) => {
+            return same_line(a, b);
+        }
+        (
+            Shape::Circle { center, radius },
+            Shape::Circle {
+                center: other,
+                radius: wide,
+            },
+        ) => return near(*center, *other) && same_size(*radius, *wide),
+        _ => {}
+    }
+    let [a, b] = [a, b].map(|shape| shape.lines(CHORD));
+    let same = |a: &Vec<Point>, b: &Vec<Point>| {
+        a.len() == b.len() && std::iter::zip(a, b).all(|(a, b)| near(*a, *b))
+    };
+    a.len() == b.len() && std::iter::zip(&a, &b).all(|(a, b)| same(a, b))
 }
 
 /// The areas in which `after` is not the board that `changes` make of `before`, apart from rounding.
@@ -117,6 +176,19 @@ pub(crate) fn changed_after(before: &Snapshot, changes: &[Change], after: &Snaps
     let nets = expected.board.nets.iter().enumerate();
     let nets = nets.filter(|(_, net)| dropped(&net.name));
     ours.nets = nets.map(|(i, _)| i).collect();
+    // The outline of `expected` is the one from before, and that of a tool follows the drawings that came with a part. So
+    // the drawings tell whether someone else changed it.
+    let moved = |g: &Graphic| g.component.is_some_and(|part| ours.parts.contains(&part));
+    let (old, new) = (&before.board, &after.board);
+    if (&old.outlines, &old.cutouts) != (&new.outlines, &new.cutouts)
+        && edges(&expected.board).any(moved)
+        && is_drawn(old)
+    {
+        (ours.outline, theirs.outline) = (true, true);
+        if !same_edges(&expected.board, new) {
+            changed.insert(Area::Board);
+        }
+    }
     let ours = expected.content_except(&ours);
     let others = after.content_except(&theirs).differences(&ours);
     changed.extend(others.iter().map(|d| d.area));
