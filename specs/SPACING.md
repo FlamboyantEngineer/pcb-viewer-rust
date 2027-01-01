@@ -82,7 +82,7 @@ Sources: `crates/pcb-scene3d/src/spacing.rs` and `spacing/`, `crates/ecad-scene/
 
 - **5.1** `Surroundings` holds any number of boards, each at its place, and bodies as triangles. `between` takes two ends, each made
   of nets and bodies, and gives a `BodySpacing` with the same three lengths. With one board and no body, or with others too far
-  away to matter, they are those of `SpacingFinder`.
+  away to matter, they are those of `SpacingFinder`. `notes` has those of every board, wherever it is.
 - **5.2** A closed body is solid: air goes around it, and creepage over its surface. So is a board of any size, however little
   of it is near to the ends. Other boards also block air between nets
   of the same board. A sheet, which encloses nothing, stops air and carries creepage.
