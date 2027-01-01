@@ -450,8 +450,13 @@ impl Source {
             let scale = placed
                 .and_then(|p| p.first())
                 .map_or(fallback, |p| p.mm_per_unit);
+            // The shells of a body say the same.
+            let name = match self.bodies.get(&body) {
+                Some(_) => String::new(),
+                None => index.name_of_shell(id)?,
+            };
             let entry = self.bodies.entry(body).or_insert_with(|| Body {
-                name: index.name_of_shell(id),
+                name,
                 kind: if is_solid {
                     BodyKind::Solid
                 } else {
@@ -503,7 +508,7 @@ impl Source {
             let mm_per_unit = placed.first().map_or(fallback, |p| p.mm_per_unit);
             let color = colors.get(&id).copied();
             let body = Body {
-                name: index.name_of_shell(id),
+                name: index.name_of_shell(id)?,
                 kind: BodyKind::Triangles,
                 shells: vec![id],
                 color,

@@ -396,6 +396,28 @@ fn a_small_file_cannot_ask_for_endless_work() {
     assert_eq!((far.solids, far.left_out[0].count), (0, 5));
 }
 
+/// PV-IGES-5.2: instances without a face take room too, and a name takes it for each of them.
+#[test]
+fn nested_instances_and_their_names_have_a_limit() {
+    // Each of the levels has five instances of the next one; none has a face.
+    let nested = |levels: usize, name: usize| {
+        let name = text(&"n".repeat(name));
+        let mut file = Iges::new();
+        file.loose(&cube(1.0));
+        let mut part = file.add(308, 0, &format!("0,{name},0"));
+        for _ in 0..levels {
+            let one = file.add(408, 0, &format!("{part},0,0,0"));
+            part = file.add(308, 0, &format!("0,{name},5{}", list(&[one; 5])));
+        }
+        file.add(408, 0, &format!("{part},0,0,0"));
+        to_step(file.file().as_bytes()).map(|made| made.solids)
+    };
+    assert_eq!(nested(4, 40), Ok(1));
+    let refused = Err(ModelError::TooLarge("nesting"));
+    assert_eq!(nested(10, 1), refused);
+    assert_eq!(nested(7, 1000), refused);
+}
+
 /// PV-IGES-5.4
 #[test]
 fn damaged_files_do_no_harm() {

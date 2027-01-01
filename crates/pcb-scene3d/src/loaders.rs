@@ -82,14 +82,18 @@ impl std::fmt::Display for ModelError {
 impl std::error::Error for ModelError {}
 
 /// What [`ModelError::TooLarge`] names in this crate.
-const LIMITED: [&str; 9] = [
+const LIMITED: [&str; 13] = [
     "assembly placements",
     "bytes",
     "decoded size",
     "faces",
     "ids",
+    "names",
     "nesting",
+    "numbers",
+    "references",
     "repeated shapes",
+    "tessellated items",
     "triangles",
     "uncompressed size",
 ];
@@ -803,24 +807,32 @@ fn next_word<'a>(rest: &mut &'a str) -> Option<&'a str> {
 }
 
 /// Skips the name after `solid` or `endsolid`, which can hold any word: the rest of the line,
-/// or in a file on one line what comes before the next `facet normal`.
+/// or in a file on one line what comes before the next `facet normal`. Reads no further than that, for a
+/// line can have all solids of a file.
 fn skip_name(rest: &mut &str) {
-    let (line, after) = rest.split_at(rest.find(['\n', '\r']).unwrap_or(rest.len()));
-    let mut at = line;
     loop {
-        let here = at;
-        let Some(word) = next_word(&mut at) else {
-            *rest = after;
+        let here = *rest;
+        let Some(word) = word_on_line(rest) else {
             return;
         };
-        let mut next = at;
+        let mut next = *rest;
         if word.eq_ignore_ascii_case("facet")
-            && next_word(&mut next).is_some_and(|w| w.eq_ignore_ascii_case("normal"))
+            && word_on_line(&mut next).is_some_and(|w| w.eq_ignore_ascii_case("normal"))
         {
-            *rest = &rest[line.len() - here.len()..];
+            *rest = here;
             return;
         }
     }
+}
+
+/// [`next_word`], if there is one before the end of the line.
+fn word_on_line<'a>(rest: &mut &'a str) -> Option<&'a str> {
+    let is_end = |c: char| matches!(c, '\n' | '\r');
+    *rest = rest.trim_start_matches(|c: char| c.is_whitespace() && !is_end(c));
+    if rest.starts_with(is_end) {
+        return None;
+    }
+    next_word(rest)
 }
 
 /// The first `n` triangles of binary STL records.

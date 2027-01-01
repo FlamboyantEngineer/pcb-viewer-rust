@@ -37,6 +37,19 @@ fn ascii_stl_reads_in_any_case_and_layout() {
     assert!(parse_stl(broken.replace('\n', " ").as_bytes(), 1.0).is_err());
 }
 
+/// PV-MOD-5.2: a name ends where the next facet begins, also among many solids on one line. Looking for the
+/// end of the line from each of them would take minutes here.
+#[test]
+fn many_solids_on_one_line_are_read() {
+    let count = 20_000;
+    let line = TRIANGLE.replace('\n', " ").repeat(count);
+    let model = parse_stl(line.as_bytes(), 1.0).unwrap();
+    assert_eq!(triangles(&model), count);
+    // The words of a facet in a name are a facet on the same line only.
+    let split = TRIANGLE.replace("solid t", "solid facet\nnormal");
+    assert_eq!(triangles(&parse_stl(split.as_bytes(), 1.0).unwrap()), 1);
+}
+
 /// SM8-18: a header that starts with "solid" does not make a binary file ASCII.
 #[test]
 fn binary_stl_with_a_solid_header_and_bytes_after_the_end_reads() {

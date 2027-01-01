@@ -16,6 +16,10 @@ const PARAMETERS: usize = 64;
 /// How often the parameter cards may be read, all entities counted: entities can claim the same cards.
 const MAX_PASSES: usize = 8;
 
+/// Values that may be read from the cards, those of cards that several entities claim each time. They take 24 bytes each.
+/// A file of the largest size that is read has fewer, unless it is made of delimiters to take all memory.
+const MAX_VALUES: usize = 32_000_000;
+
 /// A value between two delimiters.
 #[derive(Debug, Clone, PartialEq)]
 pub(super) enum Value {
@@ -47,6 +51,8 @@ pub(super) struct File {
     delimiters: Delimiters,
     /// Cards that may still be read.
     budget: Cell<usize>,
+    /// Values that may still be read. `None` once there were more.
+    left: Cell<Option<usize>>,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -73,6 +79,10 @@ fn whole(field: &[u8]) -> Option<i64> {
 
 impl File {
     pub(super) fn read(bytes: &[u8]) -> Result<Self, ModelError> {
+        Self::read_within(bytes, MAX_VALUES)
+    }
+
+    fn read_within(bytes: &[u8], values: usize) -> Result<Self, ModelError> {
         if !is_iges(bytes) {
             // The compressed form has a `C` there, the binary form no cards at all.
             let is_compressed = cards(bytes).next().and_then(|c| c.get(BODY)) == Some(&b'C');
@@ -112,9 +122,18 @@ impl File {
             budget: Cell::new(parameters.len().saturating_mul(MAX_PASSES)),
             parameters,
             delimiters,
+            left: Cell::new(Some(values)),
         };
-        file.global = file.values(&global).ok_or(ModelError::Damaged)?;
+        let global = file.values(&global);
+        file.check()?;
+        file.global = global.ok_or(ModelError::Damaged)?;
         Ok(file)
+    }
+
+    /// Whether all values that were asked for so far could be read within the limit.
+    pub(super) fn check(&self) -> Result<(), ModelError> {
+        let left = self.left.get();
+        left.map(|_| ()).ok_or(ModelError::TooLarge("numbers"))
     }
 
     /// The entities by their numbers, in the order of the file.
@@ -151,6 +170,8 @@ impl File {
             if rest.is_empty() {
                 return Some(out);
             }
+            self.left.set(self.left.get()?.checked_sub(1));
+            self.left.get()?;
             let digits = rest.iter().take_while(|b| b.is_ascii_digit()).count();
             if digits > 0 && rest.get(digits) == Some(&b'H') {
                 let count = usize::try_from(whole(rest.get(..digits)?)?).ok()?;
@@ -319,5 +340,23 @@ mod tests {
         let (_, entry) = file.entries().next().unwrap();
         let read = (0..100).filter(|_| file.parameters(entry).is_some());
         assert_eq!(read.count(), MAX_PASSES);
+    }
+
+    /// PV-IGES-5.1
+    #[test]
+    fn values_are_not_read_without_end() {
+        // Two of the global section, and the kind and two more of the entity each time.
+        let text = file(",,", 110, &["110,,1;"]);
+        let read = |most: usize| {
+            let file = File::read_within(text.as_bytes(), most)?;
+            let (_, entry) = file.entries().next().unwrap();
+            let read = [0; 2].map(|_| file.parameters(entry).is_some());
+            file.check().map(|()| read)
+        };
+        let global = File::read(text.as_bytes()).unwrap().global.len();
+        let refused = Err(ModelError::TooLarge("numbers"));
+        assert_eq!(read(global + 6), Ok([true; 2]));
+        assert_eq!(read(global + 5), refused);
+        assert_eq!(read(0), refused);
     }
 }

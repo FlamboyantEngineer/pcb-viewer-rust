@@ -105,14 +105,15 @@ Sources: `crates/pcb-scene3d/src/{loaders,kicad,step,iges,vrml,archive,gzip}.rs`
   Meshes that mix shapes keep their generated names. Grouping and triangle order stay the same.
 - **4.2** Colour, transparency and shininess come from the `Material` node. One that `DEF` names like a finish
   shines as that does ([REFINE.md](REFINE.md)). Shapes that differ in one of
-  them keep their own materials.
+  them keep their own materials, also where one has the name of a finish and the other has none.
 - **4.3** A line ends at a line feed, a carriage return or both.
 
 ## PV-MOD-5 STL
 
 - **5.1** The file has no colour; the model is grey.
 - **5.2** ASCII files read in upper and lower case and with any white space between the words. A file that
-  starts with `solid` but holds no triangle in its text is read as a binary one.
+  starts with `solid` but holds no triangle in its text is read as a binary one. The name of a solid ends with its line or
+  before the next `facet normal`, so that a file may be one line.
 
 ## PV-MOD-6 Damaged files
 

@@ -51,6 +51,11 @@ pub(super) enum Parameter {
 /// (a complex entity, a list of lists of points).
 const MAX_NESTING: usize = 64;
 
+/// Parameters that one file may have, lists among them; a record counts as two. They take 32 bytes each, and the
+/// names and lists more. A file of the largest size that is read has fewer, unless it is made of single digits to take
+/// all memory.
+const MAX_PARAMETERS: usize = 48_000_000;
+
 #[cfg(test)]
 thread_local! {
     /// How many files this thread has read.
@@ -62,17 +67,27 @@ thread_local! {
 ///
 /// Fails with [`ModelError::Damaged`] without that keyword, and with [`ModelError::DamagedAt`] where the
 /// text breaks the grammar, for parentheses that nest deeper than [`MAX_NESTING`], and for an integer
-/// over 64 bits.
+/// over 64 bits. With more than [`MAX_PARAMETERS`] it is [`ModelError::TooLarge`].
 pub(super) fn read(text: &str) -> Result<Vec<EntityInstance>, ModelError> {
+    read_within(text, MAX_PARAMETERS)
+}
+
+fn read_within(text: &str, parameters: usize) -> Result<Vec<EntityInstance>, ModelError> {
     #[cfg(test)]
     READS.with(|n| n.set(n.get() + 1));
+    let text = text.strip_prefix('\u{feff}').unwrap_or(text);
     let mut reader = Reader {
-        text: text.strip_prefix('\u{feff}').unwrap_or(text).as_bytes(),
-        at: 0,
+        left: parameters,
+        ..Reader::new(text, 0)
     };
     reader.mark("ISO-10303-21;").ok_or(ModelError::Damaged)?;
-    reader.data().ok_or_else(|| ModelError::DamagedAt {
-        line: reader.line(),
+    reader.data().ok_or_else(|| {
+        if reader.is_full {
+            return ModelError::TooLarge("numbers");
+        }
+        ModelError::DamagedAt {
+            line: reader.line(),
+        }
     })
 }
 
@@ -80,6 +95,10 @@ pub(super) fn read(text: &str) -> Result<Vec<EntityInstance>, ModelError> {
 struct Reader<'a> {
     text: &'a [u8],
     at: usize,
+    /// Parameters that may still be read.
+    left: usize,
+    /// Whether there were more.
+    is_full: bool,
 }
 
 /// The arguments of `FILE_SCHEMA`, ignoring mentions inside comments and quoted file names.
@@ -89,10 +108,7 @@ pub(super) struct Schema {
 }
 
 pub(super) fn schema(header: &str) -> Option<Schema> {
-    let mut reader = Reader {
-        text: header.as_bytes(),
-        at: 0,
-    };
+    let mut reader = Reader::new(header, 0);
     reader.through(b"FILE_SCHEMA")?;
     let start = reader.at;
     let args = reader.list(MAX_NESTING)?;
@@ -112,10 +128,7 @@ pub(super) fn schema(header: &str) -> Option<Schema> {
 
 /// A named data section declares the schemas it uses a second time.
 pub(super) fn data_arguments(file: &str, after_schema: usize) -> Option<std::ops::Range<usize>> {
-    let mut reader = Reader {
-        text: file.as_bytes(),
-        at: after_schema,
-    };
+    let mut reader = Reader::new(file, after_schema);
     reader.through(b"DATA")?;
     let start = reader.at;
     reader.list(MAX_NESTING)?;
@@ -123,6 +136,23 @@ pub(super) fn data_arguments(file: &str, after_schema: usize) -> Option<std::ops
 }
 
 impl<'a> Reader<'a> {
+    fn new(text: &'a str, at: usize) -> Self {
+        Self {
+            text: text.as_bytes(),
+            at,
+            left: MAX_PARAMETERS,
+            is_full: false,
+        }
+    }
+
+    /// Counts what is kept in memory.
+    fn keep(&mut self, parameters: usize) -> Option<()> {
+        let left = self.left.checked_sub(parameters);
+        self.is_full |= left.is_none();
+        self.left = left?;
+        Some(())
+    }
+
     /// The entities of all data sections, from behind the first keyword of the file.
     fn data(&mut self) -> Option<Vec<EntityInstance>> {
         self.through(b"DATA")?;
@@ -186,6 +216,7 @@ impl<'a> Reader<'a> {
     }
 
     fn record(&mut self) -> Option<Record> {
+        self.keep(2)?;
         Some(Record {
             name: self.keyword()?,
             args: self.list(MAX_NESTING)?,
@@ -206,10 +237,13 @@ impl<'a> Reader<'a> {
             }
         }
         self.need(b')')?;
+        // Most lists are short, and their room is for four at least.
+        out.shrink_to_fit();
         Some(out)
     }
 
     fn parameter(&mut self, depth: usize) -> Option<Parameter> {
+        self.keep(1)?;
         Some(match self.peek()? {
             b'$' | b'*' => {
                 self.at += 1;
@@ -613,6 +647,29 @@ mod tests {
         let text = "ISO-10303-21;\nHEADER;\nENDSEC;\nDATA;\n#1=B();\n#2=C(1,,2);\nENDSEC;\n";
         assert_eq!(read(text), Err(ModelError::DamagedAt { line: 6 }));
         assert_eq!(read("a letter"), Err(ModelError::Damaged));
+    }
+
+    /// PV-MOD-6.1
+    #[test]
+    fn a_file_with_too_many_parameters_is_refused() {
+        let text = |data: &str| format!("ISO-10303-21;HEADER;ENDSEC;DATA;{data}ENDSEC;");
+        let refused = Err(ModelError::TooLarge("numbers"));
+        for (data, needed) in [
+            ("#1=A(1,(2,3),$);", 7),
+            ("#1=A(B(1));", 4),
+            ("#1=(A()B(.T.));", 5),
+            ("#1=A();#2=B();", 4),
+        ] {
+            let text = text(data);
+            assert!(read_within(&text, needed).is_ok(), "{data}");
+            assert_eq!(read_within(&text, needed - 1), refused, "{data}");
+        }
+        // A file that is broken before it is too large is that.
+        let broken = text("#1=A(1,,2);#2=B(1,2,3);");
+        assert_eq!(
+            read_within(&broken, 4),
+            Err(ModelError::DamagedAt { line: 1 })
+        );
     }
 
     fn file(data: &str) -> Result<Vec<EntityInstance>, ModelError> {
