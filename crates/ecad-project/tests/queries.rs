@@ -703,6 +703,47 @@ fn a_board_net_of_two_schematic_nets_has_one_name_and_belongs_to_both() {
     assert_eq!(index.board_nets("VCC"), [0, 1]);
 }
 
+#[test]
+fn a_pad_on_the_wrong_net_does_not_rename_a_board_net_or_join_two() {
+    // PV-PRJ-7.2: the schematic has R1.2 on A_VCC and the board has its pad on GND.
+    let mut design = linked();
+    let sheet = &mut design.schematic.as_mut().unwrap().sheets[0];
+    sheet.labels = vec![
+        label(LabelKind::Global, "GND", at(0, 0)),
+        label(LabelKind::Global, "A_VCC", at(10, 0)),
+    ];
+    let board = design.board.as_mut().unwrap();
+    board.nets[0].name = "A_VCC".into();
+    board.nets[1].name = "GND".into();
+    board.pads[1].net = Some(1);
+    let index = index_of(&design);
+    assert_eq!(net_row(&index, "A_VCC").board_names, ["GND", "A_VCC"]);
+    assert_eq!(index.shown_net(0), Some("A_VCC"));
+    assert_eq!(index.shown_net(1), Some("GND"));
+    assert_eq!(index.board_nets("A_VCC"), [0]);
+    assert_eq!(index.board_nets("GND"), [1]);
+}
+
+#[test]
+fn of_several_schematic_nets_the_one_with_most_pins_names_a_board_net() {
+    // PV-PRJ-7.2: Net-(R1-Pad2) is first in the net list and has one pin on SUPPLY, VCC has two.
+    let mut design = linked();
+    let sheet = &mut design.schematic.as_mut().unwrap().sheets[0];
+    sheet.symbols.push(symbol("R4", &[("1", at(0, 0))]));
+    let board = design.board.as_mut().unwrap();
+    board.components.push(part("R4", "", "", ""));
+    board
+        .pads
+        .push(pad(board.components.len() - 1, "1", Some(1)));
+    board.pads[1].net = Some(1);
+    board.nets[1].name = "SUPPLY".into();
+    let index = index_of(&design);
+    assert_eq!(index.shown_net(1), Some("VCC"));
+    for name in ["Net-(R1-Pad2)", "VCC"] {
+        assert!(index.board_nets(name).contains(&1), "{name}");
+    }
+}
+
 /// What the text names, one after the other, as `text = meaning`.
 fn mentions(index: &DesignIndex, text: &str) -> Vec<(String, Mention)> {
     let mut found = Vec::new();

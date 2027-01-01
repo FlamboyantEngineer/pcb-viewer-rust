@@ -30,6 +30,9 @@ No earlier public name or signature changed here, but pictures, figures and leng
 - Stack-up: a KiCad board without a saved stack-up gets `In1.Cu` and on for added copper also when its copper layers
   have names of the user. Added copper gets no name that another layer has. `Board::stack` gives mask and silkscreen
   of an assumed stack-up their names in the board.
+- `DesignIndex`: a board net that has the name of one of its schematic nets keeps it and belongs to that net alone, so
+  one pad on the wrong net no longer renames a whole net or joins two. Otherwise the schematic net with the most pins on
+  the board net names it.
 
 **Board statistics**
 
