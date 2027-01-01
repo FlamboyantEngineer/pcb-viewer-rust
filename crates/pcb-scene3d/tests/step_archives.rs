@@ -146,6 +146,22 @@ fn references_that_multiply_are_refused() {
     assert_eq!(open(1500), Err(ModelError::TooLarge("references")));
 }
 
+/// PV-MOD-6.1: each pair of a shape and a document counts once.
+#[test]
+fn references_up_to_the_limit_are_read() {
+    let pin = shape("pin", 2.0);
+    let whole = String::from_utf8(master(Way::Managed, "", "pin.stp")).unwrap();
+    let files = vec!["#51"; 600_000].join(",");
+    let whole = whole.replace("#62,#3,(#51)", &format!("#62,#3,({files})"));
+    let ini: &[u8] = b"[root files]\nNames = whole.stp\n";
+    let files = [
+        ("stpa.ini", ini),
+        ("whole.stp", whole.as_bytes()),
+        ("pin.stp", &pin),
+    ];
+    assert_eq!(parts(&zip(&files)).map(|p| p.len()), Ok(1));
+}
+
 /// PV-MOD-9.2: a list of roots that is longer than the archive.
 #[test]
 fn more_roots_than_files_are_refused() {
