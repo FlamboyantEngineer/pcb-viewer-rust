@@ -35,8 +35,8 @@ pub fn figure_list(ui: &mut Ui, figures: &[Figure]) {
 
 /// Four digits are more than an estimate has.
 fn shown(value: f64) -> String {
-    let whole = value.abs().max(f64::MIN_POSITIVE).log10().floor() as i32 + 1;
-    let decimals = usize::try_from(4 - whole).unwrap_or(0).min(6);
+    let before = value.abs().max(f64::MIN_POSITIVE).log10().floor() as i32;
+    let decimals = usize::try_from(3_i32.saturating_sub(before)).map_or(0, |n| n.min(6));
     trimmed(value, decimals)
 }
 

@@ -142,3 +142,16 @@ fn figures_have_four_digits_and_their_unit() {
         assert!(host.nodes.iter().any(|(_, n)| said(n)), "{text}");
     }
 }
+
+/// PV-GEN-4.4
+#[test]
+fn a_figure_without_a_finite_value_is_listed_and_does_not_panic() {
+    let mut host = Host::new();
+    let figures = [f64::INFINITY, f64::NEG_INFINITY, f64::NAN]
+        .map(|value| Figure::new("r", "Resistance", value, "ohm"));
+    for _ in 0..2 {
+        host.frame(|ui| figure_list(ui, &figures));
+    }
+    let mut said = host.nodes.iter().filter_map(|(_, n)| n.value());
+    assert!(said.any(|text| text == "inf ohm"), "{:?}", host.nodes);
+}
