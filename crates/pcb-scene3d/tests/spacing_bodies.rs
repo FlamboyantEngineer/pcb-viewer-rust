@@ -768,3 +768,33 @@ fn a_bridge_among_bodies_crosses_narrow_openings_and_no_wide_ones() {
     close(length(found.creepage.as_ref()), alone);
     assert!(alone > 11.0, "{alone} goes around the wide one");
 }
+
+/// PV-SPACE-5.1
+#[test]
+fn a_question_takes_in_what_was_added_since_the_last_one() {
+    let board = board(two());
+    let mut all = Surroundings::new(&SpacingOptions::default());
+    all.add_board(&board, &IDENTITY);
+    let ask = |all: &Surroundings<'_>| between(all, &net(0, L), &net(0, N));
+    let alone = ask(&all);
+    close(length(alone.clearance.as_ref()), 10.0);
+    // Far from both nets, so it changes nothing.
+    all.add_body(
+        block([5.0, 5.0, FACE + 30.0], [35.0, 15.0, FACE + 31.0]),
+        true,
+    );
+    let with_far = ask(&all);
+    assert_eq!(with_far, alone);
+    // The end is not there before its body is.
+    let wire = bodies(&[1]);
+    assert!(between(&all, &net(0, L), &wire).gap.is_none());
+    let low = FACE + 2.0;
+    assert_eq!(
+        all.add_body(block([9.0, 9.0, low], [11.0, 11.0, low + 1.0]), true),
+        1
+    );
+    close(
+        length(between(&all, &net(0, L), &wire).clearance.as_ref()),
+        2.0,
+    );
+}
