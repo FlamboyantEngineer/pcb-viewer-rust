@@ -4,8 +4,8 @@ use ecad_model::Board;
 use ecad_model::layer::{Layer, Side};
 
 use super::{
-    BoardOptions, HOLES_KEY, Look, PAD_LABELS_KEY, board_frame, color_holes, mounted_behind,
-    pad_labels, stack_order,
+    BoardOptions, EDGE_PLATING_KEY, HOLES_KEY, Look, PAD_LABELS_KEY, board_frame, color_holes,
+    mounted_behind, pad_labels, stack_order,
 };
 use crate::{DrawLayer, Drawing};
 
@@ -34,6 +34,8 @@ impl Drawing {
                 l.visible = look.visible(layer);
             } else if l.key == HOLES_KEY {
                 color_holes(l, board, &options.colors);
+            } else if l.key == EDGE_PLATING_KEY {
+                l.color = options.colors.edge_plating;
             }
         }
         self.frame = board_frame(board, &self.layers, options.margin);

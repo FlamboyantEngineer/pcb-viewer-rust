@@ -61,6 +61,8 @@ pub struct BoardColors {
     pub hole_capped: Rgba,
     /// A hole that only a plug closes.
     pub hole_plugged: Rgba,
+    /// The copper on plated edges.
+    pub edge_plating: Rgba,
     /// The text on pads.
     pub label: Rgba,
     /// The rim around the text on pads, which keeps it readable on any colour.
@@ -82,6 +84,7 @@ impl BoardColors {
             hole_filled: Rgba::hex(0xb9_b4a6),
             hole_capped: Rgba::hex(0xd8_a657),
             hole_plugged: Rgba::hex(0x6f_6b63),
+            edge_plating: Rgba::hex(0xd8_a657),
             label: Rgba::hex(0xff_ffff),
             label_rim: Rgba::hex(0),
         }

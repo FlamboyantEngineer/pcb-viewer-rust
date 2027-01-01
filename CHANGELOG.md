@@ -48,6 +48,10 @@ No earlier public name or signature changed here, but pictures, figures and leng
 
 **Drawings and the 2D view**
 
+- Plated edges are drawn in 2D, in the new layer `edge_plating` (`board::EDGE_PLATING_KEY`, `BoardColors::edge_plating`).
+  A board whose file says only that the edge is plated (KiCad, a Gerber job) shows plating in 2D and 3D where copper of one
+  net reaches the edge on both sides, or else on the whole outline. `board::edge_plating` gives these edges. Analysis,
+  statistics and distances use the edges of `Board::plated_edges` alone, as before. In 3D a plated edge has the surface finish.
 - Through-hole pads can be hovered, selected and highlighted from both sides of a board.
 - Board text is cut out of negative planes as glyphs, and the host's monospaced font is used for all Altium text in
   SVG and raster output.

@@ -50,7 +50,7 @@ Sources: `crates/ecad-draw/src/`. Tests: `crates/ecad-draw/tests/`, mainly `draw
   margin of 2 mm around it.
 - **2.2** From back to front: silkscreen, fabrication, courtyard, paste and mask of the far side; the
   copper, far side first; mask, paste, courtyard, fabrication and silkscreen of the near side; other
-  layers; the outline; the holes; the ratsnest (PV-RAT-2), when asked for.
+  layers; the outline; the plated edges (PV-DRAW-9); the holes; the ratsnest (PV-RAT-2), when asked for.
 - **2.3** Layers without items are left out, except copper.
 - **2.4** Visible by default: copper, silkscreen, outline and holes. When the board has no silkscreen
   graphics on either side, the near side's fabrication layer is shown too.
@@ -86,7 +86,7 @@ Sources: `crates/ecad-draw/src/`. Tests: `crates/ecad-draw/tests/`, mainly `draw
   either side: the stackup, then `Board::layers`, each in the order of the source, then the rest,
   the holes last.
 - **2.17** `BoardOptions::colors` (`BoardColors`, by default `BoardColors::kicad()`) holds every colour of a board
-  drawing except those of the ratsnest: background, board area, flexible areas, layers, the five kinds of holes and the
+  drawing except those of the ratsnest: background, board area, flexible areas, layers, plated edges, the five kinds of holes and the
   text on pads with its rim. Alpha 0 paints nothing. Text keeps a colour of its own from the source.
 
 ## PV-DRAW-3 Sheets
@@ -285,3 +285,19 @@ Sources: `crates/ecad-draw/src/`. Tests: `crates/ecad-draw/tests/`, mainly `draw
 ## Known gaps
 
 - Solder mask is drawn as openings, not as a film.
+
+## PV-DRAW-9 Plated edges
+
+- **9.1** A board with plated edges has the layer `edge_plating` between the outline and the holes: a line in the colour
+  of copper (`BoardColors::edge_plating`) along each plated part of a contour, with its net. It is at least 0.2 mm
+  wide, because plating of some 20 µm would not be seen. Measuring takes it, like the outline, without its width.
+  A board without plated edges has no such layer.
+- **9.2** A picture of chosen layers has the plated edges when the outline is one of them.
+- **9.3** `board::edge_plating` gives the edges that the 2D and 3D pictures show: `Board::plated_edges` where the source has them.
+- **9.4** When a source says only that the edge is plated (`BuildOptions::edge_plating`), they are the parts of outlines
+  and cut-outs that copper of one net reaches on the top and on the bottom, as a fabricator asks for it. Copper reaches
+  the edge when it is there 0.05 mm inside. Copper without a net goes with any. Pads, vias and texts do not count, nor do
+  parts shorter than 0.5 mm, which are ends of tracks.
+- **9.5** When no copper reaches an edge that way, it is every outline as a whole, without the cut-outs.
+- **9.6** The name of the layer and `EdgePlating::place` tell an estimate from what the source states. `Board` keeps
+  only what is stated.

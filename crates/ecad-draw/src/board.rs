@@ -21,6 +21,7 @@ use crate::{
 };
 
 mod colors;
+mod edge_plating;
 mod pad_labels;
 mod ratsnest;
 mod regions;
@@ -30,6 +31,7 @@ pub use colors::{BoardColors, hole_color, layer_color};
 pub use ecad_model::plane::{
     NegativePlane, PLANE_CLEARANCE, is_negative_plane, negative_plane, plane_zone_beats, zone_area,
 };
+pub use edge_plating::{EDGE_PLATING_KEY, EdgePlating, PlatingPlace, edge_plating};
 pub use pad_labels::{PAD_LABELS_KEY, PadLabel, PadLabelLine, PadLabels, pad_labels};
 pub use ratsnest::{JUMPERS_KEY, RATSNEST_KEY, RatsnestLines};
 
@@ -98,8 +100,8 @@ impl Default for BoardOptions {
     }
 }
 
-/// Every layer of `board`, stacked as seen from `options.side`, back to front, with drill
-/// holes last. Layers with nothing on them are left out, except copper.
+/// Every layer of `board`, stacked as seen from `options.side`, back to front, with plated edges
+/// and drill holes last. Layers with nothing on them are left out, except copper.
 pub fn board_drawing(board: &Board, options: &BoardOptions) -> Drawing {
     board_drawing_with(board, options, &Fonts::default())
 }
@@ -132,6 +134,9 @@ pub fn board_drawing_with(board: &Board, options: &BoardOptions, fonts: &Fonts<'
             layers.push(dl);
         }
     }
+
+    // Under the holes, which open the plating where they cut the edge.
+    layers.extend(edge_plating::layer(board, &options.colors));
 
     let mut holes = DrawLayer::new(
         HOLES_KEY,

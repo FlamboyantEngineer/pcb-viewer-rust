@@ -417,7 +417,8 @@ impl Builder<'_> {
         bands: &[Band],
         area: &Region,
     ) {
-        let mut plating = Mesh::new("edge_plating", mat::COPPER).on(SceneLayer::Vias);
+        // No mask covers the edge, so it has the finish of the lands beside it.
+        let mut plating = Mesh::new("edge_plating", mat::FINISH).on(SceneLayer::Vias);
         let holes: Region = bores.iter().map(|b| vec![b.ring.clone()]).collect();
         for band in bands {
             if let Some((bottom, top)) = self.band_depths(band, stack) {
