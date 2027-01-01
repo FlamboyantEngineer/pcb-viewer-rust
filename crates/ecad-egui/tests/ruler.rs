@@ -1,4 +1,4 @@
-//! Measuring in a 2D view (PV-V2D-5), as a user does it: by moving the pointer and clicking.
+//! Measuring in a 2D view (PV-V2D-6), as a user does it: by moving the pointer and clicking.
 
 mod fixture;
 
@@ -91,7 +91,7 @@ impl Shown {
     }
 }
 
-/// PV-V2D-5.1, 5.2, 5.3
+/// PV-V2D-6.1, 6.2, 6.3
 #[test]
 fn two_clicks_measure_from_centre_to_centre() {
     let mut shown = Shown::new(Ruler::Distance);
@@ -124,7 +124,7 @@ fn two_clicks_measure_from_centre_to_centre() {
     assert!(!shown.writes("mil"));
 }
 
-/// PV-V2D-5.2
+/// PV-V2D-6.2
 #[test]
 fn keys_held_let_go_of_places_and_keep_to_a_direction() {
     let mut shown = Shown::new(Ruler::Distance);
@@ -149,7 +149,7 @@ fn keys_held_let_go_of_places_and_keep_to_a_direction() {
     );
 }
 
-/// PV-V2D-5.2: a pointer at rest takes what is there now.
+/// PV-V2D-6.2: a pointer at rest takes what is there now.
 #[test]
 fn what_is_under_a_resting_pointer_follows_the_layers_and_the_zoom() {
     let mut shown = Shown::new(Ruler::Distance);
@@ -171,7 +171,7 @@ fn what_is_under_a_resting_pointer_follows_the_layers_and_the_zoom() {
     assert!(!shown.writes("Centre"), "{:?}", shown.texts);
 }
 
-/// PV-V2D-5.4
+/// PV-V2D-6.4
 #[test]
 fn a_clearance_is_from_edge_to_edge() {
     let mut shown = Shown::new(Ruler::Clearance);
@@ -199,7 +199,7 @@ fn a_clearance_is_from_edge_to_edge() {
     );
 }
 
-/// PV-V2D-5.5
+/// PV-V2D-6.5
 #[test]
 fn escape_drops_the_pick_and_is_the_host_s_after_that() {
     let mut shown = Shown::new(Ruler::Distance);
@@ -234,7 +234,7 @@ fn escape_drops_the_pick_and_is_the_host_s_after_that() {
     );
 }
 
-/// PV-V2D-5.1
+/// PV-V2D-6.1
 #[test]
 fn a_drag_draws_no_selection_box() {
     let mut shown = Shown::new(Ruler::Distance);
@@ -254,7 +254,7 @@ fn a_drag_draws_no_selection_box() {
     }
 }
 
-/// PV-V2D-5.6
+/// PV-V2D-6.6
 #[test]
 fn dimensions_stay_with_the_board_and_go_with_what_moved() {
     let mut shown = Shown::new(Ruler::Distance);
@@ -279,7 +279,7 @@ fn dimensions_stay_with_the_board_and_go_with_what_moved() {
     assert_eq!(shown.lengths(), ["2 mm"]);
 }
 
-/// PV-V2D-5.6
+/// PV-V2D-6.6
 #[test]
 fn retained_clearances_follow_small_shifts_but_require_the_same_objects() {
     let mut shown = Shown::new(Ruler::Clearance);
@@ -301,7 +301,7 @@ fn retained_clearances_follow_small_shifts_but_require_the_same_objects() {
     assert_eq!(shown.view.dimensions(), []);
 }
 
-/// PV-V2D-5.7
+/// PV-V2D-6.7
 #[test]
 fn a_line_that_leaves_the_picture_has_its_text_in_it() {
     let mut shown = Shown::new(Ruler::Distance);
@@ -329,7 +329,7 @@ fn the_name_of_a_place_is_in_the_words_of_the_host() {
     assert!(shown.writes("<Centre>"), "{:?}", shown.texts);
 }
 
-/// PV-V2D-5.1: a click with another button, or on the view of another program state, measures nothing.
+/// PV-V2D-6.1: a click with another button, or on the view of another program state, measures nothing.
 #[test]
 fn a_secondary_click_still_asks_for_a_menu() {
     let mut shown = Shown::new(Ruler::Distance);

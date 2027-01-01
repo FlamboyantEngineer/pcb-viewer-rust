@@ -171,6 +171,26 @@ The same schemes in the 3D view (PV-V3D-3.2):
   view with them, controls in the panes of the symbol and the footprint, and a pane for a 3D model that the host keeps itself.
   That pane still has the title and the count of triangles of the whole model.
 
+## PV-V2D-6 Measuring
+
+- **6.1** `set_measuring` turns it on and `ruler` says what is measured. While it is on, clicks pick and select nothing,
+  nothing is hovered and no selection box is drawn. The camera, `pointer` and the secondary click are as before.
+- **6.2** `Ruler::Distance` is from point to point. The pointer takes places within 10 screen points (PV-DRAW-10.1), and the view names
+  what it took. Ctrl or Cmd lets go of them. Shift keeps to the nearest direction in steps of 45 degrees from the first point.
+- **6.3** `Dimension` has the ends, the length in millimetres, and texts in `unit`: to 1 µm, 0.1 mil or 0.0001 in. The second line has the
+  parts along X and Y, without a sign. The value is shown before the last click. The click puts the dimension on the picture and
+  `ViewEvents::measured` has its number.
+- **6.4** `Ruler::Clearance` is the least distance between two objects (PV-DRAW-10.3), with `≈` before it where curves make it
+  less sure. What touches or overlaps has 0 and says so. The second object is looked for on the layer of the first one before others, the
+  first on the active layer.
+- **6.5** Escape or a change of ruler drops what was picked first. Without a first pick the Escape key is left to the host. Turning measuring off keeps the
+  dimensions. `remove_dimension` and `clear_dimensions` take them away.
+- **6.6** Dimensions stay when the board is turned over. In another drawing those stay whose ends or objects are where they were,
+  within 1 µm, and the others go. A retained clearance shows the current distance and whether the objects
+  touch, even for a shift below 1 µm. `ViewState` does not have the dimensions.
+- **6.7** The text is at the middle of the part of the line that is in the picture. Texts make room for each other.
+- **6.8** `DrawingLook` has the colours, at first those of the 3D view (PV-MEAS-7).
+
 ## Desktop checks
 
 On Windows 11 24H2 (26100.9911), Intel UHD Graphics 770, driver 32.0.101.7088, OpenGL 3.3,
@@ -179,26 +199,6 @@ covered layer visibility, net highlighting, bottom view, mask openings, zoom and
 An additional case used a synthetic negative plane. The GPU stayed enabled throughout
 the GPU runs. Equal and unequal split views produced the same captures before and after
 sharing the layer targets by size.
-
-## PV-V2D-5 Measuring
-
-- **5.1** `set_measuring` turns it on and `ruler` says what is measured. While it is on, clicks pick and select nothing,
-  nothing is hovered and no selection box is drawn. The camera, `pointer` and the secondary click are as before.
-- **5.2** `Ruler::Distance` is from point to point. The pointer takes places within 10 screen points (PV-DRAW-10.1), and the view names
-  what it took. Ctrl or Cmd lets go of them. Shift keeps to the nearest direction in steps of 45 degrees from the first point.
-- **5.3** `Dimension` has the ends, the length in millimetres, and texts in `unit`: to 1 µm, 0.1 mil or 0.0001 in. The second line has the
-  parts along X and Y, without a sign. The value is shown before the last click. The click puts the dimension on the picture and
-  `ViewEvents::measured` has its number.
-- **5.4** `Ruler::Clearance` is the least distance between two objects (PV-DRAW-10.3), with `≈` before it where curves make it
-  less sure. What touches or overlaps has 0 and says so. The second object is looked for on the layer of the first one before others, the
-  first on the active layer.
-- **5.5** Escape or a change of ruler drops what was picked first. Without a first pick the Escape key is left to the host. Turning measuring off keeps the
-  dimensions. `remove_dimension` and `clear_dimensions` take them away.
-- **5.6** Dimensions stay when the board is turned over. In another drawing those stay whose ends or objects are where they were,
-  within 1 µm, and the others go. A retained clearance shows the current distance and whether the objects
-  touch, even for a shift below 1 µm. `ViewState` does not have the dimensions.
-- **5.7** The text is at the middle of the part of the line that is in the picture. Texts make room for each other.
-- **5.8** `DrawingLook` has the colours, at first those of the 3D view (PV-MEAS-7).
 
 ## Known gaps
 

@@ -254,7 +254,7 @@ Sources: `crates/ecad-draw/src/`. Tests: `crates/ecad-draw/tests/`, mainly `draw
 
 ## PV-DRAW-10 Measuring
 
-`ecad_draw::measure` finds what a person means by a point of a drawing, for a view that measures (PV-V2D-5).
+`ecad_draw::measure` finds what a person means by a point of a drawing, for a view that measures (PV-V2D-6).
 
 - **10.1** `Drawing::place_near` gives the nearest centre (of a pad, via, hole or circle), end, corner or middle of a
   side within a reach, and only without one of these the nearest place on a centre line or an edge, within 0.6 of the

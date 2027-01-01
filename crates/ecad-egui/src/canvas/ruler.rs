@@ -1,5 +1,5 @@
 //! Measuring in a drawing: points and objects that are picked with the pointer, and the dimensions that
-//! stay on the picture (`specs/VIEW-2D.md`, PV-V2D-5).
+//! stay on the picture (`specs/VIEW-2D.md`, PV-V2D-6).
 
 use std::fmt;
 
