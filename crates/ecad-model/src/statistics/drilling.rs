@@ -272,7 +272,7 @@ pub struct DrillingStatistics {
     /// The finished openings with a known size, square millimetres.
     pub opening_mm2: Option<f64>,
     /// The room in the finished holes with a known size and depth, cubic millimetres. What two holes have in common counts
-    /// once. That of a back drilled hole is
+    /// once, unless a back drill or a back drilled hole is one of them. That of a back drilled hole is
     /// [`BackDrilledHole::void_mm3`](super::back_drills::BackDrilledHole::void_mm3).
     pub void_mm3: Option<f64>,
     /// The finished plated walls with a known size and depth, square millimetres, as back drills leave them.

@@ -148,7 +148,8 @@ The detailed statistics use these. Their lengths are in millimetres or micrometr
   between samples. A corner that turns by 15 to 30 degrees can read up to 4 % wide. A place where the
   boundary turns towards itself, as at the end of a track, has no width. Nothing above `reach_mm` is measured (7.11).
   The boundary across a place is where it stops the circle, up to 30 degrees from the place opposite. So two sides up to 30
-  degrees out of parallel face each other, and the sides of a wider corner do not. A taper is measured down to its narrow
+  degrees out of parallel face each other, and the sides of a wider corner do not. An angle of exactly a limit counts as at
+  it, whatever the rounding of its coordinates makes of it. A taper is measured down to its narrow
   end, where the circle touches both sides and the end: it is wider there than the end is long, by 9 % for sides 10 degrees
   out of parallel and up to 30 % for 30 degrees. That place is found within 1 % of its width. Sides more than 8 degrees out of
   parallel that run together into a point have no width, because it would only tell how near to the point the place is.
