@@ -677,3 +677,53 @@ fn a_split_plane_also_stops_at_routed_edges() {
     assert_eq!(coats(&copper, [4.1, 4.3]).len(), 0);
     assert_eq!(coats(&copper, [12.1, 4.3]).len(), 0);
 }
+
+/// PV-DRAW-5.5: where edges of the coat nearly touch, its triangles still do not lie over each other.
+#[test]
+fn the_coat_of_a_tight_curve_is_laid_once() {
+    use ecad_model::board::Graphic;
+    use ecad_model::geometry::Stroke;
+    use i_overlay::core::fill_rule::FillRule;
+    use i_overlay::float::simplify::SimplifyShape;
+    let at = Point::from_mm;
+    let points = [
+        at(92.642_617, 68.608_789),
+        at(89.978_307, 68.142_947),
+        at(100.030_687, 63.005_019),
+        at(84.703_24, 72.002_317),
+    ];
+    let stroke = Stroke {
+        width: mm(0.703_088),
+        ..Stroke::default()
+    };
+    let board = Board {
+        copper_layer_count: 2,
+        graphics: vec![Graphic::new(
+            Layer::TOP_COPPER,
+            Shape::Bezier { points },
+            stroke,
+        )],
+        ..Board::default()
+    };
+    let drawing = board_drawing(&board, &BoardOptions::default());
+    let mesh = Mesh2::board_layer(drawing.layer("top_copper").unwrap());
+    let corners = |t: &[u32; 3]| {
+        t.map(|i| mesh.positions[i as usize].map(f64::from))
+            .to_vec()
+    };
+    let triangles = mesh.indices.as_chunks::<3>().0.iter().map(corners);
+    let signed = |ring: &Vec<[f64; 2]>| ecad_model::plane2d::ring_area(ring);
+    let triangles: Vec<Vec<[f64; 2]>> = triangles
+        .map(|mut t| {
+            if signed(&t) < 0.0 {
+                t.reverse();
+            }
+            t
+        })
+        .collect();
+    let laid: f64 = triangles.iter().map(signed).sum();
+    let covered = triangles.simplify_shape(FillRule::Positive);
+    let covered: f64 = covered.iter().flatten().map(signed).sum();
+    assert!(covered > 5.0);
+    assert!((laid - covered).abs() < 1e-3, "{laid} on {covered}");
+}

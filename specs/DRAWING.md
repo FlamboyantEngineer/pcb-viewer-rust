@@ -188,6 +188,10 @@ Sources: `crates/ecad-draw/src/`. Tests: `crates/ecad-draw/tests/`, mainly `draw
   has.
 - **5.4** The mesh of a layer takes a stroke as one area where its pen is much wider than its chords are long, so that
   a curve with a very wide pen does not hold up the view. The area is the same.
+- **5.5** The triangles of one coat do not lie over each other by more than the rounding of their corners, so that
+  translucent ink has one shade: an area is divided in double precision, and the corners are rounded to single precision after it.
+- **5.6** An area with more than 512 holes is cut in parts before it is divided into triangles, in 2D and in 3D alike
+  (`tess::triangulated`), since the time for one part rises faster than the number of its holes. The area is the same.
 
 ## PV-DRAW-6 Line endings
 
