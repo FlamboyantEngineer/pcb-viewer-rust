@@ -85,11 +85,15 @@ fn ring(contour: &Contour, tolerance: f64) -> Vec<Xy> {
     )
 }
 
-/// The path of a round pen from one point to the next.
+/// The path of a round pen from one point to the next. It is as wide as the pen and has the area of its round ends.
 fn stadium(a: Point, b: Point, width: Coord, tolerance: f64) -> Vec<Xy> {
     let radius = width as f64 / 2.0;
     let n = chords(radius, 180.0, tolerance);
     let r = radius / 1e6;
+    // The corners at the sides keep the width. Those between them lie a hair beyond the circle, so that the half polygon,
+    // whose area is s r (2 x + (n - 2) x²) / 2 with x the radius of these and s the sine of a step, is half the circle.
+    let (chords, turn) = (n as f64 - 2.0, std::f64::consts::PI);
+    let beyond = ((1.0 + chords * turn / (turn / n as f64).sin()).sqrt() - 1.0) / chords;
     let along = ((b.y - a.y) as f64).atan2((b.x - a.x) as f64);
     let ends = [
         (millimetres(b), along - std::f64::consts::FRAC_PI_2),
@@ -98,7 +102,8 @@ fn stadium(a: Point, b: Point, width: Coord, tolerance: f64) -> Vec<Xy> {
     ends.into_iter()
         .flat_map(|([x, y], from)| {
             (0..=n).map(move |i| {
-                let (sin, cos) = (from + std::f64::consts::PI * i as f64 / n as f64).sin_cos();
+                let (sin, cos) = (from + turn * i as f64 / n as f64).sin_cos();
+                let r = if i == 0 || i == n { r } else { r * beyond };
                 [x + r * cos, y + r * sin]
             })
         })
@@ -458,9 +463,9 @@ impl Region {
 
     /// The length of the boundary of a [merged](Region::merged) region, millimetres.
     pub fn perimeter(&self) -> f64 {
-        self.edges()
-            .map(|[a, b]| (b[0] - a[0]).hypot(b[1] - a[1]))
-            .sum()
+        let lengths = self.edges().map(|[a, b]| (b[0] - a[0]).hypot(b[1] - a[1]));
+        // An empty sum of floats is -0.
+        lengths.fold(0.0, |sum, length| sum + length)
     }
 
     /// `[min x, min y, max x, max y]`, millimetres. The minimum is above the maximum for an empty region.
@@ -480,6 +485,36 @@ impl Region {
     pub fn contains(&self, p: Xy) -> bool {
         let edges = self.edges();
         edges.fold(false, |inside, edge| inside ^ crosses_right_of(edge, p))
+    }
+
+    /// The middles of the parts into which the edges cut a way between two places. Each part is inside or outside as a
+    /// whole. Parts that are only rounding are left out.
+    pub fn along_way(&self, [from, to]: [Xy; 2]) -> Vec<Xy> {
+        /// A part of a way where an edge lies on its end, millimetres.
+        const ROUNDING: f64 = 5e-6;
+        let d = [to[0] - from[0], to[1] - from[1]];
+        let long = d[0].hypot(d[1]);
+        // How far along the way and how far beside it a place is.
+        let seen = |p: Xy| {
+            let v = [p[0] - from[0], p[1] - from[1]];
+            let [along, beside] = [v[0] * d[0] + v[1] * d[1], d[0] * v[1] - d[1] * v[0]];
+            [along / long, beside / long]
+        };
+        let crossing = |[a, b]: [Xy; 2]| {
+            let [a, b] = [seen(a), seen(b)];
+            let is_crossed = (a[1] > 0.0) != (b[1] > 0.0);
+            let at = a[0] - a[1] * (b[0] - a[0]) / (b[1] - a[1]);
+            (is_crossed && (0.0..=long).contains(&at)).then_some(at)
+        };
+        let mut cuts: Vec<f64> = self.edges().filter_map(crossing).collect();
+        cuts.extend([0.0, long]);
+        cuts.sort_by(f64::total_cmp);
+        let parts = cuts.array_windows::<2>().filter(|[a, b]| b - a > ROUNDING);
+        let middle = |&[a, b]: &[f64; 2]| {
+            let t = f64::midpoint(a, b) / long;
+            [from[0] + d[0] * t, from[1] + d[1] * t]
+        };
+        parts.map(middle).collect()
     }
 
     /// The centre of area of a [merged](Region::merged) region, millimetres. `None` without an area.

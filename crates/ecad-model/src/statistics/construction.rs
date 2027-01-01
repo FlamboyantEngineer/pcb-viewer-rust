@@ -10,7 +10,7 @@ use super::{DetailOptions, Measurements, Provenance, percent};
 use crate::Diagnostic;
 use crate::geometry::Coord;
 use crate::layer::{Side, StackEntry, StackMaterial};
-use crate::stackup::{DielectricKind, same_material};
+use crate::stackup::{DielectricKind, same_material, total_thickness};
 
 /// The thicknesses of the layers of one kind.
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
@@ -333,7 +333,7 @@ fn stack_statistics(rows: &[Row<'_>]) -> StackStatistics {
     let estimated = total(put).filter(|_| gaps == 0 && solid().any(|r| r.is_assumed));
     let millimetres = |t: Coord| t as f64 / 1e6;
     let coatings = || rows.iter().filter(|r| is_coating(r.entry.material));
-    let coated: Coord = coatings().filter_map(|r| r.thickness).sum();
+    let coated = total_thickness(coatings().filter_map(|r| r.thickness));
 
     let is_foil = |r: &Row<'_>| r.entry.material == StackMaterial::Copper;
     let first = rows.iter().position(is_foil);

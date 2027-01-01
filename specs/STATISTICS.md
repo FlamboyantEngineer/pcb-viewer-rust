@@ -31,7 +31,8 @@ A figure that the source does not give is `None`, never 0.
   | `model.statistics.inverted-layer` | A mask or silkscreen drawn the other way round on a board without an outline. It is `None` |
   | `model.statistics.line-style` | A dashed line, which counts as a continuous one, or the figures at the ends of a line |
 
-- **1.7** An area of the board with a stack of its own that lacks a layer has no copper and no board on that layer.
+- **1.7** An area of the board with a stack of its own that lacks a layer has no copper and no board on that layer, also
+  on a board without an outline.
 - **1.8** Each `Surface` has the covered area and its inverse, `uncovered_mm2`: the rest of the face it lies on. For copper
   the face is the drilled board; for mask, exposed copper and silkscreen it also has the mask that spans holes. With
   `subtract_holes` off it is the board. The inverse is `None` without an outline.
@@ -43,7 +44,8 @@ A figure that the source does not give is `None`, never 0.
 - **2.1** The openings of a solder mask are the graphics on its layer with those of pads and vias. The mask is the rest of
   the board.
 - **2.2** Exposed copper is the outer copper, less the holes, inside the openings. It includes open vias and
-  copper that a drawing opens, not only pads.
+  copper that a drawing opens, not only pads. It is `None` where the copper is (1.5), and 0 on a side without a copper
+  layer.
 - **2.3** Mask spans a plated hole that no opening shows, and a hole that is filled, plugged or covered. It does not span
   an unplated hole.
 - **2.4** `StatisticsOptions::inverted` names mask and silkscreen layers that are drawn the other way round. Without an
@@ -98,7 +100,8 @@ A figure that the source does not give is `None`, never 0.
   layers, else the declared one (19.7), else an estimate (5.4). `ThicknessSource` says which: `Stackup`, `Board` or
   `Assumed`. An estimate and a sum that lacks a layer are `Assumed`, also where the reader put them in
   `Board::thickness`. A solder mask without a thickness is left out and counted in `layers_without_thickness`, and so is
-  one whose thickness the reader put. That puts no doubt on the structural layers.
+  one whose thickness the reader put. That puts no doubt on the structural layers. Every sum of thicknesses is bounded as
+  that of `Stackup::thickness`, whatever a file says of a layer.
 - **5.2** `build` lists the layers from top to bottom with thickness, material and figures. Copper beside a core is
   `CladCopper`; other copper is `Foil`. A dielectric is a `Core` or a `Prepreg` when the source says so, else
   `Dielectric`. The build is shown as the model has it, and `BuildLayer::thickness_provenance` tells the thicknesses
@@ -114,7 +117,9 @@ A figure that the source does not give is `None`, never 0.
   value, assumed, and `estimate` is `None`.
 - **5.6** Two copper layers that follow each other in the stack-up with no dielectric, film or cover between them show that
   the source leaves one out. `missing_dielectrics` counts these places. The stack-up is then not complete, so its sum is
-  `partial` and not `stackup`. Two rows of one copper layer, such as a foil and its plating, lack nothing.
+  `partial` and not `stackup`. Two rows of one copper layer, such as a foil and its plating, lack nothing. They are
+  one layer with the sum of their thicknesses: for the depth of a hole (13.6), the moment (12.9), the copper of a net (22.3)
+  and what lies on and beside it (21.4, 21.10).
 
 ## PV-STAT-6 Saved
 

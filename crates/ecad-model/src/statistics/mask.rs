@@ -170,11 +170,12 @@ fn of_side(
     let sampled = out.web_widths.narrowest_um.as_ref().map(|l| l.value);
     if let Some(nearest) = nearest.filter(|n| sampled.is_none_or(|s| n.value < s)) {
         let ends = [millimetres(nearest.from), millimetres(nearest.to)];
-        let middle = [0, 1].map(|k| f64::midpoint(ends[0][k], ends[1][k]));
-        // Nothing is a web that a cut-out or a hole interrupts.
-        let is_mask = match measured.mask_area(side) {
-            Some(mask) => mask.contains(middle),
-            None => !measured.unspanned_holes(side).merged().contains(middle),
+        // Nothing is a web that a cut-out or a hole interrupts, wherever on the way it lies.
+        let is_mask = if let Some(mask) = measured.mask_area(side) {
+            mask.along_way(ends).iter().all(|&p| mask.contains(p))
+        } else {
+            let holes = measured.unspanned_holes(side).merged();
+            !holes.along_way(ends).iter().any(|&p| holes.contains(p))
         };
         if is_mask {
             // Further away than the reach, an opening can still have a narrower web between two of its own edges.

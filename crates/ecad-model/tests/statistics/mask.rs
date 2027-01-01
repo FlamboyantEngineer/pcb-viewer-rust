@@ -109,6 +109,14 @@ fn a_gap_without_mask_is_no_web() {
     assert_eq!(s.web_widths.narrowest_um, None);
     assert_eq!(s.web_widths.spread_um, None);
 
+    // It can lie nearer to one of the two, or start at the opening.
+    for x in [3.0, 3.05, 3.1, 3.6, 3.7] {
+        b.cutouts = vec![rect(x, 1.0, 0.3, 3.0)];
+        assert_eq!(top(&b).web_widths.narrowest_um, None, "cut-out at {x}");
+    }
+    b.cutouts = vec![rect(3.1, 5.0, 0.3, 3.0)];
+    measured(top(&b).web_widths.narrowest_um.as_ref(), 1000.0);
+
     b.cutouts.clear();
     b.holes.push(hole(
         at(3.5, 2.5),

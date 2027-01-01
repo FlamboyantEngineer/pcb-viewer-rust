@@ -5,11 +5,12 @@ use serde::{Deserialize, Serialize};
 
 use super::area::{Region, Xy, point};
 use super::measure::note;
+use super::solids::{is_row_of, missing_dielectrics};
 use super::windows::Windows;
 use super::{DetailOptions, Distribution, Located, Measurements, percent};
 use crate::Diagnostic;
 use crate::geometry::{BBox, Point};
-use crate::layer::{Layer, StackMaterial};
+use crate::layer::Layer;
 
 /// Values of square windows side by side over the board. The field that holds it names the unit.
 #[derive(Debug, Clone, PartialEq, Default)]
@@ -347,24 +348,26 @@ fn weights(
     }
     let entries = source.stackup.iter().enumerate();
     let (places, body): (Vec<_>, Vec<_>) = entries.filter(|(_, e)| e.material.structural()).unzip();
-    let is_known = places.iter().all(|&i| measured.thickness_of(i).is_some());
+    let is_known = places.iter().all(|&i| measured.thickness_of(i).is_some())
+        && missing_dielectrics(&source.stackup) == 0;
     let millimetres = |t: i64| t as f64 / 1e6;
     let whole: f64 = body.iter().map(|e| millimetres(e.thickness)).sum();
     let weight = |&layer: &Layer| {
-        let is_foil = |e: &&crate::layer::StackEntry| {
-            e.material == StackMaterial::Copper && e.layer == Some(layer)
-        };
-        let at = body.iter().position(is_foil)?;
-        let above: f64 = body.iter().take(at).map(|e| millimetres(e.thickness)).sum();
-        let thickness = body.get(at).map(|e| millimetres(e.thickness))?;
-        Some(thickness * (whole / 2.0 - above - thickness / 2.0))
+        let mut height = whole / 2.0;
+        let rows = body.iter().filter_map(|e| {
+            let thickness = millimetres(e.thickness);
+            let middle = height - thickness / 2.0;
+            height -= thickness;
+            is_row_of(e, layer).then_some(thickness * middle)
+        });
+        rows.reduce(|a, b| a + b)
     };
     let weights = layers.iter().map(weight).collect();
     let weights: Option<Vec<f64>> = if is_known { weights } else { None };
     if weights.is_none() {
         notes.push(note(
             "moment-thickness",
-            "The source does not give the thickness of every layer, so the moment of the copper about the middle of the \
+            "The source does not give every layer with its thickness, so the moment of the copper about the middle of the \
              stack-up is unknown.",
         ));
     }

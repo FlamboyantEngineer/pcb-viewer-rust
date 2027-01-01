@@ -226,11 +226,17 @@ impl<'a> Measurements<'a> {
 
     /// The board where `layer` exists: areas with a stack of their own may lack it.
     pub(super) fn board_on(&self, layer: Layer) -> Option<Region> {
+        let board = self.board.clone()?;
+        Some(board.less(&self.absent(layer)))
+    }
+
+    /// Where an area with a stack of its own lacks `layer`.
+    fn absent(&self, layer: Layer) -> Region {
         let mut absent = Region::default();
         for region in self.without(layer) {
             absent.add(Region::polygon(&region.polygon, self.options.tolerance));
         }
-        self.board.clone().map(|b| b.less(&absent))
+        absent
     }
 
     /// The areas with a stack of their own that lack `layer`.
@@ -470,7 +476,7 @@ impl<'a> Measurements<'a> {
         let holes = self.holes(|b| b.opens(layer));
         let metal = match board {
             Some(board) => metal.within(&board),
-            None => metal,
+            None => metal.less(&self.absent(layer)),
         };
         Some(metal.less(&holes).merged())
     }
@@ -579,13 +585,14 @@ impl<'a> Measurements<'a> {
                 .add(feature.region.clone());
         }
         let board = self.board_on(layer);
+        let absent = self.absent(layer);
         let holes = Pieces::of(&self.holes(|b| b.opens(layer)));
         for region in nets.values_mut() {
             let near = holes.gathered(region.bounds());
             let whole = std::mem::take(region);
             let inside = match &board {
                 Some(board) => whole.within(board),
-                None => whole,
+                None => whole.less(&absent),
             };
             *region = inside.less(&near).merged();
         }
@@ -796,11 +803,13 @@ impl<'a> Measurements<'a> {
         self.holes(|b| bare(b) && b.protection.is_none())
     }
 
-    /// The finished copper that no solder mask covers, without overlaps. `None` when the source has no mask there.
+    /// The finished copper that no solder mask covers, without overlaps. `None` when the source has no mask there, and when
+    /// the copper is unknown. A side without a copper layer shows none.
     pub(super) fn exposed(&self, side: Side) -> Option<&Region> {
         let measure = || {
-            let none = Region::default();
-            let metal = self.copper_area(Layer::outer_copper(side)).unwrap_or(&none);
+            let layer = Layer::outer_copper(side);
+            let none = (!self.layers.contains_key(&layer)).then(Region::default);
+            let metal = self.copper_area(layer).or(none.as_ref())?;
             self.unmasked_face(side).map(|open| metal.within(&open))
         };
         self.exposed[side as usize].get_or_init(measure).as_ref()

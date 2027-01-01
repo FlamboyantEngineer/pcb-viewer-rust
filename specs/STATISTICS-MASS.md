@@ -14,7 +14,7 @@ Tests: `crates/ecad-model/tests/statistics/mass.rs` and those in `solids.rs`.
   that pass it. That of a solder mask is PV-STAT-2.1 and 2.3, and that of a coverlay is the same where a solder mask layer
   has its openings. A mask has its thickness everywhere: what lies in the step beside a track does not count. An area with
   a stack of its own counts with its own layers, in rows with `stack_region`, and the stack of the board counts with the
-  rest. A thickness that the reader filled in (`FabricationData::assumed_layers`) is unknown.
+  rest, so each place counts once, also without an outline. Of areas that overlap the first one has the place. A thickness that the reader filled in (`FabricationData::assumed_layers`) is unknown.
 - **21.2** The body of the board is its copper, dielectrics, bonding films, stiffeners, solder mask and coverlay, with what
   closes its holes. The totals of the body are the structural subtotal: `volume_mm3`, `whole`, `heat_capacity_j_k`, the
   known parts of these, and the shares. Silkscreen and surface finish are not in it, as in PV-STAT-5.1. They have a row with
@@ -52,7 +52,8 @@ Tests: `crates/ecad-model/tests/statistics/mass.rs` and those in `solids.rs`.
   `StackEntry::known_material`, and `gap_fill` that of the prepreg beside it. `density_source` marks such figures as
   `typical`, and `is_estimated` a result with one. A surface finish has a rule of its own (21.17). A specific heat is one that the source gives by its own name in
   `MaterialProperties::other`, with `specificheat` in the name and a value in J/(g·K), J/(kg·K) or kJ/(kg·K), where °C can
-  stand for K. A number without a unit is not used. Copper without one has 0.385 J/(g·K). There are no published
+  stand for K. A number without a unit is not used, nor is one with a separator, such as `1,100`, which can mean two
+  values. Copper without one has 0.385 J/(g·K). There are no published
   specific heats to fall back on.
 - **21.6** `volume_mm3` and `whole` are known only when every part of the body is: `whole` needs all volumes and
   densities. `known_volume_mm3` and `known` always have the sum of the known parts. `MassTotals::known_is_estimated`

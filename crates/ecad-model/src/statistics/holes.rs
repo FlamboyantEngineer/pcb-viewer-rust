@@ -8,7 +8,7 @@ use super::boxes::bounds_of;
 use super::coincident::{HoleConflicts, basis_of};
 use super::edges::{Edges, Grid};
 use super::figures::LocalPeak;
-use super::solids::missing_dielectrics;
+use super::solids::{is_row_of, missing_dielectrics, thickness_in};
 use super::windows::{has_enough_board, sizes};
 use super::{DetailOptions, DrillCount, HolesToPlug, Measurements, PlugHole, Provenance};
 use crate::Owner;
@@ -16,7 +16,7 @@ use crate::board::{Board, Drill, NetId, StackRegion, ViaProtection};
 use crate::fabrication::{DiameterBasis, Evidence, HoleFunction, HoleRecord};
 use crate::geometry::{Contour, Coord, PathSegment, Point};
 use crate::layer::{Layer, LayerSpan, StackEntry, StackMaterial};
-use crate::stackup::ViaKind;
+use crate::stackup::{ViaKind, total_thickness};
 
 /// One hole of a pad, a via or the board itself.
 pub(super) struct Bore {
@@ -305,24 +305,24 @@ pub(super) fn rows_by<T, K: Ord>(
 }
 
 /// The depth from the outer face of the first copper layer of a span to that of the last, over the layers of a stack.
-/// `thickness` gives that of a layer by its place in the list, and `None` where it is unknown.
+/// `thickness` gives that of a layer by its place in the list, and `None` where it is unknown. A layer can have several
+/// rows, such as a foil and its plating, and all of them count.
 fn depth_in_stack(
     stack: &[StackEntry],
     span: LayerSpan,
     thickness: impl Fn(usize) -> Option<Coord>,
 ) -> Option<Coord> {
-    let foil = |layer| {
-        let is_foil =
-            |e: &StackEntry| e.material == StackMaterial::Copper && e.layer == Some(layer);
-        stack.iter().position(is_foil)
-    };
-    let (a, b) = (foil(span.from)?, foil(span.to)?);
-    if missing_dielectrics(stack.get(a.min(b)..=a.max(b))?) > 0 {
+    let first = |layer| stack.iter().position(|e| is_row_of(e, layer));
+    let last = |layer| stack.iter().rposition(|e| is_row_of(e, layer));
+    let top = first(span.from)?.min(first(span.to)?);
+    let bottom = last(span.from)?.max(last(span.to)?);
+    if missing_dielectrics(stack.get(top..=bottom)?) > 0 {
         return None;
     }
-    let between = stack.iter().enumerate().take(a.max(b) + 1).skip(a.min(b));
+    let between = stack.iter().enumerate().take(bottom + 1).skip(top);
     let body = between.filter(|(_, e)| e.material.structural());
-    body.map(|(i, _)| thickness(i)).sum()
+    let body: Option<Vec<Coord>> = body.map(|(i, _)| thickness(i)).collect();
+    body.map(total_thickness)
 }
 
 /// The depth of a hole in an area with a stack of its own. It goes through the copper layers of its span that the area
@@ -337,10 +337,7 @@ fn depth_in_region(region: &StackRegion, span: LayerSpan) -> Option<Coord> {
         layers.filter(|&l| span.contains(l))
     };
     let (from, to) = (passed().min()?, passed().max()?);
-    let thickness = |i: usize| {
-        let entry = region.layers.get(i)?;
-        Some(entry.thickness).filter(|&t| t > 0)
-    };
+    let thickness = |i: usize| thickness_in(region, i);
     let depth = || depth_in_stack(&region.layers, LayerSpan { from, to }, thickness);
     (from != to || span.from == span.to).then(depth).flatten()
 }
@@ -820,6 +817,13 @@ pub(super) fn known_sum(values: impl IntoIterator<Item = Option<f64>>) -> Option
     values.into_iter().reduce(|a, b| a + b)
 }
 
+/// The sum of some values: 0 without values, `None` when one of them is unknown.
+pub(super) fn full_sum(values: impl IntoIterator<Item = Option<f64>>) -> Option<f64> {
+    // An empty sum of floats is -0.
+    let mut values = values.into_iter();
+    values.try_fold(0.0, |sum, v| Some(sum + v?))
+}
+
 /// The sum of what is known, or `None` when it is 0 and something is unknown: no part of it is then known.
 pub(super) fn told_sum(values: impl IntoIterator<Item = Option<f64>>) -> Option<f64> {
     let values: Vec<Option<f64>> = values.into_iter().collect();
@@ -862,7 +866,7 @@ pub(super) fn to_plug(measured: &Measurements<'_>) -> Option<HolesToPlug> {
         .map(|h| h.volume_mm3.filter(|_| !is_estimate(&h)));
     let estimates = holes.iter().filter(is_estimate);
     Some(HolesToPlug {
-        volume_mm3: holes.iter().map(|h| h.volume_mm3).sum(),
+        volume_mm3: full_sum(holes.iter().map(|h| h.volume_mm3)),
         provenance: weakest.fold(Provenance::Stated, Provenance::and),
         known_volume_mm3: known_sum(sourced),
         estimated_volume_mm3: estimates.filter_map(|h| h.volume_mm3).reduce(|a, b| a + b),

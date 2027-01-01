@@ -23,6 +23,16 @@ use crate::board::{Board, Plating, Via, ViaProtection};
 use crate::geometry::{Color, Coord};
 use crate::layer::{Layer, LayerSpan, Side, StackEntry, StackMaterial};
 
+/// The sum of some thicknesses, bounded by [`Coord`]: a file can give one near the end of that range.
+#[cfg(feature = "statistics")]
+pub(crate) fn total_thickness(thicknesses: impl IntoIterator<Item = Coord>) -> Coord {
+    bounded(thicknesses.into_iter().map(i128::from).sum())
+}
+
+fn bounded(sum: i128) -> Coord {
+    sum.clamp(i128::from(Coord::MIN), i128::from(Coord::MAX)) as Coord
+}
+
 /// How a dielectric layer comes to the press.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 #[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
@@ -903,8 +913,7 @@ impl Stackup {
 
     /// The finished thickness, counted as [`Board::thickness`] and bounded by [`Coord`].
     pub fn thickness(&self) -> Coord {
-        self.total_thickness()
-            .clamp(i128::from(Coord::MIN), i128::from(Coord::MAX)) as Coord
+        bounded(self.total_thickness())
     }
 
     // An edit can add layers and thin another one by the same amount. Keep
