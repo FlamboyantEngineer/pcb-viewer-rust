@@ -159,7 +159,7 @@ Sources: `crates/ecad-draw/src/`. Tests: `crates/ecad-draw/tests/`, mainly `draw
   icon of a stack and the count.
 - **3.15** A probe of a circuit simulation (PV-SCH-7.5) is a flag whose tip is on its point, with the sign of what it
   measures (`V`, `I`, `P`, `V+`, `V-`) inside and its name and value beside it. It has its own colour, or blue for
-  voltages, red for currents and violet for powers. An inactive one is faded. Its owner is `Owner::Probe`.
+  voltages, red for currents and violet for powers. An inactive one is faded toward the paper of its sheet. Its owner is `Owner::Probe`.
 
 ## PV-DRAW-4 Picking
 
