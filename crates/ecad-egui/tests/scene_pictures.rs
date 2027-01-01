@@ -9,13 +9,14 @@ mod screen;
 use std::collections::BTreeSet;
 use std::sync::Arc;
 
+use ecad_egui::field::{FieldLayer, ResultSurface, SurfaceSamples};
 use ecad_egui::material::{Assignment, MaterialMap};
 use ecad_egui::scene3d::{
     HighlightedMesh, HighlightedSurface, MeshHighlight, MeshId, Scene3dData, Scene3dView,
     ViewPreset,
 };
 use ecad_egui::{Clip, InstanceLook, Projection};
-use ecad_field::{Plane, Transform};
+use ecad_field::{ColorScale, FieldInfo, Plane, Samples, Transform};
 use ecad_model::Board;
 use ecad_model::board::Track;
 use ecad_model::geometry::{Color, Contour, Shape, mm};
@@ -581,6 +582,117 @@ fn red_pixels(screen: &mut Screen, view: &mut Scene3dView) -> usize {
     let picture = screen.picture(view, &BTreeSet::new());
     let red = picture.0.iter().filter(|[r, g, _]| *r > 90 && *g < 40);
     red.count()
+}
+
+/// PV-V3D-4.18, PV-V3D-10.2: the layers of a board lie micrometres apart. None of them may show its tint through
+/// the one above it, which would do so in patches that change with the camera.
+#[test]
+fn a_tint_on_a_board_is_as_strong_far_away_as_near() {
+    for api in [Api::Desktop, Api::Embedded] {
+        let Some(mut screen) = Screen::new(api) else {
+            return;
+        };
+        let board = Board {
+            thickness: mm(1.6),
+            copper_layer_count: 2,
+            outlines: vec![Contour::rect(
+                fixture::p(0.0, 0.0),
+                fixture::p(200.0, 150.0),
+            )],
+            ..Board::default()
+        };
+        let data = Scene3dData::build(&board, &SceneOptions::default(), &mut NoModels);
+        let all: Vec<_> = (data.meshes.iter())
+            .map(|m| (m.id, Arc::clone(&m.indices)))
+            .collect();
+        let mut view = view_of(data);
+        let mut camera = view.camera;
+        (camera.yaw, camera.pitch) = (-90.0, 35.0);
+        let look = HighlightedMesh {
+            color: egui::Color32::RED,
+            presence: 0.5,
+        };
+        // Whole meshes, and the same triangles as faces.
+        for as_faces in [false, true] {
+            for distance in [150.0_f32, 250.0, 400.0, 800.0] {
+                camera.distance = distance;
+                let mut picture = |tinted: &[(MeshId, Arc<[u32]>)]| {
+                    view.restore_camera(camera);
+                    let surfaces = tinted.iter().map(|(mesh, triangles)| HighlightedSurface {
+                        mesh: *mesh,
+                        triangles: as_faces.then(|| Arc::clone(triangles)),
+                        look,
+                    });
+                    view.set_highlight(Some(Arc::new(MeshHighlight {
+                        surfaces: surfaces.collect(),
+                        ..MeshHighlight::default()
+                    })));
+                    let picture = screen.picture(&mut view, &BTreeSet::new());
+                    (picture, view.project(camera.target).unwrap())
+                };
+                let (bare, at) = picture(&[]);
+                let (lit, _) = picture(&all);
+                let near = |p: &screen::Picture| p.around(at, 40);
+                // Half of what the mask has of green is left where one tint lies on it, and a quarter under two.
+                let uneven = near(&bare).into_iter().zip(near(&lit)).filter(|(b, l)| {
+                    let left = f32::from(l[1]) / f32::from(b[1]).max(1.0);
+                    !(0.45..0.75).contains(&left)
+                });
+                let uneven = uneven.count();
+                assert_eq!(uneven, 0, "{api:?}, {distance} mm, faces: {as_faces}");
+            }
+        }
+    }
+}
+
+/// PV-V3D-10.3: a light lies over the values of a field, those of the mesh itself and those on a surface of the field.
+#[test]
+fn a_light_lies_over_field_values() {
+    let Some(mut screen) = Screen::new(Api::Desktop) else {
+        return;
+    };
+    let data = block("block", [-5.0; 3], [5.0; 3], GRAY);
+    let mesh = &data.meshes[0];
+    let id = mesh.id;
+    let (corners, triangles) = (mesh.positions().collect::<Vec<_>>(), &mesh.indices);
+    let values = || Samples::new(vec![0.5; corners.len()]);
+    let layer = || {
+        let scale = ColorScale::linear(0.0, 1.0).unwrap();
+        FieldLayer::new(&data, FieldInfo::default(), scale)
+    };
+    let (mut on_mesh, mut on_own) = (layer(), layer());
+    on_mesh.on_vertices(&data, id, values()).unwrap();
+    let surface = ResultSurface {
+        name: "result",
+        positions: &corners,
+        indices: triangles,
+        transform: Transform::IDENTITY,
+        on: Some(id),
+    };
+    let samples = SurfaceSamples::Vertices(values());
+    on_own.on_surface(&data, &surface, samples).unwrap();
+    for field in [on_mesh, on_own] {
+        let mut view = view_of(data.clone());
+        view.camera.preset(ViewPreset::Top);
+        view.set_fields(vec![Arc::new(field)]);
+        for triangles in [None, Some(Arc::clone(triangles))] {
+            let mut middle = |presence| {
+                view.set_highlight(Some(Arc::new(MeshHighlight {
+                    surfaces: vec![HighlightedSurface {
+                        mesh: id,
+                        triangles: triangles.clone(),
+                        look: HighlightedMesh { presence, ..LIT },
+                    }],
+                    ..MeshHighlight::default()
+                })));
+                let picture = screen.picture(&mut view, &BTreeSet::new());
+                picture.at(view.project([0.0, 0.0, 5.0]).unwrap())
+            };
+            let (bare, lit) = (middle(0.0), middle(0.5));
+            let left = f32::from(lit[1]) / f32::from(bare[1]);
+            assert!((0.45..0.65).contains(&left), "{bare:?} {lit:?}");
+        }
+    }
 }
 
 /// PV-V3D-2.13
