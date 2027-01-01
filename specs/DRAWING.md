@@ -267,7 +267,7 @@ Sources: `crates/ecad-draw/src/`. Tests: `crates/ecad-draw/tests/`, mainly `draw
   neither corners nor middles. The edge of the substrate counts too. Hidden layers, texts, pictures, the dashes of
   keep-outs and missing connections do not.
 - **10.2** `Drawing::object_at` gives the object under a point: of several one on the layer that the host prefers, then
-  a pad, a via or a hole before the track that ends in it, then the smallest, then the one in front. A pad that is only
+  a pad, a via or a hole before the track that ends in it, the copper of a pad or a via before its drill, then the smallest, then the one in front. A pad that is only
   on the far side goes before what is on its own layer and not before what lies over it. The tolerance only helps with
   what is thinner than it. All items of a pad, via, track, zone, hole or graphic on a layer are one object, and so is the edge of the board with its cut-outs (`BOARD_EDGE`). The artwork of a
   component is taken item by item.

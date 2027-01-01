@@ -185,8 +185,8 @@ The same schemes in the 3D view (PV-V3D-3.2):
   parts along X and Y, without a sign. The value is shown before the last click. The click puts the dimension on the picture and
   `ViewEvents::measured` has its number.
 - **6.4** `Ruler::Clearance` is the least distance between two objects (PV-DRAW-10.3), with `≈` before it where curves make it
-  less sure. What touches or overlaps has 0 and says so. The second object is looked for on the layer of the first one before others, the
-  first on the active layer.
+  less sure. What touches or overlaps has 0 and says so. The second object is looked for on the layer of the first one before others, unless
+  that is a hole, and the first on the active layer.
 - **6.5** Escape or a change of ruler drops what was picked first. Without a first pick the Escape key is left to the host. Turning measuring off keeps the
   dimensions. `remove_dimension` and `clear_dimensions` take them away.
 - **6.6** Dimensions stay when the board is turned over. In another drawing those stay whose ends or objects are where they were,

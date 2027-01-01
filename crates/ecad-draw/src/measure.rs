@@ -177,6 +177,11 @@ fn is_land(layer: &DrawLayer, item: &Item) -> bool {
         )
 }
 
+/// Whether an item is the drill of a pad or a via. Inside it the copper of its owner is meant, where that is shown.
+fn is_drill_of_land(layer: &DrawLayer, item: &Item) -> bool {
+    layer.kind == LayerKind::Drill && matches!(item.owner, Some(Owner::Pad(_) | Owner::Via(_)))
+}
+
 /// How far beside an item a point still means it: enough for one that is thinner than `tolerance` on both
 /// sides, and nothing for one that is wide enough to be pointed at.
 fn leeway(item: &Item, around: &Bounds, tolerance: f32) -> f32 {
@@ -663,7 +668,7 @@ impl Drawing {
     }
 
     /// The object under `p`, within `tolerance` millimetres: of several one on the layer `prefer`, then a pad, a
-    /// via or a hole, then the smallest, then the one in front. A pad that is only on the side away from the viewer goes
+    /// via or a hole, and its copper before its drill, then the smallest, then the one in front. A pad that is only on the side away from the viewer goes
     /// before the tracks of its own layer and no others. `bounds` are those of [`Drawing::item_bounds`].
     pub fn object_at(
         &self,
@@ -673,7 +678,7 @@ impl Drawing {
         prefer: Option<&str>,
         visible: &dyn Fn(&DrawLayer) -> bool,
     ) -> Option<Object> {
-        let mut best: Option<((bool, bool, f32), Object)> = None;
+        let mut best: Option<((bool, bool, bool, f32), Object)> = None;
         let is_edge = (self.board_edge()).any(|ring| dist_to_polyline(ring, true, p) <= tolerance);
         for (layer, boxes) in self.layers.iter().zip(&bounds.0).rev() {
             // The lines that the edge was made from say no more than the edge as a whole.
@@ -705,9 +710,15 @@ impl Drawing {
             let Some(((is_other, area), index)) = here else {
                 continue;
             };
-            let owner = layer.items[index].owner;
+            let item = &layer.items[index];
+            let owner = item.owner;
             let is_behind = owner.is_some_and(|o| self.targets.opposite.contains(&o));
-            let key = (is_elsewhere, is_other || is_behind, area);
+            let key = (
+                is_elsewhere,
+                is_other || is_behind,
+                is_drill_of_land(layer, item),
+                area,
+            );
             if best.as_ref().is_none_or(|(before, _)| key < *before) {
                 best = Some((key, layer.object(index, owner)));
             }

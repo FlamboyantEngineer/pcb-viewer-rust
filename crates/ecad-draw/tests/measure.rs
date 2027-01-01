@@ -239,8 +239,8 @@ fn the_smallest_object_is_found_and_the_layer_of_the_first_goes_before() {
     let d = drawing();
     let owner = |p, prefer| at(&d, p, prefer).owner;
     assert_eq!(owner([5.2, 5.5], None), Some(Owner::Pad(0)));
-    // The hole of the via, and the ring around it.
-    assert_eq!(at(&d, [15.0, 5.0], None).layer, "holes");
+    // In the hole of the via, and on the ring around it.
+    assert_eq!(at(&d, [15.0, 5.0], None).layer, "top_copper");
     assert_eq!(owner([15.25, 5.0], None), Some(Owner::Via(0)));
     assert_eq!(at(&d, [15.0, 5.0], Some("top_copper")).layer, "top_copper");
     assert_eq!(owner([21.0, 13.0], None), Some(Owner::Zone(0)));
@@ -248,6 +248,45 @@ fn the_smallest_object_is_found_and_the_layer_of_the_first_goes_before() {
     let bounds = d.item_bounds();
     let empty = d.object_at(&bounds, [24.0, 14.4], 0.05, None, &|l| l.visible);
     assert_eq!(empty, None);
+}
+
+/// PV-DRAW-10.2: the copper of a pad or a via is meant in its hole too, where it is shown.
+#[test]
+fn a_land_is_found_in_its_own_hole() {
+    let drilled = |x| Pad {
+        copper: Some(LayerSpan::THROUGH),
+        drill: Some(hole(1.0)),
+        ..pad(x, PadShape::Circle, [1.7, 1.7], None)
+    };
+    let via = |x| Via::new(p(x, 5.0), mm(1.7), mm(1.0));
+    let board = Board {
+        copper_layer_count: 2,
+        pads: vec![drilled(5.0), drilled(7.54)],
+        vias: vec![via(12.0), via(14.54)],
+        holes: vec![Hole {
+            position: p(18.0, 5.0),
+            drill: hole(1.0),
+            ..Hole::default()
+        }],
+        ..Board::default()
+    };
+    let d = board_drawing(&board, &BoardOptions::default());
+    let bounds = d.item_bounds();
+    for [a, b] in [[5.0, 7.54], [12.0, 14.54]] {
+        for aside in [0.0, 0.7] {
+            let [a, b] = [a, b].map(|x| at(&d, [x + aside, 5.0], None));
+            assert_eq!(a.layer, "top_copper");
+            let gap = d.gap(&bounds, &a, &b).expect("two lands").distance;
+            assert!((gap - 0.84).abs() < 1e-3, "{gap}");
+        }
+        // The layer that is preferred, and what is left without the copper.
+        assert_eq!(at(&d, [a, 5.0], Some("holes")).layer, "holes");
+        let bare = d.object_at(&bounds, [a, 5.0], 0.05, None, &|l| {
+            l.kind != LayerKind::Copper
+        });
+        assert_eq!(bare.expect("a hole").layer, "holes");
+    }
+    assert_eq!(at(&d, [18.0, 5.0], None).owner, Some(Owner::Hole(0)));
 }
 
 /// PV-DRAW-10.2: a pad goes before the track that ends in it, as where it is selected.
@@ -324,7 +363,7 @@ fn a_via_is_on_both_sides_of_the_board() {
     // The same via on the other side is no other thing, and its hole is one.
     let again = at(&d, [15.25, 5.0], Some("bottom_copper"));
     assert_eq!(d.gap(&bounds, &via, &again), None);
-    let hole = at(&d, [15.0, 5.0], None);
+    let hole = at(&d, [15.0, 5.0], Some("holes"));
     assert_eq!(d.gap(&bounds, &via, &hole).map(|g| g.distance), Some(0.0));
 }
 

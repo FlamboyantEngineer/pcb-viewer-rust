@@ -3,6 +3,7 @@
 
 use std::fmt;
 
+use ecad_draw::board::HOLES_KEY;
 use ecad_draw::measure::{Gap, Object, Place};
 use ecad_draw::{Bounds, DrawLayer, Prim, Pt};
 use ecad_model::layer::Side;
@@ -308,7 +309,10 @@ impl DrawingView {
         let scale = self.camera.scale;
         let prefer = match (self.ruler, self.first_pick()) {
             (Ruler::Distance, _) => None,
-            (Ruler::Clearance, Some(Pick::Object(object, _))) => Some(object.layer.clone()),
+            // After a hole the copper of a pad is meant, and not its drill.
+            (Ruler::Clearance, Some(Pick::Object(object, _))) => {
+                Some(object.layer.clone()).filter(|layer| layer != HOLES_KEY)
+            }
             (Ruler::Clearance, _) => self.active_layer.clone(),
         };
         let key = (self.ruler, p, scale, visibility, prefer);
