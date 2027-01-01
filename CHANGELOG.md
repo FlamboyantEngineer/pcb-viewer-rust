@@ -30,18 +30,15 @@ No earlier public name or signature changed here, but pictures, figures and leng
 - Stack-up: a KiCad board without a saved stack-up gets `In1.Cu` and on for added copper also when its copper layers
   have names of the user. Added copper gets no name that another layer has. `Board::stack` gives mask and silkscreen
   of an assumed stack-up their names in the board.
-<<<<<<< HEAD
-- Ratsnest and copper_islands: a negative plane is parted where a split runs from edge to edge, and zones of one net
+- Ratsnest and `copper_islands`: a negative plane is parted where a split runs from edge to edge, and zones of one net
   that meet beside a split hang together. A zone of which splits leave nothing is in no island.
 - Track lengths: pads whose copper overlaps or touches are joined, so they are no longer listed as unrouted.
 - Project checks: an unconnected pin with several pads is no longer reported as NET_SPLIT.
-- Place_signal finds a pin by its number before one by its name.
-- Report::changed_after no longer names the board when a moved part takes its drawings on the board edge along.
-=======
+- `place_signal` finds a pin by its number before one by its name.
+- `Report::changed_after` no longer names the board when a moved part takes its drawings on the board edge along.
 - `DesignIndex`: a board net that has the name of one of its schematic nets keeps it and belongs to that net alone, so
   one pad on the wrong net no longer renames a whole net or joins two. Otherwise the schematic net with the most pins on
   the board net names it.
->>>>>>> origin/dev
 
 **Board statistics**
 
