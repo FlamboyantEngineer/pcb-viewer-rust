@@ -256,6 +256,38 @@ fn a_pinch_zooms_in_every_scheme() {
     }
 }
 
+/// PV-V2D-2.1: a wheel that zooms comes closer when it turns forward and goes away when it turns back, in
+/// every scheme and both views.
+#[test]
+fn the_wheel_comes_closer_when_it_turns_forward() {
+    let ctrl = Modifiers {
+        command: true,
+        ..Modifiers::CTRL
+    };
+    for kind in kinds() {
+        for scheme in NavigationScheme::ALL {
+            let mut zooms = 0;
+            for modifiers in [Modifiers::NONE, ctrl] {
+                for points in [5.0, -5.0] {
+                    let mut s = Subject::new(kind, scheme);
+                    let (flat, orbit) = s.cameras();
+                    if s.wheel(modifiers, points) != Some(Motion::Zoom) {
+                        continue;
+                    }
+                    zooms += 1;
+                    let (flat_after, orbit_after) = s.cameras();
+                    let closer = match kind {
+                        ViewKind::Drawing => flat_after.scale > flat.scale,
+                        ViewKind::Scene => orbit_after.distance < orbit.distance,
+                    };
+                    assert_eq!(closer, points > 0.0, "{scheme:?} {kind:?} {modifiers:?}");
+                }
+            }
+            assert!(zooms >= 2, "{scheme:?} {kind:?}");
+        }
+    }
+}
+
 /// PV-V2D-2: KiCad scrolls sideways with Ctrl and the wheel, as far as the wheel turned.
 #[test]
 fn ctrl_and_wheel_scroll_a_kicad_view_sideways() {

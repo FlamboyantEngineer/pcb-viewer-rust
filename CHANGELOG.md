@@ -76,6 +76,7 @@ Text on a negative plane is `Prim::Fill`, unless no font has one of its characte
 
 **The 3D view, fields and scenes**
 
+- The wheel comes closer when it turns forward, as in the 2D view. It went away before.
 - Parts highlighted with `MeshHighlight::through` are seen through others evenly: no seam and no double strength. What
   was doubled is lighter.
 - `HighlightedSurface::triangles` are not drawn while their mesh has another geometry than when they were given. Give
