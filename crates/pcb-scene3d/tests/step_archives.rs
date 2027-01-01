@@ -156,7 +156,7 @@ fn more_roots_than_files_are_refused() {
             &zip(&[("stpa.ini", ini.as_bytes()), ("PIN.stp", &pin)]),
             1 << 20,
         )
-        .map(|b| b.into_owned())
+        .map(std::borrow::Cow::into_owned)
     };
     assert_eq!(open("pin.stp"), Ok(pin.clone()));
     assert_eq!(open(&"pin.stp;".repeat(1000)), Err(ModelError::Damaged));
