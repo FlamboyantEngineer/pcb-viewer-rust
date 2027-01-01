@@ -171,7 +171,7 @@ impl Mesh2 {
                 if !slots.is_empty() {
                     covered.push(Group::new(shape.clone()));
                 }
-                mesh.fill_simple(&narrow(shape), s.color);
+                mesh.fill_simple(&shape, s.color);
             }
         }
         meshes

@@ -345,11 +345,19 @@ impl Search {
         Some(on)
     }
 
-    /// The edge of a line `half` as wide on each side of `on`, its nearest point.
-    fn rim(&mut self, on: P, half: f64) {
+    /// The edge of a line `half` as wide on each side of `on`, its nearest point. At a bend that side goes on inside
+    /// the next leg, where it is no edge.
+    fn rim(&mut self, edges: &Edges, on: P, half: f64) {
+        /// How deep in the ink a place on its edge may be, in millimetres: more than its coordinates are rounded
+        /// by, and less than is written.
+        const DEPTH: f64 = 1e-4;
         let far = distance(self.p, on);
         if half > 0.0 && far > 0.0 {
-            self.offer(Snap::Edge, along(on, less(self.p, on), half / far));
+            let at = along(on, less(self.p, on), half / far);
+            let is_inside = |i| distance(nearest_on(edges.edge(i), at), at) < half - DEPTH;
+            if !(0..edges.len()).any(is_inside) {
+                self.offer(Snap::Edge, at);
+            }
         }
     }
 
@@ -377,9 +385,10 @@ impl Search {
                 width,
                 closed,
             } => {
-                let on = self.edges(&Edges::new(points, *closed), Snap::Line);
+                let edges = Edges::new(points, *closed);
+                let on = self.edges(&edges, Snap::Line);
                 if let Some(on) = on.filter(|_| !is_outline) {
-                    self.rim(on, f64::from(*width) / 2.0);
+                    self.rim(&edges, on, f64::from(*width) / 2.0);
                 }
             }
             Prim::Fill { rings } => {

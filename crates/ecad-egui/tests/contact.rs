@@ -703,3 +703,35 @@ fn the_panel_speaks_the_language_of_the_host() {
     let texts = read(&assembly.check(&|_| false), &mut ContactPanel::default());
     assert!(texts.iter().any(|t| t.contains("open edges")), "{texts:?}");
 }
+
+/// PV-CONTACT-6.1: the bar of a list that has just become empty can be pressed.
+#[test]
+fn a_press_on_the_bar_of_a_list_that_is_gone_does_not_panic() {
+    let (_, full) = five();
+    let mut empty = full.clone();
+    empty.pairs.clear();
+    let bar = |y: f32, frames: usize| {
+        let (mut h, mut panel) = (Harness::new(), ContactPanel::default());
+        let mut long = full.clone();
+        long.pairs = (0..40).flat_map(|_| full.pairs.iter().cloned()).collect();
+        for _ in 0..3 {
+            show(&mut h, &mut panel, &long);
+        }
+        h.hover(796.0, y);
+        for _ in 0..20 {
+            show(&mut h, &mut panel, &long);
+        }
+        for _ in 0..frames {
+            show(&mut h, &mut panel, &empty);
+        }
+        h.primary(796.0, y, true);
+        let shown = show(&mut h, &mut panel, &empty);
+        assert!(!shown.events.changed);
+        assert!(!shown.texts.iter().any(|(t, _)| t.contains("Block 1 / ")));
+    };
+    for y in (60..400).step_by(10) {
+        for frames in [0, 1, 3] {
+            bar(y as f32, frames);
+        }
+    }
+}

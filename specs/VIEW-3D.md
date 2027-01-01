@@ -111,7 +111,8 @@ Sources: `scene3d.rs` and `scene3d/` in `crates/ecad-scene/src/` and in `crates/
   framed by itself.
 - **3.4** `Scene3dEvents` reports what was clicked, double-clicked or hovered as a `Hit`: the mesh, its component
   if it has one, the point in the scene and whether a cut face is there. A body without a component and the board
-  are hits too. `clicked` is `Some(None)` only for a click on empty space. A component within reach of the
+  are hits too. `clicked` is `Some(None)` only for a click on empty space. A drag ends
+  without a click, also when another button was pressed on the way. A component within reach of the
   pointer comes before the board under it. A part
   behind a shown part of the board is not picked; a fully transparent mesh never is.
   Around a field a part is picked only when its surroundings let it be seen (PV-FIELD-4.3).

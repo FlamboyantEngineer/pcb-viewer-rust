@@ -1158,3 +1158,29 @@ fn the_document_moves_what_is_locked_and_the_user_does_not() {
     let other = shown.view.restore_instance_pose(2, Pose::default());
     assert_eq!(other, Ok(()));
 }
+
+/// PV-V3D-3.4: an orbit is no click on the part where it ends, whatever else is pressed on the way.
+#[test]
+fn a_drag_with_another_button_pressed_on_the_way_picks_nothing() {
+    for other in [
+        None,
+        Some(PointerButton::Secondary),
+        Some(PointerButton::Middle),
+    ] {
+        let mut shown = Shown::new(pair());
+        let to = shown.seen([30.0, 0.0, 4.0]);
+        shown.press(to - vec2(200.0, 0.0));
+        let mut told = vec![shown.move_to(to)];
+        told.extend(other.map(|b| shown.button(to, b, true)));
+        told.push(shown.release(to));
+        told.extend(other.map(|b| shown.button(to, b, false)));
+        for events in told {
+            assert!(
+                events.clicked.is_none() && events.context.is_none(),
+                "{other:?}"
+            );
+        }
+        shown.press(to);
+        assert!(shown.release(to).clicked.is_some());
+    }
+}

@@ -36,14 +36,18 @@ const PAIR_WORK: usize = 256;
 /// overlap. Rings that only touch themselves or each other (a hole joined to the outline by
 /// a cut) count as plain and come back as `None`.
 pub fn resolve_fill(rings: &[Vec<Pt>]) -> Option<Vec<Vec<Vec<Pt>>>> {
+    resolved(rings).map(|shapes| shapes.into_iter().map(narrow).collect())
+}
+
+/// [`resolve_fill`] in double precision.
+pub(crate) fn resolved(rings: &[Vec<Pt>]) -> Option<Vec<Vec<Ring>>> {
     let usable = |r: &&Vec<Pt>| r.len() >= 3 && r.iter().flatten().all(|v| is_near(*v));
-    let wide = |r: &Vec<Pt>| -> Ring { r.iter().map(|p| p.map(f64::from)).collect() };
     let (outline, holes) = rings.split_first()?;
     if !usable(&outline) {
         return None;
     }
-    let mut rings = vec![wide(outline)];
-    rings.extend(holes.iter().filter(usable).map(wide));
+    let mut rings = vec![wide_ring(outline)];
+    rings.extend(holes.iter().filter(usable).map(|r| wide_ring(r)));
     if plain(&rings) {
         return None;
     }
@@ -81,7 +85,7 @@ pub fn resolve_fill(rings: &[Vec<Pt>]) -> Option<Vec<Vec<Vec<Pt>>>> {
     if simple && same(shapes_area(&shapes), left) {
         return None;
     }
-    Some(shapes.into_iter().map(narrow).collect())
+    Some(shapes)
 }
 
 /// A fill as primitives: the rings as they are, or the simple shapes of [`resolve_fill`].
@@ -104,6 +108,15 @@ pub(crate) fn fill_rings(rings: &[Vec<Pt>], out: &mut Vec<Ring>) {
     }
 }
 
+fn wide_ring(ring: &[Pt]) -> Ring {
+    ring.iter().map(|p| p.map(f64::from)).collect()
+}
+
+/// The rings of a fill in double precision.
+pub(crate) fn wide(rings: &[Vec<Pt>]) -> Vec<Ring> {
+    rings.iter().map(|r| wide_ring(r)).collect()
+}
+
 /// A shape in display-list coordinates.
 pub(crate) fn narrow(shape: Vec<Ring>) -> Vec<Vec<Pt>> {
     shape
@@ -121,7 +134,7 @@ fn orient(rings: &[Vec<Pt>], out: &mut Vec<Ring>) {
             }
             continue;
         }
-        let mut r: Ring = ring.iter().map(|p| p.map(f64::from)).collect();
+        let mut r = wide_ring(ring);
         if (signed_area(&r) < 0.0) == (index == 0) {
             r.reverse();
         }

@@ -24,7 +24,7 @@ use super::{
 use crate::assembly::LengthUnit;
 use crate::field::vectors::VectorProbe;
 use crate::field::{MarkProbe, Pin, Probe, ProfileMark, Surroundings};
-use crate::navigation::let_go_at;
+use crate::navigation::{drop_click_of_drag, let_go_at};
 use crate::section::SectionTool;
 
 /// What happened in the 3D view this frame.
@@ -702,7 +702,9 @@ impl Scene3dView {
         selected: &BTreeSet<usize>,
         overlays: &[Overlay3d],
     ) -> Scene3dEvents {
-        let (rect, whole) = ui.allocate_exact_size(ui.available_size(), Sense::click_and_drag());
+        let (rect, mut whole) =
+            ui.allocate_exact_size(ui.available_size(), Sense::click_and_drag());
+        drop_click_of_drag(&mut whole);
         let mut ev = Scene3dEvents::default();
         if rect.width() < 2.0 || rect.height() < 2.0 {
             ev.response = Some(whole);

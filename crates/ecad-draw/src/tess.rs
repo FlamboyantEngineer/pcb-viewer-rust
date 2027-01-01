@@ -4,10 +4,12 @@ use crate::{Prim, Pt, Rgba};
 
 mod area;
 mod layer;
+mod triangles;
 
 pub(crate) use area::{Ring, fill_rings, is_near, narrow, signed_area};
 pub use area::{fill_prims, resolve_fill};
 pub(crate) use layer::{area_outline, letter_outline};
+pub use triangles::triangulated;
 
 /// Coloured triangles in millimetres.
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -94,50 +96,37 @@ impl Mesh2 {
     /// Adds a filled polygon: the first ring is the outline, the rest holes, by the rule of
     /// [`resolve_fill`] when they cross or overlap.
     pub fn fill(&mut self, rings: &[Vec<Pt>], color: Rgba) {
-        match resolve_fill(rings) {
-            None => self.fill_simple(rings, color),
+        match area::resolved(rings) {
+            None => self.fill_simple(&area::wide(rings), color),
             Some(shapes) => shapes.iter().for_each(|s| self.fill_simple(s, color)),
         }
     }
 
-    /// [`Mesh2::fill`] for rings known not to cross or overlap.
-    fn fill_simple(&mut self, rings: &[Vec<Pt>], color: Rgba) {
-        let rings: Vec<&Vec<Pt>> = rings.iter().filter(|r| r.len() >= 3).collect();
-        if rings.is_empty()
-            || !rings
-                .iter()
-                .copied()
-                .flatten()
-                .flatten()
-                .all(|v| is_near(*v))
-        {
+    /// [`Mesh2::fill`] for rings known not to cross or overlap. They are divided in double precision: edges that
+    /// nearly touch can cross once they are rounded, and triangles then lie over others.
+    fn fill_simple(&mut self, rings: &[Ring], color: Rgba) {
+        /// Whether a mesh can have all points of a ring, or the ring is none and is left out.
+        fn is_usable(ring: &Ring) -> bool {
+            ring.len() < 3 || ring.iter().flatten().all(|v| is_near(*v as f32))
+        }
+        let Some(&o) = rings.first().and_then(|r| r.first()) else {
+            return;
+        };
+        if !rings.iter().all(is_usable) {
             return;
         }
         // Earcut wants coordinates near the origin for precision; offset by the first point.
-        let o = rings[0][0];
-        let mut data = Vec::with_capacity(rings.iter().map(|r| r.len()).sum());
-        let mut holes = Vec::with_capacity(rings.len() - 1);
-        for (i, r) in rings.iter().enumerate() {
-            if i > 0 {
-                holes.push(data.len() as u32);
-            }
-            data.extend(
-                r.iter()
-                    .map(|p| [f64::from(p[0] - o[0]), f64::from(p[1] - o[1])]),
-            );
-        }
-        // The `earcut` crate (also pcb-scene3d's triangulator) eliminates holes in near-linear
-        // time; `earcutr` was super-quadratic in the hole count, seconds for a pour with a few
-        // thousand antipads (DR-1).
-        let mut tris: Vec<u32> = Vec::new();
-        earcut::Earcut::new().earcut_slice(&data, &holes, &mut tris);
-        let first = self.positions.len() as u32;
-        self.positions.reserve(data.len());
-        for ring in rings {
-            self.positions.extend_from_slice(ring);
-        }
-        self.colors.extend(std::iter::repeat_n(color, data.len()));
-        self.indices.extend(tris.into_iter().map(|i| first + i));
+        let near: Vec<Ring> = (rings.iter())
+            .map(|r| r.iter().map(|p| [p[0] - o[0], p[1] - o[1]]).collect())
+            .collect();
+        triangulated(&near, &mut |corners, tris| {
+            let first = self.positions.len() as u32;
+            let corners = corners.iter();
+            self.positions
+                .extend(corners.map(|p| [(p[0] + o[0]) as f32, (p[1] + o[1]) as f32]));
+            self.colors.resize(self.positions.len(), color);
+            self.indices.extend(tris.iter().map(|i| first + i));
+        });
     }
 
     /// Adds an area given as even-odd rings in any order (several outlines, holes, islands),
@@ -151,7 +140,7 @@ impl Mesh2 {
             .map(|r| r.iter().map(|p| p.map(f64::from)).collect())
             .collect();
         for shape in rings.simplify_shape(FillRule::EvenOdd) {
-            self.fill_simple(&narrow(shape), color);
+            self.fill_simple(&shape, color);
         }
     }
 

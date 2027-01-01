@@ -8,6 +8,7 @@
 use std::fmt;
 
 use crate::camera::Camera2d;
+use egui::response::Flags;
 use egui::{
     Context, Event, EventFilter, InputState, Key, Modifiers, PointerButton, Pos2, Rect, Response,
     Vec2, vec2,
@@ -307,6 +308,69 @@ pub(crate) fn let_go_at(response: &Response, button: PointerButton) -> Option<Po
     // A click by a key or a program has no place of its own.
     at.map(|at| to_layer.map_or(at, |to_layer| to_layer * at))
         .or(response.interact_pointer_pos())
+}
+
+/// A button of the pointer that is held down.
+#[derive(Debug, Clone, Copy)]
+struct Hold {
+    button: PointerButton,
+    from: Pos2,
+    is_drag: bool,
+}
+
+/// Takes the click at the end of a drag out of `response`. egui forgets that the pointer moved when another button
+/// is pressed on the way, and then takes the end of the drag for a click. Belongs to every frame of a view.
+pub(crate) fn drop_click_of_drag(response: &mut Response) {
+    let id = response.id.with("holds");
+    let ctx = &response.ctx;
+    let mut holds: Vec<Hold> = ctx.data(|d| d.get_temp(id)).unwrap_or_default();
+    let (mut ends_drag, mut is_click) = (false, false);
+    let most = ctx.options(|o| o.input_options.max_click_dist);
+    ctx.input(|i| {
+        for event in &i.events {
+            let (Event::PointerMoved(at) | Event::PointerButton { pos: at, .. }) = event else {
+                continue;
+            };
+            for hold in &mut holds {
+                hold.is_drag |= hold.from.distance(*at) > most;
+            }
+            let Event::PointerButton {
+                button, pressed, ..
+            } = event
+            else {
+                continue;
+            };
+            if !pressed {
+                let is_drag = holds.iter().any(|h| h.button == *button && h.is_drag);
+                ends_drag |= is_drag;
+                is_click |= !is_drag;
+            }
+            holds.retain(|h| h.button != *button);
+            if *pressed {
+                holds.push(Hold {
+                    button: *button,
+                    from: *at,
+                    is_drag: false,
+                });
+            }
+        }
+        // A release outside the window is not always told.
+        holds.retain(|h| i.pointer.button_down(h.button));
+    });
+    if let [hold] = &mut holds[..] {
+        // One that is held for long is a drag too.
+        hold.is_drag |= response.dragged();
+    }
+    ctx.data_mut(|d| {
+        if holds.is_empty() {
+            d.remove::<Vec<Hold>>(id);
+        } else {
+            d.insert_temp(id, holds);
+        }
+    });
+    if ends_drag && !is_click {
+        response.flags.remove(Flags::CLICKED);
+    }
 }
 
 /// The camera motion of the drag in progress on `response`, and how far it went this frame.

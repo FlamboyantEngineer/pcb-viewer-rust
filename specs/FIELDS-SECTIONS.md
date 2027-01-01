@@ -194,7 +194,8 @@ points to.
 - **27.9** Where the values cannot be drawn from buffers, egui gets a picture of them with the same colours
   and a pattern for each reason. It is made of at most 20 000 places, at least 3 points wide, and again only when
   the view or the values change. Beside the values there is nothing. `field_unavailable` tells that it is so.
-- **27.10** A click counts where it is made, also when the pointer has moved on within the same frame.
+- **27.10** A click counts where it is made, also when the pointer has moved on within the same frame. A drag ends without
+  one, also when another button was pressed on the way.
 - **27.11** `SectionView::{navigation, unit, look}` are those of the other views: the mouse scheme and the keys of a drawing, the unit
   of the title and the bar, and the colours and words of what is written over the section.
 
