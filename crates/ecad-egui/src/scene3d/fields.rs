@@ -177,6 +177,13 @@ impl FieldFrame {
         self.materials.is_none() && !self.shows_through() && self.is_covered(mesh)
     }
 
+    /// Whether a field on a surface of its own is shown, which is pulled toward the eye over the mesh that it may
+    /// lie in.
+    pub fn has_lifted(&self) -> bool {
+        let is_lifted = |b: &Bound| b.is_own() && b.plane.is_none();
+        self.materials.is_none() && self.fields.bound.iter().any(is_lifted)
+    }
+
     /// The width in pixels of the stripes in which a highlight leaves a field to be seen.
     pub fn gaps(&self) -> f32 {
         if self.fields.bound.is_empty() {

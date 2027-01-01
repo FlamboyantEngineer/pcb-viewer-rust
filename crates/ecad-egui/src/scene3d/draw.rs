@@ -221,6 +221,33 @@ impl Setting {
     }
 }
 
+/// A colour over what a mesh looks like, which the shader mixes in. So it is where the mesh is seen and nowhere
+/// else, however near to other surfaces that lies.
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub(super) struct Light {
+    pub color: [f32; 3],
+    /// How much of it there is, from 0 to 1.
+    pub amount: f32,
+}
+
+fn mixed(from: [f32; 3], to: [f32; 3], amount: f32) -> [f32; 3] {
+    std::array::from_fn(|k| from[k] + (to[k] - from[k]) * amount)
+}
+
+impl Light {
+    /// This one with another over it, as one.
+    fn under(self, over: Self) -> Self {
+        let amount = self.amount + over.amount * (1.0 - self.amount);
+        if amount <= 0.0 {
+            return self;
+        }
+        Self {
+            color: mixed(self.color, over.color, over.amount / amount),
+            amount,
+        }
+    }
+}
+
 /// A mesh, or some of its triangles, with all that decides how it is drawn.
 #[derive(Debug, Clone)]
 pub(super) struct Draw<'a> {
@@ -231,6 +258,7 @@ pub(super) struct Draw<'a> {
     pub shading: Shading,
     pub color: [f32; 3],
     pub opacity: f32,
+    pub light: Light,
     pub setting: Setting,
     /// The mesh of the scene that a cut face is in, or itself.
     pub body: &'a CpuMesh,
@@ -510,23 +538,46 @@ pub(super) fn draws<'a>(frame: &Frame<'a>, boxes: &mut Boxes) -> Vec<Draw<'a>> {
         if is_own {
             let is_cut = matches!(source, Source::Cap(_));
             let has_lines = has_lines(frame, mesh);
-            let is_opaque = whole > 0
-                && out.len() - first == whole
-                && out[first..].iter().all(|d| d.pass == Pass::Opaque);
+            let is_complete = whole > 0 && out.len() - first == whole;
+            let is_opaque = is_complete && out[first..].iter().all(|d| d.pass == Pass::Opaque);
+            // Where a field lies over the mesh, a light has to lie over both.
+            let has_field = out[first..].iter().any(|d| d.setting.is_under);
+            let is_lifted = frame.fields.has_lifted();
+            let takes_light = is_complete && !has_lines && !has_field && !is_lifted;
             for piece in frame.fields.over(mesh, is_cut, frame.look.fade[3]) {
                 // The lines of a mesh are drawn all at once, so a face has none of its own.
                 if has_lines && piece.indices.is_some() {
                     continue;
                 }
-                out.extend(draw(Some(piece)).map(|mut over| {
-                    // It lies in the mesh, as the copper of a net does.
+                let Some(mut over) = draw(Some(piece)) else {
+                    continue;
+                };
+                if takes_light && over.indices.is_none() {
+                    let light = Light {
+                        color: over.color,
+                        amount: over.opacity,
+                    };
+                    let (base, faces) = out[first..].split_at_mut(whole);
+                    for own in base {
+                        own.light = own.light.under(light);
+                    }
+                    // A face that was lit before lies over the mesh and under this light.
+                    for face in faces {
+                        face.color = mixed(face.color, light.color, light.amount);
+                    }
+                    continue;
+                }
+                // It has the same corners as the mesh and so the same depth. Pulled toward the eye it would come
+                // before what lies just above the mesh, as the mask does on the laminate.
+                over.setting.is_under = false;
+                if is_lifted {
                     let (own, on) = (over.setting.offset, ON_A_SURFACE);
                     over.setting.offset = (own.0 + on.0, own.1 + on.1);
-                    if is_opaque && over.pass == Pass::Translucent {
-                        over.pass = Pass::Light;
-                    }
-                    over
-                }));
+                }
+                if is_opaque && over.pass == Pass::Translucent {
+                    over.pass = Pass::Light;
+                }
+                out.push(over);
             }
         }
     }
@@ -611,6 +662,7 @@ fn draw<'a>(
         shading,
         color: [r, g, b],
         opacity,
+        light: Light::default(),
         setting: Setting {
             emission,
             tint,
@@ -656,6 +708,7 @@ pub(super) fn marked<'a>(frame: &Frame<'a>) -> Vec<Vec<Draw<'a>>> {
             shading,
             color: [r, g, b],
             opacity,
+            light: Light::default(),
             setting: Setting::of(shading, clip, mesh),
             body: mesh,
             is_cap: false,
@@ -697,6 +750,7 @@ pub(super) fn marked<'a>(frame: &Frame<'a>) -> Vec<Vec<Draw<'a>>> {
             shading,
             color: [r, g, b],
             opacity,
+            light: Light::default(),
             setting,
             body: mesh,
             is_cap: false,
@@ -721,15 +775,19 @@ impl Draw<'_> {
             Shading::Lines => ([0.0, 1.0], 0.0),
         };
         let [r, g, b] = self.color;
+        let Light {
+            color: [red, green, blue],
+            amount,
+        } = self.light;
         #[rustfmt::skip]
         let row = [
             m[0], m[1], m[2], metal,
             m[4], m[5], m[6], rough,
             m[8], m[9], m[10], period,
-            m[12], m[13], m[14], 0.0,
-            n[0], n[1], n[2], 0.0,
-            n[3], n[4], n[5], 0.0,
-            n[6], n[7], n[8], 0.0,
+            m[12], m[13], m[14], amount,
+            n[0], n[1], n[2], red,
+            n[3], n[4], n[5], green,
+            n[6], n[7], n[8], blue,
             r, g, b, self.opacity,
         ];
         row
@@ -1230,19 +1288,28 @@ mod tests {
         let found = |view: &mut Scene3dView| {
             with_frame(view, |frame| {
                 let draws = draws(frame, &mut Boxes::default());
-                let over = draws.iter().filter(|d| d.setting.offset == ON_A_SURFACE);
-                let over: Vec<_> = over
+                let is_pulled = |d: &Draw<'_>| d.setting.offset != (0.0, 0.0);
+                assert!(
+                    !draws.iter().any(is_pulled),
+                    "each has the depth of its mesh"
+                );
+                let faces = draws.iter().filter(|d| d.indices.is_some());
+                let faces: Vec<_> = faces
                     .map(|d| {
                         let corners = d.indices.as_ref().map(|i| i.len());
                         (d.mesh.id, d.pass, d.color, corners)
                     })
                     .collect();
-                (draws.len(), over)
+                let lit = draws.iter().filter(|d| d.light != Light::default());
+                let lit: Vec<_> = lit.map(|d| (d.mesh.id, d.pass, d.light.color)).collect();
+                let over = draws.iter().filter(|d| d.pass == Pass::Light).count();
+                (draws.len(), faces, lit, over)
             })
         };
         let lit = (one, Pass::Opaque, [0.0, 1.0, 0.0], Some(3));
-        let pointed = (other, Pass::Light, [1.0, 0.0, 0.0], None);
-        assert_eq!(found(&mut view), (4, vec![lit, pointed]));
+        // All of a mesh is lit in its own draw.
+        let pointed = (other, Pass::Opaque, [1.0, 0.0, 0.0]);
+        assert_eq!(found(&mut view), (3, vec![lit], vec![pointed], 0));
         // What is named is seen through others only when that is asked for.
         let ghosts = |view: &mut Scene3dView| {
             with_frame(view, |frame| {
@@ -1305,8 +1372,28 @@ mod tests {
         view.set_highlight(Some(Arc::new(both)));
         // As lines a part lights up whole, and a face has none of its own.
         view.wireframe = true;
-        let lines = (other, Pass::Light, [1.0, 0.0, 0.0], None);
-        assert_eq!(found(&mut view), (3, vec![lines]));
+        assert_eq!(found(&mut view), (3, vec![], vec![], 1));
+    }
+
+    /// PV-V3D-4.18: one light with others over it looks as they do when they are blended one after the other.
+    #[test]
+    fn lights_on_a_mesh_become_one_that_looks_the_same() {
+        let blended = |under: [f32; 3], over: Light| mixed(under, over.color, over.amount);
+        let light = |color, amount| Light { color, amount };
+        let [first, second] = [light([1.0, 0.2, 0.0], 0.5), light([0.0, 0.4, 1.0], 0.45)];
+        let own = [0.3, 0.6, 0.9];
+        let near = |a: [f32; 3], b: [f32; 3]| a.iter().zip(b).all(|(a, b)| (a - b).abs() < 1e-5);
+        let apart = blended(blended(own, first), second);
+        assert!(near(blended(own, first.under(second)), apart));
+        let alone = Light::default().under(first);
+        assert!(near(blended(own, alone), blended(own, first)));
+        assert_eq!(first.under(Light::default()), first);
+        // A face that lies over the mesh and under the second light.
+        let face = light(
+            mixed(first.color, second.color, second.amount),
+            first.amount,
+        );
+        assert!(near(blended(blended(own, second), face), apart));
     }
 
     /// PV-V3D-10.2: however many faces are lit, none is pulled over what is well before it.
@@ -1406,7 +1493,10 @@ mod tests {
     #[test]
     fn a_light_on_many_copies_is_a_few_draw_calls() {
         let calls = |count: usize| {
-            let first = colored(Surface::Model, Some(0), 1.0);
+            let first = CpuMesh {
+                vertices: Arc::from([0.0; 18]),
+                ..colored(Surface::Model, Some(0), 1.0)
+            };
             let copies = (0..count).map(|i| CpuMesh {
                 component: Some(i),
                 id: MeshId {
@@ -1419,10 +1509,11 @@ mod tests {
             let data = scene(copies.chain([clear]).collect());
             let ids: Vec<MeshId> = data.meshes.iter().map(|m| m.id).collect();
             let mut view = Scene3dView::new(Arc::new(data));
-            // A tint on the first and the last copy, below the light.
+            // A face of the first and the last copy, below the light.
+            let triangles: Arc<[u32]> = [0, 1, 2].into();
             let tints = [0, count - 1].map(|i| HighlightedSurface {
                 mesh: ids[i],
-                triangles: None,
+                triangles: Some(Arc::clone(&triangles)),
                 look: HighlightedMesh {
                     color: egui::Color32::GREEN,
                     presence: 0.5,
@@ -1441,20 +1532,21 @@ mod tests {
                 let boxes = &mut Boxes::default();
                 let draws = draws(frame, boxes);
                 let mut batches = Batches::default();
+                let opaque = batches.opaque(&draws);
+                assert_eq!(opaque.len(), 1, "the light comes with the copies");
+                assert_eq!(batches.rows.len(), count);
+                let red = |row: &Row| row[19] > 0.9 && row[15] > 0.4;
+                assert!(batches.rows.iter().all(red), "each copy is lit");
                 let lights = batches.lights(&draws);
                 let drawn: u32 = lights.iter().map(|b| b.count).sum();
-                assert_eq!(drawn as usize, 2 * (count + 2), "both sides of each");
-                let red = |row: &Row| row[28] > 0.5;
-                // The light of the tinted copies comes in the last call.
-                let last = &batches.rows[lights.last().unwrap().first as usize..];
-                assert!(last.len() == 2 && last.iter().all(red));
+                assert_eq!(drawn, 4, "both sides of each face");
                 let steps = super::super::order::see_through(&draws, frame.eye.at, boxes);
-                assert_eq!(steps.len(), 4, "only what is see-through itself is sorted");
+                assert_eq!(steps.len(), 2, "only what is see-through itself is sorted");
                 lights.len()
             })
         };
-        assert_eq!(calls(3), 4);
-        assert_eq!(calls(500), 4);
+        assert_eq!(calls(3), 2);
+        assert_eq!(calls(500), 2);
     }
 
     fn all_layers() -> Filter {

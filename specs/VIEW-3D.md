@@ -207,7 +207,7 @@ Sources: `scene3d.rs` and `scene3d/` in `crates/ecad-scene/src/` and in `crates/
   order. The face of a cut covers what is left of its part when the eye is on the open side of the plane, and is
   covered by it from the other side.
 - **4.13** Opaque copies of one mesh that differ only in place, colour and finish are drawn by one draw call, and
-  so is each side of a light or a tint that lies on them.
+  so are those with a light or a tint over all of them. Each side of one on a face is another call.
 - **4.14** Seen from outside, half of the way to the scene is not drawn, so that the depths tell print
   from mask on a board of a metre too. Fields with planes or surfaces of their own, arrows and lines may lie there; with them only the
   first hundredth of the way to the target is left out.
@@ -229,7 +229,9 @@ Sources: `scene3d.rs` and `scene3d/` in `crates/ecad-scene/src/` and in `crates/
   is edited it is the instance, and while materials are shown the region. A board does not light up outside of
   assembly editing, and neither does the only part of a scene. Nothing does while the colours are those of field
   values. `highlight_hovered` turns it off. The measuring and alignment tools show the faces and edges that they
-  pick instead, and `placement` what it would pick (PV-V3D-10.3).
+  pick instead, and `placement` what it would pick (PV-V3D-10.3). This light and the tints of `set_highlight` are as
+  strong all over and from every distance: each is mixed into the surface that is seen, and that of a layer does not
+  come through the layer above it.
 
 ## PV-V3D-5 Models in the background
 

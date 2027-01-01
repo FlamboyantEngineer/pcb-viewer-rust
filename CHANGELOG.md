@@ -82,6 +82,8 @@ Text on a negative plane is `Prim::Fill`, unless no font has one of its characte
   surfaces is faster.
 - Faces light up while materials are shown with `wireframe` on. A housing in the scene of a board lights up under the
   pointer.
+- The light under the pointer and the tints of `set_highlight` no longer change in patches on a board while the camera
+  moves. Tints of covered layers came through the mask, so a board is now tinted less than it was from afar.
 - Texts of dimensions in the 3D view lie over the lines of all dimensions.
 - Sections at a contact of one large and many small cells or elements no longer take minutes or fail with
   `FieldError::Size`.
