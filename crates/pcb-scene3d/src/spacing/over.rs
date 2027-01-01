@@ -13,11 +13,16 @@ use crate::nearest::{Box3, Soup, V3, apart, normal_of, on_triangle, pairs_within
 
 use super::air::{is_between, near_both, parts_of, sampled};
 use super::skin::{Place, Skin};
+use super::sleeve::Sleeve;
 
 /// Surfaces that are this near to each other touch, millimetres.
 pub(super) const TOUCH: f64 = 0.05;
+/// The same where copper lies exactly on its board and nothing else is there.
+pub(super) const ON_SURFACE: f64 = 1e-4;
 /// Where a place is moved no further, millimetres.
 const FINEST: f64 = 1e-6;
+/// What the sum of the parts of a line can differ from its length, millimetres.
+const ROUNDING: f64 = 1e-10;
 /// How much shorter a way has to be to be another one, millimetres.
 const GAIN: f64 = 1e-9;
 /// The most rounds in which the corners of a way are moved.
@@ -27,7 +32,7 @@ const WORTH: f64 = 3e-7;
 /// The most places of a first search. With more, they are set farther apart.
 const MOST: usize = 300_000;
 /// The most places that are each joined with all others of their flat part.
-const MOST_WIDE: usize = 4000;
+const MOST_WIDE: usize = 6000;
 /// How much longer than the way that is known one may be before its places are moved, as a part of it.
 const DETOUR: f64 = 2e-3;
 
@@ -47,9 +52,11 @@ pub(super) struct Land<'a> {
     /// The bodies that hide what is inside them and stop a jump.
     pub solids: Vec<&'a Skin>,
     pub ends: [&'a Soup; 2],
-    /// The same without the copper of boards.
-    pub end_bodies: [Soup; 2],
-    /// The widest gap that a way crosses, at least [`TOUCH`].
+    /// The same without the copper on faces of boards.
+    pub off_faces: [&'a Soup; 2],
+    /// How near to each other surfaces touch, millimetres.
+    pub touch: f64,
+    /// The widest gap that a way crosses, at least `touch`.
     pub reach: f64,
 }
 
@@ -73,6 +80,15 @@ struct Way {
     corners: Vec<(usize, Place, V3)>,
 }
 
+/// A way over a wall from one place to another.
+#[derive(Clone, Copy)]
+struct Wrap {
+    to: u32,
+    cost: f64,
+    /// By index in [`Skin::sleeves`].
+    sleeve: usize,
+}
+
 #[derive(Default)]
 struct Graph {
     nodes: Vec<Node>,
@@ -83,6 +99,8 @@ struct Graph {
     is_wide: bool,
     /// Over gaps and joints.
     links: HashMap<u32, Vec<(u32, f64)>>,
+    /// Around the bends of a wall, in a straight line when that is unrolled.
+    wraps: HashMap<u32, Vec<Wrap>>,
 }
 
 #[derive(PartialEq)]
@@ -105,18 +123,18 @@ impl PartialOrd for Open {
 impl Land<'_> {
     /// The widest gap that a way crosses from a surface to an end.
     fn reach_of(&self, ground: usize) -> f64 {
-        self.reach.max(TOUCH + self.grounds[ground].coat)
+        self.reach.max(self.touch + self.grounds[ground].coat)
     }
 
     /// The same between two surfaces.
     fn reach_between(&self, a: usize, b: usize) -> f64 {
         let coats = self.grounds[a].coat + self.grounds[b].coat;
-        self.reach.max(TOUCH + coats)
+        self.reach.max(self.touch + coats)
     }
 
     /// Whether nothing is in the way of a jump over a gap.
     fn is_free(&self, from: V3, to: V3) -> bool {
-        distance(from, to) <= TOUCH || !self.solids.iter().any(|s| s.stops(from, to))
+        distance(from, to) <= self.touch || !self.solids.iter().any(|s| s.stops(from, to))
     }
 
     /// The place of an end that is within reach of `p` on a surface, with the distance.
@@ -126,7 +144,7 @@ impl Land<'_> {
     }
 
     fn is_hidden(&self, ground: usize, p: V3) -> bool {
-        !self.grounds[ground].is_board && self.solids.iter().any(|s| s.hides(p, TOUCH))
+        !self.grounds[ground].is_board && self.solids.iter().any(|s| s.hides(p, self.touch))
     }
 
     /// Adds a place when a way of less than `limit` can come by it.
@@ -244,10 +262,10 @@ impl Land<'_> {
         let mine = self.triangles_at(node).to_vec();
         let mut met = Vec::new();
         let end: ControlFlow<()> = skin.soup.search(
-            |b| apart(b, &(at, at)) <= TOUCH * TOUCH,
+            |b| apart(b, &(at, at)) <= self.touch * self.touch,
             |t, i| {
                 let q = on_triangle(at, t);
-                if !mine.contains(&(i as u32)) && distance(at, q) <= TOUCH {
+                if !mine.contains(&(i as u32)) && distance(at, q) <= self.touch {
                     met.push((i as u32, q));
                 }
                 ControlFlow::Continue(())
@@ -308,7 +326,67 @@ impl Land<'_> {
         }
         self.land_on(&mut graph, step, limit);
         self.meet(&mut graph, step, limit);
+        self.wrap(&mut graph, limit);
         graph
+    }
+
+    /// Joins the places on each wall that a way of less than `limit` can go between around its bends.
+    fn wrap(&self, graph: &mut Graph, limit: f64) {
+        for (g, ground) in self.grounds.iter().enumerate() {
+            for (sleeve, wall) in ground.skin.sleeves.iter().enumerate() {
+                // Each with the least from the first end and to the second.
+                let mut there = Vec::new();
+                for (node, n) in graph.nodes.iter().zip(0..).filter(|(n, _)| n.ground == g) {
+                    let is_bend = !ground.skin.is_level(node.place);
+                    if (is_bend || node.ends.iter().any(|e| e.is_finite()))
+                        && let Some(spot) = wall.spot(node.at)
+                        && let Some(behind) = self.ends[0].nearest_to(node.at, limit)
+                    {
+                        there.push((n, spot, behind.distance, node.ahead));
+                    }
+                }
+                for &(from, a, behind, _) in &there {
+                    for &(to, b, _, ahead) in there.iter().filter(|t| t.0 != from) {
+                        if (graph.is_wide || !Sleeve::is_level(a, b))
+                            && let cost = wall.length(a, b)
+                            && behind + cost + ahead < limit
+                        {
+                            let wrap = Wrap { to, cost, sleeve };
+                            graph.wraps.entry(from).or_default().push(wrap);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /// A way with the places where it goes over the upright edges of a wall. `None` when one of them is not on the
+    /// surface.
+    fn unwrapped(&self, graph: &mut Graph, way: &[u32]) -> Option<Vec<u32>> {
+        let mut found: Vec<u32> = way.first().copied().into_iter().collect();
+        for &[from, to] in way.array_windows() {
+            let node = &graph.nodes[from as usize];
+            let long = distance(node.at, graph.nodes[to as usize].at);
+            let wraps = graph.wraps.get(&from).into_iter().flatten();
+            let mut wraps = wraps.filter(|w| w.to == to && w.cost > long + GAIN);
+            if let Some(wrap) = wraps.next()
+                && !graph.is_link(from, to)
+            {
+                let ground = node.ground;
+                let skin = self.grounds[ground].skin;
+                let wall = &skin.sleeves[wrap.sleeve];
+                let ends = [from, to].map(|n| wall.spot(graph.nodes[n as usize].at));
+                let [Some(a), Some(b)] = ends else {
+                    return None;
+                };
+                for p in wall.bends(a, b) {
+                    let place = (ground, skin.place_at(p)?, p);
+                    found.push(self.put(graph, place, f64::INFINITY)?);
+                }
+            }
+            found.push(to);
+        }
+        Some(found)
     }
 
     /// Adds the places where the edges of an end lie on a surface: a way begins there and not in the middle.
@@ -316,11 +394,11 @@ impl Land<'_> {
         let places =
             |of: [&Soup; 2], other: usize| sampled(of[1 - other], self.ends[other], step, limit);
         let all = [places(self.ends, 0), places(self.ends, 1)].concat();
-        let bodies = self.end_bodies.each_ref();
-        let bodies = [places(bodies, 0), places(bodies, 1)].concat();
+        let off_faces = self.off_faces;
+        let off_faces = [places(off_faces, 0), places(off_faces, 1)].concat();
         for (g, ground) in self.grounds.iter().enumerate() {
             // The copper of a board has its outline among the edges of the face already.
-            for &p in if ground.is_board { &bodies } else { &all } {
+            for &p in if ground.is_board { &off_faces } else { &all } {
                 if let Some(near) = ground.skin.soup.nearest_to(p, self.reach_of(g)) {
                     let place = Place::Face(near.triangle_b as u32);
                     self.put(graph, (g, place, near.b), limit);
@@ -332,14 +410,19 @@ impl Land<'_> {
     /// Adds the places where the triangles of two surfaces, or of one and an end, touch, and places along the
     /// lines where they cross, which need not be an edge of either.
     fn meet(&self, graph: &mut Graph, step: f64, limit: f64) {
-        let bodies = self.end_bodies.each_ref().map(|s| (s, s.places()));
+        let off_faces = self.off_faces.map(|s| (s, s.places()));
         let all = self.ends.map(|s| (s, s.places()));
         for (g, ground) in self.grounds.iter().enumerate() {
             let own = &ground.skin.soup;
-            for (end, places) in if ground.is_board { &bodies } else { &all } {
+            for (end, places) in if ground.is_board { &off_faces } else { &all } {
                 let mut met = Vec::new();
-                let done: ControlFlow<()> =
-                    pairs_within(own, &IDENTITY, end, &IDENTITY, TOUCH + ground.coat, |n| {
+                let done: ControlFlow<()> = pairs_within(
+                    own,
+                    &IDENTITY,
+                    end,
+                    &IDENTITY,
+                    self.touch + ground.coat,
+                    |n| {
                         let t = n.triangle_a as u32;
                         met.push((t, n.a));
                         if let Some(line) = crossing(
@@ -351,7 +434,8 @@ impl Land<'_> {
                             });
                         }
                         ControlFlow::Continue(())
-                    });
+                    },
+                );
                 debug_assert!(done.is_continue(), "nothing above ends the search");
                 for (t, p) in met {
                     self.put(graph, (g, Place::Face(t), p), limit);
@@ -360,7 +444,7 @@ impl Land<'_> {
             for (h, other) in self.grounds.iter().enumerate().skip(g + 1) {
                 let mut met = Vec::new();
                 let theirs = &other.skin.soup;
-                let touch = TOUCH + ground.coat + other.coat;
+                let touch = self.touch + ground.coat + other.coat;
                 let done: ControlFlow<()> =
                     pairs_within(own, &IDENTITY, theirs, &IDENTITY, touch, |n| {
                         let on = (n.triangle_a as u32, n.triangle_b as u32);
@@ -399,13 +483,15 @@ impl Land<'_> {
                 step *= 2.0;
                 graph = self.first(step, most);
             }
-            let Some((cost, way)) = graph.shortest(self, most) else {
+            let found = graph.shortest(self, most);
+            let found = found.and_then(|(cost, way)| self.way(&mut graph, cost, &way));
+            let Some(way) = found else {
                 if best.is_some() {
                     break;
                 }
                 continue;
             };
-            let way = self.tighten(self.way(&graph, cost, &way), step, step / 4.0);
+            let way = self.tighten(way, step, step / 4.0);
             let before = best.as_ref().map(|b| b.cost);
             if before.is_none_or(|b| way.cost < b) {
                 most = way.cost;
@@ -413,20 +499,27 @@ impl Land<'_> {
                 best = Some(way);
             }
         }
-        let mut best = best?;
-        let step = (best.cost / 48.0).max(2e-3);
-        if let Some(way) = self.around_corners(&best, step) {
-            best = way;
+        // The steps of this search can hide a way that is only a little shorter than `limit` or than the best. What
+        // they add to a way goes down with their square.
+        for parts in [48.0, 192.0] {
+            let known = best.as_ref().map_or(limit, |b| b.cost);
+            if known.is_finite()
+                && let Some(way) = self.around_corners(known, (known / parts).max(2e-3))
+            {
+                best = Some(way);
+            }
         }
+        let best = best?;
+        let step = (best.cost / 48.0).max(2e-3);
         let best = self.tighten(best, step, FINEST);
         Some((best.cost, best.stops))
     }
 
-    /// Looks for a shorter way on another side of a corner. In a flat part, a way has bends only where that ends, so
-    /// all places inside are left out and each of the others is joined with all that it can be seen from. Only so
-    /// little is as near to both ends as the way that is known that this can be done.
-    fn around_corners(&self, best: &Way, step: f64) -> Option<Way> {
-        let limit = best.cost * (1.0 + DETOUR);
+    /// Looks for a way shorter than one of the length `known`, on another side of a corner. In a flat part, a way has
+    /// bends only where that ends, so all places inside are left out and each of the others is joined with all that it
+    /// can be seen from. Only so little is as near to both ends as the way that is known that this can be done.
+    fn around_corners(&self, known: f64, step: f64) -> Option<Way> {
+        let limit = known * (1.0 + DETOUR);
         let all = self.first(step, limit);
         let mut near = Graph {
             is_wide: true,
@@ -436,7 +529,9 @@ impl Land<'_> {
         for (node, n) in all.nodes.iter().zip(0..) {
             let is_end = node.ends.iter().any(|e| e.is_finite());
             let skin = self.grounds[node.ground].skin;
-            if (is_end || all.links.contains_key(&n) || !skin.is_level(node.place))
+            // Around the upright edges of a wall the places at its top and its bottom are joined directly.
+            let is_bend = !skin.is_level(node.place) && !skin.is_upright(node.place);
+            if (is_end || all.links.contains_key(&n) || is_bend)
                 && let Some(number) = self.put(&mut near, (node.ground, node.place, node.at), limit)
             {
                 numbers.insert(n, number);
@@ -452,18 +547,20 @@ impl Land<'_> {
                 }
             }
         }
+        self.wrap(&mut near, limit);
         let (cost, way) = near.shortest(self, limit)?;
-        let way = self.tighten(self.way(&near, cost, &way), step, step / 4.0);
-        (way.cost < best.cost).then_some(way)
+        let way = self.tighten(self.way(&mut near, cost, &way)?, step, step / 4.0);
+        (way.cost < known).then_some(way)
     }
 
-    fn way(&self, graph: &Graph, cost: f64, way: &[u32]) -> Way {
+    fn way(&self, graph: &mut Graph, cost: f64, way: &[u32]) -> Option<Way> {
+        let way = &self.unwrapped(graph, way)?;
         let nodes = way.iter().map(|n| &graph.nodes[*n as usize]);
-        Way {
+        Some(Way {
             cost,
             stops: self.stops(graph, way),
             corners: nodes.map(|n| (n.ground, n.place, n.at)).collect(),
-        }
+        })
     }
 
     /// Moves the corners of a way by less and less, down to `finest`, until it gets no shorter.
@@ -483,13 +580,15 @@ impl Land<'_> {
             for from in 0..near.nodes.len() as u32 {
                 self.link(&mut near, from, best.cost + step);
             }
-            let Some((cost, way)) = near.shortest(self, best.cost - GAIN) else {
+            let found = near.shortest(self, best.cost - GAIN);
+            let found = found.and_then(|(cost, way)| self.way(&mut near, cost, &way));
+            let Some(way) = found else {
                 step /= 2.0;
                 continue;
             };
-            let gain = best.cost - cost;
-            best = self.way(&near, cost, &way);
-            if gain < (step / 1000.0).max(WORTH * cost) {
+            let gain = best.cost - way.cost;
+            best = way;
+            if gain < (step / 1000.0).max(WORTH * best.cost) {
                 step /= 2.0;
             }
         }
@@ -704,8 +803,9 @@ impl Graph {
             for part in land.parts_at(node, self.is_wide) {
                 for &to in self.on.get(&(node.ground, part)).into_iter().flatten() {
                     let next = &self.nodes[to as usize];
+                    // Places in line with each other are no corners, though their sum can be less by a rounding.
                     let is_worth = |whole: f64, cost: &[f64]| {
-                        whole < cost[to as usize] && whole + next.ahead < best.0
+                        whole + ROUNDING < cost[to as usize] && whole + next.ahead < best.0
                     };
                     if to == n || is_done[to as usize] {
                         continue;
@@ -750,6 +850,9 @@ impl Graph {
             };
             for &(to, way) in self.links.get(&n).into_iter().flatten() {
                 offer(to, way);
+            }
+            for wrap in self.wraps.get(&n).into_iter().flatten() {
+                offer(wrap.to, wrap.cost);
             }
         }
         let mut way = vec![best.1?];
