@@ -65,7 +65,7 @@ fn in_serif(board: &Board) -> Image {
         .view(Side::Top, None, &spec)
         .unwrap();
     let alone = render_board(board, Side::Top, None, &spec).unwrap();
-    assert!(shared == alone);
+    assert_eq!(shared, alone);
     alone
 }
 
@@ -79,7 +79,7 @@ fn every_picture_sets_monospace_text_in_the_font_of_the_process() {
     // A picture that names a font has it whatever the metrics.
     let given = all.map(|m| in_serif(&board(text("Courier New", m))));
     for (given, before) in given.iter().zip(&before) {
-        assert!(*given != before[1]);
+        assert_ne!(*given, before[1]);
     }
     assert!(!set_mono(b"no font"));
     assert!(set_mono(SERIF));

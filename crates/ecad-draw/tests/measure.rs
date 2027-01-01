@@ -210,7 +210,7 @@ fn an_object_is_found_again_under_another_number() {
     assert_eq!(again(&d, &track), None);
     let zone = at(&d, [21.0, 13.0], None);
     let size = d.object_bounds(&zone).expect("a zone");
-    assert!(d.object_again(&bounds, &zone, &size, 1e-3) == Some(zone));
+    assert_eq!(d.object_again(&bounds, &zone, &size, 1e-3), Some(zone));
 }
 
 /// PV-DRAW-10.1: what is hidden is not found, nor missing connections and texts.
