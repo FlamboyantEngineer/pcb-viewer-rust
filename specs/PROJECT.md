@@ -108,8 +108,10 @@ in `ecad_project::codes`.
 - **7.1** `DesignIndex` finds a part by designator or by symbol, all placements of a
   designator, and the sheets that a part is drawn on. Supply symbols and board-only artwork are no parts.
 - **7.2** It gives the net of a drawn pin, wire or label and the shown name of a board net: the name of
-  its schematic net, or its own. Of several schematic nets on one board net the first in the net list
-  names it. An isolated pin names no board net. `board_nets` and `schematic_net` take either name.
+  its schematic net, or its own. Of several schematic nets on one board net the one with the
+  name of the board net names it, and the board net belongs to that one alone: a pad on the wrong net does not join two
+  nets. Without such a name the one with the most pins there names it, then the first in the net list, and the board net
+  belongs to all of them. An isolated pin names no board net. `board_nets` and `schematic_net` take either name.
   Looking up a generated net by its original name or its displayed alias gives the same board IDs in board order.
   A board net that has the name of one schematic net and belongs to another is not among the board nets of the first.
 - **7.3** `DesignIndex::net_rows` keeps the rows of 4.2, so that they are built once.

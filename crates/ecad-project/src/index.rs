@@ -106,23 +106,49 @@ impl DesignIndex {
                 }
             }
         }
-        let mut schematic_name: HashMap<&str, usize> = HashMap::new();
+        let mut shared: HashMap<(&str, &str), usize> = HashMap::new();
+        for pin in &project.pins {
+            if let (Some(net), Some(board)) = (&pin.schematic_net, &pin.board_net) {
+                *shared.entry((net, board)).or_default() += 1;
+            }
+        }
+        let mut joined = Vec::new();
+        // The schematic net of each board net, and how well it fits: one of the same name, then the most pins.
+        let mut chosen: HashMap<&str, ((bool, usize), usize)> = HashMap::new();
         for row in out.rows.iter() {
             // An isolated pin has a name in the pin table but is no net. It does not rename the net of its pad.
-            let net = row.schematic_name.as_ref();
-            if let Some(&net) = net.and_then(|n| out.schematic_nets.get(n)) {
-                for name in &row.board_names {
-                    if let Some(&id) = out.board_nets.get(name) {
-                        out.on_board.entry(net).or_default().push(id);
-                        schematic_name.entry(name).or_insert(net);
-                    }
+            let Some(schematic) = row.schematic_name.as_deref() else {
+                continue;
+            };
+            let Some(&net) = out.schematic_nets.get(schematic) else {
+                continue;
+            };
+            for name in &row.board_names {
+                let Some(&id) = out.board_nets.get(name) else {
+                    continue;
+                };
+                let pins = shared.get(&(schematic, name.as_str()));
+                let fit = (schematic == name, pins.copied().unwrap_or(0));
+                joined.push((net, name.as_str(), id));
+                let best = chosen.entry(name).or_insert((fit, net));
+                if fit > best.0 {
+                    *best = (fit, net);
                 }
+            }
+        }
+        for (net, name, id) in joined {
+            // One pad on the wrong net does not give away a board net that keeps its name.
+            let kept = chosen
+                .get(name)
+                .is_some_and(|((same, _), of)| *same && *of != net);
+            if !kept {
+                out.on_board.entry(net).or_default().push(id);
             }
         }
         // A pad with only an isolated pin does not assign a schematic name.
         // Its board net can still match a real schematic net by name.
         for (net, name) in out.names.iter().enumerate() {
-            if !schematic_name.contains_key(name.as_str())
+            if !chosen.contains_key(name.as_str())
                 && let Some(&id) = out.board_nets.get(name)
             {
                 out.on_board.entry(net).or_default().push(id);
@@ -135,8 +161,8 @@ impl DesignIndex {
         let nets = design.board.iter().flat_map(|b| &b.nets);
         out.shown = nets
             .map(|net| {
-                let schematic = schematic_name.get(net.name.as_str());
-                let name = schematic.and_then(|&i| out.names.get(i));
+                let schematic = chosen.get(net.name.as_str());
+                let name = schematic.and_then(|&(_, i)| out.names.get(i));
                 (!net.name.is_empty()).then(|| name.unwrap_or(&net.name).clone())
             })
             .collect();
@@ -222,7 +248,8 @@ impl DesignIndex {
     }
 
     /// The name of a board net: that of its schematic net, or its own. A board net that joins several schematic nets
-    /// has the name of the first in the net list.
+    /// keeps its name when one of them has it. Otherwise it has the name of the one with the most pins on it, and of
+    /// the first in the net list when several have as many.
     pub fn shown_net(&self, net: NetId) -> Option<&str> {
         self.shown.get(net)?.as_deref()
     }
@@ -239,7 +266,7 @@ impl DesignIndex {
     /// means that the board splits it.
     ///
     /// A board that is behind can have a net of this name that belongs to another schematic net. That one is not in the
-    /// list.
+    /// list. Neither is a board net that keeps the name of another schematic net, although a pad of this net is on it.
     pub fn board_nets(&self, name: &str) -> Vec<NetId> {
         let Some(net) = self.schematic_net(name) else {
             return self.board_nets.get(name).copied().into_iter().collect();

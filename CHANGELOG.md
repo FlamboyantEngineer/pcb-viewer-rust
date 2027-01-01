@@ -30,6 +30,9 @@ No earlier public name or signature changed here, but pictures, figures and leng
 - Stack-up: a KiCad board without a saved stack-up gets `In1.Cu` and on for added copper also when its copper layers
   have names of the user. Added copper gets no name that another layer has. `Board::stack` gives mask and silkscreen
   of an assumed stack-up their names in the board.
+- `DesignIndex`: a board net that has the name of one of its schematic nets keeps it and belongs to that net alone, so
+  one pad on the wrong net no longer renames a whole net or joins two. Otherwise the schematic net with the most pins on
+  the board net names it.
 
 **Board statistics**
 
@@ -77,6 +80,7 @@ Text on a negative plane is `Prim::Fill`, unless no font has one of its characte
 
 **The 3D view, fields and scenes**
 
+- The wheel comes closer when it turns forward, as in the 2D view. It went away before.
 - Parts highlighted with `MeshHighlight::through` are seen through others evenly: no seam and no double strength. What
   was doubled is lighter.
 - `HighlightedSurface::triangles` are not drawn while their mesh has another geometry than when they were given. Give
