@@ -1017,6 +1017,57 @@ fn touching_is_a_short_without_any_clearance() {
 }
 
 #[test]
+fn new_copper_without_a_net_may_touch_its_like() {
+    // PV-EDIT-4.1
+    let base = board();
+    let [a, b, c] = [at(5.0, 5.0), at(8.0, 5.0), at(8.0, 8.0)];
+    let free = |on: &Snapshot, points: &[Point]| {
+        let mut plan = Plan::new(on);
+        plan.track(None, Layer::TOP_COPPER, points, None).unwrap();
+        plan.finish().unwrap().changes
+    };
+    let hole = |on: &Snapshot, place| {
+        let mut plan = Plan::new(on);
+        plan.via(None, place, None, None, LayerSpan::THROUGH)
+            .unwrap();
+        plan.finish().unwrap().changes
+    };
+    let plan = [free(&base, &[a, b, c]), hole(&base, c)].concat();
+    assert_eq!(plan.len(), 3);
+    assert_eq!(base.violations(&plan).unwrap(), []);
+    let mut target = Memory::new(base.clone());
+    let report = run(&mut target, &base, plan, &Options::default(), |_, _| vec![]).unwrap();
+    assert_eq!((report.applied.len(), report.conflicts.len()), (3, 0));
+
+    // The next one goes on from there. Beside it, the distance counts, and that of holes always.
+    let now = target.now;
+    let kinds = |changes: &[Change]| {
+        let found = now.violations(changes).unwrap().into_iter();
+        found.map(|v| v.kind).collect::<Vec<_>>()
+    };
+    assert_eq!(kinds(&free(&now, &[a, at(3.0, 5.0)])), []);
+    let beside = [at(5.0, 4.75), at(7.0, 4.75)];
+    assert_eq!(kinds(&free(&now, &beside)), [ViolationKind::Clearance]);
+    assert_eq!(
+        kinds(&hole(&now, at(8.0, 8.1))),
+        [ViolationKind::HoleToHole]
+    );
+    // A pad with a net is in the way.
+    let over = [at(3.0, 9.0), at(5.0, 9.0)];
+    assert_eq!(kinds(&free(&now, &over)), [ViolationKind::Short]);
+
+    // Two parts do not get one pad, with or without a net.
+    let mut loose = base;
+    for pad in &mut loose.board.pads {
+        pad.net = None;
+    }
+    let found = loose
+        .violations(&[shift("r1", at(15.0, 10.0), 0.0)])
+        .unwrap();
+    assert!(found.iter().any(|v| v.kind == ViolationKind::Short));
+}
+
+#[test]
 fn copper_drawings_of_every_shape_are_seen() {
     // PV-EDIT-4.1
     let center = at(10.0, 5.0);

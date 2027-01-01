@@ -66,8 +66,8 @@ New copper and moved parts are checked against the board as it is now.
 
 - **4.1** Copper that touches another net is a conflict, always, also when the rules ask for no distance. All copper counts:
   tracks, vias, pads with their shapes on each layer, drawings of every shape with their pen, and areas that are not
-  poured, without their holes. A part is moved with all of it. A drawing of a part without a net has that of the pads it
-  lies on.
+  poured, without their holes. Only new tracks and vias without a net may touch other copper without a net. A part is
+  moved with all of it. A drawing of a part without a net has that of the pads it lies on.
 - **4.2** A distance under the rules is a conflict too: between copper of different nets, to the board edge, and between
   the walls of holes. So is copper in a keep-out.
 - **4.3** A distance under the rules is only a warning when the same net or part had it to the same item in the plan, on its own
