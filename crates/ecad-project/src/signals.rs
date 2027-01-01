@@ -182,11 +182,14 @@ fn point_of_pin(design: &Design, part: &str, pin: &str) -> Option<(usize, Point)
             .find(|(_, node)| node.eq_ignore_ascii_case(pin))
             .map(|(number, _)| number)
     });
-    let is = |p: &Pin| match number {
-        Some(number) => p.number == number,
-        None => p.number.eq_ignore_ascii_case(pin) || p.name.eq_ignore_ascii_case(pin),
+    let find = |is: &dyn Fn(&Pin) -> bool| pins().find(|(_, p)| is(p));
+    let found = match number {
+        Some(number) => find(&|p| p.number == number),
+        // A memory has an address `A1` and a ball `A1`, which are two pins.
+        None => find(&|p| p.number.eq_ignore_ascii_case(pin))
+            .or_else(|| find(&|p| p.name.eq_ignore_ascii_case(pin))),
     };
-    let found = pins().find(|(_, p)| is(p)).or_else(|| pins().next());
+    let found = found.or_else(|| pins().next());
     found.map(|(i, p)| (i, p.position))
 }
 
