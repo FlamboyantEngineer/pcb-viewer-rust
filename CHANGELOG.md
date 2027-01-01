@@ -27,6 +27,9 @@ No public name or signature changed here, but pictures, figures and lengths can 
   `Report::changed_after` are filled when a burst could not be taken back.
 - `place_signal` finds nets by the names KiCad gives to ngspice (overbars, subscripts, `< > % ,`) and uses the pins of
   the unit that a sheet instance shows.
+- Stack-up: a KiCad board without a saved stack-up gets `In1.Cu` and on for added copper also when its copper layers
+  have names of the user. Added copper gets no name that another layer has. `Board::stack` gives mask and silkscreen
+  of an assumed stack-up their names in the board.
 
 **Board statistics**
 
@@ -40,6 +43,8 @@ No public name or signature changed here, but pictures, figures and lengths can 
 - An extreme thickness in a file is bounded and no longer overflows.
 - They are much faster for artwork that turns from dark to clear often, for many vias in one mask opening and for
   outlines with many corners.
+- Sides at exactly 30 degrees to each other always have a width, whatever the rounding of their coordinates. Sampled
+  widths and gaps of copper and mask can change a little.
 
 **Drawings and the 2D view**
 
@@ -55,9 +60,15 @@ No public name or signature changed here, but pictures, figures and lengths can 
   nothing is drawn beside the grid.
 - Panes of ItemView fit their content again when they change size until the person moves it, and their titles can be
   read on any canvas.
+- Shortest distance measures from the copper of a through-hole pad or via when its middle is clicked, and no longer
+  from the drill.
+- Text on negative planes uses the fallback fonts of the host in SVG, and is cut out of the plane in the 2D view also
+  without the feature liberation-fonts.
+- KiCad knockout text in an outline font without a frame has its plate in 2D, with stroke letters, as in 3D.
+- Labels of routes and 2D dimensions lie over all lines of their kind.
 
 New: `lettering::ink_with`, `board::board_drawing_with`, `Drawing::has_place` and `Drawing::object_again` in `ecad-draw`.
-Text on a negative plane is `Prim::Fill`. `SelectionTargets::opposite` holds only pads that do not reach the side in view.
+Text on a negative plane is `Prim::Fill`, unless no font has one of its characters. `SelectionTargets::opposite` holds only pads that do not reach the side in view.
 
 **The 3D view, fields and scenes**
 
@@ -76,6 +87,7 @@ Text on a negative plane is `Prim::Fill`. `SelectionTargets::opposite` holds onl
 - `Sampler` gives each copper layer of a thin board the values of its own height.
 - `spacing` leaves out a listed board that is not in the scene instead of returning `None`.
 - `ElementInspection::new` refuses a colour scale in another unit than the field.
+- Many faces highlighted in one colour are seen through others as the nearest surface.
 
 **Model files**
 
@@ -85,6 +97,10 @@ Text on a negative plane is `Prim::Fill`. `SelectionTargets::opposite` holds onl
   TooLarge instead of exhausting memory. The limits are in specs/LIMITS.md.
 - An ASCII STL written on one line opens at once.
 - VRML shapes of one colour keep their own finish, and large VRML files take about half the memory.
+- A STEP file that uses the same faces, outlines, curves or surfaces again and again is refused with TooLarge instead
+  of exhausting memory; a face that a shell names twice is drawn once.
+- VRML files with very long material names, and STEP archives with very long folder names, no longer take seconds to
+  minutes.
 
 **Clearance and creepage**
 
@@ -96,6 +112,11 @@ Text on a negative plane is `Prim::Fill`. `SelectionTargets::opposite` holds onl
 - Creepage with `bridged`: a greater width never makes a way longer or hides one, and among bodies wide openings are
   no longer bridged. Those creepages were too short.
 - On a board with copper on one side only, a way over the bare side names no copper in `over` and `layers`.
+- Pairs on small boards with a second board or a body no longer take gigabytes, and pairs on boards with blind vias
+  are as fast as on those with through vias.
+- With `SpacingOptions::bridged`, creepage along an edge or a wall crosses the mouth of a narrow notch in a straight
+  line, and narrow openings at any height also between copper in the walls of two openings. Such creepages get shorter
+  than before.
 
 ### Measuring in a drawing
 
