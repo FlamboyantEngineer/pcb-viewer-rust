@@ -60,7 +60,8 @@ Sources: `crates/pcb-scene3d/src/spacing.rs` and `spacing/`, `crates/ecad-scene/
   else, with a dot at each end.
 - **4.2** What runs on the side of the board that is not seen is dashed, and the
   dashes go on around its corners. A ring marks where a way leaves a face.
-- **4.3** The label is beside the middle of the way. Labels make room for each other. A way that is wholly out of the
+- **4.3** The label is beside the middle of the way. Labels make room for each other and lie over the lines of all
+  ways. A way that is wholly out of the
   picture has none.
 - **4.4** In a 3D view a route lies on the board of its `instance` and goes along with it. One without a board there, or with a place
   that is not finite, is not drawn.

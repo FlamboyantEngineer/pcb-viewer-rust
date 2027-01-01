@@ -16,7 +16,7 @@ use super::DrawingView;
 use super::selection::clip_segment;
 use crate::assembly::LengthUnit;
 use crate::navigation;
-use crate::plate::Plate;
+use crate::plate::{Labels, Plate};
 use crate::scene3d::clicks::PickClicks;
 use crate::scene3d::{Remembered, SceneWord};
 use crate::words::{ViewWord, decimals, say};
@@ -403,7 +403,7 @@ impl DrawingView {
         } else {
             Side::Top
         };
-        let mut labels = Vec::new();
+        let mut labels = Labels::default();
         for route in &self.routes {
             route.paint(
                 painter,
@@ -414,14 +414,20 @@ impl DrawingView {
                 &mut labels,
             );
         }
+        labels.paint(painter);
     }
 
-    /// Draws the dimensions, what was picked and what a click would pick.
+    /// Draws the dimensions, what was picked and what a click would pick, and all texts over all lines.
     pub(super) fn paint_ruler(&self, painter: &Painter, rect: Rect) {
+        let mut labels = Labels::default();
+        self.paint_measured(painter, rect, &mut labels);
+        labels.paint(painter);
+    }
+
+    fn paint_measured(&self, painter: &Painter, rect: Rect, labels: &mut Labels) {
         let look = &self.look;
-        let mut labels = Vec::new();
         for dimension in &self.measuring.dimensions {
-            self.paint_dimension(painter, rect, dimension, look.dimension, &mut labels);
+            self.paint_dimension(painter, rect, dimension, look.dimension, labels);
         }
         if !self.measuring.is_on {
             return;
@@ -433,7 +439,7 @@ impl DrawingView {
             }
         }
         if let Some(preview) = self.preview() {
-            self.paint_dimension(painter, rect, &preview, look.measuring, &mut labels);
+            self.paint_dimension(painter, rect, &preview, look.measuring, labels);
         }
         if let Some(Pick::Place(Place {
             at,
@@ -443,14 +449,7 @@ impl DrawingView {
         {
             let name = say(painter.ctx(), ViewWord::Snap(*snap)).into_owned();
             let at = self.camera.to_screen(rect, *at) + vec2(12.0, 12.0);
-            write(
-                painter,
-                (name, TEXT.1),
-                Align2::LEFT_TOP,
-                at,
-                None,
-                &mut labels,
-            );
+            write(painter, (name, TEXT.1), Align2::LEFT_TOP, at, None, labels);
         }
     }
 
@@ -503,7 +502,7 @@ impl DrawingView {
         rect: Rect,
         dimension: &Dimension,
         color: Color32,
-        labels: &mut Vec<Rect>,
+        labels: &mut Labels,
     ) {
         let ends = [dimension.from, dimension.to].map(|p| self.camera.to_screen(rect, p));
         let Some([a, b]) = within(rect, ends) else {
@@ -537,21 +536,20 @@ impl DrawingView {
 /// Under the lines, to set them off from the copper.
 const SHADE: Color32 = Color32::from_black_alpha(190);
 
-/// Text on a plate, within the picture and clear of the labels before it.
+/// Adds text on a plate, within the picture and clear of the labels before it.
 fn write(
     painter: &Painter,
     text: (String, f32),
     anchor: Align2,
     at: Pos2,
     edge: Option<Color32>,
-    labels: &mut Vec<Rect>,
+    labels: &mut Labels,
 ) {
-    let mut plate = Plate::new(painter, text, [Color32::WHITE, SHADE], anchor, at)
-        .clear_of(labels, painter.clip_rect());
+    let mut plate = Plate::new(painter, text, [Color32::WHITE, SHADE], anchor, at);
     if let Some(edge) = edge {
         plate = plate.edged(edge);
     }
-    plate.paint(painter);
+    labels.add(painter, plate);
 }
 
 fn is_near(a: Pt, b: Pt) -> bool {

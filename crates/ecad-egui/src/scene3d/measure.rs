@@ -16,7 +16,7 @@ use crate::measure::{
     Anchor, Annotation, Annotations, BodyId, BodyPart, Detail, MeasureError, MeasureSession,
     MeasureStage, MeasureState, Measurement, PickFilter, Quantity, Query, Spot, Subject, stretch,
 };
-use crate::plate::Plate;
+use crate::plate::{Labels, Plate};
 
 /// How near to the end or the middle of an edge a pick takes that place, in points.
 const SPOT_REACH: f32 = 12.0;
@@ -423,9 +423,7 @@ impl Scene3dView {
     pub(super) fn paint_measurements(&mut self, painter: &Painter, rect: Rect) {
         let mut labels = Labels::default();
         self.paint_measured(painter, rect, &mut labels);
-        for plate in labels.plates {
-            plate.paint(painter);
-        }
+        labels.paint(painter);
     }
 
     fn paint_measured(&mut self, painter: &Painter, rect: Rect, labels: &mut Labels) {
@@ -675,14 +673,6 @@ impl Scene3dView {
     }
 }
 
-/// The texts beside dimensions. They are drawn after the last line, which would strike through them.
-#[derive(Default)]
-struct Labels {
-    plates: Vec<Plate>,
-    /// Where they are.
-    taken: Vec<Rect>,
-}
-
 /// Adds text on a plate beside a point, within the view and clear of the labels before it.
 fn write(
     painter: &Painter,
@@ -693,8 +683,6 @@ fn write(
     labels: &mut Labels,
 ) {
     let (text, beside) = ((text, look.text_size), at + vec2(10.0, -8.0));
-    let plate = Plate::new(painter, text, look.plate(), Align2::LEFT_BOTTOM, beside)
-        .clear_of(&mut labels.taken, painter.clip_rect())
-        .edged(color);
-    labels.plates.push(plate);
+    let plate = Plate::new(painter, text, look.plate(), Align2::LEFT_BOTTOM, beside).edged(color);
+    labels.add(painter, plate);
 }
