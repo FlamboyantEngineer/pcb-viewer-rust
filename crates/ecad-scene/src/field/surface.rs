@@ -186,7 +186,11 @@ impl SurfaceMesh {
         let mut here = self.clone();
         if let Some(travel) = self.placed.travel(scene) {
             let mut mesh = CpuMesh::clone(&self.mesh);
-            mesh.transform = after(&travel, &mesh.transform);
+            // A divided surface has the frame of its mesh, to the last bit in every frame of a field.
+            let of_mesh = self.on.filter(|_| self.divides);
+            mesh.transform = of_mesh
+                .and_then(|id| scene.mesh(id))
+                .map_or_else(|| after(&travel, &mesh.transform), |m| m.transform);
             mesh.bounds = exact(&mesh, &mesh.transform);
             here.mesh = Arc::new(mesh);
             here.placed = Placed::of(scene, self.on);

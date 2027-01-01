@@ -184,12 +184,27 @@ impl Placed {
         }
     }
 
-    /// What takes a point there to where it is now. `None` when nothing moved, also after an undo, which
-    /// can give the matrix other last bits.
+    /// Whether all instances were where they were for `other`.
+    pub(super) fn is_arranged_as(&self, other: &Self) -> bool {
+        self.arrangement == other.arrangement
+    }
+
+    /// Whether the instance was where it was for `other`, whatever the other instances did. A turn and
+    /// its undo can give the matrix other last bits.
+    pub(super) fn is_at(&self, other: &Self) -> bool {
+        let pairs = || self.placement.matrix().iter().zip(other.placement.matrix());
+        let same = |a: f64, b: f64| (a - b).abs() <= 1e-12 * a.abs().max(1.0);
+        self.is_arranged_as(other) || pairs().all(|(a, b)| same(*a, *b))
+    }
+
+    /// What takes a point there to where it is now. `None` when nothing moved.
     pub(super) fn travel(&self, scene: &Scene3dData) -> Option<Transform> {
-        let now = scene.instance_transform(self.instance);
-        let moved = self.arrangement != scene.arrangement() && now != self.placement;
-        moved.then(|| now.after(&self.placement.inverse()))
+        let now = Self {
+            arrangement: scene.arrangement(),
+            placement: scene.instance_transform(self.instance),
+            ..*self
+        };
+        (!self.is_at(&now)).then(|| now.placement.after(&self.placement.inverse()))
     }
 }
 
@@ -202,12 +217,12 @@ pub struct Part {
 }
 
 impl Part {
-    /// The part with what of it is in coordinates of the scene where the instance is now: its grid and its
-    /// own triangles. Samples on a mesh of the scene do not know where they are. `None` when it is right as
-    /// it is.
+    /// The part with what goes along where the instance is now: its grid and its divided surface. Samples on
+    /// a mesh of the scene do not know where they are, and triangles of a host stay. `None` when it is right
+    /// as it is.
     pub(super) fn moved(&self, scene: &Scene3dData) -> Option<Result<Self, FieldError>> {
         let has_grid = matches!(self.samples, SurfaceSamples::Grid { .. });
-        if !has_grid && self.place.own().is_none() {
+        if !has_grid && !matches!(self.place, Place::Own { follows: true, .. }) {
             return None;
         }
         let travel = self.placed.travel(scene)?;
@@ -220,9 +235,16 @@ impl Part {
         if let SurfaceSamples::Grid { grid, .. } = &mut part.samples {
             *grid = Arc::new(grid.placed(travel)?);
         }
-        if let Place::Own { mesh, .. } = &mut part.place {
+        if let Place::Own {
+            mesh,
+            on,
+            follows: true,
+        } = &mut part.place
+        {
             let mut there = CpuMesh::clone(mesh);
-            there.transform = after(travel, &mesh.transform);
+            there.transform = on
+                .and_then(|id| scene.mesh(id))
+                .map_or_else(|| after(travel, &mesh.transform), |m| m.transform);
             // A box that is a little too large does, and a step of a drag does not read every vertex.
             let travel = travel.matrix().map(|v| v as f32);
             there.bounds = padded(&turned(&mesh.bounds, &travel));

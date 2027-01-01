@@ -8,7 +8,7 @@ use ecad_field::{
     Interpolation, Mapping, Reading, Registered, Samples, Stated, Validity,
 };
 
-use super::layer::Part;
+use super::layer::{Part, Place};
 use super::pick::locate;
 use super::{FieldLayer, Probe, SurfaceSamples};
 use crate::scene3d::{CpuMesh, MeshId, Scene3dData};
@@ -213,6 +213,22 @@ fn same_surface(a: Option<&CpuMesh>, b: Option<&CpuMesh>) -> bool {
     }
 }
 
+/// Whether two parts on one mesh were made for the same place of its instance. Equal places in the scene are
+/// other places of a board that has moved between them. Samples on a mesh of the scene belong to the mesh
+/// wherever it is. Triangles of a host are shown in one arrangement of all instances only.
+fn is_for_one_place(x: &Part, y: &Part) -> bool {
+    let has_grid = |p: &Part| matches!(p.samples, SurfaceSamples::Grid { .. });
+    match x.place {
+        Place::Mesh(_) => !(has_grid(x) || has_grid(y)) || x.placed.is_at(&y.placed),
+        Place::Own {
+            on: Some(_),
+            follows,
+            ..
+        } => x.placed.is_arranged_as(&y.placed) || follows && x.placed.is_at(&y.placed),
+        Place::Own { on: None, .. } => true,
+    }
+}
+
 /// What the difference of two fields is called. Each has its frame beside its name when they differ.
 fn info_of(x: &FieldInfo, y: &FieldInfo) -> FieldInfo {
     let name = |of: &FieldInfo| {
@@ -235,7 +251,8 @@ impl Difference {
     /// frames, sizes and places are checked. Grids may lie `tolerance` millimetres apart.
     ///
     /// Samples are paired by the mesh they were put on, and those on surfaces of their own by equal
-    /// triangles. A surface that only one field is on has no difference ([`Self::apart`]).
+    /// triangles. Grids and surfaces are refused when the instance of their mesh was moved between the
+    /// two fields, as their places are then others of the board. A surface that only one field is on has no difference ([`Self::apart`]).
     ///
     /// # Errors
     /// [`DifferenceError`], whose text says which check failed.
@@ -269,9 +286,7 @@ impl Difference {
                 continue;
             };
             let (x, y) = (&a.parts()[i], &b.parts()[j]);
-            // Triangles in coordinates of the scene are compared as they were when they were made.
-            let stays = x.place.own().is_some() && x.place.on().is_some();
-            if stays && a.arrangement() != b.arrangement() {
+            if !is_for_one_place(x, y) {
                 return Err(DifferenceError::Revision);
             }
             if !same_surface(x.place.own(), y.place.own()) {

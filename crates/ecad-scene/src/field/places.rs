@@ -81,6 +81,12 @@ pub(super) fn frame(grid: &Grid2) -> [V3; 3] {
     [(0, 0), (1, 0), (0, 1)].map(|(i, j)| grid.position(i, j))
 }
 
+/// Whether two grids are at one place. Those that went along with a board have other last bits than those
+/// that were made where it is now.
+fn is_same_frame(a: &[V3; 3], b: &[V3; 3]) -> bool {
+    a.iter().zip(b).all(|(p, q)| length(sub(*p, *q)) <= 1e-9)
+}
+
 /// Whether two meshes are the same triangles at the same place.
 pub(super) fn is_same_surface(a: &CpuMesh, b: &CpuMesh) -> bool {
     let place = |m: &CpuMesh| m.transform.map(f32::to_bits);
@@ -142,7 +148,7 @@ impl Places {
                 SurfaceSamples::Grid { grid: b, reach: y },
             ) => {
                 (a.size(), a.interpolation, x) == (b.size(), b.interpolation, y)
-                    && frame(a) == frame(b)
+                    && is_same_frame(&frame(a), &frame(b))
             }
             _ => false,
         };
