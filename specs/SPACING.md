@@ -82,7 +82,8 @@ Sources: `crates/pcb-scene3d/src/spacing.rs` and `spacing/`, `crates/ecad-scene/
 ## PV-SPACE-6 In a scene
 
 - **6.1** `ecad_scene::spacing::spacing` looks in a scene. An end is a net of one of its boards, or a part as a whole, such as a
-  housing. It is `None` for an end that is not there, and for one end twice.
+  housing. It is `None` for an end that is not there, and for one end twice. A board that is given and not in the scene
+  is not in the way and has no note.
 - **6.2** `Included` says what else is there: `packages`, the components of the boards, and `others`, all bodies that are
   no component. Both are off by default, which leaves the boards. What an end is made of is always there. Other boards
   count with `others`.
