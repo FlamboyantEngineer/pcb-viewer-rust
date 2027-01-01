@@ -20,7 +20,7 @@ impl PickClicks {
         !(is_quick && is_same)
     }
 
-    /// The last click found nothing yet, so the next one counts wherever it is.
+    /// The last click found nothing, or nothing yet, so the next one counts wherever it is.
     pub fn forget(&mut self) {
         self.0 = None;
     }

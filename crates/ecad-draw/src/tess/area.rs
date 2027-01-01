@@ -10,6 +10,16 @@ use crate::{Prim, Pt};
 
 pub(crate) type Ring = Vec<[f64; 2]>;
 
+/// How far from the origin a mesh reaches, in millimetres. What goes beyond it is left out as a place that is not
+/// finite is: one such thing would take the precision from all others of its layer, and the sums of the boolean
+/// operations and of the triangulation overflow.
+const FARTHEST: f32 = 1e6;
+
+/// Whether a mesh can have a point with this coordinate.
+pub(crate) fn is_near(v: f32) -> bool {
+    v.abs() <= FARTHEST
+}
+
 /// Strip entries per segment [`plain`] may use before it gives up on a polygon.
 const STRIP_WORK: usize = 32;
 /// Comparisons per segment [`plain`] may use before it gives up on a polygon.
@@ -26,7 +36,7 @@ const PAIR_WORK: usize = 256;
 /// overlap. Rings that only touch themselves or each other (a hole joined to the outline by
 /// a cut) count as plain and come back as `None`.
 pub fn resolve_fill(rings: &[Vec<Pt>]) -> Option<Vec<Vec<Vec<Pt>>>> {
-    let usable = |r: &&Vec<Pt>| r.len() >= 3 && r.iter().flatten().all(|v| v.is_finite());
+    let usable = |r: &&Vec<Pt>| r.len() >= 3 && r.iter().flatten().all(|v| is_near(*v));
     let wide = |r: &Vec<Pt>| -> Ring { r.iter().map(|p| p.map(f64::from)).collect() };
     let (outline, holes) = rings.split_first()?;
     if !usable(&outline) {
@@ -105,7 +115,7 @@ pub(crate) fn narrow(shape: Vec<Ring>) -> Vec<Vec<Pt>> {
 fn orient(rings: &[Vec<Pt>], out: &mut Vec<Ring>) {
     for (index, ring) in rings.iter().enumerate() {
         // A non-finite coordinate would abort the boolean operations.
-        if ring.len() < 3 || !ring.iter().flatten().all(|v| v.is_finite()) {
+        if ring.len() < 3 || !ring.iter().flatten().all(|v| is_near(*v)) {
             if index == 0 {
                 return;
             }
@@ -119,7 +129,7 @@ fn orient(rings: &[Vec<Pt>], out: &mut Vec<Ring>) {
     }
 }
 
-fn signed_area(ring: &Ring) -> f64 {
+pub(crate) fn signed_area(ring: &Ring) -> f64 {
     // From the first point, so that a small ring far from the origin keeps its digits.
     let Some(&[x, y]) = ring.first() else {
         return 0.0;

@@ -1683,3 +1683,34 @@ fn the_section_view_has_the_mouse_the_unit_and_the_words_of_the_host() {
     read(&mut h, &mut flat);
     assert!(flat.camera.scale > scale, "the keys of the other views");
 }
+
+/// PV-FIELD-27.4: a view is fitted by the first frame that has something in the plane.
+#[test]
+fn a_section_that_was_empty_at_first_is_fitted_when_it_is_not() {
+    let (empty, data) = (Arc::new(Scene3dData::default()), Arc::new(scene()));
+    let across = |y: f64| Plane::across([0.0, y, 0.0], [0.0, -1.0, 0.0]).unwrap();
+    let (here, beside) = (across(0.5), across(100.0));
+    let mut harness = Harness::new();
+    let mut show = |flat: &mut SectionView, scene: &Arc<Scene3dData>, plane: &Plane| {
+        for _ in 0..2 {
+            harness.frame_only(|ui| {
+                let content = Section {
+                    scene,
+                    plane,
+                    field: None,
+                    pins: &[],
+                };
+                flat.show(ui, &content);
+            });
+        }
+        flat.camera
+    };
+    let fitted = show(&mut SectionView::default(), &data, &here);
+    for (scene, plane) in [(&empty, &here), (&data, &beside)] {
+        let mut flat = SectionView::default();
+        assert_ne!(show(&mut flat, scene, plane), fitted);
+        assert_eq!(show(&mut flat, &data, &here), fitted);
+        // And it stays there while there is nothing to see.
+        assert_eq!(show(&mut flat, scene, plane), fitted);
+    }
+}

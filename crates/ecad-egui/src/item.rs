@@ -9,7 +9,7 @@ use ecad_draw::sheet::{SheetTheme, sheet_drawing};
 use ecad_draw::{Owner, pt};
 use ecad_model::schematic::{SchSymbol, Sheet};
 use ecad_model::{Board, SourceFormat};
-use egui::{Align, Label, Layout, Rect, RichText, Stroke, Ui, UiBuilder, vec2};
+use egui::{Align, Color32, Label, Layout, Rect, RichText, Stroke, Ui, UiBuilder, vec2};
 use rusty_components::{Button, Size, Theme};
 
 use crate::canvas::{DrawingView, FitArea, Highlight, SelectionLook, ViewEvents, ViewPadLabels};
@@ -84,7 +84,8 @@ pub struct ItemPanes<'a> {
     pub model: Option<ItemModel<'a>>,
 }
 
-/// The pane of a 3D model that a host draws itself. Its title and the count of triangles are still the item view's.
+/// The pane of a 3D model that a host draws itself. Its title and the count of triangles are still the item view's, in
+/// the quiet text colour of the theme.
 pub struct ItemModel<'a> {
     /// The whole model, also when the host shows only some of its layers.
     pub data: &'a Scene3dData,
@@ -125,6 +126,7 @@ impl ItemView {
             .map(|sheet| {
                 let mut view = DrawingView::new(Arc::new(sheet_drawing(&sheet, &theme)));
                 view.selection_look = SelectionLook::for_format(self.format);
+                view.keep_fit = true;
                 view.origin = sheet.symbols.first().map(|s| pt(s.position));
                 let symbols = sheet.symbols.iter().enumerate();
                 let pins = symbols.flat_map(|(symbol, s)| {
@@ -148,6 +150,7 @@ impl ItemView {
         view.pad_labels = Some(Arc::new(ViewPadLabels::of(board)));
         // The value on the hidden fabrication layer is often much wider than the footprint.
         view.fit_area = FitArea::Visible;
+        view.keep_fit = true;
         let part = board.components.first();
         view.origin = part.map(|c| pt(c.position));
         let name = part.map(|c| c.footprint.trim()).filter(|n| !n.is_empty());
@@ -243,7 +246,8 @@ impl ItemView {
             let title = name
                 .clone()
                 .map_or_else(|| say(ui.ctx(), ViewWord::Footprint), Cow::Owned);
-            pane(ui, first, "footprint", &title, |ui| {
+            let ground = Some(background_of(view));
+            pane(ui, first, "footprint", &title, ground, |ui| {
                 if let Some(add) = &mut panes.footprint {
                     add(ui, view);
                 }
@@ -251,10 +255,11 @@ impl ItemView {
             });
         }
         if let Some(ItemModel { data, show }) = panes.model {
-            show_model(ui, second, data, show);
+            show_model(ui, second, data, None, show);
         } else if let Some(scene) = &mut self.scene {
             let data = scene.data().clone();
-            show_model(ui, second, &data, &mut |ui| {
+            let ground = Some(scene.background);
+            show_model(ui, second, &data, ground, &mut |ui| {
                 events.model = scene.show(ui, &BTreeSet::new());
                 Some(second)
             });
@@ -296,7 +301,8 @@ impl ItemView {
         } else {
             say(ui.ctx(), ViewWord::Symbol)
         };
-        pane(ui, area, "symbol", &title, |ui| {
+        let ground = Some(background_of(view));
+        pane(ui, area, "symbol", &title, ground, |ui| {
             if let Some(add) = add {
                 add(ui, view);
             }
@@ -335,6 +341,7 @@ fn show_model(
     ui: &mut Ui,
     area: Rect,
     data: &Scene3dData,
+    ground: Option<Color32>,
     show: &mut dyn FnMut(&mut Ui) -> Option<Rect>,
 ) {
     let missing = !data.missing_models.is_empty();
@@ -346,28 +353,51 @@ fn show_model(
     };
     let title = say(ui.ctx(), title);
     let count = data.model_triangle_count();
-    pane(ui, area, "model", &title, |ui| {
+    pane(ui, area, "model", &title, ground, |ui| {
         let free = show(ui);
         // Without all of the models the count says nothing about the part.
         if let Some(free) = free.filter(|_| count > 0 && !missing) {
             let count = say(ui.ctx(), ViewWord::Triangles(count));
-            note(ui, free, true, &count);
+            note(ui, free, true, &count, ground);
         }
     });
 }
 
-/// A view with its title in the corner. The title is a label, so that a screen reader says it.
-fn pane(ui: &mut Ui, area: Rect, id: &str, title: &str, show: impl FnOnce(&mut Ui)) {
+fn background_of(view: &DrawingView) -> Color32 {
+    let [r, g, b, a] = view.drawing().background.0;
+    Color32::from_rgba_unmultiplied(r, g, b, a)
+}
+
+/// A view on `ground` with its title in the corner. The title is a label, so that a screen reader says it.
+fn pane(
+    ui: &mut Ui,
+    area: Rect,
+    id: &str,
+    title: &str,
+    ground: Option<Color32>,
+    show: impl FnOnce(&mut Ui),
+) {
     // Not over the line between two panes.
     let inside = area.shrink(1.0);
     let mut child = ui.new_child(UiBuilder::new().id_salt(id).max_rect(inside));
     child.set_clip_rect(inside.intersect(ui.clip_rect()));
     show(&mut child);
-    note(&mut child, area, false, title);
+    note(&mut child, area, false, title, ground);
 }
 
-/// Text in the top or bottom left corner of a pane, which lets clicks through.
-fn note(ui: &mut Ui, pane: Rect, bottom: bool, text: &str) {
+/// A quiet colour for text that lies on `ground`.
+fn muted_on(ground: Color32) -> Color32 {
+    let ink = if ground.intensity() > 0.5 {
+        Color32::BLACK
+    } else {
+        Color32::WHITE
+    };
+    ink.lerp_to_gamma(ground, 0.35)
+}
+
+/// Text in the top or bottom left corner of a pane, which lets clicks through. Its colour goes by the `ground` of the
+/// pane, which has not that of the theme, or by the theme where a host draws the pane.
+fn note(ui: &mut Ui, pane: Rect, bottom: bool, text: &str, ground: Option<Color32>) {
     let layout = if bottom {
         Layout::bottom_up(Align::Min)
     } else {
@@ -376,6 +406,10 @@ fn note(ui: &mut Ui, pane: Rect, bottom: bool, text: &str) {
     let corner = pane.shrink2(vec2(10.0, 8.0));
     let place = UiBuilder::new().id_salt(("note", bottom));
     let mut child = ui.new_child(place.max_rect(corner).layout(layout));
-    let text = RichText::new(text).size(12.0).color(Theme::of(ui).muted());
+    let theme = Theme::of(ui);
+    let color = ground.map_or(theme.muted(), |ground| {
+        muted_on(theme.canvas().blend(ground))
+    });
+    let text = RichText::new(text).size(12.0).color(color);
     child.add(Label::new(text).selectable(false).truncate());
 }

@@ -142,7 +142,7 @@ fn unit_outline_includes_only_its_visible_pin_segments_and_keeps_pin_picking_ind
 }
 
 #[test]
-fn only_the_viewed_placement_is_pickable_even_for_through_pads() {
+fn only_the_viewed_placement_is_pickable_but_through_pads_are_from_both_sides() {
     let mut board = Board {
         copper_layer_count: 2,
         ..Board::default()
@@ -176,9 +176,8 @@ fn only_the_viewed_placement_is_pickable_even_for_through_pads() {
             d.hit([0.0, 0.0], 0.0, |_| true),
             d.intersecting(&area, |_| true),
         ] {
-            assert!(hits.contains(&Owner::Pad(i)));
+            assert!(hits.contains(&Owner::Pad(0)) && hits.contains(&Owner::Pad(1)));
             assert!(hits.contains(&Owner::Component(i)));
-            assert!(!hits.contains(&Owner::Pad(1 - i)));
             assert!(!hits.contains(&Owner::Component(1 - i)));
         }
         assert!(d.owner_bounds(|_| true).contains_key(&Owner::Pad(1 - i)));
@@ -191,7 +190,56 @@ fn only_the_viewed_placement_is_pickable_even_for_through_pads() {
         };
         let inside = d.enclosed_in(&owners, &wide);
         assert_eq!(inside, d.intersecting(&wide, |_| true));
-        assert!(inside.contains(&Owner::Pad(i)) && !inside.contains(&Owner::Pad(1 - i)));
+        assert!(inside.contains(&Owner::Pad(0)) && inside.contains(&Owner::Pad(1)));
+    }
+}
+
+/// PV-DRAW-4.3: what reaches the side in view is there, by its copper or by its hole.
+#[test]
+fn a_pad_of_the_other_side_is_picked_where_it_comes_through() {
+    use ecad_model::board::Drill;
+    use ecad_model::layer::Layer;
+    let pad = |x: f64, copper, hole: f64| Pad {
+        component: Some(0),
+        position: Point::new(mm(x), 0),
+        size: Size::new(mm(2.0), mm(2.0)),
+        shape: PadShape::Rect,
+        copper: Some(copper),
+        drill: (hole > 0.0).then(|| Drill {
+            diameter: mm(hole),
+            plated: true,
+            ..Drill::default()
+        }),
+        ..Pad::default()
+    };
+    let bottom = LayerSpan::on(Layer::BOTTOM_COPPER);
+    let board = Board {
+        copper_layer_count: 2,
+        components: vec![Component {
+            side: Side::Bottom,
+            ..Component::default()
+        }],
+        pads: vec![
+            pad(0.0, LayerSpan::THROUGH, 1.0),
+            pad(5.0, bottom, 1.0),
+            pad(10.0, bottom, 0.0),
+        ],
+        ..Board::default()
+    };
+    for (side, seen) in [(Side::Top, [true, true, false]), (Side::Bottom, [true; 3])] {
+        let options = BoardOptions {
+            side,
+            ..BoardOptions::default()
+        };
+        let drawn = board_drawing(&board, &options);
+        let turned = board_drawing(&board, &BoardOptions::default()).seen_from(&board, &options);
+        for d in [drawn, turned] {
+            let hit = |i: usize| d.hit([i as f32 * 5.0, 0.0], 0.1, |_| true);
+            let picked = [0, 1, 2].map(|i| hit(i).contains(&Owner::Pad(i)));
+            assert_eq!(picked, seen, "{side:?}");
+            let is_part = hit(0).contains(&Owner::Component(0));
+            assert_eq!(is_part, side == Side::Bottom);
+        }
     }
 }
 

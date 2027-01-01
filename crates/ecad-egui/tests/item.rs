@@ -351,3 +351,92 @@ fn a_host_adds_pads_controls_and_its_own_model() {
     frame(&mut item, &selected, true);
     assert!(pane.contains_rect(pad(&mut item)));
 }
+
+/// PV-V2D-5.6
+#[test]
+fn a_pane_that_changes_its_size_is_fitted_again_until_a_person_moves_it() {
+    let board = footprint(block());
+    let mut item = ItemView::new(SourceFormat::KiCad)
+        .with_symbol(&dual())
+        .with_footprint(&board);
+    let mut host = Host::new();
+    let mut show = |item: &mut ItemView, width: f32| {
+        for _ in 0..2 {
+            host.frame(|ui| {
+                let area = Rect::from_min_size(Pos2::ZERO, vec2(width, 500.0));
+                let place = egui::UiBuilder::new().id_salt("item").max_rect(area);
+                ui.scope_builder(place, |ui| item.show(ui, &BTreeSet::new()));
+            });
+        }
+        let footprint = item.footprint_view().expect("a footprint").camera;
+        let symbol = item.symbol_views().next().expect("a unit").camera;
+        [footprint, symbol].map(|c| c.scale)
+    };
+    let wide = show(&mut item, 780.0);
+    let narrow = show(&mut item, 120.0);
+    assert!(
+        narrow[0] < wide[0] && narrow[1] < wide[1],
+        "{wide:?} {narrow:?}"
+    );
+    assert_eq!(show(&mut item, 780.0), wide);
+    let footprint = item.footprint_view().expect("a footprint");
+    footprint.camera.scale *= 2.0;
+    let moved = show(&mut item, 120.0);
+    assert_eq!(moved, [wide[0] * 2.0, narrow[1]]);
+}
+
+/// PV-V2D-5.2: whatever the theme, a title can be read on the canvas of its pane.
+#[test]
+fn titles_contrast_with_the_drawing_they_lie_on() {
+    fn light(c: egui::Color32) -> f32 {
+        let [r, g, b, _] = egui::Rgba::from(c).to_array();
+        0.2126 * r + 0.7152 * g + 0.0722 * b
+    }
+    let board = footprint(block());
+    for dark in [false, true] {
+        for format in [SourceFormat::KiCad, SourceFormat::Altium] {
+            let mut item = ItemView::new(format)
+                .with_symbol(&dual())
+                .with_footprint(&board)
+                .with_model(scene(&board));
+            let drawn = |view: &DrawingView| {
+                let [r, g, b, _] = view.drawing().background.0;
+                egui::Color32::from_rgb(r, g, b)
+            };
+            let model = item.model_view().expect("a model").background;
+            let symbol = drawn(item.symbol_views().next().expect("a unit"));
+            let footprint = drawn(item.footprint_view().expect("a footprint"));
+            let grounds = [
+                ("Symbol, unit 1 of 2", symbol),
+                ("R_0603", footprint),
+                ("3D model", model),
+                ("12 triangles", model),
+            ];
+            let mut harness = fixture::Harness::new();
+            let theme = if dark {
+                egui::Theme::Dark
+            } else {
+                egui::Theme::Light
+            };
+            harness.ctx.set_theme(theme);
+            let mut shapes = Vec::new();
+            for _ in 0..3 {
+                shapes = harness.shapes(|ui| {
+                    item.show(ui, &BTreeSet::new());
+                });
+            }
+            for (title, ground) in grounds {
+                let ink = shapes.iter().find_map(|s| match &s.shape {
+                    egui::Shape::Text(t) if t.galley.text() == title => {
+                        Some(t.galley.job.sections[0].format.color)
+                    }
+                    _ => None,
+                });
+                let ink = ink.unwrap_or_else(|| panic!("no {title}"));
+                let (a, b) = (light(ink) + 0.05, light(ground) + 0.05);
+                let contrast = (a / b).max(b / a);
+                assert!(contrast > 4.5, "{title} on {ground:?}: {contrast}");
+            }
+        }
+    }
+}

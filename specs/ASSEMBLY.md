@@ -214,7 +214,8 @@ common afterwards is the `Relation` of the `Alignment`; `Auto` stands for the fi
 - **7.2** Hovering shows the face or edge that a click takes. An edge within 6 points comes before the face
   beside it. `AssemblySettings::filter` leaves faces or edges out. Source, target and what is hovered
   have their own colours. `align_pick` takes a feature by its name and does the same as a click. The second
-  click of a double click at one place does nothing: the part that the first one moved can lie there.
+  click of a double click at one place does nothing: the part that the first one moved can lie there. After a first
+  click beside everything the second one picks.
 - **7.3** A source on an instance that is locked or cannot be moved is refused (3.8, 1.5). With a source
   chosen, a pick on another instance is the target, and one on the moving instance another source. `align_state` tells the step,
   the picks and with both of them the pose that is shown, or why there is none; `eligible_features` lists what

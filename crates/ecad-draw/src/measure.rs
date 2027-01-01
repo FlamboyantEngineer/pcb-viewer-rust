@@ -16,6 +16,7 @@
 //! ```
 
 use std::borrow::Cow;
+use std::collections::HashMap;
 
 use ecad_model::plane2d::{self, Xy as P, along, cross, distance, dot, less, nearest_on};
 use i_overlay::core::{fill_rule::FillRule, overlay_rule::OverlayRule};
@@ -82,6 +83,11 @@ impl Snap {
 
     fn is_point(self) -> bool {
         !matches!(self, Self::Line | Self::Edge)
+    }
+
+    /// Whether it says the same of a place as `other`. What was the middle of a line can be the edge of an area.
+    fn is_like(self, other: Self) -> bool {
+        self == other || !self.is_point() && !other.is_point()
     }
 }
 
@@ -160,6 +166,15 @@ fn is_whole(owner: Owner) -> bool {
             | Owner::Hole(_)
             | Owner::Graphic(_)
     )
+}
+
+/// Whether an item is the copper or the hole of a pad or a via, or a hole of the board. Tracks end in them.
+fn is_land(layer: &DrawLayer, item: &Item) -> bool {
+    matches!(layer.kind, LayerKind::Copper | LayerKind::Drill)
+        && matches!(
+            item.owner,
+            Some(Owner::Pad(_) | Owner::Via(_) | Owner::Hole(_))
+        )
 }
 
 /// How far beside an item a point still means it: enough for one that is thinner than `tolerance` on both
@@ -267,11 +282,16 @@ impl Edges {
 struct Search {
     p: P,
     reach: f32,
+    /// Looks for places of this kind only.
+    only: Option<Snap>,
     best: Option<(bool, f32, Place)>,
 }
 
 impl Search {
     fn offer(&mut self, snap: Snap, at: P) {
+        if self.only.is_some_and(|only| !only.is_like(snap)) {
+            return;
+        }
         let far = distance(self.p, at) as f32;
         let reach = if snap.is_point() {
             self.reach
@@ -358,7 +378,8 @@ impl Search {
                 }
             }
             Prim::Fill { rings } => {
-                if matches!(item.owner, Some(Owner::Pad(_))) {
+                // The middle of its box is that of a round hole, and of a slot at any angle.
+                if matches!(item.owner, Some(Owner::Pad(_) | Owner::Hole(_))) {
                     self.offer(Snap::Center, wide(bounds.center()));
                 }
                 for ring in rings {
@@ -589,11 +610,41 @@ impl Drawing {
         reach: f32,
         visible: &dyn Fn(&DrawLayer) -> bool,
     ) -> Place {
-        let mut search = Search {
+        let search = Search {
             p: wide(p),
             reach,
+            only: None,
             best: None,
         };
+        self.search(search, bounds, visible)
+            .unwrap_or(Place::free(p))
+    }
+
+    /// Whether the drawing has a place of the same kind as `place` within `within` millimetres of it, on any
+    /// layer, whatever else lies there. A line and an edge are of one kind, and a place on nothing is always there.
+    /// `bounds` are those of [`Drawing::item_bounds`].
+    pub fn has_place(&self, bounds: &ItemBounds, place: &Place, within: f32) -> bool {
+        let Some(snap) = place.snap else {
+            return true;
+        };
+        let search = Search {
+            p: wide(place.at),
+            // Lines are taken from a shorter way.
+            reach: within * 2.0,
+            only: Some(snap),
+            best: None,
+        };
+        self.search(search, bounds, &|_| true)
+            .is_some_and(|now| distance(wide(now.at), wide(place.at)) <= f64::from(within))
+    }
+
+    fn search(
+        &self,
+        mut search: Search,
+        bounds: &ItemBounds,
+        visible: &dyn Fn(&DrawLayer) -> bool,
+    ) -> Option<Place> {
+        let (p, reach) = (narrow(search.p), search.reach);
         for (layer, boxes) in self.layers.iter().zip(&bounds.0) {
             if layer.kind == LayerKind::Ratsnest || !visible(layer) {
                 continue;
@@ -608,11 +659,12 @@ impl Drawing {
         for ring in self.board_edge() {
             search.edges(&Edges::new(ring, true), Snap::Edge);
         }
-        search.best.map_or(Place::free(p), |(_, _, place)| place)
+        search.best.map(|(_, _, place)| place)
     }
 
-    /// The object under `p`, within `tolerance` millimetres: of several one on the layer `prefer`, then the
-    /// smallest, then the one in front. `bounds` are those of [`Drawing::item_bounds`].
+    /// The object under `p`, within `tolerance` millimetres: of several one on the layer `prefer`, then a pad, a
+    /// via or a hole, then the smallest, then the one in front. A pad that is only on the side away from the viewer goes
+    /// before the tracks of its own layer and no others. `bounds` are those of [`Drawing::item_bounds`].
     pub fn object_at(
         &self,
         bounds: &ItemBounds,
@@ -621,7 +673,7 @@ impl Drawing {
         prefer: Option<&str>,
         visible: &dyn Fn(&DrawLayer) -> bool,
     ) -> Option<Object> {
-        let mut best: Option<((bool, f32), Object)> = None;
+        let mut best: Option<((bool, bool, f32), Object)> = None;
         let is_edge = (self.board_edge()).any(|ring| dist_to_polyline(ring, true, p) <= tolerance);
         for (layer, boxes) in self.layers.iter().zip(&bounds.0).rev() {
             // The lines that the edge was made from say no more than the edge as a whole.
@@ -629,6 +681,9 @@ impl Drawing {
             if is_known || layer.kind == LayerKind::Ratsnest || !visible(layer) {
                 continue;
             }
+            let is_elsewhere = prefer != Some(layer.key.as_str());
+            // The best of this layer: whether it is something else than a land, its size and its number.
+            let mut here: Option<((bool, f32), usize)> = None;
             for (index, (item, around)) in layer.items.iter().zip(boxes).enumerate().rev() {
                 if !around.expand(tolerance).contains(p) {
                     continue;
@@ -639,14 +694,22 @@ impl Drawing {
                     }
                     continue;
                 }
-                let key = (prefer != Some(layer.key.as_str()), around.area());
+                let key = (!is_land(layer, item), around.area());
                 if is_solid(item)
-                    && best.as_ref().is_none_or(|(before, _)| key < *before)
+                    && here.is_none_or(|(before, _)| key < before)
                     && item_hit(item, p, leeway(item, around, tolerance))
                 {
-                    let object = layer.object(index, item.owner);
-                    best = Some((key, object));
+                    here = Some((key, index));
                 }
+            }
+            let Some(((is_other, area), index)) = here else {
+                continue;
+            };
+            let owner = layer.items[index].owner;
+            let is_behind = owner.is_some_and(|o| self.targets.opposite.contains(&o));
+            let key = (is_elsewhere, is_other || is_behind, area);
+            if best.as_ref().is_none_or(|(before, _)| key < *before) {
+                best = Some((key, layer.object(index, owner)));
             }
         }
         // What crosses the edge is drawn over it.
@@ -687,6 +750,48 @@ impl Drawing {
     pub fn object_bounds(&self, object: &Object) -> Option<Bounds> {
         let around = Bounds::around_all(self.object_prims(object).map(|prim| prim.bounds()));
         (!around.is_empty()).then_some(around)
+    }
+
+    /// The object that is in this drawing what `object` was in an earlier one, where `around` was the box around it:
+    /// the one of the same number when that is there, or else one of the same kind on the same layer with that box. The
+    /// sides of the boxes may differ by `within` millimetres. `bounds` are those of [`Drawing::item_bounds`].
+    pub fn object_again(
+        &self,
+        bounds: &ItemBounds,
+        object: &Object,
+        around: &Bounds,
+        within: f32,
+    ) -> Option<Object> {
+        let is_there = |now: &Bounds| {
+            let near = |a: Pt, b: Pt| (a[0] - b[0]).hypot(a[1] - b[1]) <= within;
+            near(now.min, around.min) && near(now.max, around.max)
+        };
+        if self.object_bounds(object).is_some_and(|now| is_there(&now)) {
+            return Some(object.clone());
+        }
+        let at = self.layers.iter().position(|l| l.key == object.layer)?;
+        let (layer, boxes) = (&self.layers[at], bounds.0.get(at)?);
+        let kind = object.owner.map(Owner::kind);
+        let own = |(_, (item, _)): &(usize, (&Item, &Bounds))| {
+            !item.clear && is_solid(item) && item.owner.map(Owner::kind) == kind
+        };
+        let mut items = layer.items.iter().zip(boxes).enumerate().filter(own);
+        if !object.owner.is_some_and(is_whole) {
+            let (index, (item, _)) = items.find(|(_, (_, b))| is_there(b))?;
+            return Some(layer.object(index, item.owner));
+        }
+        // In drawing order, so that of two in one place it is the same one every time.
+        let mut whole: Vec<(usize, Bounds)> = Vec::new();
+        let mut known: HashMap<Owner, usize> = HashMap::new();
+        for (index, (item, b)) in items {
+            let place = *known.entry(item.owner?).or_insert_with(|| {
+                whole.push((index, Bounds::EMPTY));
+                whole.len() - 1
+            });
+            whole[place].1.union(b);
+        }
+        let (index, _) = whole.into_iter().find(|(_, b)| is_there(b))?;
+        Some(layer.object(index, layer.items[index].owner))
     }
 
     /// The least distance between two objects, seen from above: how far they are apart in height does not

@@ -185,7 +185,7 @@ points to.
 - **27.2** It tells where the plane is and from where it is seen, shows its axes and has a scale bar.
 - **27.3** A probe gives what the 3D view gives at the same point, looking straight at the plane.
 - **27.4** Pan and zoom stay while the plane moves along its normal. A plane in another direction is
-  fitted to the bodies and to the values that lie in it.
+  fitted to the bodies and to the values that lie in it. With neither in it, it is fitted as soon as there is one.
 - **27.5** Pins farther than 0.02 mm from the plane are not shown.
 - **27.6** Without a change it asks for no frame.
 - **27.7** An instance that was moved, also in the same `Scene3dData`, is cut where it is now.
@@ -193,7 +193,7 @@ points to.
   of them again. Where the shaders do not build, egui draws the faces.
 - **27.9** Where the values cannot be drawn from buffers, egui gets a picture of them with the same colours
   and a pattern for each reason. It is made of at most 20 000 places, at least 3 points wide, and again only when
-  the view or the values change. `field_unavailable` tells that it is so.
+  the view or the values change. Beside the values there is nothing. `field_unavailable` tells that it is so.
 - **27.10** A click counts where it is made, also when the pointer has moved on within the same frame.
 - **27.11** `SectionView::{navigation, unit, look}` are those of the other views: the mouse scheme and the keys of a drawing, the unit
   of the title and the bar, and the colours and words of what is written over the section.

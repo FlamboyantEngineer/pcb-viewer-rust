@@ -18,6 +18,32 @@ fn probe(kind: SimProbeKind, x: f64) -> SimProbe {
 }
 
 #[test]
+fn an_inactive_probe_fades_into_the_paper_of_its_sheet() {
+    let sheet = Sheet {
+        background: Some(Color {
+            r: 20,
+            g: 20,
+            b: 30,
+            a: 255,
+        }),
+        probes: [false, true]
+            .map(|inactive| SimProbe {
+                inactive,
+                ..probe(SimProbeKind::Voltage, 10.0)
+            })
+            .into(),
+        ..Sheet::default()
+    };
+    let drawing = sheet_drawing(&sheet, &SheetTheme::kicad());
+    let items = drawing.layers[0].items.iter();
+    let flags = items.filter(|i| matches!(i.prim, Prim::Fill { .. }));
+    let light: Vec<u32> = flags
+        .map(|i| i.color.unwrap().0[..3].iter().map(|v| u32::from(*v)).sum())
+        .collect();
+    assert!(light[1] < light[0], "{light:?}");
+}
+
+#[test]
 fn a_probe_is_a_flag_at_its_point_with_its_texts() {
     let sheet = Sheet {
         probes: vec![

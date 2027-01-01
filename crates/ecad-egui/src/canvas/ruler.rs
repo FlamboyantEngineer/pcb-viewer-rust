@@ -1,9 +1,9 @@
 //! Measuring in a drawing: points and objects that are picked with the pointer, and the dimensions that
-//! stay on the picture (`specs/VIEW-2D.md`, PV-V2D-5).
+//! stay on the picture (`specs/VIEW-2D.md`, PV-V2D-6).
 
 use std::fmt;
 
-use ecad_draw::measure::{Gap, Object, Place, Snap};
+use ecad_draw::measure::{Gap, Object, Place};
 use ecad_draw::{Bounds, DrawLayer, Prim, Pt};
 use ecad_model::layer::Side;
 use egui::{
@@ -270,6 +270,10 @@ impl DrawingView {
             at.and_then(|at| self.pick_at(self.camera.to_world(rect, at), modifiers, visibility));
         self.know_gap();
         clicked?;
+        if self.measuring.hovered.is_none() {
+            // A person who missed by a little clicks again at once.
+            self.measuring.clicks.forget();
+        }
         if self.first_pick().is_none() {
             self.measuring.first = self.measuring.hovered.take();
             return None;
@@ -349,9 +353,11 @@ impl DrawingView {
         measuring.last.forget();
         measuring.known = None;
         measuring.hovered = None;
-        measuring.first = measuring.first.filter(|pick| self.is_there(pick));
+        if (measuring.first.as_mut()).is_some_and(|pick| !self.find_again(pick)) {
+            measuring.first = None;
+        }
         measuring.dimensions.retain_mut(|dimension| {
-            if !dimension.picks.iter().all(|pick| self.is_there(pick)) {
+            if !dimension.picks.iter_mut().all(|pick| self.find_again(pick)) {
                 return false;
             }
             let [Pick::Object(a, _), Pick::Object(b, _)] = &dimension.picks else {
@@ -373,22 +379,15 @@ impl DrawingView {
         self.measuring = measuring;
     }
 
-    fn is_there(&self, pick: &Pick) -> bool {
+    /// Whether what was picked is where it was, on a layer that is shown or hidden. An object takes the number
+    /// that it has in this drawing.
+    fn find_again(&self, pick: &mut Pick) -> bool {
         match pick {
-            Pick::Place(Place { snap: None, .. }) => true,
-            Pick::Place(place) => {
-                let now =
-                    (self.drawing).place_near(&self.item_bounds, place.at, 2.0 * SAME, &|_| true);
-                // A place along a line can be the end of another one too.
-                let is_along = matches!(place.snap, Some(Snap::Line | Snap::Edge));
-                now.snap.is_some()
-                    && (is_along || now.snap == place.snap)
-                    && is_near(now.at, place.at)
+            Pick::Place(place) => self.drawing.has_place(&self.item_bounds, place, SAME),
+            Pick::Object(object, around) => {
+                let now = (self.drawing).object_again(&self.item_bounds, object, around, SAME);
+                now.map(|now| *object = now).is_some()
             }
-            Pick::Object(object, around) => self
-                .drawing
-                .object_bounds(object)
-                .is_some_and(|now| is_near(now.min, around.min) && is_near(now.max, around.max)),
         }
     }
 

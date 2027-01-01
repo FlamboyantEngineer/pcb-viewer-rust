@@ -42,7 +42,7 @@ pub use ecad_draw::board::{BoardColors, BoardOptions, PadLabels, RatsnestLines};
 pub use ecad_draw::lettering::{Fonts, Typeface};
 pub use ecad_draw::sheet::SheetTheme;
 
-use ecad_draw::board::board_drawing;
+use ecad_draw::board::board_drawing_with;
 use ecad_draw::sheet::{sheet_drawing_in, symbol_drawing};
 use ecad_model::Board;
 use ecad_model::layer::Layer;
@@ -104,7 +104,8 @@ impl Default for PcbOptions<'_> {
 /// Renders the board to an SVG document.
 pub fn render_board(board: &Board, options: &PcbOptions<'_>) -> String {
     let shown = |l: &ecad_draw::DrawLayer| l.is_chosen(options.layers.as_deref(), options.holes);
-    render_drawing_with(&board_drawing(board, &options.board), &shown, &options.svg)
+    let drawing = board_drawing_with(board, &options.board, options.svg.fonts.mono);
+    render_drawing_with(&drawing, &shown, &options.svg)
 }
 
 /// Renders one sheet to an SVG document.

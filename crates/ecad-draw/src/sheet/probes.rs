@@ -3,7 +3,7 @@
 use ecad_model::geometry::{HAlign, Point, Text, VAlign, mm};
 use ecad_model::schematic::{SimProbe, SimProbeKind};
 
-use super::{B, SheetTheme, col};
+use super::{B, col};
 use crate::{Owner, Prim, Pt, Rgba, pt};
 
 /// Where the flag begins, right of and above the probed point, in millimetres.
@@ -26,9 +26,9 @@ fn color_of(kind: SimProbeKind) -> Rgba {
 }
 
 /// `color` with most of the paper's colour in it.
-fn faded(color: Rgba, theme: &SheetTheme) -> Rgba {
+fn faded(color: Rgba, paper: Rgba) -> Rgba {
     let mix = |a: u8, b: u8| (f32::from(a) * FADED + f32::from(b) * (1.0 - FADED)).round() as u8;
-    let ([r, g, b, a], [pr, pg, pb, _]) = (color.0, theme.background.0);
+    let ([r, g, b, a], [pr, pg, pb, _]) = (color.0, paper.0);
     Rgba([mix(r, pr), mix(g, pg), mix(b, pb), a])
 }
 
@@ -42,7 +42,7 @@ fn ink_on(color: Rgba) -> Rgba {
 /// A flag with the sign of what is measured. Its tip is on the probed point, and the name and value stand beside it.
 pub(super) fn probe(b: &mut B<'_>, p: &SimProbe, owner: Owner) {
     let own = col(p.color, color_of(p.kind));
-    let color = if p.inactive { faded(own, b.theme) } else { own };
+    let color = if p.inactive { faded(own, b.paper) } else { own };
     let [x, y] = pt(p.position);
     let (left, bottom) = (x + OFFSET, y + OFFSET);
     let sign = p.kind.sign();

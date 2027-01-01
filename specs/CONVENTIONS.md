@@ -125,8 +125,9 @@ those files, `crates/pcb-scene3d/tests/scene.rs` for component frames in 3D and
 - **7.3** A copper layer is negative only when `Board::negative_planes` lists it. Layer names carry
   no polarity.
 - **7.4** On a negative layer the copper is the union of its zone outlines (the board area when there is
-  none), less the tracks, arcs, fills and graphics on the layer, less an antipad around every
-  through pad and via of another net.
+  none), less the tracks, arcs, fills, graphics and texts on the layer, less an antipad around every
+  through pad and via of another net. A text takes away what it would draw on another layer: its letters, or the
+  plate of a knockout text, whose letters stay copper.
 - **7.5** `Pad::mask` and `ViaMask::Open` describe openings: `true` or `Open` means the solder mask
   is open there. Graphics on a solder mask layer are openings too.
 - **7.6** A keep-out (`keepout: Some(..)` on a zone or graphic) is never copper.

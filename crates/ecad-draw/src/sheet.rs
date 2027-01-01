@@ -188,6 +188,8 @@ const ALTIUM_SECONDARY: Rgba = Rgba::hex(0xb0_adab);
 
 struct B<'a> {
     theme: &'a SheetTheme,
+    /// The colour of the paper: the sheet's own, or that of the theme.
+    paper: Rgba,
     items: Vec<Item>,
     /// Frame colour the sheet sets, over the theme's.
     theme_frame: Option<Rgba>,
@@ -1356,8 +1358,13 @@ pub fn symbol_drawing(symbol: &SchSymbol, unit: u32, theme: &SheetTheme) -> Opti
 /// [`SchSymbol::unit_in`]: ecad_model::schematic::SchSymbol::unit_in
 /// [`SchSymbol::designator_in`]: ecad_model::schematic::SchSymbol::designator_in
 pub fn sheet_drawing_in(sheet: &Sheet, path: &str, theme: &SheetTheme) -> Drawing {
+    let paper = sheet
+        .background
+        .filter(|c| theme.sheet_background && c.a > 0)
+        .map_or(theme.background, Rgba::from);
     let mut b = B {
         theme,
+        paper,
         items: Vec::new(),
         theme_frame: None,
         label_offset_ratio: sheet.label_offset_ratio.unwrap_or(KICAD_TEXT_OFFSET_RATIO),
@@ -1644,10 +1651,6 @@ pub fn sheet_drawing_in(sheet: &Sheet, path: &str, theme: &SheetTheme) -> Drawin
         }
         c.expand(5.0)
     };
-    let paper = sheet
-        .background
-        .filter(|c| theme.sheet_background && c.a > 0)
-        .map_or(theme.background, Rgba::from);
     // With a workspace colour, the paper is a sheet laid on it.
     let (background, substrate) = match theme.workspace.filter(|_| sheet.paper.is_some()) {
         Some(around) => (around, Some((vec![page.corners().to_vec()], paper))),

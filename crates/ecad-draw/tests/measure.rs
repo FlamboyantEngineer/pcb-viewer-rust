@@ -4,7 +4,7 @@ use ecad_draw::board::{BoardOptions, board_drawing};
 use ecad_draw::measure::{Gap, Object, Snap};
 use ecad_draw::{DrawLayer, Drawing, Item, LayerKind, Owner, Prim, Pt, Rgba};
 use ecad_model::Board;
-use ecad_model::board::{Pad, PadShape, Track, Via, Zone};
+use ecad_model::board::{Drill, Hole, Pad, PadShape, Track, Via, Zone};
 use ecad_model::geometry::{Contour, Point, Polygon, Shape, Size, mm};
 use ecad_model::layer::{Layer, LayerSpan};
 
@@ -23,6 +23,13 @@ fn pad(x: f64, shape: PadShape, size: [f64; 2], net: Option<usize>) -> Pad {
     }
 }
 
+fn hole(diameter: f64) -> Drill {
+    Drill {
+        diameter: mm(diameter),
+        ..Drill::default()
+    }
+}
+
 fn track(from: Point, to: Point, layer: Layer) -> Track {
     Track::new(
         layer,
@@ -35,7 +42,7 @@ fn track(from: Point, to: Point, layer: Layer) -> Track {
 }
 
 /// A board of 30 x 20 mm: two square pads and a round one at y = 5, a via, tracks on both sides and a zone
-/// with a hole around a small track.
+/// with a hole around a small track, and two holes.
 fn drawing() -> Drawing {
     let mut board = Board {
         outlines: vec![Contour::rect(p(0.0, 0.0), p(30.0, 20.0))],
@@ -63,6 +70,18 @@ fn drawing() -> Drawing {
         holes: vec![Contour::rect(p(22.0, 14.0), p(26.0, 16.0))],
     }];
     board.zones.push(zone);
+    board.holes = vec![
+        Hole {
+            position: p(3.0, 17.0),
+            drill: hole(3.0),
+            ..Hole::default()
+        },
+        Hole {
+            position: p(8.0, 17.0),
+            drill: hole(0.4),
+            ..Hole::default()
+        },
+    ];
     board_drawing(&board, &BoardOptions::default())
 }
 
@@ -104,6 +123,9 @@ fn the_place_that_is_meant_is_found() {
         ([12.0, 9.02], Some(Snap::Line), [12.0, 9.0]),
         ([12.0, 9.09], Some(Snap::Edge), [12.0, 9.1]),
         ([0.1, 0.1], Some(Snap::Corner), [0.0, 0.0]),
+        // Holes of the board, one larger than the reach and one smaller.
+        ([3.1, 17.05], Some(Snap::Center), [3.0, 17.0]),
+        ([8.05, 17.02], Some(Snap::Center), [8.0, 17.0]),
         ([10.0, 15.0], None, [10.0, 15.0]),
     ] {
         let (found, place) = near(pointer);
@@ -111,6 +133,84 @@ fn the_place_that_is_meant_is_found() {
         let far = (place[0] - at[0]).hypot(place[1] - at[1]);
         assert!(far < 1e-5, "{pointer:?}: {place:?}");
     }
+}
+
+/// PV-DRAW-10.1: the chords of a curve have neither corners nor middles, however small it is.
+#[test]
+fn a_small_arc_is_one_line() {
+    for radius in [0.05, 0.1, 0.14, 0.2, 0.5] {
+        let arc = Shape::Arc {
+            center: p(0.0, 0.0),
+            radius: mm(radius),
+            start_angle: 0.0,
+            sweep: 270.0,
+        };
+        let board = Board {
+            tracks: vec![Track::new(Layer::TOP_COPPER, mm(0.02), arc)],
+            ..Board::default()
+        };
+        let d = board_drawing(&board, &BoardOptions::default());
+        let bounds = d.item_bounds();
+        for degrees in (20..250).step_by(3) {
+            let (y, x) = f64::from(degrees).to_radians().sin_cos();
+            let on = [x * radius, y * radius].map(|v| v as f32);
+            let place = d.place_near(&bounds, on, radius as f32 * 0.1, &|l| l.visible);
+            assert_eq!(place.snap, Some(Snap::Line), "{radius} at {degrees}");
+        }
+    }
+}
+
+/// PV-DRAW-10.5
+#[test]
+fn a_place_is_there_whatever_else_lies_on_it() {
+    let d = drawing();
+    let bounds = d.item_bounds();
+    let find = |at: Pt, snap: Snap| {
+        let place = d.place_near(&bounds, at, 0.3, &|l| l.visible);
+        assert_eq!(place.snap, Some(snap));
+        place
+    };
+    let center = find([5.0, 5.0], Snap::Center);
+    let mut end = find([5.0, 9.0], Snap::End);
+    assert!(d.has_place(&bounds, &center, 1e-3) && d.has_place(&bounds, &end, 1e-3));
+    // No end is in the middle of a pad, and nothing at all beside the track.
+    end.at = center.at;
+    assert!(!d.has_place(&bounds, &end, 1e-3));
+    end.at = [5.0, 9.002];
+    assert!(!d.has_place(&bounds, &end, 1e-3));
+    // A track that ends in a pad has its end there, though the centre says more.
+    let mut more = d.clone();
+    more.layers[0].items.push(Item::new(Prim::Stroke {
+        points: vec![center.at, [5.0, 7.0]],
+        width: 0.1,
+        closed: false,
+    }));
+    end.at = center.at;
+    assert!(more.has_place(&more.item_bounds(), &end, 1e-3));
+}
+
+/// PV-DRAW-10.5
+#[test]
+fn an_object_is_found_again_under_another_number() {
+    let d = drawing();
+    let bounds = d.item_bounds();
+    let first = at(&d, [5.2, 5.5], None);
+    let around = d.object_bounds(&first).expect("a pad");
+    let again = |d: &Drawing, object: &Object| {
+        let found = d.object_again(&d.item_bounds(), object, &around, 1e-3);
+        found.map(|o| o.owner)
+    };
+    assert_eq!(again(&d, &first), Some(Some(Owner::Pad(0))));
+    // The number of a pad that is elsewhere.
+    let other = at(&d, [8.2, 5.5], None);
+    assert_eq!(other.owner, Some(Owner::Pad(1)));
+    assert_eq!(again(&d, &other), Some(Some(Owner::Pad(0))));
+    // A track is no pad, wherever it is.
+    let track = at(&d, [10.0, 9.0], None);
+    assert_eq!(again(&d, &track), None);
+    let zone = at(&d, [21.0, 13.0], None);
+    let size = d.object_bounds(&zone).expect("a zone");
+    assert_eq!(d.object_again(&bounds, &zone, &size, 1e-3), Some(zone));
 }
 
 /// PV-DRAW-10.1: what is hidden is not found, nor missing connections and texts.
@@ -148,6 +248,39 @@ fn the_smallest_object_is_found_and_the_layer_of_the_first_goes_before() {
     let bounds = d.item_bounds();
     let empty = d.object_at(&bounds, [24.0, 14.4], 0.05, None, &|l| l.visible);
     assert_eq!(empty, None);
+}
+
+/// PV-DRAW-10.2: a pad goes before the track that ends in it, as where it is selected.
+#[test]
+fn a_pad_is_found_where_a_track_ends_in_it() {
+    let bottom = LayerSpan::on(Layer::BOTTOM_COPPER);
+    let board = Board {
+        copper_layer_count: 2,
+        pads: vec![
+            pad(5.0, PadShape::Rect, [1.0, 2.0], None),
+            Pad {
+                copper: Some(bottom),
+                ..pad(10.0, PadShape::Rect, [1.0, 2.0], None)
+            },
+        ],
+        tracks: vec![
+            track(p(5.0, 5.0), p(5.3, 5.0), Layer::TOP_COPPER),
+            track(p(5.0, 5.0), p(5.2, 5.0), Layer::BOTTOM_COPPER),
+            track(p(10.0, 5.0), p(10.3, 5.0), Layer::BOTTOM_COPPER),
+            track(p(10.0, 6.5), p(10.0, 5.5), Layer::TOP_COPPER),
+        ],
+        ..Board::default()
+    };
+    let d = board_drawing(&board, &BoardOptions::default());
+    let owner = |p, prefer| at(&d, p, prefer).owner;
+    assert_eq!(owner([5.0, 5.0], None), Some(Owner::Pad(0)));
+    assert_eq!(
+        owner([5.0, 5.0], Some("bottom_copper")),
+        Some(Owner::Track(1))
+    );
+    // A pad of the other side goes before the tracks there and not before those in front.
+    assert_eq!(owner([10.0, 5.0], None), Some(Owner::Pad(1)));
+    assert_eq!(owner([10.0, 5.7], None), Some(Owner::Track(3)));
 }
 
 /// PV-DRAW-10.3

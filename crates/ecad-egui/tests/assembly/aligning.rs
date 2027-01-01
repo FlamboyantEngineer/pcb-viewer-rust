@@ -112,6 +112,26 @@ fn a_double_click_on_the_target_keeps_the_source() {
     }
 }
 
+/// PV-ASM-7.2
+#[test]
+fn a_quick_second_click_picks_after_one_beside_everything() {
+    let (mut shown, _) = Shown::aligning(0);
+    let middle = shown.seen([-30.0, 30.0, 0.0]);
+    let row: Vec<_> = (0..400)
+        .map(|x| middle - vec2(x as f32, 0.0))
+        .map(|at| (at, shown.view.feature_at(at).is_ok_and(|f| f.is_some())))
+        .collect();
+    let (inside, outside) = row
+        .array_windows()
+        .rev()
+        .find_map(|[a, b]| (a.1 && !b.1).then_some((a.0, b.0)))
+        .expect("the side of the board on the screen");
+    shown.click(outside);
+    assert_eq!(shown.picks(), [None, None]);
+    shown.click(inside);
+    assert_ne!(shown.picks()[0], None);
+}
+
 /// PV-ASM-3.8, PV-ASM-7.3
 #[test]
 fn an_instance_that_was_locked_meanwhile_is_not_moved_by_apply() {
