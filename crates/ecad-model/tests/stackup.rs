@@ -3,7 +3,7 @@
 use ecad_model::Severity;
 use ecad_model::board::{Board, Via, ViaMask};
 use ecad_model::geometry::{Coord, Point, mm};
-use ecad_model::layer::{Layer, LayerSpan, Side, StackEntry, StackMaterial};
+use ecad_model::layer::{Layer, LayerInfo, LayerSpan, Side, StackEntry, StackMaterial};
 use ecad_model::stackup::{
     BuildOptions, DielectricKind, FinishSupport, KeptLayer, KnownMaterial, LayerField,
     MaterialProperties, StackIssue, StackIssueKind, StackLayer, Stackup, StackupSupport,
@@ -430,6 +430,114 @@ fn a_copper_pair_goes_to_the_middle_and_keeps_the_board_as_thick() {
 
     let mut single = Stackup::standard(1, 1_600_000);
     assert!(!single.add_copper_pair());
+}
+
+/// A board that names its layers, from top to bottom, with a dielectric in each gap.
+fn named_board(copper: &[&str], mask: &str, dielectric: &str) -> Stackup {
+    let mut stack = board(copper.len()).stack();
+    let places = stack.copper();
+    for (&i, name) in places.iter().zip(copper) {
+        stack.layers[i].entry.name = (*name).to_owned();
+    }
+    for (n, pair) in places.windows(2).enumerate() {
+        stack.layers[pair[0] + 1].entry.name = format!("{dielectric} {}", n + 1);
+    }
+    stack.layers[places[0] - 1].entry.name = mask.to_owned();
+    stack
+}
+
+fn names(stack: &Stackup, material: StackMaterial) -> Vec<&str> {
+    let all = stack.layers.iter().map(|l| &l.entry);
+    let of = all.filter(|e| e.material == material);
+    of.map(|e| e.name.as_str()).collect()
+}
+
+/// PV-BOARD-11.7
+#[test]
+fn a_copper_pair_is_named_from_the_top() {
+    let mut kicad = named_board(&["F.Cu", "B.Cu"], "F.Mask", "dielectric");
+    assert!(kicad.add_copper_pair());
+    let copper = StackMaterial::Copper;
+    assert_eq!(names(&kicad, copper), ["F.Cu", "In1.Cu", "In2.Cu", "B.Cu"]);
+    assert_eq!(
+        names(&kicad, StackMaterial::Dielectric),
+        ["dielectric 2", "dielectric 1", "dielectric 3"]
+    );
+
+    let mut other = named_board(&["Top Layer", "Bottom Layer"], "Top Solder", "DIELECTRIC");
+    assert!(other.add_copper_pair());
+    assert_eq!(
+        names(&other, copper),
+        ["Top Layer", "Inner 1", "Inner 2", "Bottom Layer"]
+    );
+    assert_eq!(
+        names(&other, StackMaterial::Dielectric),
+        ["Dielectric 2", "DIELECTRIC 1", "Dielectric 3"]
+    );
+    assert!(other.add_copper_pair());
+    assert_eq!(
+        names(&other, copper)[1..5],
+        ["Inner 1", "Inner 2", "Inner 3", "Inner 4"]
+    );
+
+    let mut usual = Stackup::standard(4, mm(1.6));
+    assert!(usual.add_copper_pair());
+    let keys: Vec<_> = (1..5).map(|n| Layer::Copper(n).key()).collect();
+    assert_eq!(names(&usual, copper)[1..5], keys);
+}
+
+/// PV-BOARD-11.4, PV-BOARD-11.7
+#[test]
+fn names_of_the_user_stay_when_copper_comes_and_goes() {
+    let copper = StackMaterial::Copper;
+    let old = named_board(&["Top", "GND", "In2.Cu", "Bottom"], "F.Mask", "dielectric");
+    let mut stack = old.clone();
+    assert!(stack.add_copper_pair());
+    assert_eq!(
+        names(&stack, copper),
+        ["Top", "GND", "In2.Cu", "In3.Cu", "In4.Cu", "Bottom"]
+    );
+    // The layer that was the second inner one is the fourth now.
+    assert_eq!(stack.layers[stack.copper()[4]].was, Some(old.copper()[2]));
+    let added = stack.copper()[2];
+    stack.layers.drain(added..added + 2);
+    stack.renumber();
+    assert_eq!(
+        names(&stack, copper),
+        ["Top", "GND", "In2.Cu", "In3.Cu", "Bottom"]
+    );
+    let gnd = stack.copper()[1];
+    stack.layers.remove(gnd);
+    stack.renumber();
+    assert_eq!(names(&stack, copper), ["Top", "In1.Cu", "In2.Cu", "Bottom"]);
+
+    // `Inner 2` is a name of the source here, and another spelling of it is the same name.
+    let mut taken = named_board(&["Top", "Inner 1", "INNER2", "Bottom"], "Mask", "Core");
+    assert!(taken.add_copper_pair());
+    assert_eq!(
+        names(&taken, copper),
+        ["Top", "Inner 1", "Inner 3", "Inner 4", "INNER2", "Bottom"]
+    );
+}
+
+/// PV-BOARD-11.2
+#[test]
+fn an_assumed_stack_has_the_names_of_the_copper_layers() {
+    let board = Board {
+        copper_layer_count: 4,
+        layers: vec![
+            LayerInfo::new(Layer::TOP_COPPER, "F.Cu"),
+            LayerInfo::new(Layer::Copper(1), "GND"),
+            LayerInfo::new(Layer::BOTTOM_COPPER, "B.Cu"),
+        ],
+        ..Board::default()
+    };
+    let stack = board.stack();
+    assert!(stack.assumed);
+    assert_eq!(
+        names(&stack, StackMaterial::Copper),
+        ["F.Cu", "GND", "inner2_copper", "B.Cu"]
+    );
 }
 
 /// PV-BOARD-11.7

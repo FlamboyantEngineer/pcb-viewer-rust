@@ -1,6 +1,6 @@
 //! Adding layers to a stack-up.
 
-use super::{DielectricKind, FOIL, MASK, StackLayer, Stackup};
+use super::{DielectricKind, FOIL, MASK, StackLayer, Stackup, copper_at, same_material};
 use crate::geometry::Coord;
 use crate::layer::{Layer, Side, StackEntry, StackMaterial};
 
@@ -21,13 +21,95 @@ fn usual_thickness(material: StackMaterial) -> Coord {
     }
 }
 
+/// How copper layers are named by their place.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Naming {
+    /// `F.Cu`, `In1.Cu` and `B.Cu`, which are the layers themselves in a KiCad board and no names of a user.
+    Kicad,
+    /// The keys of the layers, as [`Stackup::standard`] has them.
+    Key,
+    /// `Inner 1`, for what is added to other boards.
+    Inner,
+}
+
+impl Naming {
+    fn name(self, layer: Layer) -> String {
+        match (self, layer) {
+            (Self::Kicad, Layer::TOP_COPPER) => "F.Cu".to_owned(),
+            (Self::Kicad, Layer::BOTTOM_COPPER) => "B.Cu".to_owned(),
+            (Self::Kicad, Layer::Copper(n)) => format!("In{n}.Cu"),
+            (Self::Inner, Layer::Copper(n)) => format!("Inner {n}"),
+            (Self::Kicad | Self::Key | Self::Inner, _) => layer.key(),
+        }
+    }
+
+    /// The naming that gave `layer` the name it has. A name of a user belongs to none. `Inner 1` in the source may be
+    /// one, so it counts for a layer that was added since only.
+    fn of(layer: &StackLayer) -> Option<Self> {
+        let place = layer.entry.layer?;
+        let known = [Self::Kicad, Self::Key, Self::Inner].into_iter();
+        let mut known = known.filter(|naming| *naming != Self::Inner || layer.was.is_none());
+        known.find(|naming| naming.name(place) == layer.entry.name)
+    }
+}
+
 impl Stackup {
-    /// A name that no layer has: `word` with the first free number.
-    fn free_name(&self, word: &str) -> String {
-        let names: Vec<&str> = self.layers.iter().map(|l| l.entry.name.as_str()).collect();
-        let mut numbered = (1..).map(|n| format!("{word} {n}"));
-        let free = numbered.find(|name| !names.contains(&name.as_str()));
+    /// `word` with the first number from `from` on that no layer has. Names that differ in case, spaces and signs only
+    /// count as one.
+    fn free_name(&self, word: &str, from: usize) -> String {
+        let taken = |name: &String| {
+            let mut names = self.layers.iter().map(|l| &l.entry.name);
+            names.any(|other| same_material(other, name))
+        };
+        let mut numbered = (from..).map(|n| format!("{word} {n}"));
+        let free = numbered.find(|name| !taken(name));
         free.unwrap_or_else(|| word.to_owned())
+    }
+
+    /// How a new copper layer is named: as the copper that is there, or as KiCad does on a board with its masks.
+    fn naming(&self) -> Naming {
+        let coats = ["F.Mask", "B.Mask", "F.SilkS", "B.SilkS"];
+        let named = |naming| self.layers.iter().any(|l| Naming::of(l) == Some(naming));
+        if named(Naming::Kicad)
+            || (self.layers.iter()).any(|l| coats.contains(&l.entry.name.as_str()))
+        {
+            Naming::Kicad
+        } else if named(Naming::Key) {
+            Naming::Key
+        } else {
+            Naming::Inner
+        }
+    }
+
+    /// The name of the copper layer at `place` from the top.
+    fn copper_name(&self, naming: Naming, place: usize, layer: Layer) -> String {
+        match naming {
+            Naming::Kicad | Naming::Key => naming.name(layer),
+            Naming::Inner => self.free_name("Inner", place),
+        }
+    }
+
+    /// Gives the copper layers their numbers again, from the top, after one was added or removed. A name that only says
+    /// the number, such as `In2.Cu`, follows. A name that a user chose stays.
+    pub fn renumber(&mut self) {
+        let copper = self.copper();
+        let mut follow = Vec::new();
+        for (place, &at) in copper.iter().enumerate() {
+            let new = copper_at(place, copper.len());
+            let layer = &mut self.layers[at];
+            if layer.entry.layer != Some(new)
+                && let Some(naming) = Naming::of(layer)
+            {
+                // The old names are free before the first new one is given.
+                layer.entry.name.clear();
+                follow.push((at, place, naming));
+            }
+            layer.entry.layer = Some(new);
+        }
+        for (at, place, naming) in follow {
+            let name = self.copper_name(naming, place, copper_at(place, copper.len()));
+            self.layers[at].entry.name = name;
+        }
     }
 
     /// Puts a layer of `material` at `at`, or at the bottom when there are not so many, and numbers the copper again.
@@ -53,9 +135,15 @@ impl Stackup {
         } else {
             Side::Bottom
         };
-        let word = match material {
-            StackMaterial::Copper => "Inner",
-            _ => material.label(None),
+        let naming = self.naming();
+        let label = material.label(None);
+        // KiCad writes `dielectric 1`.
+        let alike = self.layers.iter().filter(alike);
+        let small = alike.filter(|l| l.entry.name.starts_with(&label.to_lowercase()));
+        let word = if small.count() > 0 {
+            label.to_lowercase()
+        } else {
+            label.to_owned()
         };
         let entry = StackEntry {
             layer: match material {
@@ -66,7 +154,11 @@ impl Stackup {
             },
             material,
             kind: kind.filter(|_| material == StackMaterial::Dielectric),
-            name: self.free_name(word),
+            name: if material == StackMaterial::Copper {
+                String::new()
+            } else {
+                self.free_name(&word, 1)
+            },
             thickness: if material == StackMaterial::Dielectric || example.thickness <= 0 {
                 usual_thickness(material)
             } else {
@@ -77,11 +169,18 @@ impl Stackup {
         };
         self.layers.insert(at, StackLayer { was: None, entry });
         self.renumber();
+        if material == StackMaterial::Copper {
+            let copper = self.copper();
+            let place = copper.iter().position(|&i| i == at).unwrap_or_default();
+            let name = self.copper_name(naming, place, copper_at(place, copper.len()));
+            self.layers[at].entry.name = name;
+        }
     }
 
     /// Adds two copper layers around the middle of the board, each with a dielectric. The thickest dielectric there gets
     /// thinner by as much when it is thick enough and not locked, so that the board stays as thick. False when there
-    /// are not two copper layers to put them between.
+    /// are not two copper layers to put them between. The new names count from the top: `In1.Cu` and on for a KiCad
+    /// board, otherwise `Inner 1` and on.
     pub fn add_copper_pair(&mut self) -> bool {
         /// What stays of the dielectric in the middle at least.
         const LEAST: Coord = 100_000;
@@ -106,11 +205,11 @@ impl Stackup {
             (was, was.map(other))
         };
         let before = self.total_thickness();
-        // From below, so that the places above stay.
-        self.insert(below, StackMaterial::Dielectric, kind);
-        self.insert(below, StackMaterial::Copper, None);
-        self.insert(above + 1, StackMaterial::Copper, None);
+        // From above, so that the names count downwards. The first two move what is below.
         self.insert(above + 1, StackMaterial::Dielectric, kind);
+        self.insert(above + 2, StackMaterial::Copper, None);
+        self.insert(below + 2, StackMaterial::Copper, None);
+        self.insert(below + 3, StackMaterial::Dielectric, kind);
         if let Some(at) = thickest {
             let more = self.total_thickness() - before;
             let entry = &mut self.layers[at + 2].entry;

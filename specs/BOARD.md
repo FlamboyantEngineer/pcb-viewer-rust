@@ -207,7 +207,7 @@ files and `crates/ecad-model/tests`.
   sides, the plating, the build options and the spans that vias can have. `StackLayer::was` is the index that a layer
   had there, and `None` for a layer that was added since: a writer goes by it to tell a changed layer from a new one.
 - **11.2** Without a stack-up in the source it is `Stackup::standard` for the thickness and the number of copper layers, marked
-  `assumed`, with every copper layer that the board has. A finish that the source only names is on both sides.
+  `assumed`, with every copper layer that the board has, under its name in `Board::layers` where there is one. A finish that the source only names is on both sides.
   `Stackup::thickness` sums the layers before limiting the total to the range of `Coord`.
 - **11.3** `Stackup::issues` finds errors (structural layers without a thickness, a permittivity below 1, a loss tangent
   outside 0 to 1, a figure that is not a number, a coating between copper layers, two copper layers with nothing between
@@ -217,7 +217,8 @@ files and `crates/ecad-model/tests`.
   not there, or that turns copper into something else. An error does not block when the board had one of the same kind on
   the same layer before, whatever the layer is called now and wherever it moved. An error on an added layer is new.
 - **11.4** After copper was added or removed, `renumber` numbers the copper layers from the top, `moved_copper` tells where
-  the old ones went and `moved_span` where a via span goes. `Board::items_on_copper` counts what is in the way of
+  the old ones went and `moved_span` where a via span goes. A name that is only the number of a layer (`In2.Cu`, a key such
+  as `inner2_copper`, and `Inner 2` of an added layer) gets the new number. Names that a user chose stay. `Board::items_on_copper` counts what is in the way of
   removing a layer.
 - **11.5** `Board::via_types` groups the vias by span, kind, hole, land, protection and mask, the most common first, and then
   lists the spans that the source allows and no via uses. A via is a micro via when the source lists its span as such, or
@@ -232,7 +233,10 @@ files and `crates/ecad-model/tests`.
 - **11.7** `Stackup::insert` adds a layer like the nearest one of its kind, with a name that is free and no glass style, and
   numbers the copper again. `Stackup::add_copper_pair` adds two copper layers around the middle, each with a dielectric. The
   board stays as thick when the thickest dielectric in the middle is thick enough and unlocked, and cores and prepregs
-  keep taking turns. Adhesives and stiffeners keep their thickness.
+  keep taking turns. Adhesives and stiffeners keep their thickness. New copper is called by its place from the top:
+  `In1.Cu` on a board with names of KiCad, its key in a standard build and `Inner 1` elsewhere, with the next number where
+  that is taken. A new dielectric gets the first free number. Names that differ in case, spaces and signs only are one.
+  Dielectrics that were there keep their names, so the numbers of dielectrics need not be in order.
 - **11.8** `StackupSupport` says what a file format stores of a layer of each material, of the finish, the plating and the build,
   how many copper layers it has and which layers can be added and removed. The crate that writes the format gives the
   value; the model has none for any format. `trimmed` gives a stack-up as it reads after it was written, `can_remove`

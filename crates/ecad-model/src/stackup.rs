@@ -934,14 +934,6 @@ impl Stackup {
             .filter(move |&i| self.layers[i].entry.material == StackMaterial::Copper)
     }
 
-    /// Gives the copper layers their numbers again, from the top, after one was added or removed.
-    pub fn renumber(&mut self) {
-        let copper = self.copper();
-        for (n, &i) in copper.iter().enumerate() {
-            self.layers[i].entry.layer = Some(copper_at(n, copper.len()));
-        }
-    }
-
     /// The first and last copper layer, by index.
     fn outer(&self) -> Option<(usize, usize)> {
         let mut copper = self.copper_indices();
@@ -1022,7 +1014,16 @@ impl Board {
                 ..Stackup::default()
             }
         } else {
-            Stackup::standard(self.copper_layers().len(), thickness)
+            let mut stack = Stackup::standard(self.copper_layers().len(), thickness);
+            // A writer takes the names for those the layers are to have.
+            for StackLayer { entry, .. } in &mut stack.layers {
+                let copper = entry.layer.filter(|layer| layer.is_copper());
+                let mut infos = self.layers.iter().filter(|i| Some(i.layer) == copper);
+                if let Some(info) = infos.find(|i| !i.name.is_empty()) {
+                    entry.name.clone_from(&info.name);
+                }
+            }
+            stack
         };
         stack.finish = self.finish_layers.clone();
         // KiCad writes `None` for bare copper.
