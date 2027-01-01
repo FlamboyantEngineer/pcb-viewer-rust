@@ -1,6 +1,9 @@
 //! Outline text as shapes, in the bundled faces.
 #![cfg(feature = "liberation-fonts")]
 
+#[path = "../../ecad-draw/tests/support/mod.rs"]
+mod support;
+
 use ecad_draw::Bounds;
 use ecad_draw::lettering::text_ink;
 use ecad_draw::sheet::sheet_drawing;
@@ -121,4 +124,67 @@ fn monospaced_board_text_has_the_font_of_the_picture() {
         render_board(&board, &options)
     };
     assert_ne!(svg(None), svg(Some(&serif)));
+}
+
+/// PV-CONV-7.4, PV-FONT-2.11: text on a negative plane is set in the fonts of the host, and where none has a
+/// character, by the reader of the document.
+#[test]
+fn text_on_a_plane_has_the_characters_of_the_fonts_of_the_host() {
+    use ecad_draw::lettering::Typeface;
+    use ecad_model::board::BoardText;
+    use ecad_model::geometry::Contour;
+    use ecad_model::{Board, Layer};
+    use ecad_svg::{PcbOptions, render_board};
+    const MISSING: &str = "\u{2713}";
+    let inner = Layer::Copper(1);
+    let data = support::box_font('\u{2713}');
+    let host = [Typeface::parse(&data).unwrap()];
+    let svg = |letters: &str, metrics, knockout, text_as_paths, fallback| {
+        let style = TextStyle {
+            height: mm(4.0),
+            font: Some("Arial".into()),
+            metrics,
+            ..TextStyle::default()
+        };
+        let text = Text {
+            style,
+            ..Text::new(letters, Point::from_mm(10.0, 5.0))
+        };
+        let board = Board {
+            copper_layer_count: 4,
+            outlines: vec![Contour::rect(Point::ZERO, Point::from_mm(40.0, 20.0))],
+            negative_planes: vec![inner],
+            texts: vec![BoardText {
+                knockout,
+                ..BoardText::new(inner, text)
+            }],
+            ..Board::default()
+        };
+        let options = PcbOptions {
+            layers: Some(vec![inner]),
+            svg: SvgOptions {
+                text_as_paths,
+                fonts: Fonts {
+                    fallback,
+                    ..Fonts::default()
+                },
+                ..SvgOptions::default()
+            },
+            ..PcbOptions::default()
+        };
+        render_board(&board, &options)
+    };
+    for metrics in [TextMetrics::KiCad, TextMetrics::Altium] {
+        for as_paths in [false, true] {
+            let own = svg(MISSING, metrics, false, as_paths, &host);
+            assert_ne!(own, svg("?", metrics, false, as_paths, &host));
+            assert!(!own.contains("<text"), "{metrics:?}: {own}");
+        }
+        let left = svg(MISSING, metrics, false, false, &[]);
+        let (_, mask) = left.split_once("<mask").expect("a mask");
+        let (mask, _) = mask.split_once("</mask>").expect("its end");
+        assert!(mask.contains("<text") && mask.contains(MISSING), "{mask}");
+    }
+    let plate = |letters| svg(letters, TextMetrics::Altium, true, false, &host);
+    assert_ne!(plate(MISSING), plate("?"));
 }

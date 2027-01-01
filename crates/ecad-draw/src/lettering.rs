@@ -88,6 +88,17 @@ impl<'a> Fonts<'a> {
             .or_else(|| self.fallback.first().map(|t| &t.face))
     }
 
+    /// Whether every character of a text is in its face or in one of the other fonts.
+    pub(crate) fn can_set(&self, prim: &Prim) -> bool {
+        let Prim::Text { text, font, .. } = prim else {
+            return false;
+        };
+        self.face(*font).is_some_and(|face| {
+            let mut letters = text.chars().filter_map(drawn_char);
+            letters.all(|ch| face.glyph_index(ch).is_some() || self.other(ch).is_some())
+        })
+    }
+
     /// The first other font with a glyph for `ch`.
     fn other(&self, ch: char) -> Option<&'a Face<'a>> {
         self.fallback.iter().find(|t| t.has(ch)).map(|t| &t.face)
@@ -253,21 +264,17 @@ pub fn line_width(line: &str, font: TextFont, em: f32) -> Option<f32> {
 /// of the host. A knockout is cut out here and keeps its question mark. Monospaced text is set in the font of
 /// [`set_mono`].
 pub fn ink(t: &BoardText) -> Option<Vec<Vec<Vec<Pt>>>> {
-    ink_with(t, None)
+    ink_with(t, &Fonts::default())
 }
 
-/// [`ink`] with monospaced text in `mono` where that is given.
-pub fn ink_with(t: &BoardText, mono: Option<&Typeface<'_>>) -> Option<Vec<Vec<Vec<Pt>>>> {
+/// [`ink`] with monospaced text, and the characters of a knockout that its face lacks, in the `fonts` of the host.
+pub fn ink_with(t: &BoardText, fonts: &Fonts<'_>) -> Option<Vec<Vec<Vec<Pt>>>> {
     let text = &t.text;
     let style = &text.style;
     if style.metrics != TextMetrics::Altium || style.font.is_none() || style.height <= 0 {
         return None;
     }
     let font = TextFont::of(style);
-    let fonts = Fonts {
-        mono,
-        ..Fonts::default()
-    };
     let face = fonts.face(font)?;
     let has = |ch| face.glyph_index(ch).is_some();
     if !t.knockout && !text.text.chars().filter_map(drawn_char).all(has) {
@@ -286,7 +293,7 @@ pub fn ink_with(t: &BoardText, mono: Option<&Typeface<'_>>) -> Option<Vec<Vec<Ve
         let first = pen.rings.len();
         pen.cursor = 0.;
         for ch in line.chars().filter_map(drawn_char) {
-            pen.set(face, em, ch, &fonts)?;
+            pen.set(face, em, ch, fonts)?;
         }
         for p in pen.rings[first..].iter_mut().flatten() {
             p[1] -= lines as f32 * pitch;

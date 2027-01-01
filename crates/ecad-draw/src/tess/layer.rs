@@ -1,6 +1,8 @@
 //! Planar coverage for a PCB layer. The electrical objects stay separate in the
 //! display list. Only their paint is combined, once, in board coordinates.
 
+use std::borrow::Cow;
+
 use ecad_model::plane2d;
 use i_overlay::{
     core::{fill_rule::FillRule, overlay_rule::OverlayRule},
@@ -8,7 +10,8 @@ use i_overlay::{
 };
 
 use super::{Mesh2, Ring, fill_rings, is_near, narrow, segments, signed_area};
-use crate::{DrawLayer, LayerKind, Prim, Pt, Rgba};
+use crate::lettering::{Fonts, text_ink_with};
+use crate::{DrawLayer, LayerKind, Prim, Pt, Rgba, TextFont};
 
 /// The rings of one item (or of one erased piece) with their bounds, so that a clear run
 /// only reworks the paint it can touch.
@@ -83,7 +86,8 @@ impl Mesh2 {
     /// Tessellate a board layer without overlapping triangles, including its
     /// stroke lettering. Adjacent traces, pads, vias and pours share one coat
     /// when the layer is translucent or dimmed. Negative artwork cuts only
-    /// through this layer. Text using a system font stays with the renderer.
+    /// through this layer. Text using a system font stays with the renderer, but what such text takes away is cut out
+    /// here: in the bundled face, or in the stroke font where there is none.
     pub fn board_layer(layer: &DrawLayer) -> Self {
         let [rest, _] = Self::board_layer_split(layer, |_| false);
         rest
@@ -101,7 +105,7 @@ impl Mesh2 {
         let mut clearing: Vec<Ring> = Vec::new();
         for item in &layer.items {
             if item.clear {
-                contours(&item.prim, &mut clearing);
+                letters(&item.prim, &Fonts::default(), &mut clearing);
                 continue;
             }
             if !clearing.is_empty() {
@@ -181,11 +185,36 @@ pub(crate) fn area_outline(prims: &[Prim]) -> Vec<Vec<Pt>> {
     for prim in prims {
         contours(prim, &mut rings);
     }
-    rings
-        .simplify_shape(FillRule::Positive)
-        .into_iter()
-        .flat_map(narrow)
-        .collect()
+    joined(&rings)
+}
+
+fn joined(rings: &[Ring]) -> Vec<Vec<Pt>> {
+    let shapes = rings.simplify_shape(FillRule::Positive);
+    shapes.into_iter().flat_map(narrow).collect()
+}
+
+/// The boundary rings of the letters of a text in any font.
+pub(crate) fn letter_outline(prim: &Prim, fonts: &Fonts<'_>) -> Vec<Vec<Pt>> {
+    let mut rings = Vec::new();
+    letters(prim, fonts, &mut rings);
+    joined(&rings)
+}
+
+/// [`contours`] with the letters of outline text too: in its face, or else in strokes.
+fn letters(prim: &Prim, fonts: &Fonts<'_>, out: &mut Vec<Ring>) {
+    if let Some(ink) = text_ink_with(prim, fonts) {
+        for rings in &ink {
+            fill_rings(rings, out);
+        }
+        return;
+    }
+    let mut prim = Cow::Borrowed(prim);
+    if matches!(&*prim, Prim::Text { font, .. } if *font != TextFont::Stroke)
+        && let Prim::Text { font, .. } = prim.to_mut()
+    {
+        *font = TextFont::Stroke;
+    }
+    contours(&prim, out);
 }
 
 /// Subtracts `clear` from every paint accumulated so far. The result keeps positive
