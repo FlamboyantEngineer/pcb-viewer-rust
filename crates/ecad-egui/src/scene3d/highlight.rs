@@ -1,7 +1,7 @@
 //! Some meshes in colours of their own, with the rest of the scene faded, as every other part of the
 //! view sees them: painting, cut faces and picking.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use egui::Color32;
@@ -17,6 +17,13 @@ pub struct HighlightedMesh {
     pub color: Color32,
     /// How much of it is seen, from 0 to 1.
     pub presence: f32,
+}
+
+impl HighlightedMesh {
+    /// What is the same for all that is seen through others as one surface.
+    fn seen_as(&self) -> (Color32, u32) {
+        (self.color.to_opaque(), share(self.presence).to_bits())
+    }
 }
 
 /// A colour that a [`MeshHighlight`] lays over a mesh or over some of its triangles, such as those of a face.
@@ -90,6 +97,34 @@ fn is_geometry((vertices, indices): &Buffers, mesh: &CpuMesh) -> bool {
         && (Arc::ptr_eq(indices, &mesh.indices) || *indices == mesh.indices)
 }
 
+/// The triangles of faces that look alike, each once, as one list.
+fn together<'a>(
+    faces: impl Iterator<Item = &'a HighlightedSurface>,
+) -> Vec<(HighlightedMesh, Arc<[u32]>)> {
+    let mut kinds: Vec<(HighlightedMesh, Vec<&Arc<[u32]>>)> = Vec::new();
+    let mut places = HashMap::new();
+    for face in faces {
+        let Some(list) = &face.triangles else {
+            continue;
+        };
+        let place = *(places.entry(face.look.seen_as())).or_insert(kinds.len());
+        match kinds.get_mut(place) {
+            Some((_, lists)) => lists.push(list),
+            None => kinds.push((face.look, vec![list])),
+        }
+    }
+    let join = |(look, lists): (HighlightedMesh, Vec<&Arc<[u32]>>)| match lists.as_slice() {
+        [one] => (look, Arc::clone(one)),
+        _ => {
+            let mut known = HashSet::new();
+            let triangles = lists.iter().flat_map(|list| list.as_chunks::<3>().0);
+            let new = triangles.filter(|t| known.insert(**t)).flatten();
+            (look, new.copied().collect())
+        }
+    };
+    kinds.into_iter().map(join).collect()
+}
+
 /// A highlight as a scene shows it.
 #[derive(Debug)]
 pub(super) struct Lit {
@@ -97,6 +132,8 @@ pub(super) struct Lit {
     /// The places of its surfaces by the mesh that they lie on, without those that are of another geometry
     /// than the scene has.
     surfaces: HashMap<MeshId, Vec<usize>>,
+    /// The faces among them that are seen through others, by the mesh and the look.
+    ghosts: HashMap<MeshId, Vec<(HighlightedMesh, Arc<[u32]>)>>,
     /// What the triangles count in, by the mesh. One that the scene did not have yet is not there.
     made_for: HashMap<MeshId, Buffers>,
     /// Whether the scene has a mesh that triangles do not fit.
@@ -133,9 +170,14 @@ impl Lit {
             }
             surfaces.entry(id).or_default().push(i);
         }
+        let on = |own: &[usize]| together(own.iter().filter_map(|i| of.surfaces.get(*i)));
+        let ghosts = (surfaces.iter().filter(|_| of.through > 0.0))
+            .map(|(id, own)| (*id, on(own)))
+            .collect();
         Self {
             of,
             surfaces,
+            ghosts,
             made_for,
             has_misfits,
         }
@@ -190,12 +232,18 @@ impl FieldFrame {
     ) -> impl Iterator<Item = (Color32, f32, Option<Arc<[u32]>>)> {
         let highlight = self.highlight.as_deref();
         let highlight = highlight.filter(|h| h.of.through > 0.0 && drawn.has_pixels());
-        let surfaces = highlight.into_iter().flat_map(|h| h.on(drawn.id));
-        let tint = surfaces.clone().rfind(|s| s.triangles.is_none());
+        let mut surfaces = highlight.into_iter().flat_map(|h| h.on(drawn.id));
+        let tint = surfaces.rfind(|s| s.triangles.is_none());
         let named = highlight.and_then(|h| h.of.meshes.get(&drawn.id));
-        let whole = named.or(tint.map(|s| &s.look)).map(|look| (look, None));
-        let faces =
-            surfaces.filter_map(|s| Some((&s.look, Some(Arc::clone(s.triangles.as_ref()?)))));
+        let whole = named.or(tint.map(|s| &s.look));
+        // A face that looks like the whole of its mesh is seen with it.
+        let is_apart =
+            move |look: &HighlightedMesh| whole.is_none_or(|w| w.seen_as() != look.seen_as());
+        let faces = highlight.and_then(|h| h.ghosts.get(&drawn.id));
+        let faces = (faces.into_iter().flatten())
+            .filter(move |(look, _)| is_apart(look))
+            .map(|(look, on)| (look, Some(Arc::clone(on))));
+        let whole = whole.map(|look| (look, None));
         let all = whole.into_iter().chain(faces);
         let shown = share(highlight.map_or(0.0, |h| h.of.through));
         let all = all.map(move |(look, on)| (look.color, shown * share(look.presence), on));

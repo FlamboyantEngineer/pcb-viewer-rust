@@ -353,7 +353,7 @@ Sources: `scene3d.rs` and `scene3d/` in `crates/ecad-scene/src/` and in `crates/
   do not hide it. The rest of the mesh keeps its look, and what is in front hides the face as it hides
   the mesh. `MeshHighlight::through` shows what is highlighted through what is before it, as
   a source under a heat sink or the faces between two parts, and clicks still find what is before. All that is
-  highlighted in one colour and strength is seen there as one surface, the nearest of it, so that it is equally strong all
+  highlighted in one colour and strength is seen there as one surface, the nearest of it however many faces it has, so that it is equally strong all
   over. Parts in other colours are seen through each other. The `strength` of `setup_highlight` tells a part that is selected, all in the colour,
   from one that is only set, which has a tint. `MeshHighlight::join` puts those of several markers in one highlight.
 - **10.3** With `placement` set to `Point`, `Surface`, `Solid`, `Component` or `Instance`, the pointer previews a pick on

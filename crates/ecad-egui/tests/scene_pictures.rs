@@ -536,6 +536,47 @@ fn what_is_seen_through_others_is_as_strong_all_over() {
     }
 }
 
+/// PV-V3D-10.2: a body of which each face is lit by itself is seen as one that is lit whole.
+#[test]
+fn many_lit_faces_are_seen_through_others_as_their_body_is() {
+    for api in [Api::Desktop, Api::Embedded] {
+        let Some(mut screen) = Screen::new(api) else {
+            return;
+        };
+        let gray = || Material::from_srgb_f32("gray", GRAY, 0.0, 0.5);
+        let wall = Mesh::block("wall", [-16.0, -20.0, -5.0], [-14.0, 20.0, 25.0]);
+        let data = Scene3dData::from_meshes([(round(0.0, 12.0, 300), gray()), (wall, gray())]);
+        let mesh = data.meshes[0].id;
+        let triangles: Vec<[u32; 3]> = data.meshes[0].indices.as_chunks().0.to_vec();
+        let mut view = view_of(data);
+        let mut camera = view.camera;
+        (camera.projection, camera.pitch) = (Projection::Parallel, 0.3);
+        (camera.target, camera.distance) = ([0.0, 0.0, 6.0], 50.0);
+        for yaw in [0.0_f32, 180.0] {
+            camera.yaw = yaw;
+            let mut picture = |surfaces| {
+                view.restore_camera(camera);
+                view.set_highlight(Some(Arc::new(MeshHighlight {
+                    surfaces,
+                    through: 0.25,
+                    ..MeshHighlight::default()
+                })));
+                screen.picture(&mut view, &BTreeSet::new())
+            };
+            let lit = |triangles| HighlightedSurface {
+                mesh,
+                triangles,
+                look: LIT,
+            };
+            let faces = triangles.iter().map(|t| lit(Some(t.as_slice().into())));
+            let (apart, whole) = (picture(faces.collect()), picture(vec![lit(None)]));
+            // The faces lie on the body where it is seen, and there alone the two may differ.
+            let behind = whole.differs(&apart, 4);
+            assert!(behind < 200, "{behind} at {yaw}");
+        }
+    }
+}
+
 fn red_pixels(screen: &mut Screen, view: &mut Scene3dView) -> usize {
     let picture = screen.picture(view, &BTreeSet::new());
     let red = picture.0.iter().filter(|[r, g, _]| *r > 90 && *g < 40);
