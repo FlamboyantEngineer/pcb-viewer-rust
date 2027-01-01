@@ -30,7 +30,7 @@ panics. Constants named here are in the code of the crate given.
 | Coordinates in 3D (`pcb-scene3d`) | 1 km from the scene's origin | moved to that distance |
 | Circles in solids for analysis (`pcb-scene3d`) | 720 sides | coarser circle |
 | Compressed models and archives (`pcb-scene3d`) | 256 MiB unpacked, all files together | model not loaded |
-| VRML (`pcb-scene3d`) | depth 256, 100 steps per byte, 20 million steps | model not loaded |
+| VRML (`pcb-scene3d`) | depth 256, 100 steps per byte, 20 million steps, 64 million numbers, of which a node or field counts as 8 | model not loaded |
 | VRML shading (`pcb-scene3d`) | the same steps again for `creaseAngle` and for cutting faces | shape drawn flat, face drawn as a fan |
 | STEP text (`pcb-scene3d`) | nesting 64, integers of 64 bits | model not loaded |
 | STEP curves and surfaces (`pcb-scene3d`) | spline degree and knot multiplicity 64 | model not loaded |

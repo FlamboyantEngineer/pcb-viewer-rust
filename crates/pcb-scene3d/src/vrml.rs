@@ -30,6 +30,12 @@ const WORK_PER_BYTE: usize = 100;
 /// a face that would is drawn as a fan.
 const MAX_WORK: usize = 20_000_000;
 
+/// Numbers that one file may have, which take 8 bytes each. A file of the largest size that is read has fewer, unless it
+/// is made of single digits to take all memory.
+const MAX_NUMBERS: usize = 64_000_000;
+/// What a node and a field take, in numbers.
+const ROOM: usize = 8;
+
 #[derive(Debug, Clone, Copy, PartialEq)]
 enum Tok<'a> {
     Word(&'a str),
@@ -39,17 +45,17 @@ enum Tok<'a> {
     Close(char),
 }
 
-fn tokenize(text: &str) -> Vec<Tok<'_>> {
-    let mut out = Vec::new();
+/// The token at the start of a text, after white space and comments, and the text behind it. A file has one for each
+/// number, and a list of all of them takes ten times its size.
+fn token(text: &str) -> Option<(Tok<'_>, &str)> {
     let mut chars = text.chars();
     loop {
         let rest = chars.as_str();
-        let Some(c) = chars.next() else {
-            return out;
-        };
-        match c {
+        let c = chars.next()?;
+        let token = match c {
             '#' => {
                 chars.find(|c| matches!(c, '\n' | '\r'));
+                continue;
             }
             '"' => {
                 let mut escaped = false;
@@ -62,23 +68,24 @@ fn tokenize(text: &str) -> Vec<Tok<'_>> {
                         break;
                     }
                 }
-                out.push(Tok::Str);
+                Tok::Str
             }
-            '{' | '[' => out.push(Tok::Open(c)),
-            '}' | ']' => out.push(Tok::Close(c)),
-            c if c.is_whitespace() || c == ',' => {}
+            '{' | '[' => Tok::Open(c),
+            '}' | ']' => Tok::Close(c),
+            c if c.is_whitespace() || c == ',' => continue,
             _ => {
                 let is_end = |c: char| {
                     c.is_whitespace() || matches!(c, ',' | '{' | '}' | '[' | ']' | '"' | '#')
                 };
                 let (word, behind) = rest.split_at(rest.find(is_end).unwrap_or(rest.len()));
                 chars = behind.chars();
-                out.push(match word.parse() {
+                match word.parse() {
                     Ok(v) if !c.is_alphabetic() => Tok::Num(v),
                     _ => Tok::Word(word),
-                });
+                }
             }
-        }
+        };
+        return Some((token, chars.as_str()));
     }
 }
 
@@ -105,32 +112,49 @@ enum Value<'a> {
 }
 
 struct Parser<'a> {
-    toks: Vec<Tok<'a>>,
-    pos: usize,
+    /// The token to read next, and the text behind it. `None` at the end.
+    ahead: Option<(Tok<'a>, &'a str)>,
+    /// Numbers that may still be kept, and what takes as much room as some of them.
+    left: usize,
     nodes: Vec<Node<'a>>,
     defs: HashMap<&'a str, NodeId>,
     /// Nesting of [`Parser::node`] calls.
     depth: usize,
-    /// Set when the nesting passed [`MAX_DEPTH`]: the model is not read.
-    too_deep: bool,
+    /// The limit that the model is over: it is not read.
+    over: Option<ModelError>,
 }
 
 impl<'a> Parser<'a> {
     fn peek(&self) -> Option<Tok<'a>> {
-        self.toks.get(self.pos).copied()
+        self.ahead.map(|(token, _)| token)
     }
 
     fn next(&mut self) -> Option<Tok<'a>> {
-        let t = self.peek();
-        self.pos += 1;
-        t
+        let (t, behind) = self.ahead?;
+        self.ahead = token(behind);
+        Some(t)
+    }
+
+    /// Counts what is kept, in numbers. Nothing is read any more once it is too much.
+    fn keep(&mut self, numbers: usize) -> bool {
+        let left = self.left.checked_sub(numbers);
+        self.left = left.unwrap_or(0);
+        if left.is_none() {
+            self.stop(ModelError::TooLarge("numbers"));
+        }
+        left.is_some()
+    }
+
+    /// Ends the file here, so that every caller returns.
+    fn stop(&mut self, why: ModelError) {
+        self.over.get_or_insert(why);
+        self.ahead = None;
     }
 
     /// A node after an optional `DEF name`, or a `USE name`.
     fn node(&mut self) -> Option<NodeId> {
-        if self.too_deep || self.depth >= MAX_DEPTH {
-            // Stop at once; the callers then only skip tokens, without recursing.
-            self.too_deep = true;
+        if self.depth >= MAX_DEPTH {
+            self.stop(TOO_DEEP);
             return None;
         }
         self.depth += 1;
@@ -163,7 +187,7 @@ impl<'a> Parser<'a> {
                 if self.peek() != Some(Tok::Open('{')) {
                     return None;
                 }
-                self.pos += 1;
+                self.next();
                 let mut node = Node {
                     kind: w,
                     name: "",
@@ -177,10 +201,15 @@ impl<'a> Parser<'a> {
                                 continue;
                             }
                             let v = self.value();
-                            node.fields.insert(field, v);
+                            if self.keep(ROOM) {
+                                node.fields.insert(field, v);
+                            }
                         }
                         Some(_) => {}
                     }
+                }
+                if !self.keep(ROOM) {
+                    return None;
                 }
                 let id = self.nodes.len();
                 self.nodes.push(node);
@@ -194,35 +223,35 @@ impl<'a> Parser<'a> {
             Some(Tok::Num(_)) => {
                 let mut v = Vec::new();
                 while let Some(Tok::Num(x)) = self.peek() {
-                    v.push(x);
-                    self.pos += 1;
+                    if self.keep(1) {
+                        v.push(x);
+                        self.next();
+                    }
                 }
                 Value::Nums(v)
             }
             Some(Tok::Open('[')) => {
-                self.pos += 1;
+                self.next();
                 let mut nums = Vec::new();
                 let mut nodes = Vec::new();
                 loop {
                     match self.peek() {
                         None => break,
                         Some(Tok::Close(']')) => {
-                            self.pos += 1;
+                            self.next();
                             break;
                         }
                         Some(Tok::Num(x)) => {
-                            nums.push(x);
-                            self.pos += 1;
-                        }
-                        Some(Tok::Word(_)) => {
-                            let save = self.pos;
-                            if let Some(n) = self.node() {
-                                nodes.push(n);
-                            } else if self.pos == save {
-                                self.pos += 1;
+                            if self.keep(1) {
+                                nums.push(x);
+                                self.next();
                             }
                         }
-                        Some(_) => self.pos += 1,
+                        // A word that begins no node is read by this too.
+                        Some(Tok::Word(_)) => nodes.extend(self.node()),
+                        Some(_) => {
+                            self.next();
+                        }
                     }
                 }
                 if nodes.is_empty() {
@@ -232,25 +261,26 @@ impl<'a> Parser<'a> {
                 }
             }
             Some(Tok::Word(w)) => {
-                let followed_by_brace = self.toks.get(self.pos + 1) == Some(&Tok::Open('{'));
+                let behind = self.ahead.and_then(|(_, behind)| token(behind));
+                let followed_by_brace = behind.is_some_and(|(t, _)| t == Tok::Open('{'));
                 if followed_by_brace || w == "USE" || w == "DEF" {
                     match self.node() {
                         Some(n) => Value::Nodes(vec![n]),
                         None => Value::Other,
                     }
                 } else {
-                    self.pos += 1;
+                    self.next();
                     Value::Word(w)
                 }
             }
             Some(Tok::Str) => {
                 while self.peek() == Some(Tok::Str) {
-                    self.pos += 1;
+                    self.next();
                 }
                 Value::Other
             }
             _ => {
-                self.pos += 1;
+                self.next();
                 Value::Other
             }
         }
@@ -294,6 +324,11 @@ impl<'a> Node<'a> {
 ///
 /// Why the file cannot be read: [`ModelError::Unsupported`] for VRML 1 (`#VRML V1.0`).
 pub fn read(bytes: &[u8], unit_mm: f64) -> Result<LoadedModel, ModelError> {
+    read_within(bytes, unit_mm, MAX_NUMBERS)
+}
+
+/// [`read`] with at most so many numbers.
+fn read_within(bytes: &[u8], unit_mm: f64, numbers: usize) -> Result<LoadedModel, ModelError> {
     let bytes = unpacked(bytes)?;
     let text = String::from_utf8_lossy(&bytes);
     let text = text.strip_prefix('\u{feff}').unwrap_or(&text);
@@ -301,24 +336,19 @@ pub fn read(bytes: &[u8], unit_mm: f64) -> Result<LoadedModel, ModelError> {
         return Err(ModelError::Unsupported);
     }
     let mut p = Parser {
-        toks: tokenize(text),
-        pos: 0,
+        ahead: token(text),
+        left: numbers,
         nodes: Vec::new(),
         defs: HashMap::new(),
         depth: 0,
-        too_deep: false,
+        over: None,
     };
     let mut roots = Vec::new();
-    while p.pos < p.toks.len() {
-        let save = p.pos;
-        if let Some(n) = p.node() {
-            roots.push(n);
-        } else if p.pos == save {
-            p.pos += 1;
-        }
+    while p.ahead.is_some() {
+        roots.extend(p.node());
     }
-    if p.too_deep {
-        return Err(TOO_DEEP);
+    if let Some(why) = p.over {
+        return Err(why);
     }
     let work = text.len().saturating_mul(WORK_PER_BYTE).min(MAX_WORK);
     let mut w = Walk {
@@ -348,11 +378,13 @@ pub fn read(bytes: &[u8], unit_mm: f64) -> Result<LoadedModel, ModelError> {
     usable(w.out)
 }
 
+/// The colour, transparency and roughness of a mesh, in thousandths, and the id of its finish.
+type Look = ([u32; 5], &'static str);
+
 /// What [`walk`] builds, and the work it may still do.
 struct Walk {
     out: LoadedModel,
-    /// The mesh of each colour, transparency and roughness, in thousandths.
-    by_color: HashMap<[u32; 5], usize>,
+    by_color: HashMap<Look, usize>,
     /// A colour may combine different shapes. Only their common source can name the region.
     owners: Vec<Option<NodeId>>,
     work: usize,
@@ -488,23 +520,22 @@ fn shape(nodes: &[Node], id: NodeId, m: &Mat4, w: &mut Walk) {
         crate::refine::finish(name.strip_suffix('_').unwrap_or(m.name))
     });
     // The mesh of one colour; colours of a `Color` node replace the diffuse colour.
-    let mesh_for =
-        |out: &mut LoadedModel, by_color: &mut HashMap<[u32; 5], usize>, color: [f64; 3]| {
-            let rgba = [color[0], color[1], color[2], alpha].map(|v| v as f32);
-            let [r, g, b, a] = rgba;
-            let key = [r, g, b, a, roughness].map(|v| (v.clamp(0.0, 1.0) * 1000.0).round() as u32);
-            *by_color.entry(key).or_insert_with(|| {
-                let name = format!("vrml{}", out.materials.len());
-                let material = Material::from_srgb_f32(&name, rgba, 0.0, roughness);
-                out.materials
-                    .push(material.finished(finish.map_or("", |f| f.id)));
-                out.meshes.push(Mesh::new(
-                    format!("vrml{}", out.meshes.len()),
-                    out.materials.len() - 1,
-                ));
-                out.meshes.len() - 1
-            })
-        };
+    let finish = finish.map_or("", |f| f.id);
+    let mesh_for = |out: &mut LoadedModel, by_color: &mut HashMap<Look, usize>, color: [f64; 3]| {
+        let rgba = [color[0], color[1], color[2], alpha].map(|v| v as f32);
+        let [r, g, b, a] = rgba;
+        let key = [r, g, b, a, roughness].map(|v| (v.clamp(0.0, 1.0) * 1000.0).round() as u32);
+        *by_color.entry((key, finish)).or_insert_with(|| {
+            let name = format!("vrml{}", out.materials.len());
+            let material = Material::from_srgb_f32(&name, rgba, 0.0, roughness);
+            out.materials.push(material.finished(finish));
+            out.meshes.push(Mesh::new(
+                format!("vrml{}", out.meshes.len()),
+                out.materials.len() - 1,
+            ));
+            out.meshes.len() - 1
+        })
+    };
     let colors = Attribute::of(
         nodes,
         geom,
@@ -896,6 +927,61 @@ mod tests {
               coordIndex [{index}] }} }} ] }}"
         ))
         .unwrap()
+    }
+
+    /// PV-MOD-6.1: numbers take 8 bytes each, in one list or in many, and nodes more.
+    #[test]
+    fn a_file_with_too_many_numbers_is_refused() {
+        let triangle = |more: &str| {
+            format!(
+                "#VRML V2.0 utf8\nShape {{ geometry IndexedFaceSet {{ {more}
+                 coord Coordinate {{ point [0 0 0, 1 0 0, 0 1 0] }} coordIndex [0 1 2 -1] }} }}"
+            )
+        };
+        let count = |text: &str, most: usize| {
+            let model = read_within(text.as_bytes(), UNIT_MM, most);
+            model.map(|m| m.meshes[0].triangle_count())
+        };
+        let refused = Err(ModelError::TooLarge("numbers"));
+        // 13 numbers, 3 nodes and 4 fields.
+        let plain = triangle("");
+        let needed = 13 + 7 * ROOM;
+        assert_eq!(count(&plain, needed), Ok(1));
+        assert_eq!(count(&plain, needed - 1), refused);
+        for more in [
+            format!("a [{}]", "1 ".repeat(1000)),
+            format!("a {}", "1 ".repeat(1000)),
+            "a A {} ".repeat(1000),
+            "a b ".repeat(1000),
+        ] {
+            let text = triangle(&more);
+            assert_eq!(count(&text, 1000), refused);
+            assert_eq!(count(&text, usize::MAX), Ok(1));
+        }
+    }
+
+    /// PV-MOD-4.2, PV-REFINE-4.3: the name of a material makes it a finish, not its values.
+    #[test]
+    fn a_finish_does_not_reach_another_material_of_its_colour() {
+        let shape = |name: &str| {
+            format!(
+                "Shape {{ appearance Appearance {{ material {name} Material {{ diffuseColor .8 .6 .2 }} }}
+                 geometry IndexedFaceSet {{ coord Coordinate {{ point [0 0 0, 1 0 0, 0 1 0] }}
+                 coordIndex [0 1 2 -1] }} }}\n"
+            )
+        };
+        let (gold, plain) = (shape("DEF gold"), shape(""));
+        for (first, second, place) in [(&gold, &plain, 0), (&plain, &gold, 1)] {
+            let model = parse(&format!("#VRML V2.0 utf8\n{first}{second}{first}{second}")).unwrap();
+            let materials: Vec<_> = (model.meshes.iter())
+                .map(|m| (&model.materials[m.material], m.triangle_count()))
+                .collect();
+            assert_eq!(materials.len(), 2);
+            for (i, (material, triangles)) in materials.into_iter().enumerate() {
+                assert_eq!((material.name == "gold", triangles), (i == place, 2));
+                assert_eq!(material.metallic > 0.5, i == place);
+            }
+        }
     }
 
     // PV-MOD-4.1
