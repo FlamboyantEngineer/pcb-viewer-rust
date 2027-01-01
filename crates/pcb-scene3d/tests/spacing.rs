@@ -338,6 +338,26 @@ fn copper_of_another_net_on_the_way_is_named() {
     assert_eq!(path.over, [Some(PE)]);
 }
 
+/// PV-SPACE-2.4
+#[test]
+fn copper_that_a_slanting_way_crosses_is_named_wherever_it_lies() {
+    for step in 0..40 {
+        let part = |i: u32| f64::from((step * i + 3) % 41) / 41.0;
+        let (x, y) = (5.0 + 10.0 * part(7), 4.0 + 5.0 * part(13));
+        let (dx, dy) = (4.0 * part(17), 1.0 + 3.0 * part(23));
+        let bar = y + 0.2 + (dy - 0.6) * part(29);
+        let mut board = board();
+        board.zones = vec![
+            copper(L, TOP, [x - 1.0, y - 1.0, x, y]),
+            copper(N, TOP, [x + dx, y + dy, x + dx + 1.0, y + dy + 1.0]),
+            copper(PE, TOP, [1.0, bar, 39.0, bar + 0.2]),
+        ];
+        let path = spacing(&board).creepage.unwrap();
+        close(path.length, dx.hypot(dy), 1e-5);
+        assert_eq!(path.over, [Some(PE)], "{x} {y} {dx} {dy} {bar}");
+    }
+}
+
 /// PV-SPACE-2.3
 #[test]
 fn copper_inside_the_board_has_a_gap_only_until_an_edge_opens_it() {

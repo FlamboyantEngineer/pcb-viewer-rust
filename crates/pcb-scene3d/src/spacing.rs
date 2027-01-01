@@ -1346,7 +1346,7 @@ impl<'a> SpacingFinder<'a> {
             .map(|p| ([p[0] - self.origin[0], p[1] - self.origin[1]], p[2]))
             .collect();
         for side in 0..2 {
-            let on_face = |z: f64| (z - self.heights[side]).abs() < 1e-9;
+            let on_face = |z: f64| (z - self.heights[side]).abs() <= SAME_LINE;
             let legs: Vec<[Xy; 2]> = points
                 .array_windows()
                 .filter(|[p, q]| on_face(p.1) && on_face(q.1))
@@ -1358,6 +1358,15 @@ impl<'a> SpacingFinder<'a> {
                 continue;
             };
             let limits = bounds(&legs.iter().map(|l| l.to_vec()).collect::<Vec<_>>());
+            // Two lines that cross are some rounding apart.
+            let limits = limits.map(|[x0, y0, x1, y1]| {
+                [
+                    x0 - SAME_LINE,
+                    y0 - SAME_LINE,
+                    x1 + SAME_LINE,
+                    y1 + SAME_LINE,
+                ]
+            });
             let way = Soup::new(legs.iter().map(|&[p, q]| [flat(p), flat(q), flat(q)]));
             for ((_, net), origins) in by_net(self.board, foil, is_other) {
                 if found.contains(&net) {
@@ -1370,7 +1379,7 @@ impl<'a> SpacingFinder<'a> {
                     }
                     let area = area_of(b, foil, *origin);
                     let edges = edges(area.iter().flatten());
-                    way.nearest_in(&edges, 0.0).is_some()
+                    way.nearest_in(&edges, SAME_LINE).is_some()
                         || legs
                             .iter()
                             .any(|[p, _]| area.iter().any(|shape| Rings::of(shape).contain(*p)))
@@ -1382,7 +1391,7 @@ impl<'a> SpacingFinder<'a> {
         }
         // The wall that it goes down may be that of a plated hole.
         for [p, q] in points.array_windows::<2>() {
-            if (p.1 - q.1).abs() < 1e-9 {
+            if (p.1 - q.1).abs() <= SAME_LINE {
                 continue;
             }
             let plated = self.bores.iter().filter(|b| b.clearance.is_some());

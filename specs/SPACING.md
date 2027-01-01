@@ -35,7 +35,7 @@ Sources: `crates/pcb-scene3d/src/spacing.rs` and `spacing/`, `crates/ecad-scene/
 - **2.3** Copper inside the board has a gap only, unless it shows in the wall of a hole or at an edge. The hole may end inside
   the board.
 - **2.4** Copper of other nets, or of none, counts as bare surface. `SpacingPath::over` names the nets that a creepage path runs
-  over. A face without a copper layer has none to name.
+  over, also those that it only touches. A face without a copper layer has none to name.
 - **2.5** A zone without its poured copper is left out, with `ZoneWithoutFill`. Areas with a stack of their own count with the
   heights of the rest, with `StackRegions`.
 
