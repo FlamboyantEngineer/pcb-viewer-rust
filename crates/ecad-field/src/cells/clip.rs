@@ -180,6 +180,9 @@ impl CellMesh {
 /// A cell beside a polygon, with its box.
 type Near = (usize, [V3; 2]);
 
+/// The pieces of a polygon, and the cells that they are still to be compared with.
+type Divided<'a> = (Vec<Vec<V3>>, &'a [Near]);
+
 /// What the first cell of `near` that shares the plane of a polygon and covers some of it leaves of it, and
 /// the cells after that one. `None` when no cell does: the polygon stays whole.
 fn divide<'a, C: ClipCell>(
@@ -188,7 +191,7 @@ fn divide<'a, C: ClipCell>(
     part: &[V3],
     near: &'a [Near],
     budget: &mut Budget,
-) -> Result<(Option<Vec<Vec<V3>>>, &'a [Near]), FieldError> {
+) -> Result<Option<Divided<'a>>, FieldError> {
     let mut later = near;
     while let Some((&(j, _), rest)) = later.split_first() {
         later = rest;
@@ -207,9 +210,9 @@ fn divide<'a, C: ClipCell>(
         if j > own {
             pieces.push(common);
         }
-        return Ok((Some(pieces), later));
+        return Ok(Some((pieces, later)));
     }
-    Ok((None, later))
+    Ok(None)
 }
 
 impl Tree {
@@ -262,8 +265,8 @@ impl Tree {
                 // those near it: a large face can have as many parts as neighbours.
                 let mut parts = vec![(polygon, near)];
                 while let Some((part, near)) = parts.pop() {
-                    let (pieces, later) = divide(&shape, i, &part, &near, &mut budget)?;
-                    let Some(pieces) = pieces else {
+                    let divided = divide(&shape, i, &part, &near, &mut budget)?;
+                    let Some((pieces, later)) = divided else {
                         remaining = remaining
                             .checked_sub(part.len() - 2)
                             .ok_or(FieldError::Size)?;
