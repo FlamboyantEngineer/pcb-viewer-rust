@@ -338,6 +338,26 @@ fn copper_of_another_net_on_the_way_is_named() {
     assert_eq!(path.over, [Some(PE)]);
 }
 
+/// PV-SPACE-2.4
+#[test]
+fn copper_that_a_slanting_way_crosses_is_named_wherever_it_lies() {
+    for step in 0..40 {
+        let part = |i: u32| f64::from((step * i + 3) % 41) / 41.0;
+        let (x, y) = (5.0 + 10.0 * part(7), 4.0 + 5.0 * part(13));
+        let (dx, dy) = (4.0 * part(17), 1.0 + 3.0 * part(23));
+        let bar = y + 0.2 + (dy - 0.6) * part(29);
+        let mut board = board();
+        board.zones = vec![
+            copper(L, TOP, [x - 1.0, y - 1.0, x, y]),
+            copper(N, TOP, [x + dx, y + dy, x + dx + 1.0, y + dy + 1.0]),
+            copper(PE, TOP, [1.0, bar, 39.0, bar + 0.2]),
+        ];
+        let path = spacing(&board).creepage.unwrap();
+        close(path.length, dx.hypot(dy), 1e-5);
+        assert_eq!(path.over, [Some(PE)], "{x} {y} {dx} {dy} {bar}");
+    }
+}
+
 /// PV-SPACE-2.3
 #[test]
 fn copper_inside_the_board_has_a_gap_only_until_an_edge_opens_it() {
@@ -457,6 +477,46 @@ fn between_two_boards_there_is_air_and_no_surface() {
     );
 }
 
+/// PV-SPACE-3.2, 3.7
+#[test]
+fn copper_cut_at_the_edge_of_one_of_two_boards_has_creepage() {
+    for step in 0..30 {
+        let part = |i: u32| f64::from((step * i + 5) % 31) / 31.0;
+        let [x, y] = [100.0 * part(7), 100.0 * part(11)];
+        let [w, h] = [5.0 + 35.0 * part(13), 5.0 + 25.0 * part(17)];
+        let mut board = board();
+        board.outlines = vec![
+            rect(x, y, x + w, y + h),
+            rect(x + w + 2.0, y, x + 2.0 * w + 2.0, y + h),
+        ];
+        let (right, high) = (x + w, y + h);
+        // Over each of the four edges, with the other net 1 mm beside it.
+        let pairs = [
+            [
+                [x - 0.5, y + 1.0, x + 1.0, y + 2.0],
+                [x + 2.0, y + 1.0, x + 3.0, y + 2.0],
+            ],
+            [
+                [right - 1.0, y + 1.0, right + 0.5, y + 2.0],
+                [right - 3.0, y + 1.0, right - 2.0, y + 2.0],
+            ],
+            [
+                [x + 1.0, y - 0.5, x + 2.0, y + 1.0],
+                [x + 3.0, y + 0.5, x + 4.0, y + 1.5],
+            ],
+            [
+                [x + 1.0, high - 1.0, x + 2.0, high + 0.5],
+                [x + 3.0, high - 1.5, x + 4.0, high - 0.5],
+            ],
+        ];
+        for [own, other] in pairs {
+            board.zones = vec![copper(L, TOP, own), copper(N, TOP, other)];
+            let found = spacing(&board);
+            close(length(found.creepage.as_ref()), 1.0, 1e-5);
+        }
+    }
+}
+
 /// PV-SPACE-1.1, 2.2, 2.5
 #[test]
 fn what_is_missing_or_assumed_is_noted_and_unknown_nets_have_no_answer() {
@@ -515,6 +575,58 @@ fn blind(x: f64, y: f64, diameter: f64, [from, to]: [Layer; 2]) -> Hole {
         span: Some(LayerSpan { from, to }),
         ..hole(x, y, diameter)
     }
+}
+
+/// PV-SPACE-1.4
+#[test]
+fn copper_that_runs_into_the_plating_of_an_open_hole_is_0_apart() {
+    let mut board = with_inner(board());
+    board.zones = vec![
+        copper(N, INNER, [5.0, 5.0, 20.0, 15.0]),
+        // Ways over a face that are longer.
+        copper(L, TOP, [30.0, 5.0, 31.0, 6.0]),
+        copper(N, TOP, [32.0, 5.0, 33.0, 6.0]),
+    ];
+    let down = LayerSpan {
+        from: TOP,
+        to: INNER,
+    };
+    let up = LayerSpan {
+        from: INNER,
+        to: BOTTOM,
+    };
+    let via = |x: f64, span| Via {
+        net: Some(L),
+        span,
+        ..Via::new(at(x, 10.0), mm(0.6), mm(0.3))
+    };
+    // Within the plane, and where it comes to the plating only from one side.
+    for span in [down, up, LayerSpan::THROUGH] {
+        for x in [12.0, 20.16] {
+            for tolerance in [0.001, 0.005, 0.01] {
+                let options = SpacingOptions {
+                    tolerance,
+                    ..SpacingOptions::default()
+                };
+                board.vias = vec![via(x, span)];
+                let finder = SpacingFinder::new(&board, &options);
+                for (a, b) in [(L, N), (N, L)] {
+                    let found = finder.between(a, b).unwrap();
+                    let lengths = [&found.gap, &found.clearance, &found.creepage];
+                    let lengths = lengths.map(|p| length(p.as_ref()));
+                    assert!(
+                        lengths.iter().all(|l| *l < 1e-9),
+                        "{span:?} at {x}, {tolerance}: {lengths:?}"
+                    );
+                }
+            }
+        }
+    }
+    // Air does not reach into one that is filled.
+    board.vias = vec![via(12.0, down)];
+    board.vias[0].protection.filled = true;
+    let found = spacing(&board);
+    close(length(found.clearance.as_ref()), 1.0, 1e-6);
 }
 
 /// The height from a face down to the foil in the middle, and to its far side.

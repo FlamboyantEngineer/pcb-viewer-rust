@@ -131,7 +131,12 @@ impl Wall {
 
     /// Whether a point is inside the ring or on it.
     pub fn holds(&self, p: Xy) -> bool {
-        let near = [p[0], p[1], p[0], p[1]];
+        let near = [
+            p[0] - ON_LINE,
+            p[1] - ON_LINE,
+            p[0] + ON_LINE,
+            p[1] + ON_LINE,
+        ];
         overlaps(&self.around, &near)
             && (ring_contains(&self.ring, p) || self.edges.is_within(flat(p), ON_LINE))
     }
@@ -732,7 +737,30 @@ pub(super) fn bridged(area: &Region, width: f64, tolerance: f64) -> Region {
     });
     let open: Region = open.collect();
     let filled = combine(&filled, &open, OverlayRule::Difference);
-    combine(&filled, area, OverlayRule::Union)
+    let mut filled = combine(&filled, area, OverlayRule::Union);
+    without_crumbs(&mut filled, area);
+    filled
+}
+
+/// Drops the parts that hold no part of `area`. Rounding leaves such crumbs in openings, and one would count as a board of
+/// its own.
+fn without_crumbs(filled: &mut Region, area: &Region) {
+    if filled.len() < 2 {
+        return;
+    }
+    let size = |ring: &Vec<Xy>| ring_area(ring).abs();
+    let parts = area.iter().filter_map(|shape| shape.first());
+    let parts: Vec<(Xy, f64)> = parts
+        .filter_map(|ring| Some((*ring.first()?, size(ring))))
+        .collect();
+    filled.retain(|shape| {
+        let Some(outline) = shape.first().and_then(|ring| Wall::new(ring.clone(), true)) else {
+            return false;
+        };
+        let own = size(&outline.ring);
+        // One that only touches the corner of a part is smaller than that.
+        (parts.iter()).any(|&(corner, part)| own > part / 2.0 && outline.holds(corner))
+    });
 }
 
 /// Rings in another place.
@@ -926,6 +954,18 @@ mod tests {
         // The corners of the slot are rounded with half of the width.
         let round = (4.0 - std::f64::consts::PI) * 0.25;
         assert!((hole - (16.0 - round)).abs() < 0.01, "{hole}");
+    }
+
+    #[test]
+    fn a_crumb_beside_a_board_is_no_part_of_it() {
+        let board = vec![rectangle([0.0, 0.0], [20.0, 10.0])];
+        let island = vec![rectangle([30.0, 0.0], [31.0, 1.0])];
+        let crumb = |x: f64, y: f64| vec![rectangle([x, y], [x + 1e-3, y + 3e-4])];
+        let area = vec![board.clone(), island.clone()];
+        // One of them touches the corner of the board.
+        let mut filled = vec![crumb(25.0, 5.0), board, crumb(-1e-3, -3e-4), island];
+        without_crumbs(&mut filled, &area);
+        assert_eq!(filled, area);
     }
 
     /// A round hole with its corners on the circle.

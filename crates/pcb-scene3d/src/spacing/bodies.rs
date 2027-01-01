@@ -509,13 +509,6 @@ impl<'a> Surroundings<'a> {
         }
         let ends = [self.end(first), self.end(second)];
         let ends = [&*ends[0], &*ends[1]];
-        let mut notes = Vec::new();
-        for (i, placed) in self.boards.iter().enumerate() {
-            let nets = first.nets.iter().chain(&second.nets);
-            let nets: Vec<NetId> = nets.filter(|n| n.0 == i).map(|n| n.1).collect();
-            let own = placed.finder.notes_for(&nets);
-            notes.extend(own.into_iter().map(|n| (i, n)));
-        }
         let on_board: [&OnBoard<'_, 'a>; 2] =
             [&SpacingFinder::clearance, &SpacingFinder::best_creepage];
         let [clearance, creepage] = self.ways(first, second, ends, on_board);
@@ -523,8 +516,20 @@ impl<'a> Surroundings<'a> {
             gap: self.gap(ends),
             clearance,
             creepage,
-            notes,
+            notes: self.notes_for(first, second),
         }
+    }
+
+    /// What is left out or assumed of each board, also of those that are not in the way.
+    fn notes_for(&self, first: &SpacingEnd, second: &SpacingEnd) -> Vec<(usize, SpacingNote)> {
+        let mut notes = Vec::new();
+        for (i, placed) in self.boards.iter().enumerate() {
+            let nets = first.nets.iter().chain(&second.nets);
+            let nets: Vec<NetId> = nets.filter(|n| n.0 == i).map(|n| n.1).collect();
+            let own = placed.finder.notes_for(&nets);
+            notes.extend(own.into_iter().map(|n| (i, n)));
+        }
+        notes
     }
 
     /// The ways between two nets of one board when nothing else comes near to them. `None` when something may, as boxes tell
@@ -567,7 +572,7 @@ impl<'a> Surroundings<'a> {
             gap: found.gap.map(|p| path(p, On::Air)),
             clearance: found.clearance.map(|p| path(p, On::Air)),
             creepage: found.creepage.map(|p| path(p, on)),
-            notes: found.notes.into_iter().map(|n| (*board, n)).collect(),
+            notes: self.notes_for(first, second),
         })
     }
 

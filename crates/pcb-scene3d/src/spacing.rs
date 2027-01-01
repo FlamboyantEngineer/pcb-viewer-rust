@@ -1100,9 +1100,9 @@ impl<'a> SpacingFinder<'a> {
         levels
     }
 
-    /// A way of no length where copper of one net lies in that of the other on a face.
+    /// A way of no length where copper of one net lies in that of the other on a face, or in the wall of an open hole.
     fn overlap(&self, from: &Copper, to: &Copper) -> Option<SpacingPath> {
-        (0..2).find_map(|side| {
+        let on_face = (0..2).find_map(|side| {
             let (a, b) = (&from.areas[side], &to.areas[side]);
             let p = covered(a, b).or_else(|| covered(b, a))?;
             Some(SpacingPath {
@@ -1111,7 +1111,68 @@ impl<'a> SpacingFinder<'a> {
                 layers: [self.outer_layer(side); 2],
                 over: Vec::new(),
             })
+        });
+        on_face.or_else(|| {
+            let back = || {
+                self.in_wall(to, from).map(|path| SpacingPath {
+                    layers: [path.layers[1], path.layers[0]],
+                    ..path
+                })
+            };
+            self.in_wall(from, to).or_else(back)
         })
+    }
+
+    /// A way of no length where copper of `other` runs into the plating of an open hole of `own`. The air of the hole and the
+    /// surface in it reach that.
+    fn in_wall(&self, own: &Copper, other: &Copper) -> Option<SpacingPath> {
+        let stack = &self.section.stack;
+        let bores = self.bores.iter().filter(|b| !is_closed(b.protection));
+        let bores = bores.filter(|b| b.hole.net(self.board) == Some(own.net));
+        for bore in bores {
+            let Some(outer) = &bore.clearance else {
+                continue;
+            };
+            let range = slab_range(bore.span, stack, &self.slabs, is_through(bore.span));
+            let Some((first, last)) = range.filter(|r| r.0 == 0 || r.1 + 1 == self.slabs.len())
+            else {
+                continue;
+            };
+            let Some([x0, y0, x1, y1]) = bounds(std::slice::from_ref(outer)) else {
+                continue;
+            };
+            let middle = [f64::midpoint(x0, x1), f64::midpoint(y0, y1)];
+            let reach = distance(middle, [x1, y1]);
+            if !other.edges.is_within(flat(middle), reach + SAME_LINE) {
+                continue;
+            }
+            let heights = [self.slabs[last].bottom, self.slabs[first].top];
+            let plating = clipped(
+                ring_region(outer),
+                &self.section.area,
+                &ring_region(&bore.ring),
+            );
+            let wall = edges(plating.iter().flatten());
+            for sheet in &other.sheets {
+                let (low, high) = (sheet.bottom.max(heights[0]), sheet.top.min(heights[1]));
+                if high - low <= SAME_LINE {
+                    continue;
+                }
+                let met = wall.nearest_in(&sheet.edges, SAME_LINE);
+                let met = met.map(|n| [n.a[0], n.a[1]]);
+                let Some(p) = met.or_else(|| covered(&plating, &sheet.region)) else {
+                    continue;
+                };
+                let z = f64::midpoint(low, high).clamp(self.heights[1], self.heights[0]);
+                return Some(SpacingPath {
+                    length: 0.0,
+                    points: vec![self.place(p, z)],
+                    layers: [None, sheet.layer],
+                    over: Vec::new(),
+                });
+            }
+        }
+        None
     }
 
     fn clearance(&self, from: &Copper, to: &Copper) -> Option<SpacingPath> {
@@ -1346,7 +1407,7 @@ impl<'a> SpacingFinder<'a> {
             .map(|p| ([p[0] - self.origin[0], p[1] - self.origin[1]], p[2]))
             .collect();
         for side in 0..2 {
-            let on_face = |z: f64| (z - self.heights[side]).abs() < 1e-9;
+            let on_face = |z: f64| (z - self.heights[side]).abs() <= SAME_LINE;
             let legs: Vec<[Xy; 2]> = points
                 .array_windows()
                 .filter(|[p, q]| on_face(p.1) && on_face(q.1))
@@ -1358,6 +1419,15 @@ impl<'a> SpacingFinder<'a> {
                 continue;
             };
             let limits = bounds(&legs.iter().map(|l| l.to_vec()).collect::<Vec<_>>());
+            // Two lines that cross are some rounding apart.
+            let limits = limits.map(|[x0, y0, x1, y1]| {
+                [
+                    x0 - SAME_LINE,
+                    y0 - SAME_LINE,
+                    x1 + SAME_LINE,
+                    y1 + SAME_LINE,
+                ]
+            });
             let way = Soup::new(legs.iter().map(|&[p, q]| [flat(p), flat(q), flat(q)]));
             for ((_, net), origins) in by_net(self.board, foil, is_other) {
                 if found.contains(&net) {
@@ -1370,7 +1440,7 @@ impl<'a> SpacingFinder<'a> {
                     }
                     let area = area_of(b, foil, *origin);
                     let edges = edges(area.iter().flatten());
-                    way.nearest_in(&edges, 0.0).is_some()
+                    way.nearest_in(&edges, SAME_LINE).is_some()
                         || legs
                             .iter()
                             .any(|[p, _]| area.iter().any(|shape| Rings::of(shape).contain(*p)))
@@ -1382,7 +1452,7 @@ impl<'a> SpacingFinder<'a> {
         }
         // The wall that it goes down may be that of a plated hole.
         for [p, q] in points.array_windows::<2>() {
-            if (p.1 - q.1).abs() < 1e-9 {
+            if (p.1 - q.1).abs() <= SAME_LINE {
                 continue;
             }
             let plated = self.bores.iter().filter(|b| b.clearance.is_some());
@@ -1776,11 +1846,13 @@ mod tests {
     /// PV-SPACE-3.9
     #[test]
     fn copper_in_a_wall_is_searched_for_more_ways_only_near_the_other_net() {
-        // An inner plane of the first net that shows at the right edge, and a hole without plating in it.
+        // An inner plane of the first net that shows at the right edge, and a hole without plating in it. It leaves the via
+        // of the other net out.
         let plane = |board: &mut Board| {
-            board
-                .zones
-                .push(bar(0, Layer::Copper(1), [9.0, 1.0], [20.0, 9.0]));
+            board.zones.extend([
+                bar(0, Layer::Copper(1), [9.0, 1.0], [14.0, 9.0]),
+                bar(0, Layer::Copper(1), [16.0, 1.0], [20.0, 9.0]),
+            ]);
             board.holes.push(Hole {
                 position: Point::from_mm(11.0, 7.0),
                 drill: Drill {

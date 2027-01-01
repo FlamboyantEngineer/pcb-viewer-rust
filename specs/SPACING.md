@@ -17,7 +17,8 @@ Sources: `crates/pcb-scene3d/src/spacing.rs` and `spacing/`, `crates/ecad-scene/
 - **1.3** `SpacingPath` has the length and the corners from the first net to the second: x and y in board millimetres, and
   the height above the middle of the board. The length is that of the line through the corners. `layers` names
   the copper at each end, `None` for the wall of a hole or an edge.
-- **1.4** Copper that touches or overlaps has a length of 0.
+- **1.4** Copper that touches or overlaps has a length of 0. Clearance and creepage have it too where the copper comes to a face
+  or runs into the plating of an open hole, also of one that ends inside the board.
 - **1.5** A length is as exact as the outlines: curves are chords within `tolerance`, 0.001 mm by default.
 - **1.6** A finder keeps the copper of the four nets asked for last, and `Surroundings` the last two ends with their
   triangles, so that a list of nets against the same one puts that together once. Neither changes an answer. A finder
@@ -35,7 +36,7 @@ Sources: `crates/pcb-scene3d/src/spacing.rs` and `spacing/`, `crates/ecad-scene/
 - **2.3** Copper inside the board has a gap only, unless it shows in the wall of a hole or at an edge. The hole may end inside
   the board.
 - **2.4** Copper of other nets, or of none, counts as bare surface. `SpacingPath::over` names the nets that a creepage path runs
-  over. A face without a copper layer has none to name.
+  over, also those that it only touches. A face without a copper layer has none to name.
 - **2.5** A zone without its poured copper is left out, with `ZoneWithoutFill`. Areas with a stack of their own count with the
   heights of the rest, with `StackRegions`.
 
@@ -82,7 +83,7 @@ Sources: `crates/pcb-scene3d/src/spacing.rs` and `spacing/`, `crates/ecad-scene/
 
 - **5.1** `Surroundings` holds any number of boards, each at its place, and bodies as triangles. `between` takes two ends, each made
   of nets and bodies, and gives a `BodySpacing` with the same three lengths. With one board and no body, or with others too far
-  away to matter, they are those of `SpacingFinder`.
+  away to matter, they are those of `SpacingFinder`. `notes` has those of every board, wherever it is.
 - **5.2** A closed body is solid: air goes around it, and creepage over its surface. So is a board of any size, however little
   of it is near to the ends. Other boards also block air between nets
   of the same board. A sheet, which encloses nothing, stops air and carries creepage.

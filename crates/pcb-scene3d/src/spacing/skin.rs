@@ -582,30 +582,36 @@ impl Skin {
     fn is_deep_beside(&self, from: V3, to: V3, [first, last]: [f64; 2]) -> bool {
         let way = sub(to, from);
         let mut places = vec![first, last];
+        let near = |(low, high): &Box3| (low.map(|v| v - DEPTH), high.map(|v| v + DEPTH));
         let end: ControlFlow<()> = self.soup.search(
-            |b| meets(from, to, b),
+            |b| meets(from, to, &near(b)),
             |t, i| {
                 let normal = self.normals[i];
                 let (off, slope) = (dot(normal, sub(from, t[0])), dot(normal, way));
                 let up = cross(sub(t[1], t[0]), sub(t[2], t[0]));
-                // Each holds where the first number and the second one for the whole line are more than 0.
-                let mut limits = [(DEPTH - off, -slope), (DEPTH + off, slope)].to_vec();
-                limits.extend([0, 1, 2].map(|k| {
-                    let inward = cross(up, sub(t[(k + 1) % 3], t[k]));
-                    (dot(inward, sub(from, t[k])), dot(inward, way))
-                }));
-                let (mut enter, mut leave) = (first, last);
-                for (here, more) in limits {
-                    if more > 0.0 {
-                        enter = enter.max(-here / more);
-                    } else if more < 0.0 {
-                        leave = leave.min(-here / more);
-                    } else if here < 0.0 {
-                        return ControlFlow::Continue(());
+                let inward = [0, 1, 2].map(|k| cross(up, sub(t[(k + 1) % 3], t[k])));
+                // A line along the edge between two triangles can be beside both by its rounding, and it is as near to
+                // the surface there as on one of them.
+                for reach in [0.0, DEPTH] {
+                    // Each holds where the first number and the second one for the whole line are more than 0.
+                    let sides = [0, 1, 2].map(|k| {
+                        let here = dot(inward[k], sub(from, t[k])) + reach * length(inward[k]);
+                        (here, dot(inward[k], way))
+                    });
+                    let limits = [(DEPTH - off, -slope), (DEPTH + off, slope)];
+                    let (mut enter, mut leave) = (first, last);
+                    for (here, more) in limits.into_iter().chain(sides) {
+                        if more > 0.0 {
+                            enter = enter.max(-here / more);
+                        } else if more < 0.0 {
+                            leave = leave.min(-here / more);
+                        } else if here < 0.0 {
+                            leave = f64::NEG_INFINITY;
+                        }
                     }
-                }
-                if enter < leave {
-                    places.extend([enter, leave]);
+                    if enter < leave {
+                        places.extend([enter, leave]);
+                    }
                 }
                 ControlFlow::Continue(())
             },
@@ -639,5 +645,46 @@ impl Skin {
     /// Whether a point is deeper in the material than `depth`.
     pub fn hides(&self, p: V3, depth: f64) -> bool {
         self.holds(p) && !self.soup.is_within(p, depth)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::spacing::{flat_triangles, panel};
+    use crate::surface::Region;
+
+    /// PV-SPACE-3.4
+    #[test]
+    fn a_line_down_a_bend_of_a_wall_is_stopped_by_the_material_above_it() {
+        let ring = |c: [f64; 2], r: f64| -> Vec<[f64; 2]> {
+            let corner = |i: u32| (f64::from(i) * std::f64::consts::TAU / 12.0 + 0.1).sin_cos();
+            let corners = (0..12).map(corner);
+            corners.map(|(s, k)| [c[0] + r * k, c[1] + r * s]).collect()
+        };
+        let square = vec![[0.0, 0.0], [10.0, 0.0], [10.0, 10.0], [0.0, 10.0]];
+        let pit = ring([5.0, 5.0], 0.15);
+        let back: Vec<[f64; 2]> = pit.iter().rev().copied().collect();
+        let open: Region = vec![vec![square.clone(), back.clone()]];
+        // 1 mm of material with a round opening from below that ends 0.2 mm under the top.
+        let mut triangles = Vec::new();
+        flat_triangles(&mut triangles, &[vec![square.clone()]], 1.0, true);
+        flat_triangles(&mut triangles, &[vec![pit.clone()]], 0.8, false);
+        flat_triangles(&mut triangles, &open, 0.0, false);
+        for (ring, low, high) in [(&square, 0.0, 1.0), (&back, 0.0, 0.8)] {
+            let sides = crate::edges::segments(ring);
+            triangles.extend(sides.flat_map(|[a, b]| panel(a, b, low, high)));
+        }
+        let skin = Skin::solid(&triangles).unwrap();
+        assert!(skin.is_closed);
+        for [x, y] in pit {
+            let out = [x - 5.0, y - 5.0].map(|v| v / 0.15);
+            for off in [-1e-6, -1e-9, 0.0, 1e-9, 1e-6, 1e-4, 1e-3] {
+                let at = |z: f64| [x + off * out[0], y + off * out[1], z];
+                assert!(skin.stops(at(1.0), at(0.35)), "{off} beside {x} {y}");
+                assert!(skin.stops(at(0.35), at(1.0)), "{off} beside {x} {y}");
+                assert!(!skin.stops(at(0.0), at(0.79)), "{off} beside {x} {y}");
+            }
+        }
     }
 }
