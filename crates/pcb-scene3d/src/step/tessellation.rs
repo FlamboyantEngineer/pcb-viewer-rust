@@ -665,6 +665,26 @@ impl Surface {
         (back(u, self.closed[0]), back(v, self.closed[1]))
     }
 
+    /// Whether the mesher can take these parameters. It compares them, which panics for one that is not a number. Where
+    /// an edge is not on the surface the search can end any number of turns away, and the mesher would follow each.
+    fn is_usable(&self, &(u, v): &(f64, f64)) -> bool {
+        let straight = self.straight();
+        let is_near = |at: f64, range: Option<Range>, axis: Axis| {
+            let Some((from, to)) = range.filter(|_| straight != Some(axis)) else {
+                return at.is_finite();
+            };
+            (at - from.midpoint(to)).abs() <= MAX_LENGTHS_OUTSIDE * (to - from)
+        };
+        let is_plane = matches!(&self.shape, StepSurface::ElementarySurface(e)
+            if matches!(e.as_ref(), ElementarySurface::Plane(_)));
+        let (us, vs) = if is_plane {
+            (None, None)
+        } else {
+            self.shape.try_range_tuple()
+        };
+        is_near(u, us, Axis::First) && is_near(v, vs, Axis::Second)
+    }
+
     /// Parameters moved into the knots of a spline surface, which has no shape of its own outside them.
     fn clamped(&self, (u, v): (f64, f64)) -> (f64, f64) {
         match knots(&self.shape) {
@@ -958,7 +978,7 @@ impl SearchParameter<D2> for Surface {
             let found = self
                 .shape
                 .search_parameter(point, self.own_hint(hint), trials);
-            return found.filter(is_finite);
+            return found.filter(|found| self.is_usable(found));
         }
         let is_led = matches!(hint, SPHint2D::Parameter(..));
         let hint = match (hint, &self.shape) {
@@ -995,6 +1015,7 @@ impl SearchParameter<D2> for Surface {
             self.beside(point, inside)
         };
         let found = Some(inside).filter(is_near).or(Some(found).filter(is_near));
+        let found = found.filter(|found| self.is_usable(found));
         // The search does not get around a corner of the surface. Then look everywhere.
         found.or_else(|| {
             let anew = || self.search_parameter(point, SPHint2D::None, trials);
@@ -1021,14 +1042,12 @@ impl SearchNearestParameter<D2> for Surface {
         let found = self
             .shape
             .search_nearest_parameter(point, self.own_hint(hint), trials);
-        found.filter(is_finite)
+        found.filter(|found| self.is_usable(found))
     }
 }
 
-/// The mesher compares parameters, which panics for one that is not a number.
-fn is_finite((u, v): &(f64, f64)) -> bool {
-    u.is_finite() && v.is_finite()
-}
+/// How many lengths of its range a parameter along a curve may lie outside of it. Around an axis that is a few turns.
+const MAX_LENGTHS_OUTSIDE: f64 = 4.0;
 
 impl ParametricSurface for Surface {
     type Point = Point3;

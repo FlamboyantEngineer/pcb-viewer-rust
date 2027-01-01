@@ -650,6 +650,41 @@ fn a_surface_that_goes_to_infinity_comes_to_an_end() {
     assert!(seen.area.is_finite(), "{seen:?}");
 }
 
+/// PV-MOD-6.1: a circle that is extruded within its own plane makes no tube, and the edges of one are not on it.
+#[test]
+fn edges_far_off_their_surface_come_to_an_end() {
+    for axis in [X, Y, [0.6, 0.0, 0.8], [0.0, 1.0, 1e-9]] {
+        for is_along in [true, false] {
+            let mut r = wedge(true, [0.0, 90.0], 0);
+            let whole = r.seen().area;
+            let circle = r.circle(ORIGIN, axis, Z, 2.6);
+            let way = r.triple("DIRECTION", Z);
+            let vector = r.add(&format!("VECTOR('',#{way},1.)"));
+            let surface = r.add(&format!(
+                "SURFACE_OF_LINEAR_EXTRUSION('',#{circle},#{vector})"
+            ));
+            let (low, high) = ([2.6, 0.0, -1.0], [2.6, 0.0, -5.0]);
+            let rims = [low, high].map(|p| {
+                let rim = r.circle([0.0, 0.0, p[2]], Z, X, 2.6);
+                r.edge(rim, p, p, true)
+            });
+            let seam = r.straight(low, high);
+            let sides = [
+                (rims[0], true),
+                (seam, true),
+                (rims[1], false),
+                (seam, false),
+            ];
+            r.face(surface, is_along, &[&sides]);
+            let seen = r.seen();
+            assert!(
+                seen.area >= whole - 1e-9 && seen.area < 1e4,
+                "{axis:?}: {seen:?}"
+            );
+        }
+    }
+}
+
 /// The panics of this process. Where panics end the program none may come, even if it would be caught.
 static PANICS: AtomicUsize = AtomicUsize::new(0);
 
