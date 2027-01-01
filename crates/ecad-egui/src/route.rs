@@ -17,6 +17,8 @@ const DASH: (f32, f32) = (6.0, 5.0);
 const DOT: f32 = 3.5;
 const RING: f32 = 5.0;
 const TEXT: f32 = 13.0;
+/// Ends of two legs that are this near to each other are one corner, in points.
+const MEET: f32 = 0.01;
 /// Heights that are this near to each other are the same, millimetres.
 const LEVEL: f64 = 1e-6;
 
@@ -122,15 +124,32 @@ impl Route {
             };
             (0..=last).filter(is_turn)
         };
+        // The legs in the picture. Those behind that follow each other are one line, so that the dashes go on
+        // around its corners.
+        let mut lines: Vec<(bool, Vec<Pos2>)> = Vec::new();
+        for leg in self.points.array_windows::<2>() {
+            let Some([from, to]) = cut(*leg) else {
+                continue;
+            };
+            let is_behind = is_behind(leg);
+            match lines.last_mut() {
+                Some((true, line))
+                    if is_behind && line.last().is_some_and(|p| p.distance(from) < MEET) =>
+                {
+                    line.push(to);
+                }
+                _ => lines.push((is_behind, vec![from, to])),
+            }
+        }
         let ends = || self.points.first().into_iter().chain(self.points.last());
         for (more, color) in [(LINE.1, plate[1]), (0.0, self.color)] {
             let line = Stroke::new(LINE.0 + 2.0 * more, color);
-            for leg in self.points.array_windows::<2>() {
-                if let Some(ends) = cut(*leg) {
-                    if is_behind(leg) {
-                        painter.extend(Shape::dashed_line(&ends, line, DASH.0, DASH.1));
-                    } else {
-                        painter.line_segment(ends, line);
+            for (is_behind, points) in &lines {
+                if *is_behind {
+                    painter.extend(Shape::dashed_line(points, line, DASH.0, DASH.1));
+                } else {
+                    for ends in points.array_windows::<2>() {
+                        painter.line_segment(*ends, line);
                     }
                 }
             }
@@ -142,7 +161,11 @@ impl Route {
                 painter.circle_filled(end, DOT + more, color);
             }
         }
-        let middle = self.middle().and_then(at);
+        let is_seen = match self.points.as_slice() {
+            [only] => at(*only).is_some_and(|p| painter.clip_rect().contains(p)),
+            _ => !lines.is_empty(),
+        };
+        let middle = self.middle().filter(|_| is_seen).and_then(at);
         if let Some((label, middle)) = self.label.clone().zip(middle) {
             let beside = middle + vec2(10.0, -8.0);
             Plate::new(painter, (label, TEXT), plate, Align2::LEFT_BOTTOM, beside)
