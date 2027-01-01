@@ -51,6 +51,10 @@ No earlier public name or signature changed here, but pictures, figures and leng
 
 **Drawings and the 2D view**
 
+- Plated edges are drawn in 2D, in the new layer `edge_plating` (`board::EDGE_PLATING_KEY`, `BoardColors::edge_plating`).
+  A board whose file says only that the edge is plated (KiCad, a Gerber job) shows plating in 2D and 3D where copper of one
+  net reaches the edge on both sides, or else on the whole outline. `board::edge_plating` gives these edges. Analysis,
+  statistics and distances use the edges of `Board::plated_edges` alone, as before. In 3D a plated edge has the surface finish.
 - Through-hole pads can be hovered, selected and highlighted from both sides of a board.
 - Board text is cut out of negative planes as glyphs, and the host's monospaced font is used for all Altium text in
   SVG and raster output.
@@ -86,6 +90,8 @@ Text on a negative plane is `Prim::Fill`, unless no font has one of its characte
   surfaces is faster.
 - Faces light up while materials are shown with `wireframe` on. A housing in the scene of a board lights up under the
   pointer.
+- The light under the pointer and the tints of `set_highlight` no longer change in patches on a board while the camera
+  moves. Tints of covered layers came through the mask, so a board is now tinted less than it was from afar.
 - Texts of dimensions in the 3D view lie over the lines of all dimensions.
 - Sections at a contact of one large and many small cells or elements no longer take minutes or fail with
   `FieldError::Size`.

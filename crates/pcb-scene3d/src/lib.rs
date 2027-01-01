@@ -83,7 +83,7 @@ pub use snapshot::SnapshotError;
 
 use std::collections::BTreeSet;
 
-use ecad_model::board::{Board, ComponentId, ModelSet, NetId, StackRegion};
+use ecad_model::board::{Board, ComponentId, ModelSet, NetId, PlatedEdge, StackRegion};
 use ecad_model::geometry::{BBox, Color, Contour, Point, Polygon, Shape, arc_steps};
 use ecad_model::layer::{Layer, Side};
 use ecad_model::outline::{bezier_steps, flatten_bezier};
@@ -415,7 +415,9 @@ enum Overlay<'a> {
 }
 
 fn build(board: &Board, options: &SceneOptions, overlay: Option<Overlay<'_>>) -> Scene {
+    let plating = ecad_draw::board::edge_plating(board);
     let mut b = Builder::new(board, options, overlay);
+    b.plated_edges = &plating.edges;
     if let Some(Overlay::Pads(pads)) = overlay
         && pads.first().is_none_or(|&i| i >= board.pads.len())
     {
@@ -450,6 +452,8 @@ struct Builder<'a> {
     /// width is left out. A picture limits the corners and shows a hairline.
     for_analysis: bool,
     plating: Plate,
+    /// Those that the source states. A picture also has the ones that [`ecad_draw::board::edge_plating`] estimates.
+    plated_edges: &'a [PlatedEdge],
 }
 
 /// Thickness of plated copper.
@@ -498,6 +502,7 @@ impl<'a> Builder<'a> {
                 hole_wall: None,
                 edge: edges::DEFAULT_PLATING,
             },
+            plated_edges: &board.plated_edges,
         }
     }
 

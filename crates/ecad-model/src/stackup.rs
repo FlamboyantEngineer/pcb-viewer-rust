@@ -585,7 +585,7 @@ impl StackEntry {
     /// The weight of a copper foil, ounces per square foot. One ounce is 34.8 µm.
     pub fn copper_ounces(&self) -> Option<f64> {
         let foil = self.material == StackMaterial::Copper && self.thickness > 0;
-        foil.then(|| self.thickness as f64 / 34_800.0)
+        foil.then_some(self.thickness as f64 / 34_800.0)
     }
 }
 

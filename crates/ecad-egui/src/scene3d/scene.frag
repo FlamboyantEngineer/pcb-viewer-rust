@@ -7,6 +7,8 @@ in vec3 v_own_normal;
 // scene.
 flat in vec4 v_color;
 flat in vec3 v_finish;
+// A highlight over the mesh: its colour and how much of it there is.
+flat in vec4 v_light;
 uniform vec3 u_emissive;
 // A highlighted net's colour and strength; the background and how far to fade toward it.
 uniform vec4 u_tint;
@@ -38,17 +40,17 @@ const int CUT = 11;
 const float TAU = 6.28318530718;
 
 // Component and selection colours have their own lighting and emission.
-vec3 modelColor(vec3 n) {
+vec3 modelColor(vec3 n, vec3 own, vec3 emissive) {
     if (dot(n, u_view) > 0.0) { n = -n; }
     vec3 l1 = normalize(vec3(0.4, -0.5, 0.9));
     vec3 l2 = normalize(vec3(-0.6, 0.4, 0.3));
     float d = 0.35 + 0.55 * max(dot(n, l1), 0.0) + 0.2 * max(dot(n, l2), 0.0);
     vec3 h = normalize(l1 - u_view);
     float s = pow(max(dot(n, h), 0.0), 32.0) * 0.25;
-    vec3 c = v_color.rgb * d + vec3(s);
-    if (u_emissive.r > 0.0) {
-        vec3 diffuse = pow(v_color.rgb, vec3(2.2)) * d;
-        vec3 emission = pow(u_emissive, vec3(2.2));
+    vec3 c = own * d + vec3(s);
+    if (emissive.r > 0.0) {
+        vec3 diffuse = pow(own, vec3(2.2)) * d;
+        vec3 emission = pow(emissive, vec3(2.2));
         c = pow(diffuse + emission + vec3(s * 0.02), vec3(1.0 / 2.2));
     }
     return c;
@@ -235,11 +237,11 @@ float dots(vec2 at, float radius) {
 // A cut face is flat, without light, and hatched as in a section drawing, each part its own way. The
 // lines are dark on a light face and light on a dark one. They count in the coordinates of the plane,
 // which those of the mesh are: at every angle of the plane they lie equally far apart.
-vec3 cutColor() {
+vec3 cutColor(vec3 own) {
     float along = dot(v_own.xy, u_lean) / max(v_finish.z, 1e-6);
-    float light = dot(v_color.rgb, vec3(0.2126, 0.7152, 0.0722));
-    vec3 ink = light > 0.42 ? 0.22 * v_color.rgb : mix(v_color.rgb, vec3(1.0), 0.62);
-    return mix(v_color.rgb, ink, band(along, 0.2));
+    float light = dot(own, vec3(0.2126, 0.7152, 0.0722));
+    vec3 ink = light > 0.42 ? 0.22 * own : mix(own, vec3(1.0), 0.62);
+    return mix(own, ink, band(along, 0.2));
 }
 
 const int ESTIMATED = 1;
@@ -289,7 +291,7 @@ void main() {
     if (clipped(v_position)) discard;
     // The metal of a component reflects as that of a board does, unless it shines itself to be found.
     bool plain = u_surface == MODEL && (v_finish.x < 0.5 || u_emissive.r > 0.0);
-    vec3 color = plain ? modelColor(n) : u_surface == CUT ? cutColor() : boardColor(n, pixelsize);
+    vec3 color = plain ? modelColor(n, v_color.rgb, u_emissive) : u_surface == CUT ? cutColor(v_color.rgb) : boardColor(n, pixelsize);
     if (u_pattern > 0 && u_surface == MODEL) color = signed(color, n);
     if (u_tint.a > 0.0) {
         // Keep the surface's light and shade under the net's colour.
@@ -299,4 +301,10 @@ void main() {
     color = mix(color, u_fade.rgb, u_fade.a);
     // egui's blend function expects premultiplied display colours.
     out_color = vec4(color * v_color.a, v_color.a);
+    if (v_light.a > 0.0) {
+        // Blended as a second surface at the same place would be.
+        vec3 light = u_surface == CUT ? cutColor(v_light.rgb) : modelColor(n, v_light.rgb, vec3(0.0));
+        light = mix(light, u_fade.rgb, u_fade.a);
+        out_color = mix(out_color, vec4(light, 1.0), v_light.a);
+    }
 }

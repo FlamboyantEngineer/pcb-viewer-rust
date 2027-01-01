@@ -16,6 +16,8 @@ out vec3 v_own_normal;
 // pattern.
 flat out vec4 v_color;
 flat out vec3 v_finish;
+// A light over the mesh with how much of it there is.
+flat out vec4 v_light;
 
 vec4 texel(int copy, int i) {
     return texelFetch(u_rows, ivec2((copy % 256) * 8 + i, copy / 256), 0);
@@ -34,6 +36,7 @@ void main() {
     v_own_normal = a_normal;
     v_normal = turn * a_normal;
     v_color = texel(copy, 7);
+    v_light = vec4(texel(copy, 4).w, texel(copy, 5).w, texel(copy, 6).w, texel(copy, 3).w);
     v_finish = vec3(x.w, y.w, z.w);
     gl_Position = u_vp * world;
 }

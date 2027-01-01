@@ -174,8 +174,10 @@ impl std::ops::Neg for Point {
 /// The signed distance `to - from`, exact for every distance an `i64` can hold and close to it
 /// for longer ones, so extreme coordinates cannot overflow.
 pub(crate) fn span(from: Coord, to: Coord) -> f64 {
-    to.checked_sub(from)
-        .map_or_else(|| to as f64 - from as f64, |d| d as f64)
+    match to.checked_sub(from) {
+        Some(delta) => delta as f64,
+        None => to as f64 - from as f64,
+    }
 }
 
 /// An angle as the model's helpers use it: one that is not finite counts as 0.
