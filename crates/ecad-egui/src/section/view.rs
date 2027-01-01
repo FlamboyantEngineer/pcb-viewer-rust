@@ -284,7 +284,9 @@ impl SectionView {
 
     /// Draws the section filling the available space.
     pub fn show(&mut self, ui: &mut Ui, section: &Section<'_>) -> SectionEvents {
-        let (rect, response) = ui.allocate_exact_size(ui.available_size(), Sense::click_and_drag());
+        let (rect, mut response) =
+            ui.allocate_exact_size(ui.available_size(), Sense::click_and_drag());
+        navigation::drop_click_of_drag(&mut response);
         let mut events = SectionEvents::default();
         if rect.width() < 2.0 || rect.height() < 2.0 {
             return events;
