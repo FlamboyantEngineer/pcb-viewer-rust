@@ -26,7 +26,8 @@ Sources: `crates/ecad-model/src/statistics/paste.rs`, `artwork.rs` and `measure.
   `apertures_per_pad` is the spread of the counts in the list, and `apertures_without_pad` counts the apertures that
   overlap no land. Overlaps of 0.000001 mm² or less are rounding.
 - **24.5** The area of an aperture is shared out over the lands that it overlaps, in proportion to its area on each.
-  `ratio_percent` is the area of the apertures that a pad gets so by the area of its copper as drawn, with holes.
+  `ratio_percent` is the area of the apertures that a pad gets so by the area of its copper as drawn, with holes, and
+  with the inside of a ring that is drilled away (15.2).
   `overlap_percent` is the area of its copper under paste by the same. The spreads leave out pads without paste. Those of
   thermal pads are only of lands with the function `Thermal`. When no listed pad has a function the note `unknown-functions`
   says that thermal pads are not told apart.

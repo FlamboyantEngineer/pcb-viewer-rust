@@ -1519,7 +1519,7 @@ fn copper_counts_once_over_areas_with_their_own_stack() {
     near(copper.interconnects_mm3, same.interconnects_mm3.unwrap());
 }
 
-/// PV-STAT-5.6, 13.6, 21.10, 22.4: a foil and its plating are one layer: for the depth of a hole, for the copper of its net, for
+/// PV-STAT-5.6, 13.6, 21.4, 21.10, 22.5: a foil and its plating are one layer: for the depth of a hole, for the copper of its net, for
 /// the finish on it and for what fills the space beside it.
 #[test]
 fn a_foil_and_its_plating_are_one_layer() {

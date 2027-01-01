@@ -4,7 +4,7 @@ use std::cell::Cell;
 use std::collections::BTreeSet;
 
 use super::area::Region;
-use super::boxes::{bounds_of, box_gap};
+use super::boxes::{Boxes, bounds_of, box_gap, is_near};
 use crate::plane2d::{Xy, along, between, cross, dot, length, less, nearest_on};
 use crate::sets::Sets;
 
@@ -330,6 +330,27 @@ impl Edges {
         let columns = self.column(left - margin)..=self.column(right + margin);
         let cells = rows.flat_map(move |row| columns.clone().map(move |c| (row, c)));
         cells.flat_map(|(row, column)| self.in_cell(row * self.columns + column))
+    }
+
+    /// The edges whose boxes meet a box, of the areas whose tag `counts`, in their order.
+    pub fn near_box(
+        &self,
+        box_: [f64; 4],
+        counts: impl Fn(usize) -> bool,
+    ) -> impl Iterator<Item = [Xy; 2]> {
+        let [left, bottom, right, top] = box_;
+        let (rows, columns) = (
+            self.row(bottom)..=self.row(top),
+            self.column(left)..=self.column(right),
+        );
+        let cells = rows.flat_map(|row| columns.clone().map(move |c| row * self.columns + c));
+        let mut found: Vec<u32> = cells.flat_map(|c| self.filed_in(c)).copied().collect();
+        found.sort_unstable();
+        found.dedup();
+        let edges = found.into_iter().map(|i| self.all[i as usize]);
+        edges
+            .filter(move |e| counts(e.tag) && is_near(bounds_of(e.ends), box_, 0.0))
+            .map(|e| e.ends)
     }
 
     /// The nearest place to `p` that `accept`s, by its edge and itself, no further than `limit`, and the number of its
@@ -1205,17 +1226,27 @@ pub(super) fn neck_at_corners(area: &Region, limit: f64) -> Option<[Xy; 2]> {
             });
         }
     }
-    let mut best = None;
-    let mut reach = limit;
+    // The edge that starts at a corner, with the corner itself. Every edge of the area is one of them.
+    let edge_from = |c: &Corner| [c.at, along(c.at, c.after, 1.0)];
+    let filed = Boxes::new(corners.iter().map(|c| bounds_of(edge_from(c))).enumerate());
+    let is_cut = |way: [Xy; 2]| {
+        filed.any(bounds_of(way), 0.0, |i| {
+            let edge = corners.get(i).map(edge_from);
+            edge.is_some_and(|edge| is_crossed(way, edge))
+        })
+    };
+    let mut best: Option<(f64, [Xy; 2])> = None;
     for from in corners.iter().filter(|c| c.points_in) {
-        for to in &corners {
-            // The edge that starts at `to`, and that corner itself.
-            let edge = [to.at, along(to.at, to.after, 1.0)];
+        let reach = best.map_or(limit, |(width, _)| width);
+        // The place on an edge where the way from the corner ends.
+        let measure = |i: usize, _| {
+            let to = corners.get(i)?;
+            let edge = edge_from(to);
             let place = nearest_on(edge, from.at);
             let way = less(place, from.at);
             let width = length(way);
             if width >= reach || width == 0.0 || !is_ahead(from, way) {
-                continue;
+                return None;
             }
             let back = less(from.at, place);
             let is_shortest = if length(less(place, edge[0])) == 0.0 {
@@ -1223,13 +1254,13 @@ pub(super) fn neck_at_corners(area: &Region, limit: f64) -> Option<[Xy; 2]> {
             } else {
                 length(less(place, edge[1])) > 0.0 && cross(to.after, back) > 0.0
             };
-            if is_shortest && !area.edges().any(|e| is_crossed([from.at, place], e)) {
-                reach = width;
-                best = Some([from.at, place]);
-            }
+            (is_shortest && !is_cut([from.at, place])).then_some((width, place))
+        };
+        if let Some((_, width, place)) = filed.nearest(bounds_of([from.at]), reach, measure) {
+            best = Some((width, [from.at, place]));
         }
     }
-    best
+    best.map(|(_, ends)| ends)
 }
 
 /// Whether an edge cuts a way between its ends.
@@ -1472,6 +1503,82 @@ mod tests {
         let [a, b] = neck_at_corners(&slotted.merged(), 20.0).unwrap();
         assert!(near(length(less(b, a)), 0.9), "{a:?} {b:?}");
         assert_eq!(neck_at_corners(&rect(0.0, 0.0, 3.0, 1.0), 20.0), None);
+    }
+
+    /// The least of all ways from a corner to an edge, asked of every pair.
+    fn neck_of_all(area: &Region, limit: f64) -> Option<f64> {
+        let corners = area.rings().flat_map(|ring| {
+            let n = ring.len();
+            (0..n).map(move |i| [ring[(i + n - 1) % n], ring[i], ring[(i + 1) % n]])
+        });
+        let corners: Vec<[Xy; 3]> = corners.collect();
+        let points_in = |[a, at, b]: &[Xy; 3]| {
+            let (before, after) = (less(*a, *at), less(*b, *at));
+            let turn = -cross(before, after);
+            turn < -0.17 * length(before) * length(after)
+                || (turn < 0.0 && dot(before, after) > 0.0)
+        };
+        let is_ahead = |[a, at, b]: &[Xy; 3], v: Xy| {
+            dot(v, less(*a, *at)) <= 0.0 && dot(v, less(*b, *at)) <= 0.0
+        };
+        let mut ways = Vec::new();
+        for from in corners.iter().filter(|c| points_in(c)) {
+            for to in &corners {
+                let place = nearest_on([to[1], to[2]], from[1]);
+                let way = less(place, from[1]);
+                let back = less(from[1], place);
+                let is_at = |corner: Xy| length(less(place, corner)) == 0.0;
+                let is_shortest = if is_at(to[1]) {
+                    points_in(to) && is_ahead(to, back)
+                } else {
+                    !is_at(to[2]) && cross(less(to[2], to[1]), back) > 0.0
+                };
+                let is_way = length(way) > 0.0 && length(way) < limit && is_ahead(from, way);
+                if is_way && is_shortest && !area.edges().any(|e| is_crossed([from[1], place], e)) {
+                    ways.push(length(way));
+                }
+            }
+        }
+        ways.into_iter().min_by(f64::total_cmp)
+    }
+
+    /// PV-STAT-10.8: the neck at corners is the least over all pairs, however many cut-outs there are.
+    #[test]
+    fn the_neck_at_corners_is_the_least_of_all_ways() {
+        let mut state = 7_u64;
+        let mut next = |most: f64| {
+            state = state
+                .wrapping_mul(6_364_136_223_846_793_005)
+                .wrapping_add(1_442_695_040_888_963_407);
+            (state >> 40) as f64 / f64::from(1 << 24) * most
+        };
+        let mut found = 0;
+        for _ in 0..40 {
+            let mut slots = Region::default();
+            for i in 0..16 {
+                let (x, y) = (f64::from(i % 4) * 5.0 + 3.0, f64::from(i / 4) * 5.0 + 3.0);
+                let corners: Vec<[f64; 2]> = (0..5)
+                    .map(|k| {
+                        let (sin, cos) = (f64::from(k) * 1.25 + next(0.6)).sin_cos();
+                        let r = 0.8 + next(1.5);
+                        [x + r * cos, y + r * sin]
+                    })
+                    .collect();
+                slots.add(polygon(&corners));
+            }
+            let plate = rect(0.0, 0.0, 21.0, 21.0).less(&slots);
+            for limit in [30.0, 1.0] {
+                let all = neck_of_all(&plate, limit);
+                let neck = neck_at_corners(&plate, limit).map(|[a, b]| length(less(a, b)));
+                found += usize::from(all.is_some());
+                assert_eq!(neck.is_some(), all.is_some());
+                assert!(
+                    neck.zip(all).is_none_or(|(a, b)| near(a, b)),
+                    "{neck:?} {all:?}"
+                );
+            }
+        }
+        assert!(found > 40);
     }
 
     /// PV-STAT-7.5: gaps are measured between areas and across a hole in one, up to the limit.

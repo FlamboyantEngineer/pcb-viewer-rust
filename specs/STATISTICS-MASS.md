@@ -14,7 +14,8 @@ Tests: `crates/ecad-model/tests/statistics/mass.rs` and those in `solids.rs`.
   that pass it. That of a solder mask is PV-STAT-2.1 and 2.3, and that of a coverlay is the same where a solder mask layer
   has its openings. A mask has its thickness everywhere: what lies in the step beside a track does not count. An area with
   a stack of its own counts with its own layers, in rows with `stack_region`, and the stack of the board counts with the
-  rest, so each place counts once, also without an outline. Of areas that overlap the first one has the place. A thickness that the reader filled in (`FabricationData::assumed_layers`) is unknown.
+  rest, so each place counts once, also without an outline. Of areas that overlap the first one has the place. A
+  thickness that the reader filled in (`FabricationData::assumed_layers`) is unknown.
 - **21.2** The body of the board is its copper, dielectrics, bonding films, stiffeners, solder mask and coverlay, with what
   closes its holes. The totals of the body are the structural subtotal: `volume_mm3`, `whole`, `heat_capacity_j_k`, the
   known parts of these, and the shares. Silkscreen and surface finish are not in it, as in PV-STAT-5.1. They have a row with

@@ -78,3 +78,5 @@ Sources: `crates/ecad-model/src/statistics/mask.rs`, `artwork.rs` and `measure.r
   17.4 between two openings has no reach. When it is above the reach it is `Exact` only if no opening can have a web
   between two of its own edges; else it stands beside a `LowerBound`. One opening that does not turn back towards itself
   (14.15) has no pair.
+- **17.13** The openings of many lands can be one piece. A land, and the copper of a net, is compared only with the parts of
+  an opening that are near it, as in 16.12, so the time grows with the number of lands and not with its square.

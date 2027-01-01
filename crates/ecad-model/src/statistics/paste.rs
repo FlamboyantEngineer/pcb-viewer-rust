@@ -7,6 +7,7 @@ use super::area::Region;
 use super::artwork::{Pieces, WidthSpread, of_sides, overlap_pieces};
 use super::measure::{Land, SIDES, note};
 use super::pads::{LandUse, PadMounting};
+use super::protection::Openings;
 use super::{DetailOptions, Distribution, Located, Measurements, Surface, percent};
 use crate::board::PadKind;
 use crate::fabrication::LandFunction;
@@ -253,11 +254,11 @@ fn pads(measured: &Measurements<'_>, side: Side, apertures: &Pieces) -> PastePad
     let mut on_all = vec![0.0; apertures.all.len()];
     let mut on_each: Vec<Vec<(usize, f64)>> = Vec::with_capacity(lands.len());
     let mut metal = Region::default();
+    let filed = Openings::of(apertures.all.iter().cloned());
     for (land, _) in &lands {
-        let near = apertures.near(land.region.bounds());
-        let shared = near.map(|(i, a)| (i, a.within(&land.region).area()));
+        let mut shared = filed.shared(&land.region);
         // Less is where two edges lie on each other.
-        let shared: Vec<_> = shared.filter(|(_, area)| *area > 1e-6).collect();
+        shared.retain(|(_, area)| *area > 1e-6);
         for (i, area) in &shared {
             on_all[*i] += area;
         }
@@ -280,10 +281,9 @@ fn pads(measured: &Measurements<'_>, side: Side, apertures: &Pieces) -> PastePad
         if copper <= 0.0 || (!is_surface && shared.is_empty()) {
             continue;
         }
-        let area = |i: usize| apertures.all.get(i).map_or(0.0, Region::area);
-        let aperture = shared
-            .iter()
-            .fold(0.0, |sum, &(i, part)| sum + area(i) * part / on_all[i]);
+        let aperture = shared.iter().fold(0.0, |sum, &(i, part)| {
+            sum + filed.area(i) * part / on_all[i]
+        });
         let overlap = shared.iter().fold(0.0, |sum, (_, part)| sum + part);
         out.pads.push(PadPaste {
             owner: land.owner,

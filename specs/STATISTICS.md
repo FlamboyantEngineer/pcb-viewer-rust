@@ -15,6 +15,8 @@ A figure that the source does not give is `None`, never 0.
 - **1.2** The copper of a layer is the union of its tracks, arcs, zone fills, pads, via lands and graphics, so copper that
   overlaps counts once. What lies off the board does not count. Without an outline everything counts.
 - **1.3** Graphics apply in their order: a clear one takes away what was drawn before it, and nothing later.
+  What is drawn is compared only with the clear graphics near it and after it, so artwork that turns from dark to clear at
+  every object takes no longer than other artwork.
 - **1.4** Drilled holes are taken out of every area at their drill size, on the layers that they pass. The thickness of the
   plating does not count. A cap keeps the copper of the two end layers whole: the outermost ones of the span that the board
   has at the hole. With `StatisticsOptions::subtract_holes` off the areas are those of the artwork.
@@ -118,7 +120,7 @@ A figure that the source does not give is `None`, never 0.
 - **5.6** Two copper layers that follow each other in the stack-up with no dielectric, film or cover between them show that
   the source leaves one out. `missing_dielectrics` counts these places. The stack-up is then not complete, so its sum is
   `partial` and not `stackup`. Two rows of one copper layer, such as a foil and its plating, lack nothing. They are
-  one layer with the sum of their thicknesses: for the depth of a hole (13.6), the moment (12.9), the copper of a net (22.3)
+  one layer with the sum of their thicknesses: for the depth of a hole (13.6), the moment (12.9), the copper of a net (22.5)
   and what lies on and beside it (21.4, 21.10).
 
 ## PV-STAT-6 Saved

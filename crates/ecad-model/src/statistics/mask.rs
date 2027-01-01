@@ -13,6 +13,7 @@ use super::edges::{Edges, Gap, Width, Widths, has_space};
 use super::figures::micrometres;
 use super::measure::{Land, counted, note};
 use super::pads::LandUse;
+use super::protection::Openings;
 use super::windows::Windows;
 use super::{DetailOptions, Distribution, Located, Measurements, MinimumState};
 use crate::Diagnostic;
@@ -211,18 +212,13 @@ fn of_side(
         }
     }
     let (lands, uses) = (measured.lands(copper), measured.land_uses(copper));
-    let shown = shown_lands(measured, (lands, uses), &pieces, None);
+    let filed = Openings::new(&openings);
+    let shown = shown_lands(measured, (lands, uses), &filed, None);
     if measured.knows_lands(side) {
-        let whole = whole_lands(
-            measured,
-            layer,
-            drawn,
-            board.as_ref(),
-            (lands, uses, &shown),
-        );
+        let whole = whole_lands(measured, side, drawn, board.as_ref(), (lands, uses, &shown));
         let (openings, shown_whole) = match &whole {
-            Some((openings, shown)) => (openings, shown),
-            None => (&pieces, &shown),
+            Some((openings, filed, shown)) => ((openings, *filed), shown),
+            None => ((&pieces, &filed), &shown),
         };
         let with_land: BTreeSet<usize> = shown.iter().flat_map(|s| &s.openings).copied().collect();
         out.pads = Some(MaskPads {
@@ -237,7 +233,8 @@ fn of_side(
         let unknown = "Nothing tells which copper is a pad, so the pads of this side and what gives them their size are unknown.";
         notes.push(note("unknown-lands", unknown).on_layer(measured.source.layer_name(copper)));
     }
-    let (nearest, by_connection) = unrelated(measured, side, &pieces, lands, &shown, options);
+    let (nearest, by_connection) =
+        unrelated(measured, side, (&pieces, &filed), lands, &shown, options);
     out.min_unrelated_copper_um = nearest;
     if by_connection > 0 {
         let message = "No land with a net is in these openings. Copper that is not connected to what they show counts as unrelated.";
@@ -324,33 +321,33 @@ struct Shown {
 /// is cut.
 ///
 /// A mask that is drawn the other way round has no openings beyond the board, so there the lands end at it too.
-fn whole_lands(
-    measured: &Measurements<'_>,
-    layer: Layer,
+fn whole_lands<'a>(
+    measured: &'a Measurements<'_>,
+    side: Side,
     drawn: &Region,
     board: Option<&Region>,
     (lands, uses, on_board): (&[Land], &[LandUse], &[Shown]),
-) -> Option<(Pieces, Vec<Shown>)> {
+) -> Option<(Pieces, &'a Openings, Vec<Shown>)> {
     let board = board?;
-    let is_turned = measured.options.inverted.contains(&layer);
+    let is_turned = measured.options.inverted.contains(&Layer::SolderMask(side));
     if !is_turned && drawn.clone().less(board).is_empty() {
         return None;
     }
-    let openings = Pieces::of(drawn);
+    let filed = measured.filed_openings(side)?;
     let clip = is_turned.then_some(board);
-    let mut shown = shown_lands(measured, (lands, uses), &openings, clip);
+    let mut shown = shown_lands(measured, (lands, uses), filed, clip);
     for (whole, on_board) in shown.iter_mut().zip(on_board) {
         if on_board.defined.is_none() {
             whole.defined = None;
         }
     }
-    Some((openings, shown))
+    Some((Pieces::of(drawn), filed, shown))
 }
 
 fn shown_lands(
     measured: &Measurements<'_>,
     (lands, uses): (&[Land], &[LandUse]),
-    pieces: &Pieces,
+    openings: &Openings,
     clip: Option<&Region>,
 ) -> Vec<Shown> {
     // Edges that lie on each other can differ by the tolerance of a curve, so such a strip counts for nothing.
@@ -361,18 +358,16 @@ fn shown_lands(
             None => land.region.clone(),
         };
         let least = region.perimeter() * strip;
-        let near = pieces.near(region.bounds());
-        let touching = near.filter(|(_, piece)| region.within(piece).area() > least);
-        let mut openings: Vec<usize> = touching.map(|(i, _)| i).collect();
-        openings.sort_unstable();
-        let mut open = Region::default();
-        for piece in openings.iter().filter_map(|&i| pieces.all.get(i)) {
-            open.add(piece.clone());
-        }
-        let defined = (!openings.is_empty()).then(|| {
-            if region.clone().less(&open).area() <= least {
+        let mut shared = openings.shared(&region);
+        shared.retain(|(_, area)| *area > least);
+        let both = shared.iter().fold(0.0, |sum, (_, area)| sum + area);
+        let open = shared
+            .iter()
+            .fold(0.0, |sum, (i, _)| sum + openings.area(*i));
+        let defined = (!shared.is_empty()).then(|| {
+            if region.area() - both <= least {
                 Defined::Copper
-            } else if open.less(&region).area() <= least {
+            } else if open - both <= least {
                 Defined::Mask
             } else {
                 Defined::Mixed
@@ -380,7 +375,7 @@ fn shown_lands(
         });
         Shown {
             region,
-            openings,
+            openings: shared.into_iter().map(|(i, _)| i).collect(),
             defined,
             is_pad: land_use.is_pad(),
         }
@@ -419,9 +414,9 @@ fn count_pads(lands: &[Land], shown: &[Shown]) -> MaskPads {
 /// This near to the profile an edge lies on it, millimetres.
 const ON_PROFILE: f64 = 1e-5;
 
-/// Places along the boundary of an area: the ends and the middle of every edge, and one every `step` millimetres.
-fn along_boundary(area: &Region, step: f64) -> impl Iterator<Item = Xy> + '_ {
-    area.edges().flat_map(move |[a, b]| {
+/// Places along some edges: the ends and the middle of each, and one every `step` millimetres.
+fn along_edges(edges: impl IntoIterator<Item = [Xy; 2]>, step: f64) -> impl Iterator<Item = Xy> {
+    edges.into_iter().flat_map(move |[a, b]| {
         let long = (b[0] - a[0]).hypot(b[1] - a[1]);
         let parts = ((long / step).ceil().clamp(1.0, 1e6) as usize).next_multiple_of(2);
         (0..parts).map(move |i| {
@@ -437,7 +432,7 @@ fn along_boundary(area: &Region, step: f64) -> impl Iterator<Item = Xy> + '_ {
 fn expansion(
     lands: &[Land],
     shown: &[Shown],
-    pieces: &Pieces,
+    (pieces, filed): (&Pieces, &Openings),
     cut: Option<&Edges>,
     layer: Layer,
     options: &DetailOptions,
@@ -465,20 +460,20 @@ fn expansion(
         let Some(defined) = shown.defined else {
             continue;
         };
-        let its_openings = || shown.openings.iter().filter_map(|&i| pieces.all.get(i));
+        let of_it = |tag| shown.openings.binary_search(&tag).is_ok();
         let mut found: Vec<(f64, Xy, Xy)> = Vec::new();
         if defined != Defined::Mask {
-            let places = along_boundary(&shown.region, step);
-            let is_open =
-                |p: Xy| defined == Defined::Copper || its_openings().any(|o| o.contains(p));
+            let places = along_edges(shown.region.edges(), step);
+            let is_open = |p: Xy| defined == Defined::Copper || filed.at(p).is_some_and(of_it);
             for p in places.filter(|&p| is_open(p) && !is_cut(p)) {
-                let of_it = |tag| shown.openings.binary_search(&tag).is_ok();
                 let gap = nearest(open_edges, p, &of_it);
                 found.extend(gap.map(|g| (g.width, g.from, g.to)));
             }
         }
         if defined != Defined::Copper {
-            let places = its_openings().flat_map(|o| along_boundary(o, step));
+            // What of its openings is not near the land is not on it.
+            let near = open_edges.near_box(shown.region.bounds(), of_it);
+            let places = along_edges(near, step);
             let is_land = |p: Xy| defined == Defined::Mask || shown.region.contains(p);
             for p in places.filter(|&p| is_land(p) && !is_cut(p)) {
                 let gap = nearest(&land_edges, p, &|tag| tag == number);
@@ -519,7 +514,7 @@ fn expansion(
 fn unrelated(
     measured: &Measurements<'_>,
     side: Side,
-    pieces: &Pieces,
+    (pieces, filed): (&Pieces, &Openings),
     lands: &[Land],
     shown: &[Shown],
     options: &DetailOptions,
@@ -548,20 +543,22 @@ fn unrelated(
     let mut seen: Vec<BTreeSet<usize>> = vec![BTreeSet::new(); pieces.all.len()];
     let mut wrong: Option<(f64, Xy)> = None;
     for (number, (net, region)) in metal.iter().enumerate() {
-        let open = pieces.gathered(region.bounds());
-        for (part, area) in overlap_pieces(&region.within(&open)) {
-            let Some(place) = place_in(&part) else {
-                continue;
-            };
-            let mut around = pieces.near(part.bounds());
-            let Some((i, _)) = around.find(|(_, o)| o.contains(place)) else {
-                continue;
-            };
+        let open = filed.gathered(region.bounds());
+        let overlap = region.within(&open);
+        let parts = overlap_pieces(&overlap).filter_map(|(part, _)| place_in(&part));
+        let shows: BTreeSet<usize> = parts.filter_map(|place| filed.at(place)).collect();
+        for i in shows {
             seen[i].insert(number);
             let is_wrong =
                 net.is_some_and(|n| !land_nets[i].is_empty() && !land_nets[i].contains(&n));
-            if is_wrong && wrong.is_none_or(|(most, _)| area > most) {
-                wrong = Some((area, place));
+            if !is_wrong {
+                continue;
+            }
+            // The tiles may have cut the overlap, so its largest piece is that with the whole opening.
+            for (part, area) in overlap_pieces(&region.within(&pieces.all[i])) {
+                if wrong.is_none_or(|(most, _)| area > most) {
+                    wrong = place_in(&part).map(|place| (area, place)).or(wrong);
+                }
             }
         }
     }

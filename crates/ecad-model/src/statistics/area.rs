@@ -255,10 +255,7 @@ impl Region {
     /// The shapes of this region without those of `other`, or what both have in common. What lies far from all of the
     /// other region is left out of the work where it does not count: of the holes near a long net few touch it.
     fn overlay(&self, other: &Self, rule: OverlayRule) -> Self {
-        let [ours, theirs] = [self, other].map(|r| -> Vec<[f64; 4]> {
-            let shapes = r.shapes.iter();
-            shapes.map(|shape| bounds(shape)).collect()
-        });
+        let [ours, theirs] = [self, other].map(|r| -> Vec<[f64; 4]> { r.boxes().collect() });
         let [left, bottom, right, top] = around(ours.iter().chain(&theirs));
         // The grid is that of all shapes, so that leaving some out changes no digit.
         let corners = [[left, bottom], [right, top]];
@@ -307,13 +304,13 @@ impl Region {
     /// Takes `other` away. Shapes that no part of it comes near stay as they are, which keeps artwork with many
     /// clear objects quick.
     pub fn erase(&mut self, other: &Self) {
-        let around = other.bounds();
+        let filed = Boxes::new(other.boxes().enumerate());
         let whole = std::mem::take(self);
         let is_merged = whole.is_merged;
         let (shapes, far) = whole
             .shapes
             .into_iter()
-            .partition(|shape: &Vec<_>| is_near(bounds(shape), around, 0.0));
+            .partition(|shape: &Vec<_>| filed.any(bounds(shape), 0.0, |_| true));
         *self = Self {
             shapes: far,
             is_merged,
@@ -466,6 +463,16 @@ impl Region {
         let lengths = self.edges().map(|[a, b]| (b[0] - a[0]).hypot(b[1] - a[1]));
         // An empty sum of floats is -0.
         lengths.fold(0.0, |sum, length| sum + length)
+    }
+
+    /// The box of each shape, as [`bounds`](Self::bounds).
+    pub fn boxes(&self) -> impl Iterator<Item = [f64; 4]> + '_ {
+        self.shapes.iter().map(|shape| bounds(shape))
+    }
+
+    /// Whether a shape has a hole in it.
+    pub fn has_cavities(&self) -> bool {
+        self.shapes.iter().any(|shape| shape.len() > 1)
     }
 
     /// `[min x, min y, max x, max y]`, millimetres. The minimum is above the maximum for an empty region.

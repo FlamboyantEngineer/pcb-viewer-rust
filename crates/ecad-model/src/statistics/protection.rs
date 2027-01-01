@@ -3,6 +3,7 @@
 #[cfg(feature = "serde")]
 use serde::{Deserialize, Serialize};
 
+use super::area::Xy;
 use super::area::{Region, millimetres};
 use super::boxes::Boxes;
 use super::holes::{Bore, LocalPeaks, known_sum, row_of, weakest};
@@ -242,24 +243,81 @@ const ROUNDING: f64 = 1e-3;
 /// Most edges of a tile in [`Openings`].
 const TILE: usize = 128;
 
-/// The openings of one side, in tiles that are filed by place. The openings of many vias can be one piece, and no via
-/// should have to look at all of it.
+/// The openings of one side, in tiles that are filed by place. The openings of many vias can be one piece, and no via or
+/// land should have to look at all of it.
 pub(super) struct Openings {
-    tiles: Vec<Region>,
+    /// The number of its opening, and a part of it.
+    tiles: Vec<(usize, Region)>,
     filed: Boxes,
+    /// The area of each opening, square millimetres.
+    areas: Vec<f64>,
 }
 
 impl Openings {
+    /// The connected pieces of a [merged](Region::merged) region, numbered in their order.
     pub fn new(openings: &Region) -> Self {
-        let tiles: Vec<Region> = openings.pieces().flat_map(|p| p.tiles(TILE)).collect();
-        let filed = Boxes::new(tiles.iter().map(Region::bounds).enumerate());
-        Self { tiles, filed }
+        Self::of(openings.pieces())
+    }
+
+    /// Areas that do not overlap, numbered in their order.
+    pub fn of(pieces: impl IntoIterator<Item = Region>) -> Self {
+        let mut tiles = Vec::new();
+        let mut areas = Vec::new();
+        for (number, piece) in pieces.into_iter().enumerate() {
+            areas.push(piece.area());
+            tiles.extend(piece.tiles(TILE).into_iter().map(|t| (number, t)));
+        }
+        let filed = Boxes::new(tiles.iter().map(|(_, t)| t.bounds()).enumerate());
+        Self {
+            tiles,
+            filed,
+            areas,
+        }
+    }
+
+    fn near(&self, box_: [f64; 4]) -> impl Iterator<Item = &(usize, Region)> {
+        let near = self.filed.near(box_, 0.0);
+        near.filter_map(|i| self.tiles.get(i))
+    }
+
+    /// The area that a region has in common with each opening near it, by the numbers of these in their order.
+    pub fn shared(&self, region: &Region) -> Vec<(usize, f64)> {
+        let mut out: Vec<(usize, f64)> = Vec::new();
+        // The tiles of one opening follow each other.
+        for (number, tile) in self.near(region.bounds()) {
+            let area = region.within(tile).area();
+            match out.last_mut() {
+                Some((last, sum)) if last == number => *sum += area,
+                _ => out.push((*number, area)),
+            }
+        }
+        out
+    }
+
+    /// The area of an opening, square millimetres.
+    pub fn area(&self, number: usize) -> f64 {
+        self.areas.get(number).copied().unwrap_or(0.0)
+    }
+
+    /// The parts of openings near a box, for a boolean. They are not joined.
+    pub fn gathered(&self, box_: [f64; 4]) -> Region {
+        let mut out = Region::default();
+        for (_, tile) in self.near(box_) {
+            out.add(tile.clone());
+        }
+        out
+    }
+
+    /// The opening that a place lies in.
+    pub fn at(&self, [x, y]: Xy) -> Option<usize> {
+        let mut near = self.near([x, y, x, y]);
+        near.find(|(_, tile)| tile.contains([x, y]))
+            .map(|(number, _)| *number)
     }
 
     pub fn cover(&self, of: &Region) -> Cover {
         let whole = of.area();
-        let near = self.filed.near(of.bounds(), 0.0);
-        let open: f64 = near.map(|i| of.within(&self.tiles[i]).area()).sum();
+        let open: f64 = self.shared(of).iter().map(|(_, area)| area).sum();
         if open <= whole * ROUNDING {
             Cover::Covered
         } else if open < whole * (1.0 - ROUNDING) {
@@ -714,13 +772,46 @@ mod tests {
         assert_eq!(open.pieces().count(), 1);
         let filed = Openings::new(&open);
         assert!(filed.tiles.len() > 1);
-        assert!(filed.tiles.iter().all(|t| t.edges().count() <= TILE));
-        let area: f64 = filed.tiles.iter().map(Region::area).sum();
+        assert!(filed.tiles.iter().all(|(_, t)| t.edges().count() <= TILE));
+        let area: f64 = filed.tiles.iter().map(|(_, t)| t.area()).sum();
         assert!((area - open.area()).abs() < 1e-5);
         for (i, j) in places() {
             assert_eq!(filed.cover(&disc(i, j, 400_000)), Cover::Exposed);
             assert_eq!(filed.cover(&disc(i, j, 1_200_000)), Cover::Partial);
         }
         assert_eq!(filed.cover(&disc(13, 0, 400_000)), Cover::Covered);
+    }
+
+    /// PV-STAT-16.12, 17.13: a land finds the numbers of its openings and what it has in common with each in the tiles near
+    /// it, of which there are few however many vias share the opening.
+    #[test]
+    fn a_land_asks_only_the_tiles_near_it() {
+        let disc = |i: i32, j: i32, diameter: i64| {
+            let center = Point::from_mm(f64::from(i), f64::from(j));
+            Region::circle(center, diameter, 1_000.0)
+        };
+        let mut open = disc(-3, 0, 1_050_000);
+        for (i, j) in (0..12).flat_map(|i| (0..12).map(move |j| (i, j))) {
+            open.add(disc(i, j, 1_050_000));
+        }
+        let open = open.merged();
+        let pieces: Vec<Region> = open.pieces().collect();
+        assert_eq!(pieces.len(), 2);
+        let filed = Openings::new(&open);
+        for (i, j) in [(0, 0), (5, 6), (11, 11), (-3, 0)] {
+            let land = disc(i, j, 1_200_000);
+            assert!(filed.near(land.bounds()).count() <= 16);
+            let shared = filed.shared(&land);
+            assert_eq!(shared.len(), 1);
+            let (number, area) = shared[0];
+            assert!((area - land.within(&pieces[number]).area()).abs() < 1e-6);
+            assert!((filed.area(number) - pieces[number].area()).abs() < 1e-9);
+            let center = [f64::from(i), f64::from(j)];
+            assert_eq!(filed.at(center), Some(number));
+            let near = filed.gathered(land.bounds());
+            assert!((land.within(&near).area() - area).abs() < 1e-6);
+        }
+        assert_eq!(filed.at([-1.5, 0.0]), None);
+        assert_eq!(filed.shared(&disc(-1, 20, 400_000)).len(), 0);
     }
 }
