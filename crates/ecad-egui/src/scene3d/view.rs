@@ -10,15 +10,16 @@ use ecad_model::layer::Side;
 use egui::{Color32, PointerButton, Pos2, Rect, Response, Sense, Ui, pos2};
 
 use super::draw::{Eye, Frame};
+use super::highlight::Lit;
 use super::look::{Look, NET_COLOR};
 use super::painting::Painting;
-use super::pointed::Pointed;
+use super::pointed::{LastLit, Pointed};
 use super::tool::Tools;
 use super::{
     AssemblyEvent, AssemblySettings, Clip, CpuMesh, Filter, Hit, LayerVisibility, Looks,
-    MeasureEvent, MeasureSettings, MeshHighlight, NET_FADE, NetHighlighter, NetOverlay,
-    OrbitCamera, Overlay3d, PlaneEvent, PlaneHandle, Projection, Scene3dData, Scene3dLook,
-    SceneContext, ViewCube, cut, fields, gl, marks, materials, setup, turn, vectors,
+    MeasureEvent, MeasureSettings, NET_FADE, NetHighlighter, NetOverlay, OrbitCamera, Overlay3d,
+    PlaneEvent, PlaneHandle, Projection, Scene3dData, Scene3dLook, SceneContext, ViewCube, cut,
+    fields, gl, marks, materials, setup, turn, vectors,
 };
 use crate::assembly::LengthUnit;
 use crate::field::vectors::VectorProbe;
@@ -170,7 +171,7 @@ pub(super) struct Given {
     pub looks: Looks,
     pub net: Option<Arc<Scene3dData>>,
     pub not_fitted: Option<Arc<BTreeSet<usize>>>,
-    pub highlight: Option<Arc<MeshHighlight>>,
+    pub highlight: Option<Arc<Lit>>,
     /// Rises with each change of `highlight`.
     pub highlight_serial: u64,
 }
@@ -197,6 +198,10 @@ pub(super) struct Picture {
     pub selected: Arc<BTreeSet<usize>>,
     /// What is under a point, so that a resting pointer is picked once.
     pub last_pick: Remembered<PickKey, Option<Hit>>,
+    /// The same for the instance that a click hits.
+    pub last_instance: Remembered<PickKey, Option<u32>>,
+    /// The meshes that were lit last, which a resting pointer lights again.
+    pub last_lit: LastLit,
     #[cfg(test)]
     picks: u64,
 }
@@ -211,6 +216,8 @@ impl Default for Picture {
             pointed: None,
             selected: Arc::default(),
             last_pick: Remembered::default(),
+            last_instance: Remembered::default(),
+            last_lit: LastLit::default(),
             #[cfg(test)]
             picks: 0,
         }
@@ -399,6 +406,7 @@ impl Scene3dView {
         self.data = data;
         self.scene_changed();
         if is_other {
+            self.highlight_again();
             self.scene_replaced();
         }
     }
@@ -412,6 +420,8 @@ impl Scene3dView {
     /// Forgets what depends on where the instances of the scene are.
     pub(super) fn instances_moved(&mut self) {
         self.picture.last_pick.forget();
+        self.picture.last_instance.forget();
+        self.picture.last_lit.forget();
         self.picture.cuts.scene_changed();
         self.values.fields.scene_changed();
         self.values.materials.scene_moved(&self.data);
@@ -739,7 +749,7 @@ impl Scene3dView {
         let taken = self.setup_pointer(pass, markers, ev);
         if !taken && !pass.is_captured && !self.is_choosing() {
             self.scene_pointer(pass, ev);
-            self.picture.pointed = self.pointed_part(pass, ev).map(Arc::new);
+            self.picture.pointed = self.pointed_part(pass, ev);
         }
         self.tool_pointer(pass, taken);
         self.end_work(pass.ui.ctx());

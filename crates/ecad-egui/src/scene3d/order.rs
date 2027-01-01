@@ -166,7 +166,7 @@ pub(super) fn see_through(draws: &[Draw<'_>], eye: [f32; 3], boxes: &mut Boxes) 
     let mut known: HashMap<*const CpuMesh, usize> = HashMap::new();
     let mut of_boards = Vec::new();
     for (i, draw) in draws.iter().enumerate() {
-        if draw.pass == Pass::Opaque {
+        if matches!(draw.pass, Pass::Opaque | Pass::Light) {
             continue;
         }
         if is_layer(draw.body) {
