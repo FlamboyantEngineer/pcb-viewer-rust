@@ -577,6 +577,58 @@ fn blind(x: f64, y: f64, diameter: f64, [from, to]: [Layer; 2]) -> Hole {
     }
 }
 
+/// PV-SPACE-1.4
+#[test]
+fn copper_that_runs_into_the_plating_of_an_open_hole_is_0_apart() {
+    let mut board = with_inner(board());
+    board.zones = vec![
+        copper(N, INNER, [5.0, 5.0, 20.0, 15.0]),
+        // Ways over a face that are longer.
+        copper(L, TOP, [30.0, 5.0, 31.0, 6.0]),
+        copper(N, TOP, [32.0, 5.0, 33.0, 6.0]),
+    ];
+    let down = LayerSpan {
+        from: TOP,
+        to: INNER,
+    };
+    let up = LayerSpan {
+        from: INNER,
+        to: BOTTOM,
+    };
+    let via = |x: f64, span| Via {
+        net: Some(L),
+        span,
+        ..Via::new(at(x, 10.0), mm(0.6), mm(0.3))
+    };
+    // Within the plane, and where it comes to the plating only from one side.
+    for span in [down, up, LayerSpan::THROUGH] {
+        for x in [12.0, 20.16] {
+            for tolerance in [0.001, 0.005, 0.01] {
+                let options = SpacingOptions {
+                    tolerance,
+                    ..SpacingOptions::default()
+                };
+                board.vias = vec![via(x, span)];
+                let finder = SpacingFinder::new(&board, &options);
+                for (a, b) in [(L, N), (N, L)] {
+                    let found = finder.between(a, b).unwrap();
+                    let lengths = [&found.gap, &found.clearance, &found.creepage];
+                    let lengths = lengths.map(|p| length(p.as_ref()));
+                    assert!(
+                        lengths.iter().all(|l| *l < 1e-9),
+                        "{span:?} at {x}, {tolerance}: {lengths:?}"
+                    );
+                }
+            }
+        }
+    }
+    // Air does not reach into one that is filled.
+    board.vias = vec![via(12.0, down)];
+    board.vias[0].protection.filled = true;
+    let found = spacing(&board);
+    close(length(found.clearance.as_ref()), 1.0, 1e-6);
+}
+
 /// The height from a face down to the foil in the middle, and to its far side.
 const DOWN: f64 = (BODY - FOIL) / 2.0;
 const THROUGH: f64 = DOWN + FOIL;

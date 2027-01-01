@@ -17,7 +17,8 @@ Sources: `crates/pcb-scene3d/src/spacing.rs` and `spacing/`, `crates/ecad-scene/
 - **1.3** `SpacingPath` has the length and the corners from the first net to the second: x and y in board millimetres, and
   the height above the middle of the board. The length is that of the line through the corners. `layers` names
   the copper at each end, `None` for the wall of a hole or an edge.
-- **1.4** Copper that touches or overlaps has a length of 0.
+- **1.4** Copper that touches or overlaps has a length of 0. Clearance and creepage have it too where the copper comes to a face
+  or runs into the plating of an open hole, also of one that ends inside the board.
 - **1.5** A length is as exact as the outlines: curves are chords within `tolerance`, 0.001 mm by default.
 - **1.6** A finder keeps the copper of the four nets asked for last, and `Surroundings` the last two ends with their
   triangles, so that a list of nets against the same one puts that together once. Neither changes an answer. A finder
