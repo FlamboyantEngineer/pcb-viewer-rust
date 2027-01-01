@@ -8,7 +8,7 @@ use ecad_model::layer::{Layer, StackMaterial};
 use ecad_model::statistics::density::DensityStatistics;
 use ecad_model::statistics::{DetailOptions, Located, Measurements, StatisticsOptions};
 
-use crate::common::{BOTTOM, TOP, at, entry, near, rect};
+use crate::common::{BOTTOM, TOP, area, at, entry, near, rect};
 
 /// Copper as a Gerber file draws it: an area without a net.
 fn copper(layer: Layer, contour: Contour) -> Graphic {
@@ -289,4 +289,39 @@ fn density_is_saved_as_json() {
     let maps = [&found, &back].map(|d| d.layers[0].windows[0].coverage_percent_map.clone());
     assert_eq!(maps[0], maps[1]);
     assert_eq!(maps[1].value(4, 0), None);
+}
+
+/// PV-STAT-12.6: copper from edge to edge parts the free area, whatever rounding does where it meets the edge.
+#[test]
+fn copper_up_to_the_edge_parts_the_free_area() {
+    let largest = |b: &Board| {
+        let found = density(b, &[5.0]);
+        found.layers[0]
+            .largest_copper_free
+            .as_ref()
+            .map(|f| f.area_mm2)
+    };
+    // A band that ends on the sides of a board that is turned.
+    let (sin, cos) = 30.0_f64.to_radians().sin_cos();
+    let turned = |low: f64, high: f64| {
+        let corners = [[0.0, low], [50.0, low], [50.0, high], [0.0, high]];
+        let corners = corners.map(|[x, y]| at(x * cos - y * sin, x * sin + y * cos));
+        Contour::from_points(&corners)
+    };
+    for i in 0..30 {
+        let (low, high) = (5.03 + 0.17 * f64::from(i), 5.91 + 0.19 * f64::from(i));
+        let mut b = board(20.0, 1, vec![area(TOP, turned(low, high))]);
+        b.outlines = vec![turned(0.0, 25.0)];
+        near(largest(&b), 50.0 * (25.0 - high), 0.05);
+    }
+    // One over the edge of a round board, with the larger part above it.
+    for i in 0..30 {
+        let (low, high) = (3.03 + 0.17 * f64::from(i), 3.91 + 0.19 * f64::from(i));
+        let band = area(TOP, rect(0.0, low, 50.0, high - low));
+        let mut b = board(20.0, 1, vec![band]);
+        b.outlines = vec![Contour::circle(at(25.0, 12.5), mm(20.0))];
+        let above = high - 12.5;
+        let segment = 400.0 * (above / 20.0).acos() - above * (400.0 - above * above).sqrt();
+        near(largest(&b), segment, 0.05);
+    }
 }

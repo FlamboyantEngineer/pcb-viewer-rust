@@ -1204,6 +1204,8 @@ pub(super) fn runs_by(region: &Region, p: Xy, margin: f64) -> bool {
 /// millimetres. [`Edges::widths`] has none where only corners face each other, as between two pointed notches. The
 /// corner points into the area with more than 10 degrees, and the way to the other place is a shortest one at both ends.
 pub(super) fn neck_at_corners(area: &Region, limit: f64) -> Option<[Xy; 2]> {
+    /// How far the ends of an edge can lie off by the nanometres of a board and the grid of a boolean, millimetres.
+    const ROUNDING: f64 = 3e-6;
     /// A corner with the ways to its neighbours.
     struct Corner {
         at: Xy,
@@ -1211,8 +1213,10 @@ pub(super) fn neck_at_corners(area: &Region, limit: f64) -> Option<[Xy; 2]> {
         after: Xy,
         points_in: bool,
     }
+    // Whether `v` leads away from an edge. At right angles it does, whatever rounding the ends of both have.
+    let is_away = |v: Xy, edge: Xy| dot(v, edge) <= ROUNDING * (length(v) + length(edge));
     // `v` leads away from both edges of the corner, so no place of them is nearer.
-    let is_ahead = |c: &Corner, v: Xy| dot(v, c.before) <= 0.0 && dot(v, c.after) <= 0.0;
+    let is_ahead = |c: &Corner, v: Xy| is_away(v, c.before) && is_away(v, c.after);
     let mut corners = Vec::new();
     for ring in area.rings() {
         let last = ring.iter().rev().take(1);

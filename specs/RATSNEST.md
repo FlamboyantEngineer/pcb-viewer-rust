@@ -18,10 +18,12 @@ Sources: `crates/ecad-model/src/ratsnest/`, `crates/ecad-draw/src/board/ratsnest
 - **1.3** A via joins the copper layers of its span and a pad with a plated hole those that it has copper on. The lands of a
   pad without a plated hole are pieces of their own.
 - **1.4** Each island of a pour is a piece. A piece made of nothing but pours misses no connection. On a negative plane a zone
-  without a fill is copper as far as its outline, less the splits of other nets that win over it. A hole joins the zone that
-  wins at its centre when that has its net, so a hole that is drawn with an antipad joins nothing. Two such zones of one net
-  that meet are one piece, unless one lies in a split of another net. Other objects there, which are gaps in the copper,
-  join nothing.
+  without a fill is copper as far as its outline, less the splits of other nets that win over it. What is left of the zones of
+  one net there makes pieces: a split from edge to edge parts a zone, and zones that meet beside a split hang together. Copper
+  that is no wider than 1 µm, or that meets in a corner only, joins nothing, and a zone of which nothing is left is no piece.
+  A hole joins the piece at its centre when the zone that wins there has its net, so a hole that is drawn with an antipad
+  joins nothing. Lines to such a piece end at those corners of its zones that are on it. Other objects there, which are gaps
+  in the copper, join nothing.
 - **1.5** Graphics on copper with a net are copper: their line, and the area inside when filled. The edge of a
   circle or an ellipse is where `Shape::lines` has it, at most 1 µm from the curve.
 - **1.6** Pads of one `Jumper` on one net hang together. `Ratsnest::jumpers` holds a line from each of them to the next when

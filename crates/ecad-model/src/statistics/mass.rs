@@ -931,7 +931,7 @@ impl<'a, 'b> Work<'a, 'b> {
         let mut depths = self.depths;
         for filling in &self.fillings {
             let area = section.clip(&filling.inner);
-            if area.is_empty() {
+            if area.is_rounding() {
                 continue;
             }
             let faces = filling.part.faces(slabs);
@@ -1028,7 +1028,7 @@ impl<'a, 'b> Work<'a, 'b> {
                         Side::Bottom => foils.next_back(),
                     };
                     let heights = outermost.and_then(|s| s.heights);
-                    is_placed &= heights.is_some() || own.is_empty();
+                    is_placed &= heights.is_some() || own.is_rounding();
                     let [low, high] = heights.unwrap_or_default();
                     let faces = match side {
                         Side::Top => [high, high + t],
@@ -1298,7 +1298,7 @@ impl<'a, 'b> Work<'a, 'b> {
                     rest.within(&near)
                 },
             );
-            if own.is_empty() {
+            if own.is_rounding() {
                 continue;
             }
             let faces = Part::from(edge.span).faces(slabs)?;

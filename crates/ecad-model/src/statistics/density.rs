@@ -312,16 +312,23 @@ fn place_inside(area: &Region) -> Option<Xy> {
 }
 
 fn largest_copper_free(face: &Region, copper: &Region) -> Option<CopperFreeArea> {
-    let free = face.clone().less(copper).merged();
+    // Copper that was cut at the edge of the board ends a hair beside it, and along that hair the areas on both sides of
+    // the copper would hang together.
+    let [left, low, right, high] = face.bounds();
+    // The nanometres of the source and some steps of the grid of a boolean.
+    let hair = 2e-6 + 2e-8 * (right - left).max(high - low);
+    let free = face.clone().less(&copper.grown(hair)).merged();
     let largest = free
         .pieces()
         .map(|piece| (piece.area(), piece))
         .reduce(|a, b| if b.0 > a.0 { b } else { a });
     // A sliver of rounding is no area.
-    let (area, piece) = largest.filter(|(area, _)| *area > 1e-6)?;
-    let [x0, y0, x1, y1] = piece.bounds();
+    let (_, piece) = largest.filter(|(area, _)| *area > 1e-6)?;
+    // Back to the edges of the copper and of the board.
+    let whole = piece.grown(hair).within(face);
+    let [x0, y0, x1, y1] = whole.bounds();
     Some(CopperFreeArea {
-        area_mm2: area,
+        area_mm2: whole.area(),
         position: point(place_inside(&piece)?),
         bounds: BBox {
             min: point([x0, y0]),

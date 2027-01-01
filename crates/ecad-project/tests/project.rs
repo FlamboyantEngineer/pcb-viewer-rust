@@ -416,6 +416,26 @@ fn stacked_pins_under_a_no_connect_stay_apart() {
     }
 }
 
+/// PV-PRJ-5.3: both tabs of a connector have the number of one unconnected pin, and nets of their own on the board.
+#[test]
+fn an_unconnected_pin_with_several_pads_is_not_split() {
+    let mut s = sheet("root");
+    s.symbols.push(SchSymbol {
+        designator: "J1".into(),
+        pins: vec![pin("MP", p(0.0, 0.0))],
+        ..SchSymbol::default()
+    });
+    s.no_connects.push(p(0.0, 0.0));
+    let own = ["unconnected-(J1-PadMP)", "unconnected-(J1-PadMP)_1"];
+    for (nets, count) in [(own, 0), ([own[0], "GND"], 1), (["SDA", "GND"], 1)] {
+        let board = board_of(&nets.map(|net| ("J1", "MP", net)));
+        let project = Project::analyze(&kicad(vec![s.clone()], Some(board)), None);
+        let net = project.pins[0].schematic_net.as_deref();
+        assert_eq!(net, Some(own[0]));
+        assert_eq!(messages(&project, "NET_SPLIT").len(), count, "{nets:?}");
+    }
+}
+
 fn sub_sheet(name: &str, at: Point) -> SheetSymbol {
     SheetSymbol {
         name: "sub".into(),

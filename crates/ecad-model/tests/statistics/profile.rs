@@ -391,3 +391,31 @@ fn a_board_without_an_outline_has_no_profile() {
     let p = Measurements::new(&b, &StatisticsOptions::default()).profile(&options);
     close(p.gross_mm2, 200.0);
 }
+
+/// PV-STAT-10.7: the web beside a notch counts at any angle of the board, and when the notch is a cut-out over the edge.
+#[test]
+fn the_web_beside_a_notch_is_found_at_any_angle() {
+    let notch = [
+        [0.0, 0.0],
+        [5.0, 0.0],
+        [5.0, 1.0],
+        [7.0, 1.0],
+        [7.0, 0.0],
+        [50.0, 0.0],
+        [50.0, 25.0],
+        [0.0, 25.0],
+    ];
+    for degrees in [0.0_f64, 7.0, 17.0, 30.0, 45.0, 61.0, 90.0, 133.0] {
+        let (sin, cos) = degrees.to_radians().sin_cos();
+        let turned = notch.map(|[x, y]| [x * cos - y * sin, x * sin + y * cos]);
+        let p = profile(&board(vec![contour(&turned)], vec![]));
+        close(p.minimum_neck_mm.map(|n| n.value), 5.0);
+    }
+    for x in [4.19, 5.03, 6.17, 9.71] {
+        for width in [0.5, 1.37, 3.5] {
+            let over = rect(x, -1.0, width, 2.01);
+            let p = profile(&board(vec![rect(0.0, 0.0, 50.0, 25.0)], vec![over]));
+            close(p.minimum_neck_mm.map(|n| n.value), x);
+        }
+    }
+}
