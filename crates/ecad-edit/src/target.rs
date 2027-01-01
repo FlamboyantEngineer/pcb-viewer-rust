@@ -489,10 +489,17 @@ fn finish<T: Target + ?Sized>(
     let written = if checked { None } else { target.written() };
     // The changes are made: a board that cannot be read now is no failure.
     if let Some(after) = written.or_else(|| target.read().ok()) {
-        report.changed_after = changed_after(before, &report.applied, &after);
-        report.board = Some(after);
+        report.leave_on(before, after);
     }
     Ok(report)
+}
+
+impl Report {
+    /// Ends with the burst on the board, which was read as `after`.
+    fn leave_on(&mut self, before: &Snapshot, after: Snapshot) {
+        self.changed_after = changed_after(before, &self.applied, &after);
+        self.board = Some(after);
+    }
 }
 
 fn not_taken_back(why: &str) -> Diagnostic {
@@ -511,7 +518,7 @@ fn take_back<T: Target + ?Sized>(
         Ok(back) => back,
         Err(e) => {
             report.diagnostics.push(not_taken_back(&e.to_string()));
-            report.board = Some(after);
+            report.leave_on(before, after);
             return Ok(report);
         }
     };
@@ -537,6 +544,8 @@ fn take_back<T: Target + ?Sized>(
         Err(ApplyError::Changed) => {
             let note = not_taken_back("the board was changed again in the meantime");
             report.diagnostics.push(note);
+            // What is known already is no reason to fail when the board cannot be read once more.
+            report.leave_on(before, target.read().unwrap_or(after));
         }
         Err(ApplyError::Failed(e)) => return Err(e),
     }

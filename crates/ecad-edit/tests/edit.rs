@@ -765,6 +765,33 @@ fn a_burst_that_the_tool_rejects_is_taken_back() {
 }
 
 #[test]
+fn a_burst_that_could_not_be_taken_back_is_reported_with_the_board() {
+    // PV-EDIT-5.3, PV-EDIT-5.8
+    let base = board();
+    let mut target = Memory {
+        now: base.clone(),
+        // The last one goes first: the burst finds the board at rest.
+        edits: vec![
+            |s| track(s, "x", None, at(15.0, 15.0), at(16.0, 15.0)),
+            |_| {},
+        ],
+        errors: |s| {
+            let made = !s.board.tracks.is_empty();
+            made.then(|| "new".to_owned()).into_iter().collect()
+        },
+    };
+    let options = Options::default();
+    let report = run(&mut target, &base, vec![route_a()], &options, |_, _| vec![]).unwrap();
+    assert!(!report.taken_back);
+    assert_eq!(report.applied.len(), 1);
+    assert_eq!(report.diagnostics[0].code, "edit.not-taken-back");
+    assert_eq!(report.changed_after, [Area::Tracks]);
+    let board = report.board.unwrap();
+    assert_eq!(board.board.tracks.len(), 2);
+    assert_eq!(board, target.now);
+}
+
+#[test]
 fn a_board_that_never_rests_is_left_alone() {
     // PV-EDIT-5.4
     let edit: fn(&mut Snapshot) = |s| s.board.components[0].value.push('1');
