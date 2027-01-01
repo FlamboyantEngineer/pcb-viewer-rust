@@ -108,7 +108,9 @@ impl<'a> LayerList<'a> {
                 }
             });
         };
-        match self.max_height {
+        let count = self.order.map_or(self.rows.len(), <[usize]>::len);
+        // egui panics at a press on the bar of an area that has lost all its rows.
+        match self.max_height.filter(|_| count > 0) {
             Some(height) => {
                 ScrollArea::vertical().max_height(height).show(ui, rows);
             }

@@ -649,3 +649,36 @@ fn scale_edits_keep_a_valid_preview_in_a_narrow_panel() {
     assert_eq!(draw(&mut host, &mut settings), (4.0, 9.0));
     assert!(!host.has(Role::SpinButton, "Minimum"));
 }
+
+/// PV-V2D-4.4: the bar of a list whose rows are gone can be pressed.
+#[test]
+fn a_press_on_the_bar_of_a_list_without_rows_does_not_panic() {
+    use ecad_egui::legend::{LayerList, ListedLayer};
+    let v = view(Side::Top);
+    let layers = v.drawing().layers.iter();
+    let rows: Vec<ListedLayer> = layers
+        .map(|l| ListedLayer {
+            key: l.key.clone(),
+            name: l.name.clone(),
+            color: None,
+            shown: true,
+            active: false,
+        })
+        .collect();
+    for y in (2..100).step_by(4) {
+        let mut h = fixture::Harness::new();
+        let mut asked = None;
+        let mut show = |h: &mut fixture::Harness, rows: &[ListedLayer]| {
+            h.frame_only(|ui| asked = asked.or(LayerList::new(rows).max_height(100.0).show(ui)));
+        };
+        show(&mut h, &rows);
+        h.hover(796.0, y as f32);
+        for _ in 0..20 {
+            show(&mut h, &rows);
+        }
+        h.primary(796.0, y as f32, true);
+        show(&mut h, &[]);
+        show(&mut h, &[]);
+        assert_eq!(asked, None);
+    }
+}
