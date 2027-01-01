@@ -584,6 +584,34 @@ fn labels_make_room_for_each_other_also_at_the_lower_border() {
     }
 }
 
+/// PV-MEAS-7.11
+#[test]
+fn the_lines_of_all_dimensions_lie_below_all_their_texts() {
+    let plate = plate();
+    let parts = [0.0, 3.0, 6.0].map(|z| (&plate, [0.0, 0.0, z]));
+    let mut shown = Shown::new(scene(&parts));
+    let walls = [1, 2, 3]
+        .map(|i| shown.feature_id(i, |f| matches!(f.shape, Shape::Cylinder { .. })))
+        .map(Subject::Feature);
+    for wall in &walls[1..] {
+        let query = Query::new(Quantity::Clearance, [walls[0], *wall]);
+        shown.view.annotate(&query).unwrap();
+    }
+    shown.look([0.0, 14.0, 0.0], 60.0, [-60.0, 60.0]);
+    let view = &mut shown.view;
+    let output = shown.harness.output(|ui| {
+        view.show(ui, &BTreeSet::new());
+    });
+    let order = output.shapes.iter().filter_map(|s| match &s.shape {
+        egui::Shape::Text(t) => t.galley.text().contains("mm").then_some(true),
+        egui::Shape::LineSegment { .. } => Some(false),
+        _ => None,
+    });
+    let order: Vec<bool> = order.collect();
+    assert_eq!(order.iter().filter(|is_text| **is_text).count(), 2);
+    assert!(order.contains(&false) && order.is_sorted(), "{order:?}");
+}
+
 /// PV-MEAS-7.9, PV-ASM-7.2
 #[test]
 fn a_large_part_is_looked_at_beside_the_frames_and_says_so() {
