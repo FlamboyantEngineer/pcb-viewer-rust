@@ -262,7 +262,8 @@ files and `crates/ecad-model/tests`.
 
   The layers: nickel with about 8 % phosphorus 7.9, between the 8.5 of very little phosphorus and the 7.75 of 10 to 11 %;
   plated nickel 8.9; palladium 12.0; gold 19.3; hard gold 17.5 (ASTM B488). The thicknesses lie in the ranges of the IPC
-  finish specifications (IPC-4552 to 4556 and IPC-6012). A name that stands for several finishes, plain `Gold`,
+  finish specifications (IPC-4552 to 4556 and IPC-6012). `Lead-free` or `RoHS` stands for solder only in a name without
+  another finish: `ENIG (RoHS)` is ENIG. A name that stands for several finishes, plain `Gold`,
   direct immersion gold and immersion nickel have no figure.
 - **11.15** `SurfaceFinish::nominal_thickness` has the usual thickness of each of these: the sum of the layers above for ENIG,
   ENEPIG and hard gold, 0.25 µm for immersion silver, 1.2 µm for immersion tin, 0.4 µm for OSP and 10 µm for both kinds of HASL. The

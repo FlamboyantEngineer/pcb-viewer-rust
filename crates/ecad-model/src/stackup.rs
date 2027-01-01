@@ -453,23 +453,30 @@ fn finish_name(text: &str) -> Option<&'static str> {
         "nonleaded",
         "withoutlead",
     ];
-    let is_lead_free = is_part(&no_lead) || has(&["lf", "rohs", "sac", "sac305", "sncu", "sn100c"]);
+    let lead_free_alloy = has(&["sac", "sac305", "sncu", "sn100c"]);
+    let is_lead_free = lead_free_alloy || is_part(&no_lead) || has(&["lf", "rohs"]);
     let has_lead = !is_lead_free && has(&["lead", "leaded", "pb", "snpb", "pbsn"]);
     let has_tin = has(&["tin", "sn"]);
     let is_levelled = is_part(&["hasl", "hotair"]) || has(&["hal"]);
-    let is_solder = is_levelled || is_lead_free || has_lead;
+    let immersion_tin = has_tin && has(&["immersion"]) && !is_levelled && !has_lead;
+    let hard_gold = is_part(&["hardgold", "hardau"]);
+    let silver = has(&["silver", "imag"]);
+    let osp = has(&["osp"]) || is_part(&["organicsolderability"]);
+    // Any finish can be called free of lead. Alone the words stand for solder.
+    let is_other = palladium || immersion_gold || hard_gold || silver || immersion_tin || osp;
+    let is_solder = is_levelled || has_lead || lead_free_alloy || (is_lead_free && !is_other);
     let found = [
         (palladium, "ENEPIG"),
         (immersion_gold && !palladium, "ENIG"),
-        (is_part(&["hardgold", "hardau"]), "Hard gold"),
-        (has(&["silver", "imag"]), "Immersion silver"),
-        (has_tin && !is_solder, "Immersion tin"),
+        (hard_gold, "Hard gold"),
+        (silver, "Immersion silver"),
+        (immersion_tin || has_tin && !is_solder, "Immersion tin"),
         (
             is_solder && (is_lead_free || has_tin && !has_lead),
             "Lead-free HASL",
         ),
         (is_solder && !is_lead_free && (has_lead || !has_tin), "HASL"),
-        (has(&["osp"]) || is_part(&["organicsolderability"]), "OSP"),
+        (osp, "OSP"),
     ];
     let mut named = found
         .into_iter()
@@ -1170,6 +1177,12 @@ mod tests {
             );
         }
         assert_eq!(SurfaceFinish::default().nominal_thickness(), None);
+        // Tin and lead-free solder have one density and not one thickness.
+        let tin = SurfaceFinish {
+            name: "Immersion tin, lead-free".to_owned(),
+            ..SurfaceFinish::default()
+        };
+        assert_eq!(tin.nominal_thickness(), Some(1_200));
     }
 
     /// PV-BOARD-11.14
@@ -1198,6 +1211,15 @@ mod tests {
             ("LF HASL", "", Some(7.3)),
             ("Pb-free HASL", "PbSn", Some(7.3)),
             ("HT_OSP", "", Some(1.3)),
+            ("Lead free", "", Some(7.3)),
+            ("Tin, lead-free", "", Some(7.3)),
+            ("SAC305", "", Some(7.3)),
+            // Free of lead says nothing about a finish that is not solder.
+            ("ENIG (RoHS)", "", Some(8.1)),
+            ("ENEPIG (Pb-free)", "", Some(8.2)),
+            ("Hard gold RoHS", "", Some(11.0)),
+            ("Immersion silver, Pb-free", "", Some(10.5)),
+            ("OSP lead free", "", Some(1.3)),
             ("", "PbSn", Some(8.4)),
             ("Surface finish", "ENIG", Some(8.1)),
             // Several finishes, one that has no figure, and words that only look like a finish.
