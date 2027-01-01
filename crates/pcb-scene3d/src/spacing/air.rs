@@ -9,7 +9,7 @@ use std::collections::{BTreeSet, BinaryHeap, HashSet};
 use std::ops::ControlFlow;
 
 use crate::math::{add, cross, distance, lerp, normalize, scaled, sub};
-use crate::nearest::{Soup, V3};
+use crate::nearest::{Soup, V3, apart, around};
 
 use super::over::on_line;
 use super::skin::Skin;
@@ -330,6 +330,11 @@ pub(super) fn parts_of([a, b]: [V3; 2], step: f64) -> u32 {
 /// Whether a way of less than `limit` between two sets of triangles may come into a box, given by two opposite
 /// corners.
 pub(super) fn is_between(ends: [&Soup; 2], (p, q): &(V3, V3), limit: f64) -> bool {
+    let own = around([*p, *q]);
+    let [a, b] = ends.map(|e| e.bounds().map_or(f64::INFINITY, |e| apart(&e, &own)).sqrt());
+    if a + b > limit {
+        return false;
+    }
     let most = limit + distance(*p, *q);
     let middle = lerp(*p, *q, 0.5);
     (ends[0].nearest_to(middle, most))

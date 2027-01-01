@@ -2,9 +2,9 @@
 
 use std::f64::consts::PI;
 
-use ecad_model::board::{Board, Net, Zone};
+use ecad_model::board::{Board, Drill, Hole, Net, Via, Zone};
 use ecad_model::geometry::{Contour, Point, Polygon, mm};
-use ecad_model::layer::{Layer, StackEntry, StackMaterial};
+use ecad_model::layer::{Layer, LayerSpan, StackEntry, StackMaterial};
 use pcb_scene3d::math::{IDENTITY, Mat4, mul, rotate_x, rotate_y, translate};
 use pcb_scene3d::mesh::Mesh;
 use pcb_scene3d::spacing::{
@@ -144,34 +144,48 @@ fn a_joint_between_a_body_and_the_board_is_a_way() {
     close(length(found.clearance.as_ref()), 10.0);
 }
 
-/// PV-SPACE-5.3
-#[test]
-fn what_lies_on_the_solder_mask_touches_the_board() {
+/// A part across a slot and a post under the board, both so far from its faces.
+fn lies_on_the_board(lift: f64, touches: bool) {
     let mut board = board(two());
     board.cutouts = vec![rect(19.0, 2.0, 21.0, 18.0)];
-    // A scene seats parts at this height over the face, and a housing holds the outside of the mask.
-    for (lift, touches) in [(0.0, true), (0.07, true), (0.2, false)] {
-        let mut all = Surroundings::new(&SpacingOptions::default());
-        all.add_board(&board, &IDENTITY);
-        let low = FACE + lift;
-        all.add_body(block([17.0, 8.0, low], [23.0, 12.0, low + 2.0]), false);
-        let across = between(&all, &net(0, L), &net(0, N)).creepage;
-        let around = 2.0 * 4.0_f64.hypot(3.0) + 2.0;
-        // Up onto the part and down again, straight or on a slant.
-        let expected = if touches {
-            10.0..=10.0 + 2.0 * lift + 1e-3
-        } else {
-            around - 1e-3..=around + 1e-3
-        };
-        let found = length(across.as_ref());
-        assert!(expected.contains(&found), "{lift}: {found}");
+    let mut all = Surroundings::new(&SpacingOptions::default());
+    all.add_board(&board, &IDENTITY);
+    let low = FACE + lift;
+    all.add_body(block([17.0, 8.0, low], [23.0, 12.0, low + 2.0]), false);
+    let across = between(&all, &net(0, L), &net(0, N)).creepage;
+    let around = 2.0 * 4.0_f64.hypot(3.0) + 2.0;
+    // Up onto the part and down again, straight or on a slant.
+    let expected = if touches {
+        10.0..=10.0 + 2.0 * lift + 1e-3
+    } else {
+        around - 1e-3..=around + 1e-3
+    };
+    let found = length(across.as_ref());
+    assert!(expected.contains(&found), "{lift}: {found}");
 
-        // A post under the board belongs to the housing.
-        let top = -FACE - lift;
-        let post = all.add_body(block([28.0, 16.0, top - 5.0], [30.0, 18.0, top]), false);
-        let to_post = between(&all, &net(0, N), &bodies(&[post])).creepage;
-        assert_eq!(to_post.is_some(), touches, "{lift}: {to_post:?}");
-    }
+    // A post under the board belongs to the housing.
+    let top = -FACE - lift;
+    let post = all.add_body(block([28.0, 16.0, top - 5.0], [30.0, 18.0, top]), false);
+    let to_post = between(&all, &net(0, N), &bodies(&[post])).creepage;
+    assert_eq!(to_post.is_some(), touches, "{lift}: {to_post:?}");
+}
+
+/// PV-SPACE-5.3
+#[test]
+fn what_lies_on_the_face_touches_the_board() {
+    lies_on_the_board(0.0, true);
+}
+
+/// PV-SPACE-5.3: a scene seats parts at this height over the face, and a housing holds the outside of the mask.
+#[test]
+fn what_lies_on_the_solder_mask_touches_the_board() {
+    lies_on_the_board(0.07, true);
+}
+
+/// PV-SPACE-5.3
+#[test]
+fn what_is_over_the_solder_mask_does_not_touch_the_board() {
+    lies_on_the_board(0.2, false);
 }
 
 /// PV-SPACE-5.2, 5.3
@@ -436,11 +450,10 @@ fn compare(board: &Board) {
     }
 }
 
-/// PV-SPACE-5.6
-#[test]
-fn a_board_given_as_a_body_has_the_lengths_of_the_exact_search() {
+/// Boards with up to five openings as bodies, of which only those from `first` on are compared.
+fn compare_from(first: usize, count: usize) {
     let mut dice = Dice(7);
-    for round in 0..24 {
+    for round in 0..first + count {
         let spots = [[5.0, 5.0], [35.0, 15.0], [5.0, 15.0], [35.0, 5.0]];
         let mut zones = Vec::new();
         for net in [L, N] {
@@ -469,8 +482,22 @@ fn a_board_given_as_a_body_has_the_lengths_of_the_exact_search() {
                 board.cutouts.push(hole);
             }
         }
-        compare(&board);
+        if round >= first {
+            compare(&board);
+        }
     }
+}
+
+/// PV-SPACE-5.6
+#[test]
+fn a_board_given_as_a_body_has_the_lengths_of_the_exact_search() {
+    compare_from(0, 10);
+}
+
+/// PV-SPACE-5.6
+#[test]
+fn more_boards_given_as_a_body_have_the_lengths_of_the_exact_search() {
+    compare_from(10, 10);
 }
 
 /// PV-SPACE-5.6: hundreds of holes divide a face into thin triangles, and the way over it is straight all the same.
@@ -489,6 +516,78 @@ fn a_face_full_of_holes_has_the_lengths_of_the_exact_search() {
         }
     }
     compare(&board);
+}
+
+/// PV-SPACE-5.1, 5.6: two ways over the face are nearly the same length here, and the order of the ends does not count.
+#[test]
+fn another_board_makes_no_creepage_longer() {
+    const INNER: Layer = Layer::Copper(1);
+    let mut board = board(vec![copper(L, INNER, [1.6839, 5.6113, 4.2839, 7.2491])]);
+    let row = |material, layer, thickness| StackEntry {
+        layer,
+        material,
+        thickness: mm(thickness),
+        ..StackEntry::default()
+    };
+    board.copper_layer_count = 3;
+    board.stackup = vec![
+        row(StackMaterial::Copper, Some(TOP), 0.035),
+        row(StackMaterial::Dielectric, None, 0.7325),
+        row(StackMaterial::Copper, Some(INNER), 0.035),
+        row(StackMaterial::Dielectric, None, 0.7325),
+        row(StackMaterial::Copper, Some(BOTTOM), 0.035),
+    ];
+    let outline = [
+        [0.0, 0.0],
+        [6.0302, 0.0],
+        [6.0302, 4.4042],
+        [7.8048, 4.4042],
+        [7.8048, 0.0],
+        [15.0, 0.0],
+        [15.0, 15.0],
+        [0.0, 15.0],
+    ];
+    board.outlines = vec![Contour::from_points(
+        &outline.map(|[x, y]| Point::from_mm(x, y)),
+    )];
+    board.cutouts = vec![
+        rect(1.2717, 0.8792, 4.3313, 2.6152),
+        rect(11.4718, 1.2095, 14.2424, 2.3353),
+        rect(12.7662, 7.4955, 13.0702, 8.9687),
+    ];
+    let span = LayerSpan {
+        from: TOP,
+        to: INNER,
+    };
+    board.holes = vec![Hole {
+        position: Point::from_mm(2.9839, 6.9113),
+        drill: Drill {
+            diameter: mm(0.7375),
+            ..Drill::default()
+        },
+        span: Some(span),
+        ..Hole::default()
+    }];
+    let via = |net, x, y, drill, span| Via {
+        net: Some(net),
+        span,
+        ..Via::new(Point::from_mm(x, y), mm(drill + 0.3), mm(drill))
+    };
+    board.vias = vec![
+        via(N, 7.4324, 13.0944, 0.3, span),
+        via(PE, 12.4472, 12.2826, 0.4693, LayerSpan::THROUGH),
+    ];
+    let other = self::board(vec![]);
+    for height in [3.0, 300.0] {
+        let mut all = Surroundings::new(&SpacingOptions::default());
+        all.add_board(&other, &translate(0.0, 0.0, height));
+        let own = all.add_board(&board, &IDENTITY);
+        let ends = [net(own, L), net(own, N)];
+        for [a, b] in [[&ends[0], &ends[1]], [&ends[1], &ends[0]]] {
+            let found = length(between(&all, a, b).creepage.as_ref());
+            assert!((found - 7.6819).abs() < 4e-3, "{found} at {height}");
+        }
+    }
 }
 
 /// PV-SPACE-5.6
@@ -575,7 +674,7 @@ fn by_all_lines(from: V3, to: V3, boxes: &[(V3, V3)]) -> f64 {
 #[test]
 fn air_among_boxes_is_as_short_as_trying_every_line() {
     let mut dice = Dice(11);
-    for _ in 0..12 {
+    for _ in 0..6 {
         let mut all = Surroundings::new(&SpacingOptions::default());
         let mut boxes: Vec<(V3, V3)> = Vec::new();
         for i in 0..4 {

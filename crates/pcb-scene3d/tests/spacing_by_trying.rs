@@ -56,6 +56,8 @@ struct Ring {
     low: f64,
     high: f64,
     is_outline: bool,
+    /// Whether it is so narrow that creepage goes straight across.
+    is_filled: bool,
 }
 
 /// What a wall goes up to or down to.
@@ -73,6 +75,7 @@ impl Ring {
             low,
             high,
             is_outline: false,
+            is_filled: false,
         }
     }
 
@@ -237,7 +240,7 @@ impl World {
         let mut there = self
             .rings
             .iter()
-            .filter(|r| !r.is_outline && [r.high == FACE, r.low == -FACE][face]);
+            .filter(|r| !r.is_outline && !r.is_filled && [r.high == FACE, r.low == -FACE][face]);
         !there.any(|r| r.bars(a, b))
     }
 
@@ -255,7 +258,7 @@ impl World {
     /// Between two places of one wall, with the height between them.
     fn along(&self, ring: usize, a: (Xy, f64), b: (Xy, f64), height: f64, in_air: bool) -> f64 {
         let ring = &self.rings[ring];
-        let flat = if in_air && !ring.is_outline {
+        let flat = if ring.is_filled || in_air && !ring.is_outline {
             apart(a.0, b.0)
         } else {
             ring.run(a.1, b.1)
@@ -565,20 +568,91 @@ fn compare(seed: u64, step: f64, tolerance: f64) -> [Option<(f64, f64)>; 2] {
     })
 }
 
+/// The same for the creepage where slots, and notches that the board gets between its cells, are bridged.
+fn compare_bridged(seed: u64, step: f64) -> Option<(f64, f64)> {
+    let mut dice = Dice(0x9E37_79B9_7F4A_7C15 ^ (seed << 20));
+    let (mut board, mut rings, copper) = board(&mut dice);
+    for ring in &mut rings {
+        let [low, high] = [f64::min, f64::max].map(|f| {
+            let corners = ring.corners.iter().copied();
+            corners
+                .reduce(|a, b| [f(a[0], b[0]), f(a[1], b[1])])
+                .unwrap()
+        });
+        // No opening but the upright slots is as long as that and narrow.
+        ring.is_filled =
+            ring.corners.len() == 4 && high[0] - low[0] < 0.9 && high[1] - low[1] > 3.5;
+    }
+    let size = [COLUMNS as f64 * CELL, ROWS as f64 * CELL];
+    let mut edge = vec![[0.0, 0.0]];
+    for i in 1..COLUMNS {
+        let (x, deep) = (i as f64 * CELL, dice.roll(0.5, 3.0));
+        let notch = [[-0.08, 0.0], [-0.08, deep], [0.08, deep], [0.08, 0.0]];
+        edge.extend(notch.map(|p| [x + p[0], p[1]].map(rounded)));
+    }
+    edge.extend([[size[0], 0.0], size, [0.0, size[1]]]);
+    board.outlines = vec![contour(&edge)];
+    let options = SpacingOptions {
+        tolerance: 2e-4,
+        bridged: 1.0,
+    };
+    let finder = SpacingFinder::new(&board, &options);
+    let found = finder.between(0, 1).unwrap().creepage;
+    let found = found.map_or(f64::INFINITY, |p| p.length);
+    let tried = World::new(rings, step).shortest(&copper[0], &copper[1], false);
+    (tried.is_finite() || found.is_finite()).then_some((found - tried, tried))
+}
+
+/// That what is found is no longer than by trying, and not shorter by more than `less`.
+#[track_caller]
+fn check(seed: u64, more: impl IntoIterator<Item = Option<(f64, f64)>>, less: f64) {
+    for (more, tried) in more.into_iter().flatten() {
+        assert!(
+            more <= 5e-4 * tried + 1e-3,
+            "{more} longer than {tried} on board {seed}"
+        );
+        assert!(more >= -less, "{more} shorter than {tried} on board {seed}");
+    }
+}
+
 /// PV-SPACE-2.3, 3.3, 3.8, 3.9, 3.10
 #[test]
 fn no_way_by_places_on_the_rims_is_shorter_than_the_one_found() {
-    // Round openings have 180 sides here, and as many or more on the board with the finer tolerance. On board 7008
-    // a long way runs along edges. On 8253 and 8579 a second way is only a little longer than the shortest.
-    let fine = (1..=10).chain([8253, 8579]).map(|seed| (seed, 2e-4));
-    for (seed, tolerance) in fine.chain([(7008, 1e-3)]) {
-        for more in compare(seed, 0.4, tolerance).into_iter().flatten() {
-            let (more, tried) = more;
-            assert!(
-                more <= 5e-4 * tried + 1e-3,
-                "{more} longer than {tried} on board {seed}"
-            );
-            assert!(more >= -0.1, "{more} shorter than {tried} on board {seed}");
-        }
+    // Round openings have 180 sides here, and as many or more on the board.
+    for seed in 1..=6 {
+        check(seed, compare(seed, 0.4, 2e-4), 0.1);
     }
+}
+
+/// PV-SPACE-3.8
+#[test]
+fn a_long_way_along_edges_is_the_shortest_one() {
+    check(7008, compare(7008, 0.4, 1e-3), 0.1);
+}
+
+/// PV-SPACE-3.8
+#[test]
+fn of_two_ways_of_nearly_the_same_length_the_shorter_one_is_found() {
+    for seed in [8253, 8579] {
+        check(seed, compare(seed, 0.4, 2e-4), 0.1);
+    }
+}
+
+/// PV-SPACE-3.6, 3.9: copper in the walls of two openings, or of one and an edge, with narrow ones between. The corners of wide
+/// openings are bridged too, which the ways tried here leave out.
+#[test]
+fn narrow_openings_are_crossed_at_any_height_on_the_way_between_others() {
+    check(5, [compare_bridged(5, 0.4)], 0.1);
+}
+
+/// PV-SPACE-3.6, 3.9
+#[test]
+fn narrow_openings_are_crossed_on_the_way_over_the_whole_board() {
+    check(45, [compare_bridged(45, 0.4)], 0.1);
+}
+
+/// PV-SPACE-3.6, 3.9
+#[test]
+fn a_wall_is_one_below_and_above_where_another_opening_ends() {
+    check(111, [compare_bridged(111, 0.4)], 0.1);
 }

@@ -22,7 +22,9 @@ use super::air::Air;
 use super::over::{Ground, Land, ON_SURFACE, Stop, TOUCH};
 use super::skin::Skin;
 use super::sleeve::Sleeve;
-use super::{Copper, SpacingFinder, SpacingNote, SpacingOptions, SpacingPath, flat_triangles};
+use super::{
+    Copper, SpacingFinder, SpacingNote, SpacingOptions, SpacingPath, WallBelow, flat_triangles,
+};
 
 /// Lengths that differ by less are the same, millimetres.
 const SAME: f64 = 1e-5;
@@ -447,7 +449,7 @@ impl<'a> Surroundings<'a> {
         self.between_by(
             first,
             second,
-            [&SpacingFinder::clearance, &SpacingFinder::creepage],
+            [&SpacingFinder::clearance, &SpacingFinder::best_creepage],
         )
     }
 
@@ -531,7 +533,12 @@ impl<'a> Surroundings<'a> {
         let size = self.size(ends);
         let search = |limit: f64, include_bodies: bool| {
             deepen(straight?, limit, 16.0 * size, |most| {
-                match self.creepage(ends, &|i| is_end(i) || !include_bodies, most, &kept) {
+                match self.creepage(
+                    ends,
+                    &|i| is_end(i) || !include_bodies,
+                    [most, limit],
+                    &kept,
+                ) {
                     // With all of the scene in reach, no longer way finds what does not hang together.
                     Err(Apart) if most > 2.0 * size => ControlFlow::Break(None),
                     Err(Apart) | Ok(None) => ControlFlow::Continue(()),
@@ -651,6 +658,21 @@ impl<'a> Surroundings<'a> {
         (limits[0] < limits[2] && limits[1] < limits[3]).then_some(limits)
     }
 
+    /// Whether a way of less than `limit` can come to a board, or over a gap to what lies on it.
+    fn is_board_near(&self, board: usize, ends: [&End; 2], limit: f64) -> bool {
+        let Some(placed) = self.boards.get(board) else {
+            return false;
+        };
+        let [x0, y0, x1, y1] = placed.finder.outline();
+        if x0 > x1 {
+            return false;
+        }
+        let [top, bottom] = placed.finder.heights;
+        let own = moved(&([x0, y0, bottom], [x1, y1, top]), &placed.place);
+        let gap = TOUCH + placed.finder.coat() + self.options.bridged.max(0.0);
+        is_near(&own, ends, limit + 2.0 * gap)
+    }
+
     /// The surfaces of the boards that a way of less than `limit` can come to.
     fn board_skins(
         &self,
@@ -660,7 +682,12 @@ impl<'a> Surroundings<'a> {
         kept: &KeptSkins,
     ) -> Vec<(usize, Rc<Vec<Skin>>)> {
         let mut found = Vec::new();
+        // Something else can be in what is filled.
+        let is_alone = self.boards.len() < 2 && self.bodies.is_empty();
         for (i, placed) in self.boards.iter().enumerate() {
+            if !self.is_board_near(i, ends, limit) {
+                continue;
+            }
             let all = placed.finder.outline();
             let Some(limits) = Self::limits(&placed.place, ends, limit, all) else {
                 continue;
@@ -683,9 +710,12 @@ impl<'a> Surroundings<'a> {
                 let solids = placed.finder.surfaces_within(within, &copper).into_iter();
                 let solids = solids.filter_map(|own| {
                     let skin = Skin::solid(&place(own.triangles))?;
-                    let walls = own.walls.into_iter();
-                    let walls =
-                        walls.map(|(ring, heights)| Sleeve::new(ring, heights, &placed.place));
+                    let sleeve = |wall: WallBelow| {
+                        let tier = placed.finder.tiers().get(wall.tier);
+                        let filled = tier.filter(|_| is_alone).map_or(&[][..], |t| &t.filled);
+                        Sleeve::new(wall, filled, &placed.place)
+                    };
+                    let walls = own.walls.into_iter().map(sleeve);
                     Some(skin.with_sleeves(walls.collect()))
                 });
                 solids.collect()
@@ -698,11 +728,12 @@ impl<'a> Surroundings<'a> {
         found
     }
 
+    /// A way of less than the first of the two limits. The second is the length of one that is known.
     fn creepage(
         &self,
         ends: [&End; 2],
         is_end: &dyn Fn(usize) -> bool,
-        limit: f64,
+        [limit, known]: [f64; 2],
         kept: &KeptSkins,
     ) -> Result<Option<BodyPath>, Apart> {
         let near = |i: &usize| !is_end(*i) && is_near(&self.bodies[*i].bounds, ends, limit);
@@ -715,8 +746,14 @@ impl<'a> Surroundings<'a> {
         };
         // Bodies change nothing about a board that they are not near to.
         let has_leads = ends.iter().any(|e| e.has_bodies);
-        let is_one_board = self.boards.len() < 2;
-        let is_bare = near.is_empty() && !has_leads && is_one_board;
+        let is_board_near = |i: &usize| self.is_board_near(*i, ends, limit);
+        let boards: Vec<usize> = (0..self.boards.len()).filter(is_board_near).collect();
+        let is_bare = near.is_empty() && !has_leads && boards.len() < 2;
+        // With bridges, the way that is known on a board alone is the shortest already.
+        let is_own = |i: &usize| matches!(self.boards[*i].finder, Held::Own(_));
+        if is_bare && bridged > 0.0 && boards.iter().any(is_own) {
+            return Err(Apart);
+        }
         let has_more = || {
             let mut pairs = (ends[0].copper.iter())
                 .flat_map(|(_, a)| ends[1].copper.iter().map(move |(i, b)| (i, a, b)));
@@ -782,7 +819,7 @@ impl<'a> Surroundings<'a> {
             reach,
         };
         let of = |ground: Option<usize>| ground.map_or(On::Air, |g| all[reached[g]].0);
-        let found = land.shortest(limit - SAME);
+        let found = land.shortest(limit - SAME, limit >= known);
         Ok(found.map(|(length, stops)| self.path(ends, length, &stops, of)))
     }
 
