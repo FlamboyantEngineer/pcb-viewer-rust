@@ -12,6 +12,7 @@ use i_overlay::core::{fill_rule::FillRule, overlay_rule::OverlayRule};
 use i_overlay::float::simplify::SimplifyShape;
 use i_overlay::float::single::SingleFloatOverlay;
 
+use crate::lettering::{Fonts, Typeface, ink_with, text_ink_with};
 use crate::{
     Anchor, Bounds, DrawLayer, Drawing, HAIRLINE, Item, LayerKind, Owner, Prim, Pt, Rgba,
     contour_pts, dash_pattern, dashed, len, polygon_rings, pt, shape_prims, stroke_width,
@@ -100,6 +101,16 @@ impl Default for BoardOptions {
 /// Every layer of `board`, stacked as seen from `options.side`, back to front, with drill
 /// holes last. Layers with nothing on them are left out, except copper.
 pub fn board_drawing(board: &Board, options: &BoardOptions) -> Drawing {
+    board_drawing_with(board, options, None)
+}
+
+/// [`board_drawing`] with monospaced text that is drawn as areas in `mono`, where that is given, in place of the font
+/// of [`set_mono`](crate::lettering::set_mono).
+pub fn board_drawing_with(
+    board: &Board,
+    options: &BoardOptions,
+    mono: Option<&Typeface<'_>>,
+) -> Drawing {
     let front = options.side;
     let look = Look::new(board, front);
     let by_layer = ByLayer::new(board);
@@ -116,7 +127,7 @@ pub fn board_drawing(board: &Board, options: &BoardOptions) -> Drawing {
             look.visible(layer),
         );
         dl.layer = Some(layer);
-        fill_layer(&mut dl, board, &by_layer, layer, &area);
+        fill_layer(&mut dl, board, &by_layer, layer, &area, mono);
         regions::clip(board, layer, &mut dl);
         if !dl.items.is_empty()
             || layer.is_copper()
@@ -601,7 +612,7 @@ fn edge_near(rings: &[Vec<[f64; 2]>], b: &Bounds) -> bool {
 
 /// Draws a negative plane layer (CONTRACT D6): the plane area first (each zone on the layer
 /// less the zones of other nets that win over it ([`plane_zone_beats`]), or the board area
-/// when there are none), then the layer's graphics in order, then its tracks, texts and the
+/// when there are none), then the layer's graphics in order, then its tracks, texts ([`text_area`]) and the
 /// antipads of [`negative_plane`] as clear items. A graphic removes copper; a clear graphic
 /// (Gerber `%LPC`) restores what earlier graphics removed, within the plane (CONTRACT D7, as
 /// in the 3D plane). No positive lands. Keep-out zones and graphics are drawn in the
@@ -613,6 +624,7 @@ fn draw_negative_plane(
     layer: Layer,
     plane: &NegativePlane,
     board_area: &[Vec<Vec<Pt>>],
+    mono: Option<&Typeface<'_>>,
 ) {
     // The plane as (rings, owner, net) pieces: one simple shape each, which do not overlap
     // pieces of another net.
@@ -684,10 +696,11 @@ fn draw_negative_plane(
         }
     }
     for (i, t) in on(&by_layer.texts, &board.texts, layer).filter(|(_, t)| t.text.visible) {
-        clear(
-            dl,
-            Item::new(board_text_prim(t)).owner(Some(text_owner(i, t))),
-        );
+        for prim in text_area(t, mono) {
+            let mut item = Item::new(prim).owner(Some(text_owner(i, t)));
+            item.lettering = true;
+            clear(dl, item);
+        }
     }
     for antipad in &plane.antipads {
         for prim in fill_prims(vec![contour_pts(antipad)]) {
@@ -706,6 +719,32 @@ fn draw_negative_plane(
             keepout_graphic(dl, i, g);
         }
     }
+}
+
+/// What a text covers, as primitives that do not take anything away from each other: the letters, or the plate of a
+/// knockout text without its letters. Letters of an outline font are areas where there is a face for them.
+fn text_area(t: &BoardText, mono: Option<&Typeface<'_>>) -> Vec<Prim> {
+    let fills = |shapes: Vec<Vec<Vec<Pt>>>| {
+        let fills = shapes.into_iter().map(|rings| Prim::Fill { rings });
+        fills.collect()
+    };
+    if let Some(ink) = ink_with(t, mono) {
+        return fills(ink);
+    }
+    let prim = board_text_prim(t);
+    let fonts = Fonts {
+        mono,
+        ..Fonts::default()
+    };
+    let letters = text_ink_with(&prim, &fonts);
+    if let Some(plate) = text_plate(t, &prim) {
+        let letters: Vec<Vec<Pt>> = letters.map_or_else(
+            || crate::tess::area_outline(std::slice::from_ref(&prim)),
+            |shapes| shapes.into_iter().flatten().collect(),
+        );
+        return fills(plate.overlay(&letters, OverlayRule::Difference, FillRule::NonZero));
+    }
+    letters.map_or_else(|| vec![prim], fills)
 }
 
 /// What a graphic is picked as: its footprint, or itself.
@@ -773,9 +812,10 @@ fn fill_layer(
     by_layer: &ByLayer,
     layer: Layer,
     area: &[Vec<Vec<Pt>>],
+    mono: Option<&Typeface<'_>>,
 ) {
     if let Some(plane) = negative_plane(board, layer) {
-        draw_negative_plane(dl, board, by_layer, layer, &plane, area);
+        draw_negative_plane(dl, board, by_layer, layer, &plane, area, mono);
         return;
     }
     for (i, z) in on(&by_layer.zones, &board.zones, layer) {
@@ -882,7 +922,7 @@ fn fill_layer(
     for (i, t) in on(&by_layer.texts, &board.texts, layer).filter(|(_, t)| t.text.visible) {
         let owner = Some(text_owner(i, t));
         let color = t.text.style.color.map(Rgba::from);
-        if let Some(ink) = crate::lettering::ink(t) {
+        if let Some(ink) = ink_with(t, mono) {
             dl.items.extend(ink.into_iter().map(|rings| {
                 let mut item = Item::new(Prim::Fill { rings }).owner(owner).color(color);
                 item.lettering = true;
@@ -1082,6 +1122,7 @@ mod tests {
             plane,
             &whole,
             &area,
+            None,
         );
         let clear: Vec<_> = drawn.items.iter().filter(|i| i.clear).collect();
         assert_ne!(clear.len(), 0);

@@ -85,3 +85,40 @@ fn outline_text_is_written_as_shapes_on_request() {
     };
     assert!(near(path_box(&below, "Mains"), seen));
 }
+
+/// PV-FONT-2.10: the font of one picture sets the text of a board that is drawn as areas too.
+#[test]
+fn monospaced_board_text_has_the_font_of_the_picture() {
+    use ecad_draw::lettering::{SERIF, Typeface};
+    use ecad_model::board::BoardText;
+    use ecad_model::{Board, Layer};
+    use ecad_svg::{PcbOptions, View, render_board};
+    let text = Text {
+        style: TextStyle {
+            height: mm(2.0),
+            font: Some("Courier New".into()),
+            metrics: TextMetrics::Altium,
+            ..TextStyle::default()
+        },
+        ..Text::new("WiWi", Point::from_mm(5.0, 5.0))
+    };
+    let board = Board {
+        texts: vec![BoardText::new(Layer::Silkscreen(View::Top), text)],
+        ..Board::default()
+    };
+    let serif = Typeface::parse(SERIF).unwrap();
+    let svg = |mono| {
+        let options = PcbOptions {
+            svg: SvgOptions {
+                fonts: Fonts {
+                    mono,
+                    ..Fonts::default()
+                },
+                ..SvgOptions::default()
+            },
+            ..PcbOptions::default()
+        };
+        render_board(&board, &options)
+    };
+    assert_ne!(svg(None), svg(Some(&serif)));
+}

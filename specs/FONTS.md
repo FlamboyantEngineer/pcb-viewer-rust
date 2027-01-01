@@ -40,7 +40,7 @@ Sources: `crates/ecad-draw/src/font.rs`, `crates/ecad-draw/src/font/`,
   (0.8 MB). They have the widths of Arial and Times New Roman.
 - **2.3** Without the feature, renderers use their own font and the width is estimated.
 - **2.4** Bold is drawn by thickening and italic by slanting the regular face.
-- **2.5** No monospaced face is bundled. `lettering::set_mono` gives the process one (2.10).
+- **2.5** No monospaced face is bundled, and the bundled sans face stands in. `lettering::set_mono` gives the process one (2.10).
 - **2.6** There is no kerning, no ligatures and no right-to-left shaping.
 - **2.7** In the bundled faces a tab is as wide as a space; other control characters have no glyph and
   no width.
@@ -52,7 +52,8 @@ Sources: `crates/ecad-draw/src/font.rs`, `crates/ecad-draw/src/font/`,
   fonts for one call, and `lettering::text_ink_with` sets monospace text in `Fonts::mono`.
 - **2.10** `lettering::set_mono` takes such a font once for the whole process. Every picture then sets
   monospace text in it, unless the call names another. The first font stays; one that cannot be read
-  is refused. `lettering::mono` gives its bytes to a renderer that reads fonts itself.
+  is refused. `lettering::mono` gives its bytes to a renderer that reads fonts itself. Altium board text, which is ink in
+  the drawing, is set in it too; `lettering::ink_with` and `board::board_drawing_with` take a font for one call.
 - **2.11** A character that the face of a text lacks is set in the first font of `Fonts::fallback` that has it, and is `?`
   when none has. Altium board text with such a character stays text in the drawing instead of ink, so that a renderer
   can do this. A knockout is ink in any case and keeps the `?`.
