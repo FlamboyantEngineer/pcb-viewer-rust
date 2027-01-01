@@ -1255,6 +1255,34 @@ fn quick_clicks_and_the_place_of_a_handle_pick_what_is_there() {
     }
 }
 
+/// PV-MEAS-7.7
+#[test]
+fn a_quick_second_click_picks_after_one_beside_everything() {
+    let mut shown = Shown::measuring(Quantity::Distance);
+    let edge = shown.seen([5.0, 0.0, 5.0]);
+    let bodies: Vec<_> = (-60..60)
+        .map(|x| edge + vec2(x as f32, 0.0))
+        .map(|at| (at, shown.view.subject_at(at).is_ok_and(|s| s.is_some())))
+        .collect();
+    let (inside, outside) = bodies
+        .array_windows()
+        .find_map(|[a, b]| (a.1 && !b.1).then_some((a.0, b.0)))
+        .expect("the side of the block on the screen");
+    let quick = |shown: &mut Shown, at: egui::Pos2| {
+        shown.harness.hover(at.x, at.y);
+        for pressed in [true, false] {
+            shown.harness.primary(at.x, at.y, pressed);
+            shown.frame();
+        }
+        shown
+            .view
+            .measure_state()
+            .is_some_and(|s| !s.picks.is_empty())
+    };
+    assert!(!quick(&mut shown, outside));
+    assert!(quick(&mut shown, inside));
+}
+
 /// PV-MEAS-2.4
 #[test]
 fn units_change_the_text_and_not_the_value() {

@@ -187,10 +187,13 @@ The same schemes in the 3D view (PV-V3D-3.2):
 - **6.5** Escape or a change of ruler drops what was picked first. Without a first pick the Escape key is left to the host. Turning measuring off keeps the
   dimensions. `remove_dimension` and `clear_dimensions` take them away.
 - **6.6** Dimensions stay when the board is turned over. In another drawing those stay whose ends or objects are where they were,
-  within 1 µm, and the others go. A retained clearance shows the current distance and whether the objects
+  within 1 µm, and the others go. It does not matter whether their layer is shown, what else lies there or that an
+  object has another number now. A retained clearance shows the current distance and whether the objects
   touch, even for a shift below 1 µm. `ViewState` does not have the dimensions.
 - **6.7** The text is at the middle of the part of the line that is in the picture. Texts make room for each other.
 - **6.8** `DrawingLook` has the colours, at first those of the 3D view (PV-MEAS-7).
+- **6.9** Two or three clicks in quick succession at one place count as one. One that found nothing does not count, so that the
+  next one picks at once.
 
 ## Desktop checks
 

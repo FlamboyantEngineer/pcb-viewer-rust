@@ -401,7 +401,7 @@ impl Scene3dView {
         let (found, surface) = clicked.or(at).map_or((Ok(None), None), |p| {
             self.subject_under(pass.rect, &pass.filter, p)
         });
-        if clicked.is_some() && found == Err(MeasureError::Pending) {
+        if clicked.is_some() && matches!(found, Ok(None) | Err(MeasureError::Pending)) {
             self.tools.measuring.clicks.forget();
         }
         let (Some(session), mut stage) = self.measure_stage() else {

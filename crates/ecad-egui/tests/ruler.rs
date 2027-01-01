@@ -351,3 +351,70 @@ fn a_secondary_click_still_asks_for_a_menu() {
         Some(RulerPrompt::FirstPoint)
     );
 }
+
+/// PV-V2D-6.6: a dimension stays though a layer that is hidden has another kind of place at its end.
+#[test]
+fn dimensions_between_places_under_hidden_ones_stay() {
+    // The track on the bottom begins at the middle of a pad on the top.
+    let mut shown = Shown::new(Ruler::Distance);
+    let same = arc(board_drawing(&shown.board, &options(Side::Top)));
+    shown.view.set_drawing(same.clone());
+    for (key, on) in &mut shown.view.visible {
+        *on = key == "bottom_copper";
+    }
+    shown.click([11.0, 3.0]);
+    shown.click([15.0, 3.0]);
+    assert_eq!(shown.lengths(), ["4 mm"]);
+    shown.view.set_drawing(same);
+    assert_eq!(shown.lengths(), ["4 mm"], "nothing has changed");
+    shown.view.set_side(&shown.board, &options(Side::Bottom));
+    assert_eq!(shown.lengths(), ["4 mm"]);
+    // The track is the last one.
+    shown.board.tracks.pop();
+    let without = board_drawing(&shown.board, &options(Side::Bottom));
+    shown.view.set_drawing(arc(without));
+    assert_eq!(shown.lengths(), [""; 0]);
+}
+
+/// PV-V2D-6.6
+#[test]
+fn a_clearance_stays_when_its_objects_get_other_numbers() {
+    let mut shown = Shown::new(Ruler::Clearance);
+    shown.click([3.2, 3.2]);
+    shown.click([5.2, 3.2]);
+    let mut other = shown.board.pads[0].clone();
+    other.position = p(14.0, 7.5);
+    shown.board.pads.insert(0, other);
+    let update = |shown: &mut Shown| {
+        let drawing = board_drawing(&shown.board, &options(Side::Top));
+        shown.view.set_drawing(arc(drawing));
+    };
+    update(&mut shown);
+    assert_eq!(shown.lengths(), ["0.9 mm"]);
+    // It follows the objects by their new numbers from then on.
+    shown.board.pads[0].position = p(14.0, 7.0);
+    update(&mut shown);
+    assert_eq!(shown.lengths(), ["0.9 mm"]);
+    shown.board.pads[1].position = p(2.5, 3.0);
+    update(&mut shown);
+    assert_eq!(shown.lengths(), [""; 0]);
+}
+
+/// PV-V2D-6.9
+#[test]
+fn a_quick_second_click_counts_after_a_miss() {
+    let mut shown = Shown::new(Ruler::Clearance);
+    let quick = |shown: &mut Shown, x: f32| {
+        let at = shown.screen([x, 3.0]);
+        shown.harness.hover(at.x, at.y);
+        for pressed in [true, false] {
+            shown.harness.primary(at.x, at.y, pressed);
+            shown.frame();
+        }
+        shown.view.ruler_state().map(|state| state.prompt)
+    };
+    // The pad begins at 2.5 mm.
+    assert!(shown.screen([2.53, 3.0]).x - shown.screen([2.4, 3.0]).x < 6.0);
+    assert_eq!(quick(&mut shown, 2.4), Some(RulerPrompt::FirstObject));
+    assert_eq!(quick(&mut shown, 2.53), Some(RulerPrompt::SecondObject));
+}
