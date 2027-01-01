@@ -99,3 +99,21 @@ fn outline_text_and_its_knockout_are_cut_out_of_a_plane() {
     let kicad = text(Some("Arial"), TextMetrics::KiCad, false);
     assert!(taken(&kicad) > 10.0);
 }
+
+/// The letters that no face can set are cut out in strokes, or as the face stands in for them.
+#[test]
+fn outline_text_is_cut_out_of_a_plane_with_and_without_a_face() {
+    for metrics in [TextMetrics::KiCad, TextMetrics::Altium] {
+        let plain = text(Some("Arial"), metrics, false);
+        let letters = taken(&plain);
+        assert!((10.0..60.0).contains(&letters), "{metrics:?}: {letters}");
+        let knockout = text(Some("Arial"), metrics, true);
+        let plate = is_the_same_as_elsewhere(&knockout);
+        assert!(plate > 1.5 * letters, "{metrics:?}: {plate}");
+        let frame = is_the_same_as_elsewhere(&framed(knockout));
+        assert!((140.0..190.0).contains(&frame), "{metrics:?}: {frame}");
+        let mut missing = plain;
+        missing.text.text = "\u{2713}\u{2713}".into();
+        assert!(taken(&missing) > 1.0, "{metrics:?}");
+    }
+}

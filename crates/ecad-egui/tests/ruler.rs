@@ -418,3 +418,50 @@ fn a_quick_second_click_counts_after_a_miss() {
     assert_eq!(quick(&mut shown, 2.4), Some(RulerPrompt::FirstObject));
     assert_eq!(quick(&mut shown, 2.53), Some(RulerPrompt::SecondObject));
 }
+
+/// PV-V2D-6.7: no line strikes through the text of another dimension.
+#[test]
+fn texts_lie_over_the_lines_of_all_dimensions() {
+    let mut shown = Shown::new(Ruler::Distance);
+    for at in [[3.0, 3.0], [9.0, 3.0], [5.0, 3.0], [11.0, 3.0]] {
+        shown.click(at);
+    }
+    assert_eq!(shown.lengths(), ["6 mm", "6 mm"]);
+    shown.view.set_measuring(false);
+    let color = shown.view.look.dimension;
+    let view = &mut shown.view;
+    let shapes = (shown.harness).shapes(|ui| {
+        view.show(ui, &Highlight::default(), &[]);
+    });
+    let is_line = |s: &egui::Shape| matches!(s, egui::Shape::LineSegment { stroke, .. } if stroke.color == color);
+    let is_text =
+        |s: &egui::Shape| matches!(s, egui::Shape::Text(t) if t.galley.text().starts_with("6 mm"));
+    let shapes: Vec<_> = shapes.iter().map(|s| &s.shape).collect();
+    let last = shapes.iter().rposition(|s| is_line(s)).expect("lines");
+    let first = shapes.iter().position(|s| is_text(s)).expect("texts");
+    assert!(last < first, "{last} {first}");
+}
+
+/// PV-V2D-6.4: after a hole the copper of a pad is meant, and not its drill.
+#[test]
+fn a_clearance_from_a_hole_is_to_the_copper_of_a_pad() {
+    use ecad_model::board::{Drill, Hole};
+    use ecad_model::layer::LayerSpan;
+    let mut shown = Shown::new(Ruler::Clearance);
+    let drill = |d| Drill {
+        diameter: mm(d),
+        ..Drill::default()
+    };
+    shown.board.pads[0].drill = Some(drill(0.5));
+    shown.board.pads[0].copper = Some(LayerSpan::THROUGH);
+    shown.board.holes.push(Hole {
+        position: p(1.0, 3.0),
+        drill: drill(1.0),
+        ..Hole::default()
+    });
+    let drawing = board_drawing(&shown.board, &options(Side::Top));
+    shown.view.set_drawing(arc(drawing));
+    shown.click([1.0, 3.0]);
+    shown.click([3.0, 3.0]);
+    assert_eq!(shown.lengths(), ["1 mm"]);
+}

@@ -12,6 +12,7 @@ use super::flat::{contains, flat_polygon};
 use super::instance::join;
 use super::{EMPTY_BOX, Hit, OrbitCamera, Scene3dView, ViewPreset};
 use crate::canvas::OverlayKind;
+use crate::plate::Labels;
 
 /// Radius of a marker's head, in screen points.
 const HEAD: f32 = 9.0;
@@ -255,7 +256,7 @@ impl Scene3dView {
 
     /// Draws the ways of [`Self::routes`] whose boards are there.
     pub(super) fn paint_routes(&self, painter: &Painter) {
-        let mut labels = Vec::new();
+        let mut labels = Labels::default();
         for route in &self.routes {
             let place = |p| self.data.from_board_of(route.instance, p);
             route.paint(
@@ -267,6 +268,7 @@ impl Scene3dView {
                 &mut labels,
             );
         }
+        labels.paint(painter);
     }
 
     /// Turns the camera to a side of the board, keeping its angle to the board, unless it looks

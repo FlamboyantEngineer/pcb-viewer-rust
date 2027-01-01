@@ -471,6 +471,10 @@ impl Boxes {
 /// Pulls what lies in a surface slightly toward the eye.
 const ON_A_SURFACE: (f32, f32) = (-1.0, -4.0);
 
+/// How many steps the faces of a list have that are pulled over each other. More would bring what is far before
+/// what is near.
+const PULLS: u16 = 4;
+
 /// Whether a mesh is drawn as lines in a frame. Materials are shown on faces, and wireframe waits for them.
 fn has_lines(frame: &Frame<'_>, mesh: &CpuMesh) -> bool {
     frame.fields.materials.is_none() && is_drawn_as_lines(frame.look.wireframe, mesh)
@@ -659,14 +663,14 @@ pub(super) fn marked<'a>(frame: &Frame<'a>) -> Vec<Vec<Draw<'a>>> {
     };
     let meshes = frame.data.meshes.iter().filter(|m| frame.filter.has(m));
     let ghosts = meshes.flat_map(|mesh| frame.fields.through(mesh).map(move |ghost| (mesh, ghost)));
-    let mut lists: Vec<(Vec<Draw<'a>>, f32)> = Vec::new();
+    let mut lists: Vec<(Vec<Draw<'a>>, u16)> = Vec::new();
     let mut places = HashMap::new();
     for (mesh, (color, opacity, indices)) in ghosts {
         let place = *places
             .entry((color.to_opaque(), opacity.to_bits()))
             .or_insert(lists.len());
         if place == lists.len() {
-            lists.push((Vec::new(), 0.0));
+            lists.push((Vec::new(), 0));
         }
         let Some((list, faces)) = lists.get_mut(place) else {
             continue;
@@ -679,11 +683,12 @@ pub(super) fn marked<'a>(frame: &Frame<'a>) -> Vec<Vec<Draw<'a>>> {
         let clip = Clip::equations(frame.fields.cut.of(mesh));
         let mut setting = Setting::of(shading, clip, mesh);
         if indices.is_some() {
-            // Faces that touch lie in one plane. Each is pulled over those before it, so that they do not
-            // show in patches.
+            // Faces of two meshes that touch lie in one plane. One is pulled over the other, so that they do
+            // not show in patches.
             let (own, on) = (setting.offset, ON_A_SURFACE);
-            setting.offset = (own.0 + *faces * on.0, own.1 + *faces * on.1);
-            *faces += 1.0;
+            let pull = f32::from(*faces % PULLS);
+            setting.offset = (own.0 + pull * on.0, own.1 + pull * on.1);
+            *faces = faces.wrapping_add(1);
         }
         list.push(Draw {
             mesh,
@@ -1302,6 +1307,53 @@ mod tests {
         view.wireframe = true;
         let lines = (other, Pass::Light, [1.0, 0.0, 0.0], None);
         assert_eq!(found(&mut view), (3, vec![lines]));
+    }
+
+    /// PV-V3D-10.2: however many faces are lit, none is pulled over what is well before it.
+    #[test]
+    fn many_lit_faces_stay_in_their_depth() {
+        let meshes = (0..600).map(|i| CpuMesh {
+            vertices: Arc::from(vec![0.0; if i == 0 { 18 * 600 } else { 18 }]),
+            ..colored(Surface::Model, Some(i), 1.0)
+        });
+        let mut view = Scene3dView::new(Arc::new(scene(meshes.collect())));
+        let ids: Vec<_> = view.data().meshes.iter().map(|m| m.id).collect();
+        let look = HighlightedMesh {
+            color: egui::Color32::GREEN,
+            presence: 1.0,
+        };
+        let face = |mesh, n: u32| HighlightedSurface {
+            mesh,
+            triangles: Some([3 * n, 3 * n + 1, 3 * n + 2].into()),
+            look,
+        };
+        let mut seen = |surfaces: Vec<HighlightedSurface>| {
+            view.set_highlight(Some(Arc::new(MeshHighlight {
+                surfaces,
+                through: 0.25,
+                ..MeshHighlight::default()
+            })));
+            with_frame(&mut view, |frame| {
+                let [all] = &marked(frame)[..] else {
+                    panic!("one colour is one surface");
+                };
+                let of = |d: &Draw<'_>| (d.indices.as_ref().map(|i| i.len()), d.setting.offset);
+                all.iter().map(of).collect::<Vec<_>>()
+            })
+        };
+        // Of one mesh, with one that is given twice.
+        let of_one: Vec<_> = (0..600).chain([7]).map(|n| face(ids[0], n)).collect();
+        assert_eq!(seen(of_one.clone()), [(Some(1800), (0.0, 0.0))]);
+        // All of the mesh in the same look has its faces in it.
+        let whole = HighlightedSurface {
+            triangles: None,
+            ..of_one[0].clone()
+        };
+        assert_eq!(seen([of_one, vec![whole]].concat()), [(None, (0.0, 0.0))]);
+        let of_many = seen(ids.iter().map(|id| face(*id, 0)).collect());
+        assert_eq!(of_many.len(), 600);
+        assert!(of_many.iter().all(|(_, offset)| offset.1.abs() <= 16.0));
+        assert!(of_many.array_windows().all(|[a, b]| a.1 != b.1));
     }
 
     /// PV-V3D-4.13

@@ -7,7 +7,7 @@ use ecad_scene::spacing::ScenePath;
 use egui::{Align2, Color32, Painter, Pos2, Shape, Stroke, vec2};
 use pcb_scene3d::spacing::SpacingPath;
 
-use crate::plate::Plate;
+use crate::plate::{Labels, Plate};
 
 /// Width of the line, in points, and that of its dark rim on each side.
 const LINE: (f32, f32) = (2.4, 1.2);
@@ -94,8 +94,8 @@ impl Route {
         self.points.last().copied()
     }
 
-    /// Draws it for a view of the side `seen`. `at` gives the place of a point on the screen and `cut` the part
-    /// of a leg in the picture. `taken` are the labels that are there already.
+    /// Draws its line for a view of the side `seen`. `at` gives the place of a point on the screen and `cut` the part
+    /// of a leg in the picture. Its label is added to `labels`, to be drawn over the lines of all ways.
     pub(crate) fn paint(
         &self,
         painter: &Painter,
@@ -103,7 +103,7 @@ impl Route {
         at: impl Fn([f64; 3]) -> Option<Pos2>,
         cut: impl Fn([[f64; 3]; 2]) -> Option<[Pos2; 2]>,
         plate: [Color32; 2],
-        taken: &mut Vec<egui::Rect>,
+        labels: &mut Labels,
     ) {
         if !self.points.iter().flatten().all(|v| v.is_finite()) {
             return;
@@ -168,10 +168,8 @@ impl Route {
         let middle = self.middle().filter(|_| is_seen).and_then(at);
         if let Some((label, middle)) = self.label.clone().zip(middle) {
             let beside = middle + vec2(10.0, -8.0);
-            Plate::new(painter, (label, TEXT), plate, Align2::LEFT_BOTTOM, beside)
-                .clear_of(taken, painter.clip_rect())
-                .edged(self.color)
-                .paint(painter);
+            let plate = Plate::new(painter, (label, TEXT), plate, Align2::LEFT_BOTTOM, beside);
+            labels.add(painter, plate.edged(self.color));
         }
     }
 }

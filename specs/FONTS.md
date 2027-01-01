@@ -53,10 +53,11 @@ Sources: `crates/ecad-draw/src/font/`,
 - **2.10** `lettering::set_mono` takes such a font once for the whole process. Every picture then sets
   monospace text in it, unless the call names another. The first font stays; one that cannot be read
   is refused. `lettering::mono` gives its bytes to a renderer that reads fonts itself. Altium board text, which is ink in
-  the drawing, is set in it too; `lettering::ink_with` and `board::board_drawing_with` take a font for one call.
+  the drawing, is set in it too; `lettering::ink_with` and `board::board_drawing_with` take the `Fonts` of one call.
 - **2.11** A character that the face of a text lacks is set in the first font of `Fonts::fallback` that has it, and is `?`
   when none has. Altium board text with such a character stays text in the drawing instead of ink, so that a renderer
-  can do this. A knockout is ink in any case and keeps the `?`.
+  can do this, and so does any outline text on a negative plane. A knockout is ink in any case, with the fonts that
+  `board::board_drawing_with` is given, and keeps a `?` for the rest.
 - **2.12** Stroke text with a character that the stroke font lacks and a font of `Fonts::fallback` has is ink too: the
   whole text is set in sans letters as high and wide as the strokes, on their baselines. Its pen and
   a width to fill (`fit_width`) do not apply.
@@ -75,7 +76,8 @@ Sources: `crates/ecad-draw/src/font/`,
 - **3.1** `ecad_egui::fonts::install` adds the bundled fonts to an egui context without changing the
   fonts of the host's own text. The 2D view calls it on its first frame.
 - **3.2** On Windows it also uses the installed Courier New for tables with fixed columns.
-- **3.3** In 3D, KiCad knockout text with an outline font is drawn with the stroke font.
+- **3.3** KiCad knockout text with an outline font is drawn with the stroke font in 3D, and also in 2D where it has no
+  frame.
 - **3.4** Mirrored outline text, and outline text in a view from below, is reflected about its anchor
   in every output, as stroke text is.
 

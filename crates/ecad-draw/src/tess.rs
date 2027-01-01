@@ -7,7 +7,7 @@ mod layer;
 
 pub(crate) use area::{Ring, fill_rings, is_near, narrow, signed_area};
 pub use area::{fill_prims, resolve_fill};
-pub(crate) use layer::area_outline;
+pub(crate) use layer::{area_outline, letter_outline};
 
 /// Coloured triangles in millimetres.
 #[derive(Debug, Clone, Default, PartialEq)]

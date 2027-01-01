@@ -213,3 +213,38 @@ fn a_way_that_is_out_of_the_picture_has_no_label() {
     assert!(is_written(vec![[2.0, 2.0, HALF]]));
     assert!(!is_written(vec![[200.0, 2.0, HALF]]));
 }
+
+/// PV-SPACE-4.3: no way strikes through the label of another.
+#[test]
+fn labels_lie_over_the_lines_of_all_ways() {
+    let board = board(2, 1);
+    let level = |y: f64| Route {
+        points: vec![[2.0, y, HALF], [10.0, y, HALF]],
+        ..route()
+    };
+    let ways = || vec![level(4.0).labelled("8 mm"), level(4.3)];
+    let is_over = |shapes: &[ClippedShape]| {
+        let text =
+            |s: &ClippedShape| matches!(&s.shape, Shape::Text(t) if t.galley.text() == "8 mm");
+        let label = shapes.iter().position(text).expect("the label");
+        let (before, after) = shapes.split_at(label);
+        assert_eq!((drawn(before).0.len(), drawn(after).0.len()), (2, 0));
+    };
+    let mut view = DrawingView::new(arc(board_drawing(&board, &BoardOptions::default())));
+    view.routes = ways();
+    let mut harness = Harness::new();
+    let mut frame = |show: &mut dyn FnMut(&mut egui::Ui)| {
+        harness.shapes(|ui| show(ui));
+        harness.shapes(|ui| show(ui))
+    };
+    is_over(&frame(&mut |ui| {
+        view.show(ui, &Highlight::default(), &[]);
+    }));
+    let data = Scene3dData::build(&board, &SceneOptions::default(), &mut NoModels);
+    let mut view = Scene3dView::new(std::sync::Arc::new(data));
+    view.camera.preset(ViewPreset::Top);
+    view.routes = ways();
+    is_over(&frame(&mut |ui| {
+        view.show(ui, &BTreeSet::new());
+    }));
+}

@@ -4,7 +4,7 @@
 use std::borrow::Cow;
 
 use ecad_draw::board::{BoardOptions, board_drawing_with};
-use ecad_draw::lettering::Typeface;
+use ecad_draw::lettering::{Fonts, Typeface};
 use ecad_draw::sheet::{SheetTheme, sheet_drawing, sheet_drawing_in};
 use ecad_draw::tess::resolve_fill;
 use ecad_draw::{DrawLayer, Drawing, Item, Prim};
@@ -194,7 +194,11 @@ pub(crate) fn board_shapes(
     let mono = (spec.mono_font)
         .filter(|_| cfg!(feature = "liberation-fonts"))
         .and_then(Typeface::parse);
-    board_drawing_with(board, options, mono.as_ref())
+    let fonts = Fonts {
+        mono: mono.as_ref(),
+        ..Fonts::default()
+    };
+    board_drawing_with(board, options, &fonts)
 }
 
 /// [`render_board`] with its colours, margin and labels on pads
