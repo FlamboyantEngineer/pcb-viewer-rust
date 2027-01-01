@@ -5,7 +5,7 @@ use std::sync::Arc;
 use ecad_field::cells::{CellTriangle, MAX_TRIANGLES};
 use ecad_field::geometry::{around, sub};
 use ecad_field::{
-    CellField, CellMesh, ColorScale, FieldError, Plane, Transform, V3, Volume, plane_box,
+    CellField, CellMesh, ColorScale, FieldError, FieldInfo, Plane, Transform, V3, Volume, plane_box,
 };
 
 use super::{
@@ -72,10 +72,16 @@ fn check(scene: &Scene3dData, field: &CellField, scale: &ColorScale) -> Result<(
     if scene.revision() != field.mesh().revision() {
         return Err(FieldError::Revision);
     }
-    if !scale.unit().is_empty() && scale.unit() != field.info().unit {
-        return Err(FieldError::Range);
+    check_unit(field.info(), scale)
+}
+
+/// A scale without a unit goes with any field, and one in another unit with none.
+pub(super) fn check_unit(info: &FieldInfo, scale: &ColorScale) -> Result<(), FieldError> {
+    if scale.unit().is_empty() || scale.unit() == info.unit {
+        Ok(())
+    } else {
+        Err(FieldError::Range)
     }
-    Ok(())
 }
 
 impl CellSurface {

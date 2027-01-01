@@ -115,6 +115,7 @@ Places are in the scene, in millimetres with Z up.
   The tag body equals the region and bit positions index `Connectivity::faces`.
   Exterior faces and cuts use local frames to retain thin elements far from scene zero.
   Scalar results reuse the host colour scale and count original visible samples once.
+  A scale with a unit needs that of the field.
   Geometry colours use the same modes as cuboids, with actual element edge lengths.
 - **50.8** Render the clipped polygons by interpolating the parent values at their
   corners over each display triangle. Preserve separate corners for separate traces.
