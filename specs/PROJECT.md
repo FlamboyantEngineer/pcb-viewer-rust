@@ -128,8 +128,10 @@ in `ecad_project::codes`.
   several times gives the designator of the use that is looked at.
 - **7.7** `place_signal` puts a probe (PV-SCH-7.5) where a signal of a circuit simulation is: `V(/out)` on the longest piece
   of wire of its net on the first sheet that has it, `I(Q1:C)` on a pin, by number, name or the node that the field
-  `Sim.Pins` gives it, and `P(R1)` on a part. Names match without regard to case, with `_` for brackets, and with the letter
-  that SPICE may have in front of a designator.
+  `Sim.Pins` gives it, and `P(R1)` on a part. A pin is one of the unit that the symbol shows on that sheet instance. Names match
+  without regard to case and with the letter that SPICE may have in front of a designator. A net is found by its own name
+  first, then by the one KiCad gives to ngspice: text markup is taken out, so `V_{OUT}` is `VOUT` and `~{CLK}` is `~CLK`, and
+  each of `% ( ) , [ ] < > ~`, a space and any other brace is `_`.
 
 ## PV-PRJ-8 Comparing designs
 

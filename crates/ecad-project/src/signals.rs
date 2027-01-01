@@ -2,7 +2,7 @@
 
 use ecad_model::Design;
 use ecad_model::geometry::Point;
-use ecad_model::schematic::{Sheet, SimProbe, SimProbeKind};
+use ecad_model::schematic::{Pin, SchSymbol, Sheet, SimProbe, SimProbeKind};
 
 use crate::{PinRef, Project, SchNet};
 
@@ -10,14 +10,14 @@ use crate::{PinRef, Project, SchNet};
 /// part. Returns the sheet instance with the probe. `None` for an expression, and for a name that the design does not
 /// have. `project` is the analysis of `design`.
 ///
-/// ngspice writes names in small letters and has `_` for brackets in names of nets; both spellings are found.
+/// ngspice writes names in small letters, and KiCad gives it `_` for brackets and some other signs in names of nets. A
+/// net is found by its own name first and by that spelling after it.
 pub fn place_signal(design: &Design, project: &Project, signal: &str) -> Option<(usize, SimProbe)> {
     let signal = signal.trim();
     let (kind, inner) = signal.strip_suffix(')')?.split_once('(')?;
     let (kind, (instance, position)) = match kind.to_ascii_uppercase().as_str() {
         "V" => {
-            let wanted = folded(inner);
-            let net = project.nets.iter().find(|n| folded(&n.name) == wanted)?;
+            let net = net_called(project, inner.trim())?;
             (SimProbeKind::Voltage, point_of_net(design, net)?)
         }
         "I" => {
@@ -39,15 +39,49 @@ pub fn place_signal(design: &Design, project: &Project, signal: &str) -> Option<
     Some((instance, probe))
 }
 
-fn folded(name: &str) -> String {
-    let plain = |c: char| {
-        if matches!(c, '(' | ')' | ' ' | '[' | ']' | '{' | '}') {
-            '_'
+/// The net with a name, or else the first whose name is the same but for case, or else in SPICE.
+fn net_called<'p>(project: &'p Project, name: &str) -> Option<&'p SchNet> {
+    let (small, spice) = (name.to_lowercase(), spice_name(name));
+    let rank = |net: &SchNet| {
+        if net.name == name {
+            Some(0)
+        } else if net.name.to_lowercase() == small {
+            Some(1)
         } else {
-            c
+            (spice_name(&net.name) == spice).then_some(2)
         }
     };
-    name.trim().to_lowercase().chars().map(plain).collect()
+    let nets = project.nets.iter();
+    let found = nets.filter_map(|net| Some((rank(net)?, net)));
+    found.min_by_key(|(rank, _)| *rank).map(|(_, net)| net)
+}
+
+/// A net name as ngspice gives it back: in small letters, without the braces of an overbar `~{}`, a subscript `_{}` and a
+/// superscript `^{}`, and with `_` for the signs that SPICE reads otherwise. The bar stays as such a sign.
+fn spice_name(name: &str) -> String {
+    let small = name.to_lowercase();
+    let mut out = String::new();
+    // For each open brace whether it belongs to the markup.
+    let mut open = Vec::new();
+    let mut chars = small.chars().peekable();
+    while let Some(c) = chars.next() {
+        match c {
+            '~' | '_' | '^' if chars.next_if_eq(&'{').is_some() => {
+                open.push(true);
+                if c == '~' {
+                    out.push('_');
+                }
+            }
+            '}' if open.pop() == Some(true) => {}
+            '{' => {
+                open.push(false);
+                out.push('_');
+            }
+            '}' | '%' | '(' | ')' | ',' | '[' | ']' | '<' | '>' | '~' | ' ' => out.push('_'),
+            _ => out.push(c),
+        }
+    }
+    out
 }
 
 fn sheet_of(design: &Design, instance: usize) -> Option<&Sheet> {
@@ -82,12 +116,22 @@ fn point_of_net(design: &Design, net: &SchNet) -> Option<(usize, Point)> {
 }
 
 fn pin_position(design: &Design, pin: PinRef) -> Option<Point> {
+    let instance = design.schematic.as_ref()?.instances.get(pin.instance)?;
     let symbol = sheet_of(design, pin.instance)?.symbols.get(pin.symbol)?;
-    Some(symbol.pins.get(pin.pin)?.position)
+    Some(symbol.pins_in(&instance.path).get(pin.pin)?.position)
+}
+
+/// A symbol on a sheet instance.
+#[derive(Clone, Copy)]
+struct Use<'d> {
+    instance: usize,
+    /// The path of the instance, which says what unit the symbol shows there.
+    path: &'d str,
+    symbol: &'d SchSymbol,
 }
 
 /// The use of each symbol with a designator. SPICE may have a letter in front of it, as in `XU1`.
-fn uses<'d>(design: &'d Design, part: &str) -> Vec<(usize, &'d ecad_model::schematic::SchSymbol)> {
+fn uses<'d>(design: &'d Design, part: &str) -> Vec<Use<'d>> {
     let Some(schematic) = &design.schematic else {
         return Vec::new();
     };
@@ -96,10 +140,17 @@ fn uses<'d>(design: &'d Design, part: &str) -> Vec<(usize, &'d ecad_model::schem
         let all = sheets.flat_map(|(i, instance)| {
             let sheet = schematic.sheets.get(instance.sheet);
             let symbols = sheet.into_iter().flat_map(|s| &s.symbols);
-            symbols.map(move |s| (i, instance.path.as_str(), s))
+            symbols.map(move |symbol| Use {
+                instance: i,
+                path: &instance.path,
+                symbol,
+            })
         });
-        let same = all.filter(|(_, path, s)| s.designator_in(path).eq_ignore_ascii_case(wanted));
-        same.map(|(i, _, s)| (i, s)).collect::<Vec<_>>()
+        let is_it = |u: &Use| {
+            let designator = u.symbol.designator_in(u.path);
+            designator.eq_ignore_ascii_case(wanted)
+        };
+        all.filter(is_it).collect::<Vec<_>>()
     };
     let part = part.trim();
     let found = named(part);
@@ -115,29 +166,31 @@ fn uses<'d>(design: &'d Design, part: &str) -> Vec<(usize, &'d ecad_model::schem
 fn point_of_pin(design: &Design, part: &str, pin: &str) -> Option<(usize, Point)> {
     let uses = uses(design, part);
     let pins = || {
-        uses.iter()
-            .flat_map(|(i, s)| s.pins.iter().map(move |p| (*i, *s, p)))
+        uses.iter().flat_map(|u| {
+            let pins = u.symbol.pins_in(u.path).iter();
+            pins.map(move |p| (u.instance, p))
+        })
     };
     if pin.is_empty() {
-        return pins().next().map(|(i, _, p)| (i, p.position));
+        return pins().next().map(|(i, p)| (i, p.position));
     }
     // `1=C 2=B 3=E`, the pins of a KiCad model.
-    let number = uses.iter().find_map(|(_, s)| {
-        let all = s.properties.get("Sim.Pins")?;
+    let number = uses.iter().find_map(|u| {
+        let all = u.symbol.properties.get("Sim.Pins")?;
         let mut pairs = all.split_whitespace().filter_map(|p| p.split_once('='));
         pairs
             .find(|(_, node)| node.eq_ignore_ascii_case(pin))
             .map(|(number, _)| number)
     });
-    let is = |p: &ecad_model::schematic::Pin| match number {
+    let is = |p: &Pin| match number {
         Some(number) => p.number == number,
         None => p.number.eq_ignore_ascii_case(pin) || p.name.eq_ignore_ascii_case(pin),
     };
-    let found = pins().find(|(_, _, p)| is(p)).or_else(|| pins().next());
-    found.map(|(i, _, p)| (i, p.position))
+    let found = pins().find(|(_, p)| is(p)).or_else(|| pins().next());
+    found.map(|(i, p)| (i, p.position))
 }
 
 fn point_of_part(design: &Design, part: &str) -> Option<(usize, Point)> {
     let found = uses(design, part);
-    found.first().map(|(i, s)| (*i, s.position))
+    found.first().map(|u| (u.instance, u.symbol.position))
 }
