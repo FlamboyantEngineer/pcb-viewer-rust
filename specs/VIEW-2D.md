@@ -162,7 +162,8 @@ The same schemes in the 3D view (PV-V3D-3.2):
   a pane without content takes no space. The origins of symbol and footprint are marked.
 - **5.2** Every pane has a title that a screen reader says. A symbol of several units shows one of them, named
   `Symbol, unit 1 of 2`, with the buttons `Previous unit` and `Next unit`. A model whose file
-  could not be loaded is named `3D model (file not loaded)`; of any other the triangles are told.
+  could not be loaded is named `3D model (file not loaded)`; of any other the triangles are told. What is written over
+  a drawing or a model is light or dark by the background there, not by the theme.
 - **5.3** `ItemEvents::pin` is a click in the symbol: the number of the pin, or none beside the pins. The host
   decides what is selected.
 - **5.4** All pins with a selected number are highlighted. When the selection changes, a unit that has one of
@@ -171,6 +172,8 @@ The same schemes in the 3D view (PV-V3D-3.2):
 - **5.5** `show_with` takes what a host adds: the pads of the selected pins, which are highlighted and come into
   view with them, controls in the panes of the symbol and the footprint, and a pane for a 3D model that the host keeps itself.
   That pane still has the title and the count of triangles of the whole model.
+- **5.6** The symbol and the footprint are fitted again when their pane changes its size, until a person or the host moves
+  the view (PV-V2D-1.2).
 
 ## PV-V2D-6 Measuring
 
