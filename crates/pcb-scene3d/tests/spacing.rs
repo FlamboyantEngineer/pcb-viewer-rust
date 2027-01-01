@@ -457,6 +457,46 @@ fn between_two_boards_there_is_air_and_no_surface() {
     );
 }
 
+/// PV-SPACE-3.2, 3.7
+#[test]
+fn copper_cut_at_the_edge_of_one_of_two_boards_has_creepage() {
+    for step in 0..30 {
+        let part = |i: u32| f64::from((step * i + 5) % 31) / 31.0;
+        let [x, y] = [100.0 * part(7), 100.0 * part(11)];
+        let [w, h] = [5.0 + 35.0 * part(13), 5.0 + 25.0 * part(17)];
+        let mut board = board();
+        board.outlines = vec![
+            rect(x, y, x + w, y + h),
+            rect(x + w + 2.0, y, x + 2.0 * w + 2.0, y + h),
+        ];
+        let (right, high) = (x + w, y + h);
+        // Over each of the four edges, with the other net 1 mm beside it.
+        let pairs = [
+            [
+                [x - 0.5, y + 1.0, x + 1.0, y + 2.0],
+                [x + 2.0, y + 1.0, x + 3.0, y + 2.0],
+            ],
+            [
+                [right - 1.0, y + 1.0, right + 0.5, y + 2.0],
+                [right - 3.0, y + 1.0, right - 2.0, y + 2.0],
+            ],
+            [
+                [x + 1.0, y - 0.5, x + 2.0, y + 1.0],
+                [x + 3.0, y + 0.5, x + 4.0, y + 1.5],
+            ],
+            [
+                [x + 1.0, high - 1.0, x + 2.0, high + 0.5],
+                [x + 3.0, high - 1.5, x + 4.0, high - 0.5],
+            ],
+        ];
+        for [own, other] in pairs {
+            board.zones = vec![copper(L, TOP, own), copper(N, TOP, other)];
+            let found = spacing(&board);
+            close(length(found.creepage.as_ref()), 1.0, 1e-5);
+        }
+    }
+}
+
 /// PV-SPACE-1.1, 2.2, 2.5
 #[test]
 fn what_is_missing_or_assumed_is_noted_and_unknown_nets_have_no_answer() {
