@@ -520,6 +520,78 @@ fn names_of_the_user_stay_when_copper_comes_and_goes() {
     );
 }
 
+/// PV-BOARD-11.7
+#[test]
+fn a_kicad_board_without_a_stack_names_its_new_copper_itself() {
+    let info = |layer, name: &str| LayerInfo::new(layer, name);
+    let mut board = Board {
+        copper_layer_count: 2,
+        layers: vec![
+            info(Layer::TOP_COPPER, "Top"),
+            info(Layer::BOTTOM_COPPER, "Bottom"),
+            info(Layer::SolderMask(Side::Top), "F.Mask"),
+        ],
+        ..Board::default()
+    };
+    let expected = ["Top", "In1.Cu", "In2.Cu", "Bottom"];
+    for coat in ["F.Mask", "F.Silkscreen"] {
+        if coat == "F.Silkscreen" {
+            board.layers[2] = info(Layer::Silkscreen(Side::Top), coat);
+        }
+        let mut stack = board.stack();
+        assert!(stack.assumed && stack.add_copper_pair());
+        assert_eq!(names(&stack, StackMaterial::Copper), expected, "{coat}");
+    }
+}
+
+/// PV-BOARD-11.4, PV-BOARD-11.7
+#[test]
+fn added_copper_gets_no_name_that_is_taken() {
+    let copper = StackMaterial::Copper;
+    let pairs = |names: &[&str], mask: &str, count: usize| {
+        let mut stack = named_board(names, mask, "Core");
+        for _ in 0..count {
+            assert!(stack.add_copper_pair());
+        }
+        stack
+    };
+    let other = pairs(&["F.Cu", "In2.Cu", "GND", "B.Cu"], "Mask", 1);
+    assert_eq!(
+        names(&other, copper),
+        ["F.Cu", "In2.Cu", "Inner 2", "In3.Cu", "GND", "B.Cu"]
+    );
+    // KiCad knows the layer by this name whatever the user calls another one.
+    let kicad = pairs(&["F.Cu", "in2.cu", "GND", "B.Cu"], "F.Mask", 1);
+    assert_eq!(names(&kicad, copper)[1..4], ["in2.cu", "In2.Cu", "In3.Cu"]);
+
+    let twice = pairs(&["T", "Inner 2", "gnd", "B"], "Mask", 2);
+    assert_eq!(
+        names(&twice, copper),
+        [
+            "T", "Inner 2", "Inner 3", "Inner 4", "Inner 5", "Inner 6", "gnd", "B"
+        ]
+    );
+    // Design rules refer to the names in a file, so these stay after it was saved.
+    let saved = pairs(&["T", "Inner 1", "Inner 2", "B"], "Mask", 1);
+    assert_eq!(
+        names(&saved, copper),
+        ["T", "Inner 1", "Inner 3", "Inner 4", "Inner 2", "B"]
+    );
+
+    // A name given by hand to a layer that has no number yet is not replaced.
+    let mut by_hand = named_board(&["T", "B"], "Mask", "Core");
+    let at = by_hand.copper()[1];
+    let entry = StackEntry {
+        name: "Inner 7".to_owned(),
+        material: copper,
+        ..StackEntry::default()
+    };
+    by_hand.layers.insert(at, StackLayer { was: None, entry });
+    by_hand.renumber();
+    by_hand.renumber();
+    assert_eq!(names(&by_hand, copper), ["T", "Inner 7", "B"]);
+}
+
 /// PV-BOARD-11.2
 #[test]
 fn an_assumed_stack_has_the_names_of_the_copper_layers() {

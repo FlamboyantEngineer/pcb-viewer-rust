@@ -44,12 +44,16 @@ impl Naming {
     }
 
     /// The naming that gave `layer` the name it has. A name of a user belongs to none. `Inner 1` in the source may be
-    /// one, so it counts for a layer that was added since only.
+    /// one, so it counts for a layer that was added since only, and there with any number: the one of its place can have
+    /// been taken.
     fn of(layer: &StackLayer) -> Option<Self> {
-        let place = layer.entry.layer?;
-        let known = [Self::Kicad, Self::Key, Self::Inner].into_iter();
-        let mut known = known.filter(|naming| *naming != Self::Inner || layer.was.is_none());
-        known.find(|naming| naming.name(place) == layer.entry.name)
+        let (place, name) = (layer.entry.layer?, &layer.entry.name);
+        let number = name.strip_prefix("Inner ");
+        if layer.was.is_none() && number.is_some_and(|n| n.parse::<usize>().is_ok()) {
+            return Some(Self::Inner);
+        }
+        let mut known = [Self::Kicad, Self::Key].into_iter();
+        known.find(|naming| naming.name(place) == *name)
     }
 }
 
@@ -66,13 +70,24 @@ impl Stackup {
         free.unwrap_or_else(|| word.to_owned())
     }
 
-    /// How a new copper layer is named: as the copper that is there, or as KiCad does on a board with its masks.
+    /// Whether the coats have names of KiCad, whose files have only these for the layers themselves.
+    fn has_kicad_coats(&self) -> bool {
+        let coats = [
+            "F.Mask",
+            "B.Mask",
+            "F.SilkS",
+            "B.SilkS",
+            "F.Silkscreen",
+            "B.Silkscreen",
+        ];
+        let mut names = self.layers.iter().map(|l| l.entry.name.as_str());
+        names.any(|name| coats.contains(&name))
+    }
+
+    /// How a new copper layer is named: as the copper that is there, or as KiCad does on a board with its coats.
     fn naming(&self) -> Naming {
-        let coats = ["F.Mask", "B.Mask", "F.SilkS", "B.SilkS"];
         let named = |naming| self.layers.iter().any(|l| Naming::of(l) == Some(naming));
-        if named(Naming::Kicad)
-            || (self.layers.iter()).any(|l| coats.contains(&l.entry.name.as_str()))
-        {
+        if self.has_kicad_coats() || named(Naming::Kicad) {
             Naming::Kicad
         } else if named(Naming::Key) {
             Naming::Key
@@ -83,32 +98,51 @@ impl Stackup {
 
     /// The name of the copper layer at `place` from the top.
     fn copper_name(&self, naming: Naming, place: usize, layer: Layer) -> String {
-        match naming {
-            Naming::Kicad | Naming::Key => naming.name(layer),
-            Naming::Inner => self.free_name("Inner", place),
+        let name = naming.name(layer);
+        let mut names = self.layers.iter().map(|l| &l.entry.name);
+        let is_free = !names.any(|other| same_material(other, &name));
+        // A KiCad board has the layer under this name whatever a user calls another one.
+        let is_fixed = naming == Naming::Kicad && self.has_kicad_coats();
+        if naming != Naming::Inner && (is_free || is_fixed) {
+            name
+        } else {
+            self.free_name("Inner", place)
         }
     }
 
     /// Gives the copper layers their numbers again, from the top, after one was added or removed. A name that only says
     /// the number, such as `In2.Cu`, follows. A name that a user chose stays.
     pub fn renumber(&mut self) {
+        self.number(None);
+    }
+
+    /// Numbers the copper, and names `new` and what follows its number.
+    fn number(&mut self, new: Option<(usize, Naming)>) {
         let copper = self.copper();
-        let mut follow = Vec::new();
-        for (place, &at) in copper.iter().enumerate() {
-            let new = copper_at(place, copper.len());
-            let layer = &mut self.layers[at];
-            if layer.entry.layer != Some(new)
-                && let Some(naming) = Naming::of(layer)
-            {
-                // The old names are free before the first new one is given.
-                layer.entry.name.clear();
-                follow.push((at, place, naming));
-            }
-            layer.entry.layer = Some(new);
+        let places = copper.iter().enumerate();
+        let places: Vec<_> = places
+            .map(|(place, &at)| (at, place, copper_at(place, copper.len())))
+            .collect();
+        let is_moved =
+            |&(at, _, layer): &(usize, usize, Layer)| self.layers[at].entry.layer != Some(layer);
+        if !places.iter().any(is_moved) {
+            return;
         }
-        for (at, place, naming) in follow {
-            let name = self.copper_name(naming, place, copper_at(place, copper.len()));
-            self.layers[at].entry.name = name;
+        let mut follow = Vec::new();
+        for (at, place, layer) in places {
+            let added = new.filter(|(new, _)| *new == at).map(|(_, naming)| naming);
+            let entry = &self.layers[at];
+            if let Some(naming) = added.or_else(|| Naming::of(entry)) {
+                follow.push((at, place, layer, naming));
+            }
+            self.layers[at].entry.layer = Some(layer);
+        }
+        // The old names are free before the first new one is given.
+        for (at, ..) in &follow {
+            self.layers[*at].entry.name.clear();
+        }
+        for (at, place, layer, naming) in follow {
+            self.layers[at].entry.name = self.copper_name(naming, place, layer);
         }
     }
 
@@ -168,13 +202,7 @@ impl Stackup {
             ..example
         };
         self.layers.insert(at, StackLayer { was: None, entry });
-        self.renumber();
-        if material == StackMaterial::Copper {
-            let copper = self.copper();
-            let place = copper.iter().position(|&i| i == at).unwrap_or_default();
-            let name = self.copper_name(naming, place, copper_at(place, copper.len()));
-            self.layers[at].entry.name = name;
-        }
+        self.number((material == StackMaterial::Copper).then_some((at, naming)));
     }
 
     /// Adds two copper layers around the middle of the board, each with a dielectric. The thickest dielectric there gets

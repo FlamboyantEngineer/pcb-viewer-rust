@@ -1024,10 +1024,9 @@ impl Board {
             }
         } else {
             let mut stack = Stackup::standard(self.copper_layers().len(), thickness);
-            // A writer takes the names for those the layers are to have.
+            // A writer takes the names for those the layers are to have, and those of the coats tell KiCad's boards.
             for StackLayer { entry, .. } in &mut stack.layers {
-                let copper = entry.layer.filter(|layer| layer.is_copper());
-                let mut infos = self.layers.iter().filter(|i| Some(i.layer) == copper);
+                let mut infos = self.layers.iter().filter(|i| Some(i.layer) == entry.layer);
                 if let Some(info) = infos.find(|i| !i.name.is_empty()) {
                     entry.name.clone_from(&info.name);
                 }
