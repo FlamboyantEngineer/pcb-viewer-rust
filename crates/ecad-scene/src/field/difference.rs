@@ -269,7 +269,7 @@ impl Difference {
                 continue;
             };
             let (x, y) = (&a.parts()[i], &b.parts()[j]);
-            // A surface that belongs to a mesh is shown while the instances are where they were.
+            // Triangles in coordinates of the scene are compared as they were when they were made.
             let stays = x.place.own().is_some() && x.place.on().is_some();
             if stays && a.arrangement() != b.arrangement() {
                 return Err(DifferenceError::Revision);
@@ -322,8 +322,12 @@ impl Difference {
         let layer = FieldLayer::new(scene, info.clone(), scale(1.0).map_err(usable)?);
         let mut layer = layer.arranged(a.arrangement());
         for (i, samples) in made {
-            let place = a.parts()[i].place.clone();
-            layer.add(Part { place, samples });
+            let Part { place, placed, .. } = a.parts()[i].clone();
+            layer.add(Part {
+                place,
+                samples,
+                placed,
+            });
         }
         let range = layer.stats().range(Mapping::Symmetric);
         if let Some((_, limit)) = range {
@@ -405,6 +409,8 @@ impl Difference {
             let on = |p: &&Part| p.place.own().is_none() && p.place.on() == probe.mesh;
             let parts = || layer.parts().iter();
             let part = parts().find(own).or_else(|| parts().find(on))?;
+            let moved = part.moved(scene).transpose().ok()?;
+            let part = moved.as_ref().unwrap_or(part);
             let mesh = match part.place.own() {
                 Some(mesh) => mesh,
                 None => scene.mesh(probe.mesh?)?,

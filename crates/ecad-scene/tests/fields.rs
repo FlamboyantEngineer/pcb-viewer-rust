@@ -9,7 +9,8 @@ use ecad_field::{
 };
 use ecad_scene::assembly::Pose;
 use ecad_scene::field::{
-    CellSurface, Difference, FieldLayer, FieldPlane, LayerPlaces, MarkChoice, SampleId, Sampler,
+    CellSurface, Difference, FieldLayer, FieldPlane, LayerPlaces, MarkChoice, ResultSurface,
+    SampleId, Sampler, SurfaceMesh, SurfaceSamples,
 };
 use ecad_scene::{MeshId, Scene3dData};
 use pcb_scene3d::mesh::Mesh;
@@ -284,6 +285,133 @@ fn a_body_as_large_as_its_cell_has_the_value_of_the_cell_on_all_sides() -> Resul
                 }
             }
         }
+    }
+    Ok(())
+}
+
+/// PV-ASM-1.4, PV-ASM-1.6, PV-FIELD-3.3: the value at a place of a board never becomes that of another
+/// place.
+#[test]
+fn values_go_along_with_their_board_and_triangles_of_a_host_wait() -> Result<(), Failure> {
+    let (board, _) = strip()?;
+    let mut scene = Scene3dData::default();
+    let start = Pose::at([2.0, 1.0, 5.0]);
+    scene.append(&board, &start.transform()?, 1, 0)?;
+    scene.append(&board, &Pose::at([60.0, 0.0, 0.0]).transform()?, 2, 10)?;
+    let [mesh, other] = [0, 1].map(|i| scene.meshes[i].id);
+    // The places of the first board by its own X, which is not that of the scene.
+    let own_x = |p: V3| (p[0] - 2.0) as f32;
+    let layer = || -> Result<FieldLayer, Failure> {
+        let scale = ColorScale::linear(0.0, 10.0)?;
+        Ok(FieldLayer::new(&scene, FieldInfo::default(), scale))
+    };
+    let plane = Plane::across([0.0, 0.0, 5.0 + TOP], [0.0, 0.0, 1.0])?;
+    let read = |p: V3| Reading::Value(own_x(p));
+    let grid = Grid2::over(&plane, [2.0, 1.0], [12.0, 5.0], [11, 5], read)?;
+    let mut on_grid = layer()?;
+    on_grid.on_grid(&scene, mesh, &Arc::new(grid), 0.1)?;
+    let mut on_vertices = layer()?;
+    let corners = scene.mesh(mesh).ok_or("no mesh")?.scene_points();
+    on_vertices.on_vertices(
+        &scene,
+        mesh,
+        Samples::new(corners.map(own_x).collect::<Vec<_>>()),
+    )?;
+    let sampler = Sampler::new(11, 1.0);
+    let ask = |points: &mut dyn ExactSizeIterator<Item = V3>| {
+        Samples::new(points.map(own_x).collect::<Vec<_>>())
+    };
+    let mut sampled = layer()?;
+    sampler.put(&mut sampled, &scene, [mesh, other], ask)?;
+    let surface = SurfaceMesh::divided(&scene, mesh, 1.0)?;
+    let mut divided = layer()?;
+    let values = Samples::new(surface.points().map(own_x).collect::<Vec<_>>());
+    divided.on(&scene, &surface, SurfaceSamples::Vertices(values))?;
+    let mut of_host = layer()?;
+    let triangles = ResultSurface {
+        name: "results",
+        positions: &[[2.0, 1.0, 5.8], [22.0, 1.0, 5.8], [2.0, 21.0, 5.8]],
+        indices: &[0, 1, 2],
+        transform: Transform::IDENTITY,
+        on: Some(mesh),
+    };
+    let seven = SurfaceSamples::Triangles(Samples::new(vec![7.0]));
+    of_host.on_surface(&scene, &triangles, seven)?;
+    let stated = Stated {
+        same_quantity: true,
+        registered: true,
+        frames: FrameMatch::ANY,
+    };
+    let zero = |layer: &FieldLayer| {
+        let layer = Arc::new(layer.clone());
+        Difference::new(&scene, &layer, &layer, stated, 0.0)
+    };
+    let zeros = [zero(&on_grid)?, zero(&divided)?];
+
+    let mut now = scene.clone();
+    let away = [
+        Pose::at([7.0, 1.0, 5.0]),
+        Pose {
+            position: [-30.0, 4.0, 9.0],
+            rotation: [20.0, 180.0, 75.0],
+        },
+        start,
+    ];
+    for pose in away {
+        now.set_instance_pose(1, pose)?;
+        let place = pose.transform()?;
+        let at = |x: f64| {
+            let on = [x, x + 0.01].map(|x| place.point([x, 2.0, TOP]));
+            (on, place.direction([0.0, 0.0, 1.0]))
+        };
+        for x in [0.5, 2.0, 7.0, 9.5] {
+            let (on, up) = at(x);
+            for layer in [&on_grid, &on_vertices, &sampled, &divided] {
+                let value = read_at(layer, &now, on, up)?.ok_or("no value")?;
+                assert!(
+                    (value - x as f32).abs() < 1e-3,
+                    "{value} at {x} in {pose:?}"
+                );
+            }
+            let value = read_at(&of_host, &now, on, up)?;
+            assert_eq!(value, (pose == start).then_some(7.0), "{pose:?}");
+        }
+        for (layer, zero) in [&on_grid, &divided].into_iter().zip(&zeros) {
+            let hottest = layer.hotspots(&now, Extreme::Highest, 1, 0.0)?;
+            let hottest = hottest.first().ok_or("no hot spot")?;
+            let own = place.inverse().point(hottest.world);
+            assert!((own[0] - 10.0).abs() < 1e-4, "{own:?}");
+            let both = zero.read(&now, hottest).ok_or("nothing there")?;
+            assert_eq!((both.a, both.b), (hottest.reading, hottest.reading));
+        }
+        // The board that stays has the values of its place all the time.
+        let on = [[62.0, 2.0, TOP], [62.1, 2.0, TOP]];
+        let value = read_at(&sampled, &now, on, [0.0, 0.0, 1.0])?;
+        assert_eq!(value, Some(60.0), "{pose:?}");
+    }
+    Ok(())
+}
+
+/// PV-FIELD-3.8: what a `Sampler` keeps of a body is where the body is when it is asked again.
+#[test]
+fn a_sampler_asks_for_the_places_of_a_body_that_moved() -> Result<(), Failure> {
+    let material = Material::from_srgb_f32("metal", [0.7; 4], 0.9, 0.3);
+    let block = Mesh::block("block", [0.0; 3], [10.0, 4.0, 2.0]);
+    let one = Scene3dData::from_meshes([(block, material)]);
+    let mut scene = Scene3dData::default();
+    scene.append(&one, &Transform::IDENTITY, 1, 0)?;
+    let body = scene.meshes.first().ok_or("no body")?.id;
+    let sampler = Sampler::new(11, 1.0);
+    for x in [0.0, 50.0, -20.0] {
+        scene.set_instance_pose(1, Pose::at([x, 0.0, 0.0]))?;
+        let info = FieldInfo::default();
+        let mut layer = FieldLayer::new(&scene, info, ColorScale::linear(0.0, 100.0)?);
+        sampler.put(&mut layer, &scene, [body], |points| {
+            Samples::new(points.map(|p| p[0] as f32).collect::<Vec<_>>())
+        })?;
+        let on = [[x + 3.3, 2.0, 2.0], [x + 3.4, 2.0, 2.0]];
+        let value = read_at(&layer, &scene, on, [0.0, 0.0, 1.0])?.ok_or("no value")?;
+        assert!((f64::from(value) - x - 3.3).abs() < 1e-3, "{value} at {x}");
     }
     Ok(())
 }

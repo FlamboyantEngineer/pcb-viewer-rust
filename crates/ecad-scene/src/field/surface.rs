@@ -8,7 +8,9 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use ecad_field::geometry::{length, sub};
 use ecad_field::{FieldError, Transform, V3};
 
+use super::layer::{Placed, after};
 use crate::scene3d::data::place_key;
+use crate::scene3d::instance::exact;
 use crate::scene3d::{CpuMesh, MeshId, Scene3dData};
 
 /// Most triangles of one surface.
@@ -103,6 +105,10 @@ pub struct SurfaceMesh {
     /// The mesh of the scene it belongs to.
     pub(super) on: Option<MeshId>,
     pub(super) revision: u64,
+    /// Where its instance was.
+    placed: Placed,
+    /// Whether it is the surface of a mesh of the scene, and whether some triangle was larger than the step.
+    pub(super) divides: bool,
     divided: bool,
 }
 
@@ -124,6 +130,8 @@ impl SurfaceMesh {
             mesh: Arc::new(surface.mesh()?),
             on: surface.on,
             revision: scene.revision(),
+            placed: Placed::of(scene, surface.on),
+            divides: false,
             divided: false,
         })
     }
@@ -149,28 +157,41 @@ impl SurfaceMesh {
         if !points.scene.as_flattened().iter().all(|v| v.is_finite()) {
             return Err(FieldError::Transform);
         }
-        let mut open: Vec<[u32; 3]> = (from.indices.as_chunks::<3>().0.iter())
+        let all: Vec<[u32; 3]> = (from.indices.as_chunks::<3>().0.iter())
             .filter_map(|t| {
                 let [a, b, c] = t.map(|i| corners.get(i as usize).copied());
                 Some([a?, b?, c?])
             })
             .collect();
-        let before = open.len();
-        let mut done = Vec::with_capacity(before * 3);
-        while let Some(triangle) = open.pop() {
-            if done.len() / 3 + open.len() >= MOST {
-                return Err(FieldError::Size);
-            }
-            points.divide(triangle, step, &mut open, &mut done);
-        }
-        let divided = done.len() / 3 != before;
-        let made = CpuMesh::plain(own_id(), &from.name, &points.own, &done, from.transform);
+        let divided = all.iter().any(|t| points.longest(*t, step).is_some());
+        let done = if divided {
+            points.divided(&all, step)?
+        } else {
+            all
+        };
+        let done = done.as_flattened();
+        let made = CpuMesh::plain(own_id(), &from.name, &points.own, done, from.transform);
         Ok(Self {
             mesh: Arc::new(made),
             on: Some(mesh),
             revision: scene.revision(),
+            placed: Placed::of(scene, Some(mesh)),
+            divides: true,
             divided,
         })
+    }
+
+    /// The same triangles where the instance of its mesh is now. They keep their lists.
+    pub(super) fn in_scene(&self, scene: &Scene3dData) -> Self {
+        let mut here = self.clone();
+        if let Some(travel) = self.placed.travel(scene) {
+            let mut mesh = CpuMesh::clone(&self.mesh);
+            mesh.transform = after(&travel, &mesh.transform);
+            mesh.bounds = exact(&mesh, &mesh.transform);
+            here.mesh = Arc::new(mesh);
+            here.placed = Placed::of(scene, self.on);
+        }
+        here
     }
 
     /// The mesh of the scene it belongs to.
@@ -184,7 +205,8 @@ impl SurfaceMesh {
         self.divided
     }
 
-    /// The points to give values for, in the scene and in the order of the samples.
+    /// The points to give values for, in the scene as it was when this was made and in the order of the
+    /// samples.
     pub fn points(&self) -> impl ExactSizeIterator<Item = V3> {
         self.mesh.scene_points()
     }
@@ -216,39 +238,117 @@ impl Points {
         })
     }
 
-    /// The point in the middle of an edge that is longer than the step. It depends on the edge alone,
-    /// so both triangles beside it get the same.
-    fn middle(&mut self, a: u32, b: u32, step: f64) -> Option<u32> {
-        let [from, to] = [a, b].map(|i| self.scene[i as usize]);
-        if length(sub(from, to)) <= step {
-            return None;
-        }
+    /// The point in the middle of an edge. It depends on the edge alone, so both triangles beside it
+    /// get the same. `None` when single precision does not tell it from the ends.
+    fn middle(&mut self, a: u32, b: u32) -> Option<u32> {
         let [from, to] = [a, b].map(|i| self.own[i as usize]);
         let middle = self.at([0, 1, 2].map(|k| f32::midpoint(from[k], to[k])));
-        // Closer than single precision tells apart.
         (middle != a && middle != b).then_some(middle)
     }
 
-    fn divide(
-        &mut self,
-        [a, b, c]: [u32; 3],
-        step: f64,
-        open: &mut Vec<[u32; 3]>,
-        done: &mut Vec<u32>,
-    ) {
-        let halves = [(a, b), (b, c), (c, a)].map(|(p, q)| self.middle(p, q, step));
-        match halves {
-            [None, None, None] => done.extend([a, b, c]),
-            [Some(ab), Some(bc), Some(ca)] => {
-                open.extend([[a, ab, ca], [ab, b, bc], [ca, bc, c], [ab, bc, ca]]);
+    /// The longest edge of a triangle that is longer than the step, and the corner across from it.
+    fn longest(&self, [a, b, c]: [u32; 3], step: f64) -> Option<[u32; 3]> {
+        let edges = [[a, b, c], [b, c, a], [c, a, b]].map(|edge| {
+            let [p, q] = [edge[0], edge[1]].map(|i| self.scene[i as usize]);
+            (length(sub(p, q)), edge)
+        });
+        let long = edges.into_iter().filter(|(length, _)| *length > step);
+        long.max_by(|x, y| x.0.total_cmp(&y.0))
+            .map(|(_, edge)| edge)
+    }
+
+    /// The triangles cut along a raster, and then halved where an edge is still longer than the step.
+    ///
+    /// A raster gives a long, thin triangle as many pieces as it is steps long. Halving it from the start
+    /// gives up to the square of that. What lies flat along two axes of its frame needs no halving after
+    /// it. Where an edge is cut follows from the edge alone in both, so there is no gap beside it.
+    fn divided(&mut self, all: &[[u32; 3]], step: f64) -> Result<Vec<[u32; 3]>, FieldError> {
+        // A square of this side has a diagonal just under the step.
+        let sides = self.place.axes().map(|axis| 0.7 * step / length(axis));
+        let mut done = Vec::with_capacity(all.len() * 3);
+        let mut pieces = Vec::new();
+        let mut open = Vec::new();
+        for triangle in all {
+            pieces.push((triangle.to_vec(), 0));
+            while let Some((piece, axis)) = pieces.pop() {
+                if let Some(side) = sides.get(axis) {
+                    let most = MOST.saturating_sub(done.len() + pieces.len());
+                    self.cut(piece, axis, *side, most, &mut pieces)?;
+                    continue;
+                }
+                let fan = piece[1..].windows(2).map(|w| [piece[0], w[0], w[1]]);
+                // Rounding can put a cut on a corner.
+                open.extend(fan.filter(|[a, b, c]| a != b && b != c && c != a));
+                while let Some(part) = open.pop() {
+                    if done.len() + open.len() >= MOST {
+                        return Err(FieldError::Size);
+                    }
+                    let halves = self.longest(part, step).and_then(|[from, to, across]| {
+                        let middle = self.middle(from, to)?;
+                        Some([[from, middle, across], [middle, to, across]])
+                    });
+                    match halves {
+                        Some(halves) => open.extend(halves),
+                        None => done.push(part),
+                    }
+                }
             }
-            [Some(ab), None, None] => open.extend([[a, ab, c], [ab, b, c]]),
-            [None, Some(bc), None] => open.extend([[b, bc, a], [bc, c, a]]),
-            [None, None, Some(ca)] => open.extend([[c, ca, b], [ca, a, b]]),
-            [Some(ab), Some(bc), None] => open.extend([[ab, b, bc], [a, ab, bc], [a, bc, c]]),
-            [None, Some(bc), Some(ca)] => open.extend([[bc, c, ca], [b, bc, ca], [b, ca, a]]),
-            [Some(ab), None, Some(ca)] => open.extend([[ca, a, ab], [c, ca, ab], [c, ab, b]]),
         }
+        Ok(done)
+    }
+
+    /// Cuts a convex piece at each multiple of `side` along an axis of the frame, into no more than `most`.
+    /// The pieces are to be cut along the next axis.
+    fn cut(
+        &mut self,
+        mut piece: Vec<u32>,
+        axis: usize,
+        side: f64,
+        most: usize,
+        pieces: &mut Vec<(Vec<u32>, usize)>,
+    ) -> Result<(), FieldError> {
+        let along = |points: &Self, i: u32| points.own[i as usize][axis];
+        let ends = piece.iter().map(|i| along(self, *i));
+        let (mut low, high) = ends.fold((f32::INFINITY, f32::NEG_INFINITY), |(low, high), v| {
+            (low.min(v), high.max(v))
+        });
+        let [first, last] = [low, high].map(|v| (f64::from(v) / side).floor());
+        if last - first >= most as f64 {
+            return Err(FieldError::Size);
+        }
+        for i in 1..=(last - first) as usize {
+            let at = ((first + i as f64) * side) as f32;
+            if !(low < at && at < high) {
+                continue;
+            }
+            let (mut below, mut above) = (Vec::new(), Vec::new());
+            let mut from = piece[piece.len() - 1];
+            for &to in &piece {
+                let [a, b] = [from, to].map(|i| along(self, i));
+                if a < at && at < b || b < at && at < a {
+                    // From the lower end, whichever way round the piece goes.
+                    let (p, q) = if a < b { (from, to) } else { (to, from) };
+                    let [p, q] = [p, q].map(|i| self.own[i as usize].map(f64::from));
+                    let share = (f64::from(at) - p[axis]) / (q[axis] - p[axis]);
+                    let mut there = [0, 1, 2].map(|k| (p[k] + share * (q[k] - p[k])) as f32);
+                    there[axis] = at;
+                    let there = self.at(there);
+                    below.push(there);
+                    above.push(there);
+                }
+                if b <= at {
+                    below.push(to);
+                }
+                if b >= at {
+                    above.push(to);
+                }
+                from = to;
+            }
+            pieces.push((below, axis + 1));
+            (piece, low) = (above, at);
+        }
+        pieces.push((piece, axis + 1));
+        Ok(())
     }
 }
 
@@ -257,6 +357,63 @@ mod tests {
     use super::*;
     use crate::field::{FieldLayer, SurfaceSamples};
     use ecad_field::{ColorScale, FieldInfo, Samples};
+
+    /// PV-FIELD-3.6: between many holes the faces of a board are long, thin triangles.
+    #[test]
+    fn a_drilled_plate_is_divided_by_its_area_and_its_edges_and_has_no_gaps() {
+        use ecad_field::geometry::cross;
+        use pcb_scene3d::Material;
+        use pcb_scene3d::mesh::{Mesh, circle};
+        let square = [[-50.0, -50.0], [50.0, -50.0], [50.0, 50.0], [-50.0, 50.0]];
+        let mut rings = vec![square.to_vec()];
+        for i in 0..400 {
+            let at = [i % 20, i / 20].map(|k| f64::from(k) * 5.0 - 47.3);
+            rings.push(circle(at, 1.2, 24));
+        }
+        let mut plate = Mesh::new("plate", 0);
+        plate.prism(&rings, -0.8, 0.8);
+        let material = Material::from_srgb_f32("m", [0.5; 4], 0.5, 0.5);
+        let one = Scene3dData::from_meshes([(plate, material)]);
+        let pose = crate::assembly::Pose {
+            position: [5.0, 6.0, 7.0],
+            rotation: [30.0, 40.0, 50.0],
+        };
+        let mut turned = Scene3dData::default();
+        (turned.append(&one, &pose.transform().unwrap(), 1, 0)).unwrap();
+        for (scene, step) in [(&one, 1.0), (&turned, 2.0)] {
+            let surface = SurfaceMesh::divided(scene, scene.meshes[0].id, step).unwrap();
+            let size = |mesh: &CpuMesh| {
+                let (mut area, mut edges) = (0.0, Vec::new());
+                let corners = (0..mesh.indices.len() / 3).filter_map(|i| mesh.triangle(i));
+                for [a, b, c] in corners {
+                    area += length(cross(sub(b, a), sub(c, a))) / 2.0;
+                    edges.extend([[a, b], [b, c], [c, a]]);
+                }
+                (area, edges)
+            };
+            let (whole, before) = size(&scene.meshes[0]);
+            let (area, edges) = size(&surface.mesh);
+            assert!((area - whole).abs() < 1e-3 * whole, "{area} of {whole}");
+            let long = |[a, b]: &[V3; 2]| length(sub(*a, *b));
+            assert!(edges.iter().all(|e| long(e) < step * 1.000_01));
+            let around: f64 = before.iter().map(long).sum();
+            let most = 2.5 * (area / (step * step) + around / step + before.len() as f64 / 3.0);
+            let count = edges.len() / 3;
+            assert!((count as f64) < most, "{count} triangles, not {most:.0}");
+
+            // Each edge has a triangle on the other side of it, which runs the other way.
+            let mut open: HashMap<[[u32; 3]; 2], i32> = HashMap::new();
+            for [a, b] in edges
+                .iter()
+                .map(|e| e.map(|p| place_key(p.map(|v| v as f32))))
+            {
+                assert_ne!(a, b);
+                let (key, way) = if a < b { ([a, b], 1) } else { ([b, a], -1) };
+                *open.entry(key).or_default() += way;
+            }
+            assert_eq!(open.values().filter(|n| **n != 0).count(), 0);
+        }
+    }
 
     /// PV-FIELD-3.4
     #[test]

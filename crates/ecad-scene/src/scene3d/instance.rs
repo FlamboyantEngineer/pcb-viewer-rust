@@ -150,7 +150,7 @@ pub fn joined<'a>(boxes: impl IntoIterator<Item = &'a Box3>) -> Box3 {
 }
 
 /// The box around a box that a transform turned.
-fn turned(b: &Box3, by: &[f32; 16]) -> Box3 {
+pub fn turned(b: &Box3, by: &[f32; 16]) -> Box3 {
     let mut out = EMPTY_BOX;
     if b.0[0] > b.1[0] {
         return out;
@@ -190,7 +190,7 @@ pub fn extent((low, high): &Box3, along: V3) -> [f64; 2] {
 }
 
 /// The box around the vertices.
-pub(super) fn exact(mesh: &CpuMesh, by: &[f32; 16]) -> Box3 {
+pub fn exact(mesh: &CpuMesh, by: &[f32; 16]) -> Box3 {
     let mut out = EMPTY_BOX;
     for p in mesh.positions() {
         grow(&mut out, apply(by, p));

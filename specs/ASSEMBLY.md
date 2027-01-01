@@ -27,10 +27,13 @@ window, and `edit.rs`, `align.rs`, `hover.rs` and `gizmo.rs` in `crates/ecad-egu
   Matrices that scale, shear or mirror have no pose.
 - **1.4** A move uploads nothing and reads no mesh again. The transforms, boxes, picking and highlights of
   the instance follow, the revision of the scene stays (PV-V3D-2.10), and values on its surfaces go along.
+  A grid that was put on a mesh (`on_grid`) and a divided surface (`SurfaceMesh::divided`) move with it, and so does all that
+  a `Sampler` put on it: picture, probe and profile have the value that the place of the board had before.
 - **1.5** The meshes that a scene had before anything was added are instance 0. It is at the origin and
   cannot be moved (`Fixed`). Start from an empty scene to move every board. An instance that was added
   with a scale cannot be moved either (`NotRigid`). Both can be selected, and instance 0 can be aligned with.
-- **1.6** Arrows, lines, marks, probes and planes with values that were made in coordinates of the scene are
+- **1.6** Arrows, lines, marks, probes, planes with values and triangles of a host or of cells on a mesh
+  (`SurfaceMesh::new`, `CellSurface`) that were made in coordinates of the scene are
   not shown while the instances are arranged differently than when they were made. They come back when the
   arrangement does, so also after an undo, whatever matrix the instance was added with. A pin on a surface goes along with it.
 

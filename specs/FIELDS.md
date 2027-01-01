@@ -114,7 +114,8 @@ modules in those files, and `field-viewer --verify` for the pixels.
 - **3.2** Samples belong to a mesh by its `MeshId`, never by its place in a list, its size or its
   position.
 - **3.3** `on_vertices` mixes over each triangle, `on_triangles` and `on_cells` give flat colours,
-  `on_grid` reads a grid at each point no farther than `reach` from it.
+  `on_grid` reads a grid at each point no farther than `reach` from it. The grid goes along with the instance of the
+  mesh (PV-ASM-1.4).
 - **3.4** `SurfaceMesh::new` takes a mesh of the host with its own triangles and a transform. With `on` it
   is shown and hidden with that mesh. It is made once: layers that put samples `on` it share its
   triangles. `on_surface` does both for a surface that is used once.
@@ -122,12 +123,15 @@ modules in those files, and `field-viewer --verify` for the pixels.
   its index, time, frequency and phase.
 - **3.6** `SurfaceMesh::divided` divides the large triangles of a body until no edge is longer than a step, so
   that `on` can give every side values of its own. Triangles beside each other are divided at the
-  same points. It is made once and shared by the layers of all frames.
+  same points. Long, thin triangles, as between the holes of a board, get pieces by their length and not by its square: the
+  number stays within a few times area / step² + length of all edges / step. More than 4 million are refused (`Size`).
+  It is made once and shared by the layers of all frames. It goes along with the
+  instance of its mesh (PV-ASM-1.4).
 - **3.7** `FieldLayer::turned` gives the layer of a `Cycle` at the phase of another frame, with the same
   scale. Samples that are not of a cycle and a frame without a phase are refused.
 - **3.8** `Sampler` takes a function to any meshes: a grid for what lies flat in the board, shared by all
   layers at one height and by a copper layer with its coating, however near the next copper layer is, a divided surface for other large triangles, and else the vertices. It keeps the
-  divided surfaces while the scene has the same revision. A mesh without points does not count for the size of a grid.
+  divided surfaces while the scene has the same revision, and asks for values where they are then. A mesh without points does not count for the size of a grid.
 - **3.9** `FieldLayer::stats` reads the samples at the first call only. Clones and the same layer in other
   colours share the counts, and samples that are added are counted at the next call.
 - **3.10** Layers, planes and `Difference` are in `ecad-scene`, which needs no user interface: a program
