@@ -4,15 +4,16 @@
 use std::sync::Arc;
 
 use ecad_field::{
-    ColorScale, Extreme, FieldInfo, FrameMatch, Grid2, Plane, Reading, Samples, Spacing, Stated,
-    Validity,
+    CellMesh, ColorScale, Cuboid, Extreme, FieldInfo, FrameMatch, Grid2, Plane, Reading, Samples,
+    Spacing, Stated, Transform, V3, Validity,
 };
+use ecad_scene::assembly::Pose;
 use ecad_scene::field::{
-    Difference, FieldLayer, FieldPlane, LayerPlaces, MarkChoice, SampleId, Sampler,
+    CellSurface, Difference, FieldLayer, FieldPlane, LayerPlaces, MarkChoice, SampleId, Sampler,
 };
 use ecad_scene::{MeshId, Scene3dData};
-use pcb_scene3d::Scene;
 use pcb_scene3d::mesh::Mesh;
+use pcb_scene3d::{Material, Scene};
 
 type Failure = Box<dyn std::error::Error>;
 
@@ -195,7 +196,7 @@ fn copper_layers_that_nearly_touch_have_the_values_of_their_own_heights() -> Res
     let body = scene.meshes.last_mut().ok_or("no body")?;
     body.surface = ecad_scene::Surface::Laminate;
     for lift in [0.0, 30.0] {
-        let there = ecad_scene::assembly::Pose::at([0.0, 0.0, lift]).transform()?;
+        let there = Pose::at([0.0, 0.0, lift]).transform()?;
         let scene = Scene3dData::assembled([(3, &scene, there)])?;
         // The lowest and the highest point of each question, for two meshes in one layer of values.
         let asked = |second: usize| {
@@ -216,6 +217,73 @@ fn copper_layers_that_nearly_touch_have_the_values_of_their_own_heights() -> Res
         assert_eq!(asked(2)?, [top, [-30, -30]]);
         assert_eq!(asked(3)?, [top, [-50, -50]]);
         assert_eq!(asked(4)?, [top, [-50, 50]], "the body has both faces");
+    }
+    Ok(())
+}
+
+/// What a layer says at a point of a surface that looks along `normal`.
+fn read_at(
+    layer: &FieldLayer,
+    scene: &Scene3dData,
+    [at, beside]: [V3; 2],
+    normal: V3,
+) -> Result<Option<f32>, Failure> {
+    let path = [at, beside];
+    let along = layer.profile(scene, None, &path, Spacing::Count(2), normal, 1e-3)?;
+    Ok(along.points.first().ok_or("no point")?.reading().value())
+}
+
+/// PV-FIELD-1.12: single precision puts the sides of these blocks outside of cells of the same size.
+#[test]
+fn a_body_as_large_as_its_cell_has_the_value_of_the_cell_on_all_sides() -> Result<(), Failure> {
+    let material = Material::from_srgb_f32("metal", [0.7; 4], 0.9, 0.3);
+    let info = FieldInfo {
+        id: "t".into(),
+        name: "T".into(),
+        unit: "K".into(),
+        ..FieldInfo::default()
+    };
+    let turned = Pose {
+        position: [31.0, -7.0, 12.0],
+        rotation: [20.0, -50.0, 70.0],
+    };
+    for size in [[10.0, 8.0, 1.6], [20.2, 10.4, 0.79], [4.0, 2.0, 1.0]] {
+        let half = size.map(|v| v / 2.0);
+        let block = Mesh::block("block", half.map(|v| -v), half);
+        let one = Scene3dData::from_meshes([(block, material.clone())]);
+        for pose in [Pose::default(), turned] {
+            let place = pose.transform()?;
+            let mut scene = Scene3dData::default();
+            scene.append(&one, &place, 1, 0)?;
+            let axes = Transform::IDENTITY.axes().map(|a| place.direction(a));
+            let cell = |z: f64, height: f64| Cuboid {
+                center_mm: place.point([0.0, 0.0, z]),
+                axes,
+                size_mm: [size[0], size[1], height],
+            };
+            // The block, and the air over it.
+            let cells = vec![cell(0.0, size[2]), cell(half[2] + 1.5, 3.0)];
+            let cells = CellMesh::new(scene.revision(), cells)?;
+            let values = Samples::new(vec![90.0, 25.0]);
+            let field = cells.field(scene.revision(), info.clone(), values)?;
+            let block = scene.meshes.first().ok_or("no block")?.id;
+            let surface = CellSurface::new(&scene, &cells, [block])?;
+            let layer = surface.layer(&scene, &field, ColorScale::linear(0.0, 100.0)?)?;
+            for axis in 0..3 {
+                for side in [-1.0, 1.0] {
+                    let on = |share: f64| {
+                        let mut p = half.map(|v| v * share);
+                        p[axis] = side * half[axis];
+                        place.point(p)
+                    };
+                    let mut normal = [0.0; 3];
+                    normal[axis] = side;
+                    let normal = place.direction(normal);
+                    let value = read_at(&layer, &scene, [on(0.3), on(0.31)], normal)?;
+                    assert_eq!(value, Some(90.0), "{size:?}, axis {axis}, side {side}");
+                }
+            }
+        }
     }
     Ok(())
 }

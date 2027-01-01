@@ -48,6 +48,9 @@ modules in those files, and `field-viewer --verify` for the pixels.
   scene zero. The original cell ID on each triangle selects its displayed
   value and its probe reading, including partial contacts. Holes have no triangles. The
   surface retains its registration and may be reused for another frame of that mesh.
+  A surface on the side of a cell belongs to it, also where single precision puts the corners of the mesh a little
+  outside: by up to 5 parts in 10 million of its largest coordinate, and by no more than an eighth of the thinnest side of the
+  cell. Where two cells have that side, the lowest ID owns it. A section has no such allowance.
   A changed revision or placement prevents reuse. Clipping is bounded to 1,048,576 output
   triangles per surface or section and 16,777,216 clipping operations per mesh. A part of a face
   is clipped only by the cells whose boxes meet it, so a contact of one large and many small cells
