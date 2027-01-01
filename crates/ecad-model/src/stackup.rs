@@ -23,6 +23,16 @@ use crate::board::{Board, Plating, Via, ViaProtection};
 use crate::geometry::{Color, Coord};
 use crate::layer::{Layer, LayerSpan, Side, StackEntry, StackMaterial};
 
+/// The sum of some thicknesses, bounded by [`Coord`]: a file can give one near the end of that range.
+#[cfg(feature = "statistics")]
+pub(crate) fn total_thickness(thicknesses: impl IntoIterator<Item = Coord>) -> Coord {
+    bounded(thicknesses.into_iter().map(i128::from).sum())
+}
+
+fn bounded(sum: i128) -> Coord {
+    sum.clamp(i128::from(Coord::MIN), i128::from(Coord::MAX)) as Coord
+}
+
 /// How a dielectric layer comes to the press.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 #[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
@@ -453,23 +463,30 @@ fn finish_name(text: &str) -> Option<&'static str> {
         "nonleaded",
         "withoutlead",
     ];
-    let is_lead_free = is_part(&no_lead) || has(&["lf", "rohs", "sac", "sac305", "sncu", "sn100c"]);
+    let lead_free_alloy = has(&["sac", "sac305", "sncu", "sn100c"]);
+    let is_lead_free = lead_free_alloy || is_part(&no_lead) || has(&["lf", "rohs"]);
     let has_lead = !is_lead_free && has(&["lead", "leaded", "pb", "snpb", "pbsn"]);
     let has_tin = has(&["tin", "sn"]);
     let is_levelled = is_part(&["hasl", "hotair"]) || has(&["hal"]);
-    let is_solder = is_levelled || is_lead_free || has_lead;
+    let immersion_tin = has_tin && has(&["immersion"]) && !is_levelled && !has_lead;
+    let hard_gold = is_part(&["hardgold", "hardau"]);
+    let silver = has(&["silver", "imag"]);
+    let osp = has(&["osp"]) || is_part(&["organicsolderability"]);
+    // Any finish can be called free of lead. Alone the words stand for solder.
+    let is_other = palladium || immersion_gold || hard_gold || silver || immersion_tin || osp;
+    let is_solder = is_levelled || has_lead || lead_free_alloy || (is_lead_free && !is_other);
     let found = [
         (palladium, "ENEPIG"),
         (immersion_gold && !palladium, "ENIG"),
-        (is_part(&["hardgold", "hardau"]), "Hard gold"),
-        (has(&["silver", "imag"]), "Immersion silver"),
-        (has_tin && !is_solder, "Immersion tin"),
+        (hard_gold, "Hard gold"),
+        (silver, "Immersion silver"),
+        (immersion_tin || has_tin && !is_solder, "Immersion tin"),
         (
             is_solder && (is_lead_free || has_tin && !has_lead),
             "Lead-free HASL",
         ),
         (is_solder && !is_lead_free && (has_lead || !has_tin), "HASL"),
-        (has(&["osp"]) || is_part(&["organicsolderability"]), "OSP"),
+        (osp, "OSP"),
     ];
     let mut named = found
         .into_iter()
@@ -903,8 +920,7 @@ impl Stackup {
 
     /// The finished thickness, counted as [`Board::thickness`] and bounded by [`Coord`].
     pub fn thickness(&self) -> Coord {
-        self.total_thickness()
-            .clamp(i128::from(Coord::MIN), i128::from(Coord::MAX)) as Coord
+        bounded(self.total_thickness())
     }
 
     // An edit can add layers and thin another one by the same amount. Keep
@@ -925,14 +941,6 @@ impl Stackup {
     fn copper_indices(&self) -> impl DoubleEndedIterator<Item = usize> {
         (0..self.layers.len())
             .filter(move |&i| self.layers[i].entry.material == StackMaterial::Copper)
-    }
-
-    /// Gives the copper layers their numbers again, from the top, after one was added or removed.
-    pub fn renumber(&mut self) {
-        let copper = self.copper();
-        for (n, &i) in copper.iter().enumerate() {
-            self.layers[i].entry.layer = Some(copper_at(n, copper.len()));
-        }
     }
 
     /// The first and last copper layer, by index.
@@ -1015,7 +1023,15 @@ impl Board {
                 ..Stackup::default()
             }
         } else {
-            Stackup::standard(self.copper_layers().len(), thickness)
+            let mut stack = Stackup::standard(self.copper_layers().len(), thickness);
+            // A writer takes the names for those the layers are to have, and those of the coats tell KiCad's boards.
+            for StackLayer { entry, .. } in &mut stack.layers {
+                let mut infos = self.layers.iter().filter(|i| Some(i.layer) == entry.layer);
+                if let Some(info) = infos.find(|i| !i.name.is_empty()) {
+                    entry.name.clone_from(&info.name);
+                }
+            }
+            stack
         };
         stack.finish = self.finish_layers.clone();
         // KiCad writes `None` for bare copper.
@@ -1170,6 +1186,12 @@ mod tests {
             );
         }
         assert_eq!(SurfaceFinish::default().nominal_thickness(), None);
+        // Tin and lead-free solder have one density and not one thickness.
+        let tin = SurfaceFinish {
+            name: "Immersion tin, lead-free".to_owned(),
+            ..SurfaceFinish::default()
+        };
+        assert_eq!(tin.nominal_thickness(), Some(1_200));
     }
 
     /// PV-BOARD-11.14
@@ -1198,6 +1220,15 @@ mod tests {
             ("LF HASL", "", Some(7.3)),
             ("Pb-free HASL", "PbSn", Some(7.3)),
             ("HT_OSP", "", Some(1.3)),
+            ("Lead free", "", Some(7.3)),
+            ("Tin, lead-free", "", Some(7.3)),
+            ("SAC305", "", Some(7.3)),
+            // Free of lead says nothing about a finish that is not solder.
+            ("ENIG (RoHS)", "", Some(8.1)),
+            ("ENEPIG (Pb-free)", "", Some(8.2)),
+            ("Hard gold RoHS", "", Some(11.0)),
+            ("Immersion silver, Pb-free", "", Some(10.5)),
+            ("OSP lead free", "", Some(1.3)),
             ("", "PbSn", Some(8.4)),
             ("Surface finish", "ENIG", Some(8.1)),
             // Several finishes, one that has no figure, and words that only look like a finish.

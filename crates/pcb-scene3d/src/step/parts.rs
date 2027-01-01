@@ -111,8 +111,9 @@ pub(super) fn list(bytes: &[u8]) -> Result<Vec<StepPart>, ModelError> {
         }
         solids += 1;
         bodies.insert(solid.unwrap_or(shell.id), out.len());
-        let name = index.name_of_shell(shell.id);
+        let name = index.name_of_shell(shell.id)?;
         for (k, group) in features(index, &shell.faces).iter().enumerate() {
+            index.count_name(name.len())?;
             let mut mesh = Mesh::new(String::new(), 0);
             let mut areas: BTreeMap<Option<[u32; 4]>, f64> = BTreeMap::new();
             for &i in group {
@@ -581,19 +582,30 @@ fn area(mesh: &PolygonMesh) -> f64 {
 
 impl Index<'_> {
     /// The name of the solid a shell belongs to, or of the product it represents.
-    pub(super) fn name_of_shell(&self, shell: u64) -> String {
-        let text = |r: &Record, i: usize| match args(r).get(i) {
-            Some(Parameter::String(s)) if !s.trim().is_empty() => Some(decoded(s.trim())),
-            _ => None,
-        };
+    pub(super) fn name_of_shell(&self, shell: u64) -> Result<String, ModelError> {
+        fn text(r: &Record, i: usize) -> Option<&str> {
+            match args(r).get(i) {
+                Some(Parameter::String(s)) => Some(s.trim()).filter(|s| !s.is_empty()),
+                _ => None,
+            }
+        }
         let solid = self.solid_of_shell.get(&shell).copied().unwrap_or(shell);
         let records = self.records.get(&solid).copied().unwrap_or_default();
         let own = records.iter().find_map(|r| text(r, 0));
-        own.or_else(|| {
-            self.product_of(solid)
-                .and_then(|r| text(r, 0).or_else(|| text(r, 1)))
-        })
-        .unwrap_or_default()
+        let of_product = || {
+            let product = self.product_of(solid)?;
+            text(product, 0).or_else(|| text(product, 1))
+        };
+        let name = own.or_else(of_product).unwrap_or_default();
+        self.count_name(name.len())?;
+        Ok(decoded(name))
+    }
+
+    /// Counts a name that is given out.
+    fn count_name(&self, bytes: usize) -> Result<(), ModelError> {
+        let left = self.names.get().checked_sub(bytes);
+        self.names.set(left.ok_or(ModelError::TooLarge("names"))?);
+        Ok(())
     }
 
     /// The product whose shape holds an item.

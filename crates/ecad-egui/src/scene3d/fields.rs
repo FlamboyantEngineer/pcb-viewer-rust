@@ -9,11 +9,10 @@ use egui::{Painter, Pos2, Rect};
 use super::camera::PARALLEL_BACK;
 use super::clip::Clip;
 use super::cut::CutFrame;
+use super::highlight::Lit;
 use super::materials::MaterialFrame;
 use super::pointed::Pointed;
-use super::{
-    Filter, Looks, MeshHighlight, PickKey, Projection, Remembered, Scene3dData, Scene3dView,
-};
+use super::{Filter, Looks, PickKey, Projection, Remembered, Scene3dData, Scene3dView};
 use crate::field::gpu::FieldDraw;
 use crate::field::pick::{Bound, Candidate, Picker, bind, bind_planes, locate, probe, read};
 use crate::field::pins;
@@ -127,7 +126,7 @@ pub(super) struct FieldFrame {
     /// The materials that are shown in place of the fields.
     pub materials: Option<Arc<MaterialFrame>>,
     /// [`Scene3dView::set_highlight`].
-    pub highlight: Option<Arc<MeshHighlight>>,
+    pub highlight: Option<Arc<Lit>>,
     /// What lights up under the pointer.
     pub pointed: Option<Arc<Pointed>>,
     /// [`Scene3dView::set_instance_looks`].
@@ -287,7 +286,7 @@ impl FieldFrame {
 #[cfg(test)]
 thread_local! {
     /// How often a list of candidates was made.
-    static LISTS: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+    pub(super) static LISTS: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
 }
 
 /// A pin on a surface seen at a low angle is hit a little beside its place, in millimetres.

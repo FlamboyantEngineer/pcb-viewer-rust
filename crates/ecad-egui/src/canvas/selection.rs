@@ -359,9 +359,12 @@ impl DrawingView {
         trace(&self.drawing, &layers, is_on, ink(color), widths)
     }
 
+    /// Where an owner is marked: around it, or for a part on the other side of the board around its pads that
+    /// reach this side.
     fn mark_bounds(&mut self, owner: Owner) -> Option<Bounds> {
         if self.drawing.targets.opposite.contains(&owner) {
-            return None;
+            self.prepare_picking();
+            return self.through.get(&owner).copied();
         }
         let body = self.owner_bounds().get(&owner).copied()?;
         Some(
@@ -1041,6 +1044,68 @@ mod tests {
         assert_eq!(view.selection_shapes(None, rect, &h), Vec::<Shape>::new());
         h.nets.clear();
         assert!(view.detail_shape(rect, &h, None).is_none());
+    }
+
+    /// PV-V2D-3.2, PV-DRAW-4.3
+    #[test]
+    fn a_part_of_the_other_side_is_marked_at_the_pads_that_come_through() {
+        use ecad_draw::board::{BoardOptions, board_drawing};
+        use ecad_model::Board;
+        use ecad_model::board::{Component, Drill, Pad, PadShape};
+        use ecad_model::geometry::{Point, Size, mm};
+        use ecad_model::layer::{Layer, LayerSpan, Side};
+        let pad = |x: f64, copper| Pad {
+            component: Some(0),
+            position: Point::from_mm(x, 0.0),
+            shape: PadShape::Rect,
+            size: Size::new(mm(1.0), mm(1.0)),
+            copper: Some(copper),
+            ..Pad::default()
+        };
+        let mut board = Board {
+            copper_layer_count: 2,
+            components: vec![Component::default()],
+            pads: vec![
+                pad(0.0, LayerSpan::THROUGH),
+                pad(4.0, LayerSpan::THROUGH),
+                pad(9.0, LayerSpan::on(Layer::TOP_COPPER)),
+            ],
+            ..Board::default()
+        };
+        for pad in &mut board.pads[..2] {
+            pad.drill = Some(Drill {
+                diameter: mm(0.5),
+                plated: true,
+                ..Drill::default()
+            });
+        }
+        let rect = Rect::from_min_size(pos2(0.0, 0.0), Vec2::splat(500.0));
+        let drawn = board_drawing(&board, &BoardOptions::default());
+        let mut view = DrawingView::new(std::sync::Arc::new(drawn));
+        let mut h = Highlight::default();
+        h.selected.insert(Owner::Component(0));
+        let whole = view.mark_bounds(Owner::Component(0)).unwrap();
+        assert_eq!((whole.min[0], whole.max[0]), (-0.5, 9.5));
+        let options = BoardOptions {
+            side: Side::Bottom,
+            ..BoardOptions::default()
+        };
+        view.set_side(&board, &options);
+        let seen = view.mark_bounds(Owner::Component(0)).unwrap();
+        assert_eq!((seen.min[0], seen.max[0]), (-0.5, 4.5));
+        for look in [
+            SelectionLook::Markers,
+            SelectionLook::KiCad,
+            SelectionLook::Altium,
+            SelectionLook::Outline,
+        ] {
+            view.selection_look = look;
+            let shapes = view.selection_shapes(None, rect, &h);
+            assert_ne!(shapes.len(), 0, "{look:?}");
+        }
+        view.prepare_picking();
+        assert_eq!(view.hit_at([0.4, 0.4], 0.0), [Owner::Pad(0)]);
+        assert_eq!(view.hit_at([9.0, 0.0], 0.0), []);
     }
 
     #[test]

@@ -1006,6 +1006,55 @@ fn posts_and_parts_are_no_writing() {
     assert_eq!(survey(&bytes, Step).unwrap().marks, []);
 }
 
+/// PV-REFINE-3.3: terminals of a package without leads are notched plates in a row, set into its underside, with
+/// pockets in the body for them or without.
+#[test]
+fn what_is_set_into_a_face_is_not_recommended() {
+    let plates = |sunk: f64, has_pockets: bool| {
+        let loose = Text {
+            letters: "LTUL%",
+            up: 0.147,
+            is_loose: true,
+            ..Text::default()
+        };
+        // A little deeper than the plates: in one place both would be one edge in these files.
+        let pockets = Text {
+            up: -sunk - 0.001,
+            is_loose: false,
+            ..loose
+        };
+        let mut faces = if has_pockets {
+            block(&[pockets, loose])
+        } else {
+            block(&[loose])
+        };
+        let plates = faces.iter_mut().filter(|f| f.solid > 0);
+        for p in plates.flat_map(|f| f.rings.iter_mut().flatten()) {
+            p[2] -= 0.01 + sunk;
+        }
+        let colors = ["0.1 0.1 0.1", "0.75 0.75 0.75"];
+        [
+            (step(&faces, &[BLACK, GRAY]).into_bytes(), Step),
+            (wrl(&faces, &colors).into_bytes(), Wrl),
+        ]
+    };
+    for has_pockets in [false, true] {
+        for (bytes, format) in plates(0.127, has_pockets) {
+            let found = survey(&bytes, format).unwrap();
+            // A person can still take them off.
+            assert!(!found.marks.is_empty(), "{format:?} {has_pockets}");
+            let none = BTreeSet::new();
+            assert_eq!(found.recommended().remove, none, "{format:?} {has_pockets}");
+        }
+    }
+    // Letters that go a little into the face, to have no gap, are writing.
+    for (bytes, format) in plates(0.04, false) {
+        let found = survey(&bytes, format).unwrap();
+        assert!(!found.recommended().remove.is_empty(), "{format:?}");
+        assert!(found.marks.iter().all(|m| m.is_recommended), "{format:?}");
+    }
+}
+
 fn with_logos() -> Vec<Text<'static>> {
     let logo = |at, height| Text {
         letters: "%",

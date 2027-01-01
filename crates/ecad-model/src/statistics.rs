@@ -73,7 +73,7 @@ use serde::{Deserialize, Serialize};
 use crate::board::{Board, ViaProtection};
 use crate::geometry::{Coord, Point};
 use crate::layer::{DEFAULT_BOARD_THICKNESS, Layer, LayerSpan, StackEntry, StackMaterial};
-use crate::stackup::DielectricKind;
+use crate::stackup::{DielectricKind, total_thickness};
 use crate::{Diagnostic, Owner};
 use area::Region;
 
@@ -478,32 +478,33 @@ struct StackSums {
 impl StackSums {
     fn of(measured: &Measurements<'_>) -> Self {
         let stack = &measured.source.stackup;
-        let mut sums = Self {
-            has_copper: solids::has_stack(stack),
-            known: 0,
-            filled: 0,
-            unknown: 0,
-            structural: 0,
-            assumed: 0,
-            missing: 0,
-            gaps: solids::missing_dielectrics(stack),
-        };
+        let [mut filled, mut known, mut structural] = [const { Vec::new() }; 3];
+        let [mut unknown, mut assumed, mut missing] = [0; 3];
         let is_counted =
             |e: &StackEntry| e.material.structural() || e.material == StackMaterial::SolderMask;
         for (i, entry) in stack.iter().enumerate().filter(|(_, e)| is_counted(e)) {
             let put = entry.thickness.max(0);
             let is_structural = entry.material.structural();
-            sums.filled += put;
-            if let Some(known) = measured.thickness_of(i) {
-                sums.known += known;
-                sums.structural += if is_structural { known } else { 0 };
+            filled.push(put);
+            if let Some(thickness) = measured.thickness_of(i) {
+                known.push(thickness);
+                structural.extend(is_structural.then_some(thickness));
                 continue;
             }
-            sums.unknown += 1;
-            sums.assumed += usize::from(put > 0 && is_structural);
-            sums.missing += usize::from(put == 0 && is_structural);
+            unknown += 1;
+            assumed += usize::from(put > 0 && is_structural);
+            missing += usize::from(put == 0 && is_structural);
         }
-        sums
+        Self {
+            has_copper: solids::has_stack(stack),
+            known: total_thickness(known),
+            filled: total_thickness(filled),
+            unknown,
+            structural: total_thickness(structural),
+            assumed,
+            missing,
+            gaps: solids::missing_dielectrics(stack),
+        }
     }
 
     /// Whether every structural layer is there and has a thickness.

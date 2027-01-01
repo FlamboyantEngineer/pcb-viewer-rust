@@ -16,7 +16,7 @@ use crate::measure::{
     Anchor, Annotation, Annotations, BodyId, BodyPart, Detail, MeasureError, MeasureSession,
     MeasureStage, MeasureState, Measurement, PickFilter, Quantity, Query, Spot, Subject, stretch,
 };
-use crate::plate::Plate;
+use crate::plate::{Labels, Plate};
 
 /// How near to the end or the middle of an edge a pick takes that place, in points.
 const SPOT_REACH: f32 = 12.0;
@@ -401,7 +401,7 @@ impl Scene3dView {
         let (found, surface) = clicked.or(at).map_or((Ok(None), None), |p| {
             self.subject_under(pass.rect, &pass.filter, p)
         });
-        if clicked.is_some() && found == Err(MeasureError::Pending) {
+        if clicked.is_some() && matches!(found, Ok(None) | Err(MeasureError::Pending)) {
             self.tools.measuring.clicks.forget();
         }
         let (Some(session), mut stage) = self.measure_stage() else {
@@ -418,10 +418,16 @@ impl Scene3dView {
         query.subjects.iter().all(|s| self.shows_subject(s))
     }
 
-    /// Draws the dimensions, the picks and the value under way over the scene.
+    /// Draws the dimensions, the picks and the value under way over the scene, and all their texts over all
+    /// their lines.
     pub(super) fn paint_measurements(&mut self, painter: &Painter, rect: Rect) {
+        let mut labels = Labels::default();
+        self.paint_measured(painter, rect, &mut labels);
+        labels.paint(painter);
+    }
+
+    fn paint_measured(&mut self, painter: &Painter, rect: Rect, labels: &mut Labels) {
         let look = self.look;
-        let mut labels = Vec::new();
         for annotation in self.annotations() {
             // Between parts of which one is hidden it would end in nothing.
             if !self.shows_dimension(&annotation.query) {
@@ -429,10 +435,10 @@ impl Scene3dView {
             }
             match (&annotation.result, &annotation.earlier) {
                 (Ok(measurement), _) => {
-                    self.paint_dimension(painter, rect, measurement, look.dimension, &mut labels);
+                    self.paint_dimension(painter, rect, measurement, look.dimension, labels);
                 }
                 (Err(MeasureError::Pending), Some(earlier)) => {
-                    self.paint_earlier(painter, rect, earlier, &mut labels);
+                    self.paint_earlier(painter, rect, earlier, labels);
                 }
                 (Err(_), _) => {}
             }
@@ -455,7 +461,7 @@ impl Scene3dView {
         if let Some(radius) = radius
             && self.shows_dimension(&radius.query)
         {
-            self.paint_dimension(painter, rect, &radius, look.picked, &mut labels);
+            self.paint_dimension(painter, rect, &radius, look.picked, labels);
         }
         if let Some(hovered) = hovered {
             self.paint_subject(painter, &hovered, look.hovered);
@@ -465,7 +471,7 @@ impl Scene3dView {
         }
         match (preview, self.tools.measuring.pointer) {
             (Some(Ok(measurement)), _) => {
-                self.paint_dimension(painter, rect, &measurement, look.hovered, &mut labels);
+                self.paint_dimension(painter, rect, &measurement, look.hovered, labels);
             }
             (Some(Err(MeasureError::Pending)), Some(at)) => {
                 write(
@@ -474,7 +480,7 @@ impl Scene3dView {
                     at,
                     look.word(SceneWord::Pending).into(),
                     look.hovered,
-                    &mut labels,
+                    labels,
                 );
             }
             (Some(Err(_)) | None, _) => {}
@@ -488,7 +494,7 @@ impl Scene3dView {
         painter: &Painter,
         rect: Rect,
         earlier: &Measurement,
-        labels: &mut Vec<Rect>,
+        labels: &mut Labels,
     ) {
         let look = &self.look;
         let color = look.dimension.gamma_multiply(0.45);
@@ -559,7 +565,7 @@ impl Scene3dView {
         rect: Rect,
         measurement: &Measurement,
         color: Color32,
-        labels: &mut Vec<Rect>,
+        labels: &mut Labels,
     ) {
         let (look, unit) = (&self.look, self.unit);
         let mut text = measurement.text(unit);
@@ -667,18 +673,16 @@ impl Scene3dView {
     }
 }
 
-/// Text on a plate beside a point, within the view and clear of the labels before it.
+/// Adds text on a plate beside a point, within the view and clear of the labels before it.
 fn write(
     painter: &Painter,
     look: &Scene3dLook,
     at: Pos2,
     text: String,
     color: Color32,
-    labels: &mut Vec<Rect>,
+    labels: &mut Labels,
 ) {
     let (text, beside) = ((text, look.text_size), at + vec2(10.0, -8.0));
-    Plate::new(painter, text, look.plate(), Align2::LEFT_BOTTOM, beside)
-        .clear_of(labels, painter.clip_rect())
-        .edged(color)
-        .paint(painter);
+    let plate = Plate::new(painter, text, look.plate(), Align2::LEFT_BOTTOM, beside).edged(color);
+    labels.add(painter, plate);
 }

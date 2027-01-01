@@ -18,6 +18,12 @@ const MAX_NESTING: usize = 16;
 /// Sets and faces that are looked at in one file, each as often as it is used.
 const MAX_ITEMS: usize = 2_000_000;
 
+/// Numbers in the triangles, strips and fans of one file, those of a face each time it is used. A file of ten million
+/// triangles has fewer.
+pub(super) const MAX_READ: usize = 50_000_000;
+/// What the mesh of a face takes beside its triangles, in numbers.
+const FACE: usize = 40;
+
 /// A face made of triangles.
 #[derive(Debug, Clone, Copy)]
 pub(super) struct Face {
@@ -172,10 +178,13 @@ impl Index<'_> {
         {
             return;
         }
-        let Some(left) = walk.left.checked_sub(1) else {
+        let records = self.records.get(&item).copied().unwrap_or_default();
+        // No record of this kind has many arguments, but one could be looked through as often as it is named.
+        let arguments: usize = records.iter().map(|r| args(r).len()).sum();
+        walk.left = walk.left.saturating_sub(1 + arguments / 16);
+        if walk.left == 0 {
             return;
-        };
-        walk.left = left;
+        }
         let moved = self.record(item, "REPOSITIONED_TESSELLATED_ITEM");
         // Alone it has a name first; as a part of a complex entity it has the place only.
         let moved = moved.and_then(|r| args(r).iter().find_map(as_ref));
@@ -188,17 +197,34 @@ impl Index<'_> {
             return;
         }
         walk.path.push(item);
-        let records = self.records.get(&item).copied().unwrap_or_default();
         for r in records.iter().filter(|r| is_group(r)) {
             let children = args(r).iter().find(|p| matches!(p, Parameter::List(_)));
-            for child in list(children).iter().filter_map(as_ref) {
-                self.collect(child, at, walk);
+            for child in list(children) {
+                match as_ref(child) {
+                    Some(child) => self.collect(child, at, walk),
+                    None => walk.left = walk.left.saturating_sub(1),
+                }
                 if walk.left == 0 {
                     return;
                 }
             }
         }
         walk.path.pop();
+    }
+
+    /// What [`Self::triangles`] takes: the numbers that it looks at, sound or not, and [`FACE`].
+    pub(super) fn triangle_numbers(&self, face: Face) -> usize {
+        let Some((r, at)) = self.triangulated(face.id) else {
+            return 0;
+        };
+        let [first, second] = [at + 1, at + 2].map(|at| list(args(r).get(at)));
+        let numbers: usize = if r.name.starts_with("COMPLEX") {
+            let strips = first.iter().chain(second);
+            strips.map(|s| 1 + list(Some(s)).len()).sum()
+        } else {
+            3 * first.len()
+        };
+        FACE + numbers
     }
 
     /// The triangles of a face, in the coordinates of its representation. Those that name a point which is not there
@@ -208,11 +234,7 @@ impl Index<'_> {
         let a = args(r);
         let points = self.record(as_ref(a.get(1)?)?, "COORDINATES_LIST")?;
         let points = list(args(points).get(2));
-        let normals = list(a.get(3)).iter().map(|n| {
-            let n = triple(n).unwrap_or([0.0; 3]);
-            Vector3::from(direction(&face.place, n))
-        });
-        let normals: Vec<Vector3> = normals.collect();
+        let normals = list(a.get(3));
         // Which point each number of a triangle means; without a list the number is that of the point.
         let numbers = list(a.get(at));
         let vertex = |n: usize| {
@@ -261,21 +283,31 @@ impl Index<'_> {
                 }
             }
         }
-        // The same coordinate list can serve thousands of faces. Copying it into each
-        // mesh also puts unrelated points into the bounds of that face.
-        let mut used = HashMap::new();
+        // The same coordinate list can serve thousands of faces, and a face can be used as often. Copying the
+        // lists into each mesh also puts unrelated points into the bounds of that face.
+        let mut used_points = HashMap::new();
+        let mut used_normals = HashMap::new();
         let mut positions = Vec::new();
+        let mut directions = Vec::new();
         for vertex in faces.iter_mut().flatten() {
             let point = vertex.pos;
-            vertex.pos = *used.entry(point).or_insert_with(|| {
+            vertex.pos = *used_points.entry(point).or_insert_with(|| {
                 let p = triple(&points[point]).unwrap_or([f64::NAN; 3]);
                 positions.push(Point3::from(apply(&face.place, p)));
                 positions.len() - 1
             });
+            let Some(normal) = vertex.nor else {
+                continue;
+            };
+            vertex.nor = Some(*used_normals.entry(normal).or_insert_with(|| {
+                let n = triple(&normals[normal]).unwrap_or([0.0; 3]);
+                directions.push(Vector3::from(direction(&face.place, n)));
+                directions.len() - 1
+            }));
         }
         let attributes = StandardAttributes {
             positions,
-            normals,
+            normals: directions,
             uv_coords: Vec::new(),
         };
         PolygonMesh::try_new(attributes, faces.into_iter().collect()).ok()
@@ -310,5 +342,35 @@ mod tests {
         assert!(mesh.positions().iter().all(|p| p.x <= 2.0));
         let triangles = mesh.faces().triangle_iter().map(|t| t.map(|v| v.pos));
         assert_eq!(triangles.collect::<Vec<_>>(), [[0, 1, 2], [0, 2, 3]]);
+    }
+
+    /// PV-MOD-3.15: a list of normals can be long and its face used often.
+    #[test]
+    fn only_referenced_normals_belong_to_each_face() {
+        let many = ",(0.,0.,1.)".repeat(1000);
+        let source = format!(
+            "ISO-10303-21;HEADER;ENDSEC;DATA;
+            #1=COORDINATES_LIST('',4,((0.,0.,0.),(2.,0.,0.),(0.,2.,0.),(2.,2.,0.)));
+            #2=TRIANGULATED_FACE('',#1,4,((1.,0.,0.),(0.,1.,0.){many}),$,(),((3,2,4),(1,2,3)));
+            #3=COMPLEX_TRIANGULATED_FACE('',#1,4,(),$,(),((1,2,3,4)),((1,2),(9,9,9)));
+            ENDSEC;END-ISO-10303-21;"
+        );
+        let entities = exchange::read(&source).unwrap();
+        let index = Index::new(&entities);
+        let face = |id| Face {
+            id,
+            place: IDENTITY,
+        };
+        let mesh = index.triangles(face(2)).unwrap();
+        let own = |v: &StandardVertex| {
+            let n = mesh.normals()[v.nor.unwrap()];
+            [n.x, n.y, n.z]
+        };
+        assert_eq!(mesh.normals().len(), 4);
+        let second = mesh.faces().triangle_iter().nth(1).unwrap();
+        let want = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
+        assert_eq!(second.each_ref().map(own), want);
+        // What is looked at counts, also where no triangle comes of it.
+        assert_eq!([2, 3].map(|id| index.triangle_numbers(face(id))), [46, 52]);
     }
 }

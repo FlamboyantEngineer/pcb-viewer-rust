@@ -2,11 +2,15 @@
 //! beside it. Such a way has a leg to a rim, a run between two places of the rims that also goes from one
 //! height to the other, and a leg away from there.
 
+use std::ops::ControlFlow;
+
+use ecad_model::layer::Layer;
 use ecad_model::plane2d::distance;
 
-use crate::edges::SAME_LINE;
+use crate::edges::{SAME_LINE, shared};
 use crate::mesh::Xy;
-use crate::nearest::Soup;
+use crate::nearest::{Nearest, Soup, V3, apart};
+use crate::sweep::Flat;
 
 use super::plan::{Field, From, edges, flat};
 
@@ -111,9 +115,60 @@ impl Rim {
         passed
     }
 
-    /// Its corners and places between them, and those that are nearest to `others`.
-    fn stops(&self, rim: usize, others: &[&Soup]) -> Vec<Stop> {
-        let mut places = Vec::new();
+    /// Whether the box around it meets another one.
+    pub fn is_near(&self, [x0, y0, x1, y1]: &Flat) -> bool {
+        let grown = (
+            [x0 - SAME_LINE, y0 - SAME_LINE, 0.0],
+            [x1 + SAME_LINE, y1 + SAME_LINE, 0.0],
+        );
+        self.edges
+            .bounds()
+            .is_some_and(|own| apart(&own, &grown) <= 0.0)
+    }
+
+    /// The places where the stretches of `other` that run along the rim begin and end, and one of each that only
+    /// touches it. `None` when none comes near.
+    pub fn stretches(&self, other: &Soup) -> Option<Vec<Stretch>> {
+        let touched = self.edges.nearest_in(other, SAME_LINE)?;
+        let mut found = Vec::new();
+        for ([a, b], start) in crate::edges::segments(&self.ring).zip(&self.along) {
+            let near = |(low, high): &(V3, V3)| {
+                let within = |i: usize| {
+                    low[i] <= a[i].max(b[i]) + SAME_LINE && a[i].min(b[i]) - SAME_LINE <= high[i]
+                };
+                within(0) && within(1)
+            };
+            let end: ControlFlow<()> = other.search(near, |[p, q, _], _| {
+                if let Some((from, to, _)) = shared([a, b], [[p[0], p[1]], [q[0], q[1]]]) {
+                    found.push((start + from, start + to));
+                }
+                ControlFlow::Continue(())
+            });
+            debug_assert!(end.is_continue(), "nothing ends this search");
+        }
+        if found.is_empty() {
+            let at = self.place_of(&touched);
+            found.push((at, at));
+        }
+        Some(found)
+    }
+
+    /// How far along the ring a point is. `None` when it is farther from the ring than `limit`.
+    pub fn along_at(&self, p: Xy, limit: f64) -> Option<f64> {
+        let near = self.edges.nearest_to(flat(p), limit)?;
+        let corner = self.ring.get(near.triangle_b)?;
+        Some(self.along[near.triangle_b] + distance(*corner, [near.b[0], near.b[1]]))
+    }
+
+    /// How far along the ring the near place on it is, for what [`Self::edges`] found.
+    fn place_of(&self, near: &Nearest) -> f64 {
+        let i = near.triangle_a;
+        self.along[i] + distance(self.ring[i], [near.a[0], near.a[1]])
+    }
+
+    /// Its corners and places between them, those that are nearest to `others`, and `marks`.
+    fn stops(&self, rim: usize, others: &[&Soup], marks: impl Iterator<Item = f64>) -> Vec<Stop> {
+        let mut places: Vec<f64> = marks.collect();
         for pair in self.along.array_windows::<2>() {
             let count = ((pair[1] - pair[0]) / STEP).ceil().max(1.0);
             let step = (pair[1] - pair[0]) / count;
@@ -121,8 +176,7 @@ impl Rim {
         }
         for other in others {
             if let Some(n) = self.edges.nearest_in(other, f64::INFINITY) {
-                let i = n.triangle_a;
-                places.push(self.along[i] + distance(self.ring[i], [n.a[0], n.a[1]]));
+                places.push(self.place_of(&n));
             }
         }
         let stop = |along| Stop {
@@ -134,15 +188,20 @@ impl Rim {
     }
 }
 
-/// Copper at one height, as a way to a rim sees it.
+/// Where copper begins and ends along a rim.
+pub(super) type Stretch = (f64, f64);
+
+/// Copper on a face or in a wall, as a way to a rim sees it.
 pub(super) struct Level<'a, 'f> {
-    /// Its place among the levels of its net.
-    pub key: usize,
-    pub z: f64,
-    /// The side of the board, for copper on a face.
-    pub face: Option<usize>,
+    /// The lowest and the highest place of it. They are the same on a face.
+    pub heights: [f64; 2],
+    /// The faces that it is on. Copper in a wall that comes up to a face is on that too.
+    pub faces: [bool; 2],
+    pub layer: Option<Layer>,
     pub copper: &'a Soup,
     pub leg: Leg<'a, 'f>,
+    /// Where it begins and ends on rims, each with the index of the rim.
+    pub marks: Vec<(usize, f64)>,
 }
 
 /// How a rim is reached from copper.
@@ -160,7 +219,8 @@ impl Level<'_, '_> {
         match &self.leg {
             Leg::Air => self.least(p, limit),
             Leg::Face(field) => field.reach(p, limit).map(|(cost, _)| cost),
-            Leg::Wall => self.copper.is_within(flat(p), SAME_LINE).then_some(0.0),
+            // The rest to the copper counts, or a way would end a little before it.
+            Leg::Wall => self.least(p, SAME_LINE),
         }
     }
 
@@ -187,7 +247,25 @@ impl Level<'_, '_> {
     /// Whether ways between the two go from one height to another, or along a wall that both show in. Copper
     /// on one face has shorter ones over that face.
     fn is_across(&self, other: &Level<'_, '_>) -> bool {
-        self.face.is_none() || self.face != other.face
+        !(self.faces.iter().zip(other.faces)).any(|(own, other)| *own && other)
+    }
+
+    /// The height between the two.
+    fn drop(&self, other: &Level<'_, '_>) -> f64 {
+        let [from, to] = self.nearest_heights(other);
+        (from - to).abs()
+    }
+
+    /// The heights of the two that are nearest to each other.
+    pub fn nearest_heights(&self, other: &Level<'_, '_>) -> [f64; 2] {
+        let ([low, high], [bottom, top]) = (self.heights, other.heights);
+        if low > top {
+            [low, top]
+        } else if bottom > high {
+            [high, bottom]
+        } else {
+            [f64::midpoint(low.max(bottom), high.min(top)); 2]
+        }
     }
 }
 
@@ -211,9 +289,7 @@ struct Landing {
 pub(super) fn drop_of(from: &[Level<'_, '_>], to: &[Level<'_, '_>]) -> f64 {
     let pairs = from.iter().flat_map(|a| to.iter().map(move |b| (a, b)));
     let across = pairs.filter(|(a, b)| a.is_across(b));
-    across
-        .map(|(a, b)| (a.z - b.z).abs())
-        .fold(f64::INFINITY, f64::min)
+    across.map(|(a, b)| a.drop(b)).fold(f64::INFINITY, f64::min)
 }
 
 /// The shortest way by some rims, no longer than `limit`. `run` gives the length of the way between two of their
@@ -229,7 +305,9 @@ pub(super) fn crossing<'c, 'f>(
     let copper: Vec<&Soup> = from.iter().chain(to).map(|l| l.copper).collect();
     let mut stops = Vec::new();
     for &(index, rim) in rims {
-        for stop in rim.stops(index, &copper) {
+        let marks = from.iter().chain(to).flat_map(|l| &l.marks);
+        let marks = marks.filter(|(rim, _)| *rim == index).map(|(_, at)| *at);
+        for stop in rim.stops(index, &copper, marks) {
             let least = |levels: &[Level<'c, 'f>]| -> Option<f64> {
                 let costs = levels.iter().filter_map(|l| l.least(stop.at, limit));
                 costs.reduce(f64::min)
@@ -264,7 +342,7 @@ pub(super) fn crossing<'c, 'f>(
                 let (from, to) = (&from[a.level], &to[b.level]);
                 if from.is_across(to) {
                     // The search below has to find it again, whatever rounding does.
-                    limit = limit.min(a.cost + b.cost + (from.z - to.z).abs() + SLACK);
+                    limit = limit.min(a.cost + b.cost + from.drop(to) + SLACK);
                 }
             }
         }
@@ -285,7 +363,7 @@ pub(super) fn crossing<'c, 'f>(
                 break;
             }
             let (from, to) = (&from[a.level], &to[b.level]);
-            let (height, legs) = ((from.z - to.z).abs(), a.cost + b.cost);
+            let (height, legs) = (from.drop(to), a.cost + b.cost);
             if !from.is_across(to) || legs + distance(a.stop.at, b.stop.at).hypot(height) >= least {
                 continue;
             }
@@ -315,7 +393,7 @@ fn settled(
     run: &dyn Fn(&Stop, &Stop, f64) -> Option<f64>,
 ) -> Crossing {
     let (a, b) = (&from[best.levels[0]], &to[best.levels[1]]);
-    let height = (a.z - b.z).abs();
+    let height = a.drop(b);
     let moved = |stop: &Stop, by: f64| {
         let rim = rims.iter().find(|(i, _)| *i == stop.rim)?.1;
         let along = (stop.along + by).rem_euclid(rim.length());

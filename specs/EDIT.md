@@ -66,8 +66,8 @@ New copper and moved parts are checked against the board as it is now.
 
 - **4.1** Copper that touches another net is a conflict, always, also when the rules ask for no distance. All copper counts:
   tracks, vias, pads with their shapes on each layer, drawings of every shape with their pen, and areas that are not
-  poured, without their holes. A part is moved with all of it. A drawing of a part without a net has that of the pads it
-  lies on.
+  poured, without their holes. Only new tracks and vias without a net may touch other copper without a net. A part is
+  moved with all of it. A drawing of a part without a net has that of the pads it lies on.
 - **4.2** A distance under the rules is a conflict too: between copper of different nets, to the board edge, and between
   the walls of holes. So is copper in a keep-out.
 - **4.3** A distance under the rules is only a warning when the same net or part had it to the same item in the plan, on its own
@@ -109,8 +109,8 @@ New copper and moved parts are checked against the board as it is now.
 - **5.7** What the target cannot make (`Target::unsupported`) is a conflict `Unsupported` with the target's reason, and
   takes with it what belongs to it. The rest is applied.
 - **5.8** `Report::board` is the board as it was read last: after the burst, after it was taken back, or as it is when
-  nothing fitted. `Report::changed_after` names the areas that someone else changed after the burst, such as while the
-  tool's own check ran. Rounding by up to 100 nm of what the burst itself made is no change, including
+  nothing fitted or the burst could not be taken back. `Report::changed_after` names the areas that someone else changed
+  after the burst, such as while the tool's own check ran. Rounding by up to 100 nm of what the burst itself made is no change, including
   the position of a moved jumper's pads. A net that the tool drops with the last item on it is no change either.
 - **5.9** `preview` goes the same way as `run`, bonded nets, planning again and 5.7 included, and stops before the first
   check and the burst. Its report has what would be applied, left out and warned about.

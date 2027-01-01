@@ -169,3 +169,82 @@ fn a_way_of_a_scene_lies_on_the_board_that_it_starts_at() {
     }
     assert!(Route::in_scene(&data, &path, 7, COLOR).is_none());
 }
+
+/// Half a circle of 1 mm around (6, 4), in legs of one length.
+fn bow(legs: u32, height: f64) -> Route {
+    let on = |i| {
+        let (y, x) = (std::f64::consts::PI * f64::from(i) / f64::from(legs)).sin_cos();
+        [6.0 + x, 4.0 + y, height]
+    };
+    Route {
+        points: (0..=legs).map(on).collect(),
+        ..route()
+    }
+}
+
+/// PV-SPACE-4.2
+#[test]
+fn a_bend_on_the_other_side_has_gaps_however_short_its_legs_are() {
+    let board = board(2, 1);
+    let ink = |route| {
+        let (lines, ..) = drawn(&flat(&board, Side::Top, route));
+        lines.iter().map(|[a, b]| a.distance(*b)).sum::<f32>()
+    };
+    let whole = ink(bow(60, HALF));
+    for legs in [4, 20, 60] {
+        let part = ink(bow(legs, -HALF)) / whole;
+        assert!((0.4..0.7).contains(&part), "{legs} legs: {part}");
+    }
+}
+
+/// PV-SPACE-4.3
+#[test]
+fn a_way_that_is_out_of_the_picture_has_no_label() {
+    let board = board(2, 1);
+    let is_written = |points: Vec<[f64; 3]>| {
+        let route = Route { points, ..route() }.labelled("8.6 mm");
+        written(&flat(&board, Side::Top, route)).contains(&"8.6 mm".to_owned())
+    };
+    assert!(is_written(vec![[2.0, 2.0, HALF], [6.0, 2.0, HALF]]));
+    assert!(!is_written(vec![[200.0, 2.0, HALF], [206.0, 2.0, HALF]]));
+    // Its middle is out of the picture, and a part of it is not.
+    assert!(is_written(vec![[2.0, 2.0, HALF], [206.0, 2.0, HALF]]));
+    // Two places that are one.
+    assert!(is_written(vec![[2.0, 2.0, HALF]]));
+    assert!(!is_written(vec![[200.0, 2.0, HALF]]));
+}
+
+/// PV-SPACE-4.3: no way strikes through the label of another.
+#[test]
+fn labels_lie_over_the_lines_of_all_ways() {
+    let board = board(2, 1);
+    let level = |y: f64| Route {
+        points: vec![[2.0, y, HALF], [10.0, y, HALF]],
+        ..route()
+    };
+    let ways = || vec![level(4.0).labelled("8 mm"), level(4.3)];
+    let is_over = |shapes: &[ClippedShape]| {
+        let text =
+            |s: &ClippedShape| matches!(&s.shape, Shape::Text(t) if t.galley.text() == "8 mm");
+        let label = shapes.iter().position(text).expect("the label");
+        let (before, after) = shapes.split_at(label);
+        assert_eq!((drawn(before).0.len(), drawn(after).0.len()), (2, 0));
+    };
+    let mut view = DrawingView::new(arc(board_drawing(&board, &BoardOptions::default())));
+    view.routes = ways();
+    let mut harness = Harness::new();
+    let mut frame = |show: &mut dyn FnMut(&mut egui::Ui)| {
+        harness.shapes(|ui| show(ui));
+        harness.shapes(|ui| show(ui))
+    };
+    is_over(&frame(&mut |ui| {
+        view.show(ui, &Highlight::default(), &[]);
+    }));
+    let data = Scene3dData::build(&board, &SceneOptions::default(), &mut NoModels);
+    let mut view = Scene3dView::new(std::sync::Arc::new(data));
+    view.camera.preset(ViewPreset::Top);
+    view.routes = ways();
+    is_over(&frame(&mut |ui| {
+        view.show(ui, &BTreeSet::new());
+    }));
+}

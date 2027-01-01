@@ -300,6 +300,10 @@ fn check_parent(base: f64, height: f64) {
     let field = mesh
         .field(scene.revision(), info, Association::Vertex, samples)
         .unwrap();
+    // PV-FIELD-50.7. The field has no unit, and a scale in another one would mislabel it.
+    let wrong = scale.clone().with_unit("W");
+    let refused = ElementInspection::new(&scene, &field, &[TAG], &options, &wrong);
+    assert!(matches!(refused, Err(FieldError::Range)));
     let mut view = ElementInspection::new(&scene, &field, &[TAG], &options, &scale).unwrap();
     let eye = [0.25, 0.5, base + height + 1.];
     let top = probe(&scene, &pick::bind(&scene, &view.layers), eye).unwrap();

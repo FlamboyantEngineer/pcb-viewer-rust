@@ -43,6 +43,44 @@ pub struct Mesh {
     pub indices: Vec<u32>,
 }
 
+/// Gives the corners of a shape, its outline and its holes, with the triangles between them. One with many holes
+/// comes in several parts.
+pub(crate) fn triangulated(rings: &[Vec<Xy>], visit: &mut dyn FnMut(&[Xy], &[u32])) {
+    triangulated_to(rings, 0, visit);
+}
+
+fn triangulated_to(rings: &[Vec<Xy>], depth: usize, visit: &mut dyn FnMut(&[Xy], &[u32])) {
+    if rings.first().is_none_or(|ring| ring.len() < 3) {
+        return;
+    }
+    let rings: Vec<&Vec<Xy>> = rings.iter().filter(|r| r.len() >= 3).collect();
+    let outer = rings[0];
+    if rings.len() > MAX_HOLES + 1
+        && depth < MAX_SPLITS
+        && let Some(pieces) = split(&rings)
+    {
+        for piece in pieces {
+            triangulated_to(&piece, depth + 1, visit);
+        }
+        return;
+    }
+    if outer.len() == 3 && rings.len() == 1 {
+        visit(outer, &[0, 1, 2]);
+        return;
+    }
+    let mut data: Vec<Xy> = Vec::new();
+    let mut holes: Vec<u32> = Vec::new();
+    for (i, r) in rings.iter().enumerate() {
+        if i > 0 {
+            holes.push(data.len() as u32);
+        }
+        data.extend(r.iter().copied());
+    }
+    let mut tris: Vec<u32> = Vec::new();
+    earcut::Earcut::new().earcut(data.iter().copied(), &holes, &mut tris);
+    visit(&data, &tris);
+}
+
 impl Mesh {
     /// An empty mesh.
     pub fn new(name: impl Into<String>, material: usize) -> Self {
@@ -105,39 +143,9 @@ impl Mesh {
     /// Adds a flat face at height `z`: `rings[0]` is the outline and the rest are holes. The
     /// face looks up (+Z) when `up`, down otherwise.
     pub fn flat(&mut self, rings: &[Vec<Xy>], z: f64, up: bool) {
-        self.flat_split(rings, z, up, 0);
-    }
-
-    fn flat_split(&mut self, rings: &[Vec<Xy>], z: f64, up: bool, depth: usize) {
-        if rings.first().is_none_or(|ring| ring.len() < 3) {
-            return;
-        }
-        let rings: Vec<&Vec<Xy>> = rings.iter().filter(|r| r.len() >= 3).collect();
-        let outer = rings[0];
-        if rings.len() > MAX_HOLES + 1
-            && depth < MAX_SPLITS
-            && let Some(pieces) = split(&rings)
-        {
-            for piece in pieces {
-                self.flat_split(&piece, z, up, depth + 1);
-            }
-            return;
-        }
-        if outer.len() == 3 && rings.len() == 1 {
-            self.flat_triangles(&[outer[0], outer[1], outer[2]], &[0, 1, 2], z, up);
-            return;
-        }
-        let mut data: Vec<Xy> = Vec::new();
-        let mut holes: Vec<u32> = Vec::new();
-        for (i, r) in rings.iter().enumerate() {
-            if i > 0 {
-                holes.push(data.len() as u32);
-            }
-            data.extend(r.iter().copied());
-        }
-        let mut tris: Vec<u32> = Vec::new();
-        earcut::Earcut::new().earcut(data.iter().copied(), &holes, &mut tris);
-        self.flat_triangles(&data, &tris, z, up);
+        triangulated(rings, &mut |data, tris| {
+            self.flat_triangles(data, tris, z, up);
+        });
     }
 
     fn flat_triangles(&mut self, data: &[Xy], tris: &[u32], z: f64, up: bool) {

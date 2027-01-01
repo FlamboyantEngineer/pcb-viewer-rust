@@ -54,13 +54,6 @@ const PICTURES: usize = 16;
 /// The triangles of a face by the meshes that they are of.
 type Surface = Vec<(MeshId, Arc<[u32]>)>;
 
-/// The surfaces that were highlighted, for one revision of the scene.
-#[derive(Default)]
-struct Surfaces {
-    revision: u64,
-    known: HashMap<FeatureId, Surface>,
-}
-
 /// Finds the faces and edges of the scene, also while assembly editing is off.
 #[derive(Default)]
 pub(super) struct Finder {
@@ -69,13 +62,15 @@ pub(super) struct Finder {
     preparing: Preparing,
     /// Those of the features that are painted, the last used at the end.
     pictures: Vec<Picture>,
-    surfaces: Surfaces,
+    /// The surfaces that were highlighted.
+    surfaces: HashMap<FeatureId, Surface>,
 }
 
 impl Finder {
     /// Forgets what was found in features that are others now.
     pub(super) fn features_changed(&mut self) {
         self.pictures.clear();
+        self.surfaces.clear();
         self.last.forget();
     }
 
@@ -485,15 +480,20 @@ impl Scene3dView {
 
     /// The instance that a click hits. Beside a rim or a thin part it is that one's.
     pub(super) fn instance_at(&mut self, rect: Rect, shown: &Filter, at: Pos2) -> Option<u32> {
+        let key = self.solid_key(rect, shown, at);
+        if let Some(instance) = self.picture.last_instance.get(&key) {
+            return instance;
+        }
         let aside = (0..8_u8).map(|i| {
             let angle = f32::from(i) * std::f32::consts::FRAC_PI_4;
             Vec2::angled(angle) * CLICK_REACH
         });
         let (frame, data) = (self.solid_frame(), Arc::clone(&self.data));
         let surfaces = frame.candidates(&data, shown);
-        std::iter::once(Vec2::ZERO)
+        let found = std::iter::once(Vec2::ZERO)
             .chain(aside)
-            .find_map(|by| Some(self.first_of(&surfaces, rect, at + by)?.mesh?.instance))
+            .find_map(|by| Some(self.first_of(&surfaces, rect, at + by)?.mesh?.instance));
+        self.picture.last_instance.put(key, found)
     }
 
     fn picture(&mut self, id: FeatureId) -> &mut Picture {
@@ -517,14 +517,7 @@ impl Scene3dView {
     /// uploaded once.
     pub(super) fn face_triangles(&mut self, id: FeatureId) -> &[(MeshId, Arc<[u32]>)] {
         let finder = &mut self.tools.finder;
-        let revision = self.data.revision();
-        if finder.surfaces.revision != revision {
-            finder.surfaces = Surfaces {
-                revision,
-                ..Surfaces::default()
-            };
-        }
-        finder.surfaces.known.entry(id).or_insert_with(|| {
+        finder.surfaces.entry(id).or_insert_with(|| {
             let found = finder.features.surface(&self.data, id).into_iter();
             found.map(|(mesh, list)| (mesh, list.into())).collect()
         })
@@ -804,5 +797,84 @@ mod tests {
             hovered = view.measure_state().unwrap().hovered;
         }
         assert!(hovered.is_some());
+    }
+
+    /// PV-V3D-10.2
+    #[test]
+    fn a_face_lights_up_as_it_is_now() {
+        use crate::scene3d::SetupAnchor;
+        let mut body = Body::new("plate", 0);
+        body.prism(&[circle([0.0; 2], 5.0, 4)], -0.8, 0.8);
+        let metal = Material::from_srgb_f32("metal", [0.7; 4], 0.9, 0.3);
+        let mut view = shown_body(body, metal, 1);
+        let mesh = view.data.meshes[0].clone();
+        let given = |t: u32| SuppliedFeature {
+            number: 1,
+            kind: FeatureKind::Face,
+            shape: crate::assembly::Shape::Plane {
+                point: [0.0, 0.0, 0.8],
+                normal: [0.0, 0.0, 1.0],
+            },
+            triangles: vec![(mesh.id, t)],
+            outline: Vec::new(),
+        };
+        let revision = view.data.instance_revision(1).unwrap();
+        let face = FeatureId {
+            mesh: MeshId {
+                instance: 1,
+                ..MeshId::default()
+            },
+            revision,
+            part: FeaturePart::Supplied(1),
+        };
+        let anchor = SetupAnchor::Surface {
+            face,
+            point: [0.0; 3],
+        };
+        for t in [0, 2] {
+            view.supply_features(1, vec![given(t)]).unwrap();
+            let lit = view.setup_highlight(anchor, Color32::RED, 1.0).unwrap();
+            let triangles = lit.surfaces[0].triangles.as_ref().unwrap();
+            let first = t as usize * 3;
+            assert_eq!(**triangles, mesh.indices[first..first + 3]);
+        }
+    }
+
+    /// PV-V3D-10.2
+    #[test]
+    fn a_face_takes_its_coat_along_also_when_that_comes_later() {
+        use crate::assembly::Shape as Of;
+        use crate::scene3d::SetupAnchor;
+        use ecad_model::geometry::{Contour, Point, mm};
+        let board = Board {
+            thickness: mm(1.6),
+            copper_layer_count: 2,
+            outlines: vec![Contour::rect(
+                Point::new(mm(0.0), mm(0.0)),
+                Point::new(mm(30.0), mm(20.0)),
+            )],
+            ..Board::default()
+        };
+        let options = pcb_scene3d::SceneOptions::default();
+        let full = Arc::new(Scene3dData::build(&board, &options, &mut NoModels));
+        let bare = full.filtered(|m| m.surface != crate::scene3d::Surface::Mask);
+        let mut view = Scene3dView::new(Arc::new(bare));
+        let features = view.features(0).unwrap();
+        let top = features.iter().find(|f| {
+            let mesh = view.data.mesh(f.id.mesh);
+            mesh.is_some_and(|m| m.surface.is_laminate())
+                && matches!(f.shape, Of::Plane { normal, .. } if normal[2] > 0.9)
+        });
+        let anchor = SetupAnchor::Surface {
+            face: top.unwrap().id,
+            point: [0.0; 3],
+        };
+        let meshes = |view: &mut Scene3dView| {
+            let lit = view.setup_highlight(anchor, Color32::RED, 1.0);
+            lit.unwrap().surfaces.len()
+        };
+        assert_eq!(meshes(&mut view), 1);
+        view.set_data(full);
+        assert_eq!(meshes(&mut view), 2);
     }
 }

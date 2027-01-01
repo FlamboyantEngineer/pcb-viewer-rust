@@ -5,9 +5,9 @@ use crate::{Prim, Pt, Rgba};
 mod area;
 mod layer;
 
-pub(crate) use area::{Ring, fill_rings, narrow};
+pub(crate) use area::{Ring, fill_rings, is_near, narrow, signed_area};
 pub use area::{fill_prims, resolve_fill};
-pub(crate) use layer::area_outline;
+pub(crate) use layer::{area_outline, letter_outline};
 
 /// Coloured triangles in millimetres.
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -109,7 +109,7 @@ impl Mesh2 {
                 .copied()
                 .flatten()
                 .flatten()
-                .all(|v| v.is_finite())
+                .all(|v| is_near(*v))
         {
             return;
         }
@@ -206,8 +206,16 @@ impl Mesh2 {
 }
 
 /// A circle as the points of its [`segments`] chords, counter-clockwise from the right.
-pub(crate) fn circle_points(center: Pt, radius: f32) -> Vec<Pt> {
-    let n = segments(radius);
+fn circle_points(center: Pt, radius: f32) -> Vec<Pt> {
+    on_circle(center, radius, segments(radius))
+}
+
+/// A circle as a line or an area of the drawing, where its chords must not turn like corners: at least 16.
+pub(crate) fn circle_path(center: Pt, radius: f32) -> Vec<Pt> {
+    on_circle(center, radius, segments(radius).max(16))
+}
+
+fn on_circle(center: Pt, radius: f32, n: usize) -> Vec<Pt> {
     (0..n)
         .map(|i| {
             let a = i as f32 / n as f32 * std::f32::consts::TAU;
@@ -232,8 +240,8 @@ fn segments(radius: f32) -> usize {
 /// counter-clockwise: a quad per segment, at each joint a wedge on the outer side spanning
 /// exactly the turn (a round join, as SVG's `stroke-linejoin="round"`), and at each open end
 /// a half disc (a round cap). A stroke with no length is a disc. Arcs follow the chord count
-/// of [`segments`]. Nothing is produced for a width that is not positive and finite or for
-/// non-finite points. Every triangle mesh and every coverage mesh strokes through this one
+/// of [`segments`]. Nothing is produced for a width that is not positive or for
+/// numbers that are not finite or not [near](is_near). Every triangle mesh and every coverage mesh strokes through this one
 /// function, so a line has the same outline everywhere.
 pub(crate) fn stroke_pieces(
     points: &[Pt],
@@ -243,9 +251,9 @@ pub(crate) fn stroke_pieces(
 ) {
     if width.is_nan()
         || width <= 0.0
-        || width.is_infinite()
+        || !is_near(width)
         || points.is_empty()
-        || !points.iter().flatten().all(|v| v.is_finite())
+        || !points.iter().flatten().all(|v| is_near(*v))
     {
         return;
     }

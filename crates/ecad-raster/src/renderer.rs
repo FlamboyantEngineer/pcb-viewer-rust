@@ -4,13 +4,13 @@ use std::collections::BTreeSet;
 use std::sync::{Arc, OnceLock};
 
 use ecad_draw::DrawLayer;
-use ecad_draw::board::{BoardOptions, board_drawing};
+use ecad_draw::board::BoardOptions;
 use ecad_model::{Board, Layer, Side};
 
 use crate::capture::{CaptureRequest, Captured, ImageSpec, capture_in, mask_in, styled_in};
 use crate::checks::{CheckColors, Outcome, Request, run};
 use crate::frame::invalid_frame;
-use crate::picture::render_fitted;
+use crate::picture::{board_shapes, render_fitted};
 use crate::raster::{BoardDrawing, board_mask_in, drawing, layer_mask_in, net_map_in};
 use crate::{
     Frame, FrameSpec, Image, ItemKind, Limits, Mask, NetMap, PictureSpec, Result, capture,
@@ -211,7 +211,7 @@ impl<'a> BoardRenderer<'a> {
         let shown = |l: &DrawLayer| l.is_chosen(layers, true);
         if spec.mono_font.is_some() {
             // The shapes at hand have their text in the font of the process.
-            let d = board_drawing(self.board, &self.options_from(side));
+            let d = board_shapes(self.board, &self.options_from(side), spec);
             return render_fitted(&d, &shown, spec, &self.limits);
         }
         render_fitted(&self.drawing(side).drawing, &shown, spec, &self.limits)

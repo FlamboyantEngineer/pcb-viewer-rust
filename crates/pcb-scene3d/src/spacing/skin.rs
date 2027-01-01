@@ -2,8 +2,11 @@
 
 use std::ops::ControlFlow;
 
+use crate::edges::SAME_LINE;
 use crate::math::{add, cross, distance, dot, length, lerp, normalize, scaled, sub};
-use crate::nearest::{Box3, Soup, V3, normal_of};
+use crate::nearest::{Box3, Soup, V3, apart, normal_of};
+
+use super::sleeve::{Sleeve, Spot};
 
 /// Corners that are this near to each other are one, millimetres.
 const WELD: f64 = 1e-5;
@@ -30,7 +33,7 @@ pub(super) struct Edge {
 }
 
 /// Where a point of a surface is.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(super) enum Place {
     Corner(u32),
     Edge(u32),
@@ -55,6 +58,10 @@ pub(super) struct Skin {
     pub flat_of: Vec<u32>,
     /// The edges around the flat parts.
     folds: Soup,
+    /// The walls of a board, for the ways around their bends.
+    pub sleeves: Vec<Sleeve>,
+    /// The diagonals of the boxes around them, to find those at a place.
+    boxes: Soup,
     /// Whether each of them has a triangle on both sides, so that no flat part goes on behind it.
     is_firm: Vec<bool>,
 }
@@ -73,14 +80,19 @@ fn find(root: &mut [u32], mut i: u32) -> u32 {
 }
 
 /// Whether a line comes into a box.
-fn meets(from: V3, to: V3, (low, high): &Box3) -> bool {
+fn meets(from: V3, to: V3, around: &Box3) -> bool {
+    part_in(from, to, around).is_some()
+}
+
+/// The part of a line that is in a box, from 0 to 1.
+fn part_in(from: V3, to: V3, (low, high): &Box3) -> Option<(f64, f64)> {
     let (mut enter, mut leave) = (0.0_f64, 1.0_f64);
     for i in 0..3 {
         let way = to[i] - from[i];
         let (a, b) = (low[i] - WELD - from[i], high[i] + WELD - from[i]);
         if way.abs() < 1e-300 {
             if a > 0.0 || b < 0.0 {
-                return false;
+                return None;
             }
         } else {
             let (a, b) = (a / way, b / way);
@@ -88,32 +100,13 @@ fn meets(from: V3, to: V3, (low, high): &Box3) -> bool {
             leave = leave.min(a.max(b));
         }
     }
-    enter <= leave
+    (enter <= leave).then_some((enter, leave))
 }
 
 impl Skin {
     /// The pieces that some triangles are in: those that share corners belong together.
     pub fn pieces(triangles: &[[V3; 3]]) -> Vec<Self> {
-        let is_sound =
-            |t: &&[V3; 3]| t.iter().flatten().all(|v| v.is_finite()) && normal_of(t).is_some();
-        let sound: Vec<&[V3; 3]> = triangles.iter().filter(is_sound).collect();
-        let given = sound.iter().flat_map(|t| t.iter());
-        let mut places: Vec<([i64; 3], u32)> = given.zip(0..).map(|(p, i)| (key(*p), i)).collect();
-        places.sort_unstable();
-        let mut corners: Vec<V3> = Vec::new();
-        let mut numbers = vec![0; places.len()];
-        let mut last = None;
-        for (at, i) in places {
-            if last != Some(at) {
-                corners.push(sound[i as usize / 3][i as usize % 3]);
-                last = Some(at);
-            }
-            numbers[i as usize] = corners.len() as u32 - 1;
-        }
-        let welded = numbers.as_chunks::<3>().0.iter().copied();
-        let welded: Vec<[u32; 3]> = welded
-            .filter(|t| t[0] != t[1] && t[1] != t[2] && t[2] != t[0])
-            .collect();
+        let (corners, welded) = Self::welded(triangles);
         let mut root: Vec<u32> = (0..corners.len() as u32).collect();
         for t in &welded {
             for other in [t[1], t[2]] {
@@ -132,6 +125,64 @@ impl Skin {
             Self::of(&corners, own, &mut numbers)
         });
         pieces.collect()
+    }
+
+    /// The closed surface of one solid whose triangles all look away from it, also where corners of triangles side by
+    /// side are not the same. `None` without a triangle.
+    pub fn solid(triangles: &[[V3; 3]]) -> Option<Self> {
+        let (corners, welded) = Self::welded(triangles);
+        if welded.is_empty() {
+            return None;
+        }
+        let mut numbers = vec![u32::MAX; corners.len()];
+        let mut skin = Self::of(&corners, welded, &mut numbers);
+        skin.close();
+        Some(skin)
+    }
+
+    pub fn with_sleeves(self, sleeves: Vec<Sleeve>) -> Self {
+        let boxes = sleeves.iter().map(Sleeve::bounds);
+        Self {
+            boxes: Soup::new(boxes.map(|(low, high)| [low, high, high])),
+            sleeves,
+            ..self
+        }
+    }
+
+    /// The walls that a point is on, by index, and where.
+    pub fn spots(&self, p: V3) -> Vec<(usize, Spot)> {
+        let mut found = Vec::new();
+        let is_near = |around: &Box3| apart(around, &(p, p)) <= SAME_LINE * SAME_LINE;
+        let end: ControlFlow<()> = self.boxes.search(is_near, |_, i| {
+            found.extend(self.sleeves[i].spot(p).map(|spot| (i, spot)));
+            ControlFlow::Continue(())
+        });
+        debug_assert!(end.is_continue(), "nothing above ends the search");
+        found
+    }
+
+    /// The corners of triangles, each once, and the triangles by the numbers of their corners.
+    fn welded(triangles: &[[V3; 3]]) -> (Vec<V3>, Vec<[u32; 3]>) {
+        let is_sound =
+            |t: &&[V3; 3]| t.iter().flatten().all(|v| v.is_finite()) && normal_of(t).is_some();
+        let sound: Vec<&[V3; 3]> = triangles.iter().filter(is_sound).collect();
+        let given = sound.iter().flat_map(|t| t.iter());
+        let mut places: Vec<([i64; 3], u32)> = given.zip(0..).map(|(p, i)| (key(*p), i)).collect();
+        places.sort_unstable();
+        let mut corners: Vec<V3> = Vec::new();
+        let mut numbers = vec![0; places.len()];
+        let mut last = None;
+        for (at, i) in places {
+            if last != Some(at) {
+                corners.push(sound[i as usize / 3][i as usize % 3]);
+                last = Some(at);
+            }
+            numbers[i as usize] = corners.len() as u32 - 1;
+        }
+        let welded = numbers.as_chunks::<3>().0.iter().copied();
+        let welded = welded.filter(|t| t[0] != t[1] && t[1] != t[2] && t[2] != t[0]);
+        let welded = welded.collect();
+        (corners, welded)
     }
 
     /// One piece. `numbers` has the number of each corner in it and is for one piece after the other.
@@ -178,6 +229,8 @@ impl Skin {
             is_closed: false,
             flat_of: Vec::new(),
             folds: Soup::default(),
+            sleeves: Vec::new(),
+            boxes: Soup::default(),
             is_firm: Vec::new(),
         };
         skin.turn_outward();
@@ -319,6 +372,15 @@ impl Skin {
         }
     }
 
+    /// Whether a place is inside an edge that goes straight up a wall of a board.
+    pub fn is_upright(&self, place: Place) -> bool {
+        let Place::Edge(edge) = place else {
+            return false;
+        };
+        let wall = self.sleeves.first();
+        wall.is_some_and(|wall| wall.is_upright(self.ends(edge)))
+    }
+
     /// Whether the straight line between two places of one flat part stays on the surface.
     pub fn is_flat_between(&self, from: V3, to: V3) -> bool {
         let long = distance(from, to);
@@ -364,9 +426,8 @@ impl Skin {
         })
     }
 
-    /// Takes it for the surface of a volume that its triangles already look away from, although a part of it may
-    /// be missing.
-    pub fn close(&mut self) {
+    /// Takes it for the surface of a volume that its triangles already look away from.
+    fn close(&mut self) {
         self.is_closed = true;
         let all = 0..self.triangles.len() as u32;
         self.normals = all
@@ -461,12 +522,13 @@ impl Skin {
 
     /// Whether the straight line between two points goes through the body.
     pub fn stops(&self, from: V3, to: V3) -> bool {
-        if !meets(from, to, &self.bounds()) {
+        let bounds = self.bounds();
+        if !meets(from, to, &bounds) {
             return false;
         }
         let long = distance(from, to);
-        let met = self.met(from, to);
         if !self.is_closed {
+            let met = self.met(from, to);
             // A sheet has no inside: a line goes through it where it is off the sheet on both sides.
             return met.iter().any(|(at, _)| {
                 at.min(1.0 - at) * long > DEPTH
@@ -474,30 +536,86 @@ impl Skin {
                     && self.is_off(lerp(from, to, f64::midpoint(*at, 1.0)))
             });
         }
-        // Both ends of a span across an opening can be inside the same rib.
-        // There is then no crossing to tell which side of the surface it lies on.
-        if met.is_empty() && long > DEPTH {
-            let (low, high) = self.bounds();
-            let inside = |p: V3| (0..3).all(|i| low[i] < p[i] && p[i] < high[i]);
-            return inside(from) && inside(to) && self.hides(lerp(from, to, 0.5), DEPTH);
-        }
-        let mut before = (0.0, None);
-        let ends = met.iter().map(|(at, out)| (*at, Some(*out)));
-        for (at, out) in ends.chain([(1.0, None)]) {
-            // At a corner it can go in and out at one place, so either side is enough to look.
-            let may_be_in = out == Some(true) || before.1 == Some(false);
-            if may_be_in && (at - before.0) * long > DEPTH {
-                let inside = [0.5, 0.31, 0.71].map(|t| before.0 + (at - before.0) * t);
-                if inside.iter().any(|&t| {
-                    let p = lerp(from, to, t);
-                    self.is_off(p) && self.holds(p)
-                }) {
+        // No place as near as `DEPTH` to the box around the body is deep in it. That spares the many lines along an
+        // outer face all that follows, and places outside of the box would say nothing.
+        let deep = (bounds.0.map(|v| v + DEPTH), bounds.1.map(|v| v - DEPTH));
+        let Some((enter, leave)) = part_in(from, to, &deep) else {
+            return false;
+        };
+        // Crossings at
+        // one place are an edge or a corner, where a line can go in and out at once, and at an end of the line
+        // rounding can hide one of them. So only a clear crossing says that the part beside it is open, and all
+        // other parts are looked at.
+        let met = self.met(from, to);
+        let at_one = |a: &(f64, bool), b: &(f64, bool)| (b.0 - a.0) * long <= DEPTH;
+        let places = met.chunk_by(at_one).map(|place| {
+            let (first, last) = (place[0], place[place.len() - 1]);
+            let is_clear = place.iter().all(|m| m.1 == first.1)
+                && first.0 * long > DEPTH
+                && (1.0 - last.0) * long > DEPTH;
+            ([first.0, last.0], is_clear.then_some(first.1))
+        });
+        let mut before = (enter, None);
+        for ([at, next], goes_out) in places.chain([([leave; 2], None)]) {
+            let is_open = (before.1 == Some(true) && goes_out != Some(true))
+                || (goes_out == Some(false) && before.1 != Some(false));
+            // Short parts count too, or many short lines could go where a long one may not.
+            if !is_open && at > before.0 {
+                let places = [0.5, 0.31, 0.71].map(|t| before.0 + (at - before.0) * t);
+                let places = places.map(|t| lerp(from, to, t));
+                let off = places.map(|p| self.is_off(p));
+                if (places.iter().zip(off)).any(|(p, is_off)| is_off && self.holds(*p)) {
+                    return true;
+                }
+                // Where it runs along the surface for a part, it can be inside before or after that.
+                if off != [true; 3] && self.is_deep_beside(from, to, [before.0, at]) {
                     return true;
                 }
             }
-            before = (at, out);
+            before = (next, goes_out);
         }
         false
+    }
+
+    /// Whether a part of a line is deep in the body, for one that runs along the surface somewhere. It is looked at
+    /// between all places where it comes to a triangle beside it or leaves one.
+    fn is_deep_beside(&self, from: V3, to: V3, [first, last]: [f64; 2]) -> bool {
+        let way = sub(to, from);
+        let mut places = vec![first, last];
+        let end: ControlFlow<()> = self.soup.search(
+            |b| meets(from, to, b),
+            |t, i| {
+                let normal = self.normals[i];
+                let (off, slope) = (dot(normal, sub(from, t[0])), dot(normal, way));
+                let up = cross(sub(t[1], t[0]), sub(t[2], t[0]));
+                // Each holds where the first number and the second one for the whole line are more than 0.
+                let mut limits = [(DEPTH - off, -slope), (DEPTH + off, slope)].to_vec();
+                limits.extend([0, 1, 2].map(|k| {
+                    let inward = cross(up, sub(t[(k + 1) % 3], t[k]));
+                    (dot(inward, sub(from, t[k])), dot(inward, way))
+                }));
+                let (mut enter, mut leave) = (first, last);
+                for (here, more) in limits {
+                    if more > 0.0 {
+                        enter = enter.max(-here / more);
+                    } else if more < 0.0 {
+                        leave = leave.min(-here / more);
+                    } else if here < 0.0 {
+                        return ControlFlow::Continue(());
+                    }
+                }
+                if enter < leave {
+                    places.extend([enter, leave]);
+                }
+                ControlFlow::Continue(())
+            },
+        );
+        debug_assert!(end.is_continue(), "nothing above ends the search");
+        places.sort_unstable_by(f64::total_cmp);
+        places.array_windows().any(|[a, b]| {
+            let p = lerp(from, to, f64::midpoint(*a, *b));
+            a < b && self.is_off(p) && self.holds(p)
+        })
     }
 
     fn is_off(&self, p: V3) -> bool {

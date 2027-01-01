@@ -131,7 +131,8 @@ Sources: `crates/pcb-scene3d/src/nearest.rs`, `measure.rs` and `measure/` in `cr
   or the camera. The look of an instance changes no value either; while it hides a subject the dimension is not drawn. A part that the host took out of the scene has no value until it is back.
 - **7.7** Dragging and scrolling move the camera, and a click selects no component. The
   handles of the selected instance and of a plane are away meanwhile. Clicks
-  in quick succession pick once each, but two or three at one place count as one.
+  in quick succession pick once each, but two or three at one place count as one. One that
+  found nothing does not count.
 - **7.8** For a clearance the pointer finds the ends of straight edges, edges and faces, and the picture has
   the distance, its parts along X, Y and Z and the one of 3.6 with its name. `MeasureState::prompt`, a `MeasurePrompt`, says what
   comes next, in the words of the filter that is set.
@@ -147,7 +148,8 @@ Sources: `crates/pcb-scene3d/src/nearest.rs`, `measure.rs` and `measure/` in `cr
 - **7.10** Lines are cut at the eye and at the border of the picture, for drawing and for picking alike, so
   an edge with an end behind the eye is found, marked and measured. A dimension has its text at the middle
   of the part that is in the picture, and none when nothing of it is.
-- **7.11** Texts make room for each other within the picture, first upward and then downward.
+- **7.11** Texts make room for each other within the picture, first upward and then downward, and
+  lie over the lines of all dimensions.
 - **7.12** The steps need no view: `MeasureSession` takes the picks and has the state, and `Annotations` keeps the
   values, for a scene, its features and settings (`MeasureStage`). `Annotations::settle` waits for values that are
   pending, and tells the clicks that wait for one. A window of another kind does as the view: in each frame `turn` goes on

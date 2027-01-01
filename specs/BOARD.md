@@ -207,7 +207,8 @@ files and `crates/ecad-model/tests`.
   sides, the plating, the build options and the spans that vias can have. `StackLayer::was` is the index that a layer
   had there, and `None` for a layer that was added since: a writer goes by it to tell a changed layer from a new one.
 - **11.2** Without a stack-up in the source it is `Stackup::standard` for the thickness and the number of copper layers, marked
-  `assumed`, with every copper layer that the board has. A finish that the source only names is on both sides.
+  `assumed`, with every copper layer that the board has. Copper, mask and silkscreen have their names in `Board::layers`
+  where there are any. A finish that the source only names is on both sides.
   `Stackup::thickness` sums the layers before limiting the total to the range of `Coord`.
 - **11.3** `Stackup::issues` finds errors (structural layers without a thickness, a permittivity below 1, a loss tangent
   outside 0 to 1, a figure that is not a number, a coating between copper layers, two copper layers with nothing between
@@ -217,8 +218,9 @@ files and `crates/ecad-model/tests`.
   not there, or that turns copper into something else. An error does not block when the board had one of the same kind on
   the same layer before, whatever the layer is called now and wherever it moved. An error on an added layer is new.
 - **11.4** After copper was added or removed, `renumber` numbers the copper layers from the top, `moved_copper` tells where
-  the old ones went and `moved_span` where a via span goes. `Board::items_on_copper` counts what is in the way of
-  removing a layer.
+  the old ones went and `moved_span` where a via span goes. A name that is only the number of a layer (`In2.Cu`, a key such
+  as `inner2_copper`, and `Inner` with a number of an added layer) gets the new number. Names that a user chose stay.
+  `Board::items_on_copper` counts what is in the way of removing a layer.
 - **11.5** `Board::via_types` groups the vias by span, kind, hole, land, protection and mask, the most common first, and then
   lists the spans that the source allows and no via uses. A via is a micro via when the source lists its span as such, or
   when its hole is at most 0.15 mm wide and the layers between its ends are at most 0.25 mm thick and no
@@ -232,7 +234,15 @@ files and `crates/ecad-model/tests`.
 - **11.7** `Stackup::insert` adds a layer like the nearest one of its kind, with a name that is free and no glass style, and
   numbers the copper again. `Stackup::add_copper_pair` adds two copper layers around the middle, each with a dielectric. The
   board stays as thick when the thickest dielectric in the middle is thick enough and unlocked, and cores and prepregs
-  keep taking turns. Adhesives and stiffeners keep their thickness.
+  keep taking turns. Adhesives and stiffeners keep their thickness. New copper is called by its place from the top:
+  `In1.Cu` on a board with names of KiCad on copper, mask or silkscreen, its key in a standard build and `Inner 1`
+  elsewhere. Where a name is taken it is `Inner` with the next free number from its place on. Only on a board with
+  KiCad's mask or silkscreen `In1.Cu` stays all the same, because KiCad has the layer under that name whatever the user
+  calls another one. A new dielectric gets the first free number. Names that differ in case, spaces and signs only are one.
+  Design rules refer to the names in a file, so an `Inner 2` that was saved stays and a new pair takes the next free
+  numbers: after `Inner 1` and `Inner 2` were saved, a pair between them is `Inner 3` and `Inner 4`. A KiCad board
+  without a stack-up whose copper, mask and silkscreen all have names of the user looks like any other board.
+  Dielectrics that were there keep their names, so the numbers of dielectrics need not be in order.
 - **11.8** `StackupSupport` says what a file format stores of a layer of each material, of the finish, the plating and the build,
   how many copper layers it has and which layers can be added and removed. The crate that writes the format gives the
   value; the model has none for any format. `trimmed` gives a stack-up as it reads after it was written, `can_remove`
@@ -262,7 +272,8 @@ files and `crates/ecad-model/tests`.
 
   The layers: nickel with about 8 % phosphorus 7.9, between the 8.5 of very little phosphorus and the 7.75 of 10 to 11 %;
   plated nickel 8.9; palladium 12.0; gold 19.3; hard gold 17.5 (ASTM B488). The thicknesses lie in the ranges of the IPC
-  finish specifications (IPC-4552 to 4556 and IPC-6012). A name that stands for several finishes, plain `Gold`,
+  finish specifications (IPC-4552 to 4556 and IPC-6012). `Lead-free` or `RoHS` stands for solder only in a name without
+  another finish: `ENIG (RoHS)` is ENIG. A name that stands for several finishes, plain `Gold`,
   direct immersion gold and immersion nickel have no figure.
 - **11.15** `SurfaceFinish::nominal_thickness` has the usual thickness of each of these: the sum of the layers above for ENIG,
   ENEPIG and hard gold, 0.25 µm for immersion silver, 1.2 µm for immersion tin, 0.4 µm for OSP and 10 µm for both kinds of HASL. The
@@ -285,18 +296,6 @@ files and `crates/ecad-model/tests`.
   turn them into graphics, text and polygons.
 - There is no copper pour engine and no design rule check.
 
-## PV-BOARD-12 Footprints
-
-- **12.1** `Board::footprint_of` gives one part as a footprint: a board with that component at the origin, on the top side and
-  not turned, and all that belongs to it. What only the placed part has stays behind: designator, value, properties, nets, pin
-  names and ids. The text of an inscription stays as it is on the board.
-- **12.2** `Board::place_footprint` puts such a board on another one, at a place, an angle and a side. Taken off again, it is the
-  same footprint; at an angle that is no quarter turn points can be off by the rounding to a nanometre, and a rectangle
-  that is drawn becomes a polygon.
-- **12.3** On the bottom side mask, paste, corners, tapers, custom copper, holes, spans and texts are mirrored. An inner copper
-  layer counts from the other side of the board, and `Board::layer_pairs` change places. `Board::flipped_layer` gives
-  the other side of a layer; a layer without one stays.
-
 ## PV-BOARD-13 Fabrication records
 
 - **13.1** `Board::fabrication` has what a source states beside the geometry: the function and the definition of a land
@@ -312,3 +311,15 @@ files and `crates/ecad-model/tests`.
   of the surface finish of each side, such as its density.
 - **13.4** `unstated` lists the functions of lands that the reader cannot tell from others.
 - **13.5** It is not saved when it is empty, and boards that were saved without it are read.
+
+## PV-BOARD-14 Footprints
+
+- **14.1** `Board::footprint_of` gives one part as a footprint: a board with that component at the origin, on the top side and
+  not turned, and all that belongs to it. What only the placed part has stays behind: designator, value, properties, nets, pin
+  names and ids. The text of an inscription stays as it is on the board.
+- **14.2** `Board::place_footprint` puts such a board on another one, at a place, an angle and a side. Taken off again, it is the
+  same footprint; at an angle that is no quarter turn points can be off by the rounding to a nanometre, and a rectangle
+  that is drawn becomes a polygon.
+- **14.3** On the bottom side mask, paste, corners, tapers, custom copper, holes, spans and texts are mirrored. An inner copper
+  layer counts from the other side of the board, and `Board::layer_pairs` change places. `Board::flipped_layer` gives
+  the other side of a layer; a layer without one stays.

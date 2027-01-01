@@ -9,12 +9,39 @@ use egui::Color32;
 use super::materials::{Look, Piece};
 use super::setup::{Placement, SetupAnchor};
 use super::view::Pass;
-use super::{CpuMesh, MeshId, Scene3dEvents, Scene3dView};
+use super::{CpuMesh, MeshId, Remembered, Scene3dEvents, Scene3dView};
 use crate::assembly::FeatureId;
+use crate::material::{Feature, RegionId};
 
 /// How much of the colour of the pointer lies over what is under it: enough to see at once, and the part
 /// keeps its own colours and those of a highlight.
 const LIGHT: f32 = 0.45;
+
+/// A part of the scene that lights up whole.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(super) enum LitPart {
+    Instance(u32),
+    /// An instance without a component, as long as it is not all of the scene: the one part of a scene needs
+    /// no telling apart.
+    OneOfSeveral(u32),
+    Component(u32, Option<usize>),
+    Region(RegionId),
+}
+
+impl LitPart {
+    fn has(self, mesh: &CpuMesh) -> bool {
+        match self {
+            Self::Instance(instance) | Self::OneOfSeveral(instance) => mesh.id.instance == instance,
+            Self::Component(instance, component) => {
+                (mesh.id.instance, mesh.id.component) == (instance, component)
+            }
+            Self::Region(region) => own_region(mesh) == region,
+        }
+    }
+}
+
+/// What was lit last, by the part and the colour.
+pub(super) type LastLit = Remembered<(LitPart, Color32), Option<Arc<Pointed>>>;
 
 /// What is lit in one frame.
 #[derive(Debug, Clone, PartialEq)]
@@ -45,73 +72,90 @@ impl Scene3dView {
         &mut self,
         placement: Placement,
         anchor: SetupAnchor,
-    ) -> Option<Pointed> {
+    ) -> Option<Arc<Pointed>> {
         match anchor {
             SetupAnchor::World(_) => None,
             SetupAnchor::Local { instance, .. } => (placement == Placement::Instance)
-                .then(|| self.lit(|m| m.id.instance == instance))
+                .then(|| self.lit(LitPart::Instance(instance)))
                 .flatten(),
             SetupAnchor::Solid { region, .. }
                 if placement == Placement::Component && region.component.is_some() =>
             {
-                let part = (region.instance, region.component);
-                self.lit(|m| (m.id.instance, m.id.component) == part)
+                self.lit(LitPart::Component(region.instance, region.component))
             }
-            SetupAnchor::Solid { region, .. } => self.lit(|m| own_region(m) == region),
+            SetupAnchor::Solid { region, .. } => self.lit(LitPart::Region(region)),
             SetupAnchor::Surface { face, .. } => self.pointed_face(face),
         }
     }
 
-    fn pointed_face(&mut self, face: FeatureId) -> Option<Pointed> {
+    fn pointed_face(&mut self, face: FeatureId) -> Option<Arc<Pointed>> {
         let surfaces = self.face_triangles(face).to_vec();
-        (!surfaces.is_empty()).then(|| Pointed {
-            meshes: HashSet::new(),
-            surfaces,
-            color: self.look.hovered,
+        (!surfaces.is_empty()).then(|| {
+            Arc::new(Pointed {
+                meshes: HashSet::new(),
+                surfaces,
+                color: self.look.hovered,
+            })
         })
     }
 
     /// What a click would select while no tool is on: the instance while an assembly is edited, the region
     /// while materials are shown, and else the component, or the body that is none. A board does not
     /// light up, and nothing does where the colours are those of values.
-    pub(super) fn pointed_part(&mut self, pass: &Pass<'_>, ev: &Scene3dEvents) -> Option<Pointed> {
+    pub(super) fn pointed_part(
+        &mut self,
+        pass: &Pass<'_>,
+        ev: &Scene3dEvents,
+    ) -> Option<Arc<Pointed>> {
         let at = pass.resting_at()?;
         if !self.highlight_hovered || self.values.fields.is_shown() {
             return None;
         }
         if self.is_assembly_editing() {
             let instance = self.instance_at(pass.rect, &pass.filter, at)?;
-            return self.lit(|m| m.id.instance == instance);
+            return self.lit(LitPart::Instance(instance));
         }
         if let Some(region) = ev.region_hovered {
-            return self.lit(|m| own_region(m) == region);
+            return self.lit(LitPart::Region(region));
         }
         let hit = ev.hovered?;
         let (instance, component) = (hit.mesh.instance, hit.mesh.component);
         if component.is_some() {
-            return self.lit(|m| (m.id.instance, m.id.component) == (instance, component));
+            return self.lit(LitPart::Component(instance, component));
         }
         let mut own = self
             .data
             .meshes
             .iter()
             .filter(|m| m.id.instance == instance);
-        if own.any(|m| m.surface.is_laminate()) {
-            return None;
+        if !own.any(|m| m.surface.is_laminate()) {
+            return self.lit(LitPart::OneOfSeveral(instance));
         }
-        self.lit(|m| m.id.instance == instance)
-            // The one part of a scene needs no telling apart.
-            .filter(|lit| self.data.meshes.iter().any(|m| !lit.meshes.contains(&m.id)))
+        // A housing can be in the scene of the board.
+        let region = own_region(self.data.mesh(hit.mesh)?);
+        match region.feature {
+            Feature::Mesh(_) => self.lit(LitPart::Region(region)),
+            Feature::Layer(_) | Feature::Solid(_) | Feature::Face(_) => None,
+        }
     }
 
-    fn lit(&self, is_part: impl Fn(&CpuMesh) -> bool) -> Option<Pointed> {
+    fn lit(&mut self, part: LitPart) -> Option<Arc<Pointed>> {
+        let key = (part, self.look.hovered);
+        if let Some(lit) = self.picture.last_lit.get(&key) {
+            return lit;
+        }
         let own = self.data.meshes.iter().filter(|m| m.has_pixels());
-        let meshes: HashSet<_> = own.filter(|m| is_part(m)).map(|m| m.id).collect();
-        (!meshes.is_empty()).then(|| Pointed {
-            meshes,
-            surfaces: Vec::new(),
-            color: self.look.hovered,
-        })
+        let meshes: HashSet<_> = own.filter(|m| part.has(m)).map(|m| m.id).collect();
+        let is_all = || self.data.meshes.iter().all(|m| meshes.contains(&m.id));
+        let is_dark = meshes.is_empty() || matches!(part, LitPart::OneOfSeveral(_)) && is_all();
+        let lit = (!is_dark).then(|| {
+            Arc::new(Pointed {
+                meshes,
+                surfaces: Vec::new(),
+                color: self.look.hovered,
+            })
+        });
+        self.picture.last_lit.put(key, lit)
     }
 }
 
@@ -122,13 +166,14 @@ mod tests {
     use egui::Pos2;
     use pcb_scene3d::{Material, mesh::Mesh};
 
+    use super::super::fields::LISTS;
     use super::super::fixture::frame;
     use super::super::{Scene3dData, Surface, ViewPreset};
     use super::*;
     use crate::canvas::fixture::Harness;
 
     /// A board with two parts of two bodies each, and a housing beside it as another instance.
-    fn scene() -> Arc<Scene3dData> {
+    fn scene() -> Scene3dData {
         let block = |name: &str, x: f64, z: f64, half: f64| {
             let low = [x - half, -half, z];
             let paint = Material::from_srgb_f32("ink", [0.5, 0.5, 0.5, 1.0], 0.0, 0.5);
@@ -154,7 +199,7 @@ mod tests {
         )
         .unwrap();
         let still = ecad_field::Transform::IDENTITY;
-        Arc::new(Scene3dData::assembled([(1, &board, still), (2, &housing, there)]).unwrap())
+        Scene3dData::assembled([(1, &board, still), (2, &housing, there)]).unwrap()
     }
 
     struct Shown {
@@ -164,7 +209,11 @@ mod tests {
 
     impl Shown {
         fn new() -> Self {
-            let mut view = Scene3dView::new(scene());
+            Self::of(scene())
+        }
+
+        fn of(data: Scene3dData) -> Self {
+            let mut view = Scene3dView::new(Arc::new(data));
             view.camera.preset(ViewPreset::Top);
             let mut shown = Self {
                 h: Harness::new(),
@@ -222,5 +271,54 @@ mod tests {
         // Measuring shows the faces and edges that it picks.
         shown.view.set_measuring(true);
         assert_eq!(shown.lit(PART), None);
+    }
+
+    /// PV-V3D-4.18
+    #[test]
+    fn a_housing_in_the_scene_of_a_board_lights_up_without_the_board() {
+        let mut data = scene();
+        for mesh in &mut data.meshes {
+            // All of it one instance, with the housing as the last mesh.
+            mesh.id.instance = 0;
+        }
+        let lid = data.meshes.len() - 1;
+        data.meshes[lid].id.index = 90;
+        let id = data.meshes[lid].id;
+        let data = data.filtered(|_| true);
+        let mut shown = Shown::of(data);
+        assert_eq!(shown.lit(HOUSING), Some(1));
+        let pointed = shown.view.picture.pointed.as_ref().unwrap();
+        assert!(pointed.meshes.contains(&id));
+        assert_eq!(shown.lit(BOARD), None);
+        assert_eq!(shown.lit(PART), Some(2));
+    }
+
+    /// PV-V3D-4.18
+    #[test]
+    fn a_pointer_that_rests_is_looked_for_once_until_something_changes() {
+        let mut shown = Shown::new();
+        shown.view.set_assembly_editing(true);
+        let lists = |shown: &mut Shown| {
+            let before = LISTS.get();
+            assert_eq!(shown.lit(PART), Some(4));
+            LISTS.get() - before
+        };
+        assert!(lists(&mut shown) > 0);
+        let first = shown.view.picture.pointed.clone().unwrap();
+        assert_eq!(lists(&mut shown), 0);
+        let again = shown.view.picture.pointed.clone().unwrap();
+        assert!(Arc::ptr_eq(&first, &again));
+        shown.view.set_instance_visible(2, false);
+        assert!(lists(&mut shown) > 0);
+        shown.view.look.hovered = Color32::GREEN;
+        lists(&mut shown);
+        let pointed = shown.view.picture.pointed.as_ref().unwrap();
+        assert_eq!(pointed.color, Color32::GREEN);
+        // Another scene with the same names.
+        let data = scene().filtered(|m| m.id.index != 1);
+        let left = data.meshes.iter().filter(|m| m.id.instance == 1).count();
+        assert!(left < 4);
+        shown.view.set_data(Arc::new(data));
+        assert_eq!(shown.lit(OTHER), Some(left));
     }
 }

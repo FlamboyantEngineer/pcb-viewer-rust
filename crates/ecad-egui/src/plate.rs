@@ -114,6 +114,28 @@ impl Plate {
     }
 }
 
+/// The texts beside lines. They are drawn after the last line, which would strike through them.
+#[derive(Default)]
+pub(crate) struct Labels {
+    plates: Vec<Plate>,
+    /// Where they are.
+    taken: Vec<Rect>,
+}
+
+impl Labels {
+    /// Adds a plate, moved clear of those before it.
+    pub fn add(&mut self, painter: &Painter, plate: Plate) {
+        let plate = plate.clear_of(&mut self.taken, painter.clip_rect());
+        self.plates.push(plate);
+    }
+
+    pub fn paint(self, painter: &Painter) {
+        for plate in self.plates {
+            plate.paint(painter);
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -14,6 +14,7 @@ use super::fabric::{Barrel, Fabric, PieceNets, Union};
 use super::figures::{Completeness, Located, Share, least, micrometres};
 use super::holes::Bore;
 use super::measure::{Land, SIDES, notes};
+use super::protection::Openings;
 use super::solids::missing_dielectrics;
 use super::{DetailOptions, Measurements};
 use crate::board::{NetId, TestPoint};
@@ -355,9 +356,10 @@ fn copper_of_nets(measured: &Measurements<'_>, layer: Layer) -> (Vec<NetCopper>,
     let caps = Pieces::of(&measured.covered_holes(layer));
     let sides = SIDES.into_iter();
     let side = sides.into_iter().find(|s| Layer::outer_copper(*s) == layer);
+    let unmasked = side.map(|s| Openings::new(&measured.unmasked(s).merged()));
     let openings = side.and_then(|s| {
-        let open = measured.unmasked_face(s)?;
-        Some((s, Pieces::of(&open)))
+        let drawn = measured.filed_openings(s)?;
+        Some((s, [drawn, unmasked.as_ref()?]))
     });
     let mut found = Vec::new();
     let mut others = Region::default();
@@ -376,7 +378,8 @@ fn copper_of_nets(measured: &Measurements<'_>, layer: Layer) -> (Vec<NetCopper>,
         };
         let volume = thickness.map(|t| foil * t);
         let open = openings.as_ref().and_then(|(side, openings)| {
-            let near = openings.gathered(copper.bounds());
+            let [mut near, unmasked] = openings.map(|o| o.gathered(copper.bounds()));
+            near.add(unmasked);
             (!near.is_empty()).then(|| (*side, merged_area(&copper.within(&near))))
         });
         found.push(NetCopper {

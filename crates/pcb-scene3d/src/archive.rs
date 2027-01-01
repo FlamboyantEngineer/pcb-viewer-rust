@@ -8,6 +8,9 @@
 //! Specification: [archives](https://github.com/FlamboyantEngineer/pcb-viewer-rust/blob/main/specs/MODELS.md).
 
 use std::borrow::Cow;
+use std::collections::HashMap;
+#[cfg(feature = "step")]
+use std::collections::HashSet;
 
 use ecad_model::board::ModelFormat;
 use ecad_model::crc::crc32;
@@ -306,7 +309,8 @@ fn model_in(bytes: &[u8], left: &mut usize, assembly: bool) -> Result<Vec<u8>, M
             let is_step = |e: &&Entry| ModelFormat::from_path(&e.name) == ModelFormat::Step;
             let mut files = roots.clone();
             let others = models.into_iter().filter(is_step);
-            files.extend(others.filter(|m| roots.iter().all(|r| r.name != m.name)));
+            let first: HashSet<&str> = roots.iter().map(|r| r.name.as_str()).collect();
+            files.extend(others.filter(|m| !first.contains(m.name.as_str())));
             let names: Vec<&str> = files.iter().map(|e| e.name.as_str()).collect();
             crate::step::join(&names, roots.len(), limit, |at| {
                 let part = archive.read(files[at])?;
@@ -325,17 +329,23 @@ fn model_in(bytes: &[u8], left: &mut usize, assembly: bool) -> Result<Vec<u8>, M
 /// The files that an archive says to start with: those that `stpa.ini` lists, or the one with the name that
 /// ISO 10303-21 has for it. None when it does not say.
 fn roots<'a>(archive: &mut Archive, entries: &'a [Entry]) -> Result<Vec<&'a Entry>, ModelError> {
-    let unique = |name: &str| {
-        let mut matches = entries.iter().filter(|e| e.name.eq_ignore_ascii_case(name));
-        let first = matches.next();
-        if matches.next().is_some() {
-            return Err(ModelError::Damaged);
-        }
-        Ok(first)
+    // `None` where several files are called so.
+    let mut files: HashMap<String, Option<&Entry>> = HashMap::new();
+    for entry in entries {
+        let place = files.entry(entry.name.to_ascii_lowercase());
+        place.and_modify(|e| *e = None).or_insert(Some(entry));
+    }
+    let unique = |name: &str| match files.get(&name.to_ascii_lowercase()) {
+        Some(None) => Err(ModelError::Damaged),
+        Some(Some(entry)) => Ok(Some(*entry)),
+        None => Ok(None),
     };
     if let Some(list) = unique("stpa.ini")? {
         let text = archive.read(list)?;
-        let named = listed_roots(&String::from_utf8_lossy(&text));
+        let named = listed_roots(&String::from_utf8_lossy(&text), entries.len());
+        if named.len() > entries.len() {
+            return Err(ModelError::Damaged);
+        }
         if !named.is_empty() {
             // Guessing a different root can turn a single part into the whole assembly.
             return named
@@ -354,8 +364,8 @@ fn roots<'a>(archive: &mut Archive, entries: &'a [Entry]) -> Result<Vec<&'a Entr
     Ok(standard.into_iter().collect())
 }
 
-/// The names under `[root files]` in a `stpa.ini`.
-fn listed_roots(text: &str) -> Vec<String> {
+/// The names under `[root files]` in a `stpa.ini`. Of more than `most` no more than one in excess.
+fn listed_roots(text: &str, most: usize) -> Vec<String> {
     let mut is_inside = false;
     let mut out = Vec::new();
     for line in text.lines().map(str::trim) {
@@ -369,7 +379,8 @@ fn listed_roots(text: &str) -> Vec<String> {
             let names = value.split([',', ';']).map(|n| n.trim().trim_matches('"'));
             let names = names.map(|n| n.replace('\\', "/"));
             let names = names.map(|n| n.trim_start_matches("./").to_owned());
-            out.extend(names.filter(|n| !n.is_empty()));
+            let left = most + 1 - out.len().min(most + 1);
+            out.extend(names.filter(|n| !n.is_empty()).take(left));
         }
     }
     out
@@ -436,7 +447,8 @@ mod tests {
         let iso = zip(&[("ISO-10303.p21", STEP)], false);
         assert_eq!(open(&iso).as_deref(), Ok(STEP));
         let ini = "[scenegraph]\r\nNames = \"no.json\"\r\n[Root Files]\r\nNames = \"sub/a.stp\" , \"b.stp\"\r\n";
-        assert_eq!(listed_roots(ini), ["sub/a.stp", "b.stp"]);
+        assert_eq!(listed_roots(ini, 2), ["sub/a.stp", "b.stp"]);
+        assert_eq!(listed_roots(ini, 0), ["sub/a.stp"]);
         // The shapes of an assembly in XML are in other files.
         for files in [
             &[("a.stpx", &b"<?xml"[..])][..],

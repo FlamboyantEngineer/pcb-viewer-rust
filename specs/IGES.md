@@ -61,9 +61,11 @@ Graphics Exchange Specification 5.3. Entities are named here by their numbers in
 
 [LIMITS.md](LIMITS.md) has the numbers.
 
-- **5.1** The lines of a file are read a limited number of times, also when many entities claim the same ones.
-- **5.2** Entities that name each other in a circle or multiply each other end with an error, not with endless work. The work
-  for a surface and for joining faces grows with what the file has, not with the sizes that it states.
+- **5.1** The lines of a file are read a limited number of times, also when many entities claim the same ones. The values on
+  them have a limit too.
+- **5.2** Entities that name each other in a circle or multiply each other end with an error, not with endless work. So do
+  instances without a face, and a name counts for each body that gets it. The work for a surface and for joining faces
+  grows with what the file has, not with the sizes that it states.
 - **5.3** A face with a point far from the origin is left out.
 - **5.4** A damaged file gives an error or what can be read of it. Nothing panics.
 

@@ -9,14 +9,18 @@ mod screen;
 use std::collections::BTreeSet;
 use std::sync::Arc;
 
-use ecad_egui::scene3d::{Scene3dData, Scene3dView, ViewPreset};
+use ecad_egui::material::{Assignment, MaterialMap};
+use ecad_egui::scene3d::{
+    HighlightedMesh, HighlightedSurface, MeshHighlight, MeshId, Scene3dData, Scene3dView,
+    ViewPreset,
+};
 use ecad_egui::{Clip, InstanceLook, Projection};
 use ecad_field::{Plane, Transform};
 use ecad_model::Board;
 use ecad_model::board::Track;
 use ecad_model::geometry::{Color, Contour, Shape, mm};
 use ecad_model::layer::Layer;
-use pcb_scene3d::mesh::{Mesh, rectangle};
+use pcb_scene3d::mesh::{Mesh, circle, rectangle};
 use pcb_scene3d::{Material, SceneOptions, build_scene, loaders::NoModels};
 use screen::{Api, SIZE, Screen};
 
@@ -449,7 +453,7 @@ fn a_browser_shows_the_same_picture_as_a_desktop() {
     assert!(empty < SIZE[0] * SIZE[1] * 97 / 100, "something is seen");
 }
 
-/// PV-V3D-2.20: a metal part has the panels of light that metal reflects, so that its flat top differs from one
+/// PV-V3D-2.24: a metal part has the panels of light that metal reflects, so that its flat top differs from one
 /// place to the next, and it keeps its own colour. A plastic one is the same all over.
 #[test]
 fn a_metal_part_reflects_and_a_plastic_one_does_not() {
@@ -474,4 +478,182 @@ fn a_metal_part_reflects_and_a_plastic_one_does_not() {
     };
     let (metal, plastic) = (spread(0.95), spread(0.0));
     assert!(metal > plastic + 10, "{metal} and {plastic}");
+}
+
+const LIT: HighlightedMesh = HighlightedMesh {
+    color: egui::Color32::from_rgb(255, 0, 0),
+    presence: 1.0,
+};
+
+const GRAY: [f32; 4] = [0.6, 0.6, 0.6, 1.0];
+
+/// A round body of 10 mm with its foot at `low`.
+fn round(low: f64, high: f64, corners: usize) -> Mesh {
+    let mut mesh = Mesh::new("round", 0);
+    mesh.prism(&[circle([0.0; 2], 5.0, corners)], low, high);
+    mesh
+}
+
+/// PV-V3D-10.2
+#[test]
+fn what_is_seen_through_others_is_as_strong_all_over() {
+    let Some(mut screen) = Screen::new(Api::Desktop) else {
+        return;
+    };
+    let gray = || Material::from_srgb_f32("gray", GRAY, 0.0, 0.5);
+    let wall = |x: f64| {
+        let low = [x - 1.0, -20.0, -5.0];
+        (Mesh::block("wall", low, [x + 1.0, 20.0, 25.0]), gray())
+    };
+    // One body in two colours, which comes as two meshes, and a pin in it.
+    let pin = Mesh::block("pin", [-2.0, -2.0, 2.0], [2.0, 2.0, 11.0]);
+    let bodies = [round(0.0, 6.0, 48), round(6.0, 12.0, 48), pin].map(|m| (m, gray()));
+    let data = Scene3dData::from_meshes(bodies.into_iter().chain([wall(-15.0), wall(15.0)]));
+    let ids: Vec<MeshId> = data.meshes[..3].iter().map(|m| m.id).collect();
+    let mut view = view_of(data);
+    let mut camera = view.camera;
+    (camera.projection, camera.pitch) = (Projection::Parallel, 0.0);
+    (camera.target, camera.distance) = ([0.0, 0.0, 6.0], 50.0);
+    for yaw in [0.0_f32, 180.0] {
+        camera.yaw = yaw;
+        let mut picture = |through: f32, named: &[MeshId]| {
+            view.restore_camera(camera);
+            view.set_highlight(Some(Arc::new(MeshHighlight {
+                meshes: named.iter().map(|id| (*id, LIT)).collect(),
+                through,
+                ..MeshHighlight::default()
+            })));
+            screen.picture(&mut view, &BTreeSet::new())
+        };
+        let (bare, seen) = (picture(0.0, &[]), picture(0.25, &ids));
+        // How much of the wall is left, in hundredths: red has no green but its gloss.
+        let across = [-4.0_f32, -2.5, -1.0, 1.0, 2.5, 4.0];
+        for (aside, z) in across.iter().flat_map(|y| [(*y, 3.0), (*y, 9.0)]) {
+            let at = view.project([0.0, aside, z]).unwrap();
+            let left = u32::from(seen.at(at)[1]) * 100 / u32::from(bare.at(at)[1]);
+            assert!((72..=80).contains(&left), "{left} at {yaw}, {aside}, {z}");
+        }
+    }
+}
+
+/// PV-V3D-10.2: a body of which each face is lit by itself is seen as one that is lit whole.
+#[test]
+fn many_lit_faces_are_seen_through_others_as_their_body_is() {
+    for api in [Api::Desktop, Api::Embedded] {
+        let Some(mut screen) = Screen::new(api) else {
+            return;
+        };
+        let gray = || Material::from_srgb_f32("gray", GRAY, 0.0, 0.5);
+        let wall = Mesh::block("wall", [-16.0, -20.0, -5.0], [-14.0, 20.0, 25.0]);
+        let data = Scene3dData::from_meshes([(round(0.0, 12.0, 300), gray()), (wall, gray())]);
+        let mesh = data.meshes[0].id;
+        let triangles: Vec<[u32; 3]> = data.meshes[0].indices.as_chunks().0.to_vec();
+        let mut view = view_of(data);
+        let mut camera = view.camera;
+        (camera.projection, camera.pitch) = (Projection::Parallel, 0.3);
+        (camera.target, camera.distance) = ([0.0, 0.0, 6.0], 50.0);
+        for yaw in [0.0_f32, 180.0] {
+            camera.yaw = yaw;
+            let mut picture = |surfaces| {
+                view.restore_camera(camera);
+                view.set_highlight(Some(Arc::new(MeshHighlight {
+                    surfaces,
+                    through: 0.25,
+                    ..MeshHighlight::default()
+                })));
+                screen.picture(&mut view, &BTreeSet::new())
+            };
+            let lit = |triangles| HighlightedSurface {
+                mesh,
+                triangles,
+                look: LIT,
+            };
+            let faces = triangles.iter().map(|t| lit(Some(t.as_slice().into())));
+            let (apart, whole) = (picture(faces.collect()), picture(vec![lit(None)]));
+            // The faces lie on the body where it is seen, and there alone the two may differ.
+            let behind = whole.differs(&apart, 4);
+            assert!(behind < 200, "{behind} at {yaw}");
+        }
+    }
+}
+
+fn red_pixels(screen: &mut Screen, view: &mut Scene3dView) -> usize {
+    let picture = screen.picture(view, &BTreeSet::new());
+    let red = picture.0.iter().filter(|[r, g, _]| *r > 90 && *g < 40);
+    red.count()
+}
+
+/// PV-V3D-2.13
+#[test]
+fn a_lit_face_goes_with_its_geometry_and_no_other_face_lights_up() {
+    let Some(mut screen) = Screen::new(Api::Desktop) else {
+        return;
+    };
+    let body = |corners| {
+        let mesh = round(0.0, 5.0, corners);
+        Scene3dData::from_meshes([(mesh, Material::from_srgb_f32("gray", GRAY, 0.0, 0.5))])
+    };
+    let face = |data: &Scene3dData| {
+        let mesh = &data.meshes[0];
+        let triangles = mesh.indices.as_chunks::<3>().0.iter();
+        let top = triangles.filter(|t| t.iter().all(|i| mesh.vertices[*i as usize * 6 + 2] > 4.9));
+        let triangles: Vec<u32> = top.flatten().copied().collect();
+        Arc::new(MeshHighlight {
+            surfaces: vec![HighlightedSurface {
+                mesh: mesh.id,
+                triangles: Some(triangles.into()),
+                look: LIT,
+            }],
+            ..MeshHighlight::default()
+        })
+    };
+    let (coarse, fine, small) = (body(24), body(64), body(3));
+    let (lit_coarse, lit_fine) = (face(&coarse), face(&fine));
+    let mut view = view_of(coarse);
+    view.set_highlight(Some(lit_coarse));
+    let first = red_pixels(&mut screen, &mut view);
+    assert!(first > 1000, "{first}");
+    for other in [&fine, &small] {
+        view.set_data(Arc::new(other.clone()));
+        assert_eq!(red_pixels(&mut screen, &mut view), 0);
+    }
+    // The same geometry again, in buffers of its own.
+    view.set_data(Arc::new(body(24)));
+    assert_eq!(red_pixels(&mut screen, &mut view), first);
+    view.set_data(Arc::new(fine));
+    view.set_highlight(Some(lit_fine));
+    assert!(red_pixels(&mut screen, &mut view) > first * 9 / 10);
+}
+
+/// PV-V3D-4.5, PV-MAT-3.6
+#[test]
+fn a_face_lights_up_while_materials_are_shown_and_wireframe_waits() {
+    let Some(mut screen) = Screen::new(Api::Desktop) else {
+        return;
+    };
+    let data = block("block", [-5.0; 3], [5.0; 3], GRAY);
+    let copper = ecad_egui::material::Material::new("cu", "Copper");
+    let map = MaterialMap {
+        assignments: (data.regions().iter())
+            .map(|r| Assignment::new(r, &copper))
+            .collect(),
+        materials: vec![copper],
+        ..MaterialMap::default()
+    };
+    let lit = HighlightedSurface {
+        mesh: data.meshes[0].id,
+        triangles: Some(Arc::clone(&data.meshes[0].indices)),
+        look: LIT,
+    };
+    let mut view = view_of(data);
+    view.set_materials(Some(Arc::new(map)));
+    view.material_view.active = true;
+    view.set_highlight(Some(Arc::new(MeshHighlight {
+        surfaces: vec![lit],
+        ..MeshHighlight::default()
+    })));
+    let faces = red_pixels(&mut screen, &mut view);
+    view.wireframe = true;
+    assert!(faces > 1000, "{faces}");
+    assert_eq!(red_pixels(&mut screen, &mut view), faces);
 }

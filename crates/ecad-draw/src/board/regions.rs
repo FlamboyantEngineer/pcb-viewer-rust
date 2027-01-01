@@ -10,7 +10,7 @@ use i_overlay::core::{fill_rule::FillRule, overlay_rule::OverlayRule};
 use i_overlay::float::{clip::FloatClip, single::SingleFloatOverlay};
 use i_overlay::string::clip::ClipRule;
 
-use crate::tess::{circle_points, fill_rings};
+use crate::tess::{self, fill_rings};
 use crate::{Bounds, DrawLayer, Owner, Prim, Pt, Rgba, polygon_rings};
 
 pub(super) fn order(board: &Board, front: Side, order: &mut [Layer]) {
@@ -40,7 +40,7 @@ pub(super) fn order(board: &Board, front: Side, order: &mut [Layer]) {
 fn region_rings(polygon: &ecad_model::geometry::Polygon) -> Vec<Vec<Pt>> {
     let mut rings = Vec::new();
     fill_rings(&polygon_rings(polygon), &mut rings);
-    crate::tess::narrow(rings)
+    tess::narrow(rings)
 }
 
 /// A circle as the polygon it is drawn as, so that a region can cut it. Via lands and
@@ -58,7 +58,7 @@ fn circle_path(prim: &Prim, owner: Option<Owner>) -> Option<Prim> {
     if !finite || radius <= 0.0 || matches!(owner, Some(Owner::Via(_))) {
         return None;
     }
-    let points = circle_points(center, radius);
+    let points = tess::circle_path(center, radius);
     Some(if width > 0.0 {
         Prim::Stroke {
             points,

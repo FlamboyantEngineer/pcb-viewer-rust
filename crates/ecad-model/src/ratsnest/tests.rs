@@ -216,6 +216,41 @@ fn a_negative_plane_joins_the_holes_through_it() {
     assert_eq!(open(&b).len(), 1);
 }
 
+/// PV-RAT-1.4: a hole in a split of another net is isolated from the plane around it, as it is drawn.
+#[test]
+fn a_split_isolates_the_holes_in_it() {
+    let plane = Layer::Copper(1);
+    let split = |net, half: f64| Zone {
+        net: Some(net),
+        ..Zone::new(
+            plane,
+            Contour::rect(at(9.0 - half, -half), at(9.0 + half, half)),
+        )
+    };
+    let mut b = board(vec![through(0.0, 0.0, true), through(9.0, 0.0, true)]);
+    b.vias.push(via(20.0, 0.0, LayerSpan::THROUGH));
+    b.negative_planes.push(plane);
+    b.zones = vec![pour(plane, Vec::new()), split(1, 4.0)];
+    assert_eq!(open(&b), [(at(0.0, 0.0), at(9.0, 0.0))]);
+    let pads = |b: &Board| {
+        let islands = copper_islands(b).into_iter().filter(|i| i.net == 0);
+        islands.map(|i| i.items).collect::<Vec<_>>()
+    };
+    let around = vec![Owner::Pad(0), Owner::Via(0), Owner::Zone(0)];
+    assert_eq!(pads(&b), [around.clone(), vec![Owner::Pad(1)]]);
+
+    // Copper of the first net again, inside the split.
+    b.zones.push(split(0, 2.0));
+    assert_eq!(pads(&b), [around, vec![Owner::Pad(1), Owner::Zone(2)]]);
+    // Without the split between them both are one plane.
+    b.zones[1].net = Some(0);
+    assert_eq!(open(&b), []);
+    // A split of the same net that reaches over the edge of the other.
+    b.zones = vec![split(0, 5.0), pour(plane, Vec::new())];
+    b.zones[1].outline = Contour::rect(at(-5.0, -1.0), at(30.0, 1.0));
+    assert_eq!(open(&b), []);
+}
+
 /// PV-RAT-1.5: copper graphics with a net carry it, filled or as lines.
 #[test]
 fn graphics_on_copper_join_too() {

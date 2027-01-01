@@ -29,7 +29,8 @@ Sources: `crates/ecad-model/src/statistics/pads.rs`. Tests: `crates/ecad-model/t
   the reader cannot tell this function from others (`FabricationData::unstated`). A number beside unknown ones is the
   least that there can be. Names of parts and nets say nothing here, and neither does `Board::test_points`, which lists
   every pin of a netlist and not the test pads.
-- **23.6** `area_mm2` is the spread of the copper of each pad as drawn, with its hole.
+- **23.6** `area_mm2` is the spread of the copper of each pad as drawn, with its hole. A land drawn as a ring around its hole
+  has the area of a full one (15.2).
 - **23.7** `exposed_mm2` is the finished copper that is in a pad and in an opening of the solder mask, on the board and without
   the holes. Pads that overlap count once. It is `None` when the source has no solder mask on that side.
 - **23.8** The pitch of a pad is the distance from its centre of area to the nearest one of another pad on the same side, to

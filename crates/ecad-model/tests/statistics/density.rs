@@ -230,6 +230,28 @@ fn the_moment_of_copper_is_about_the_middle() {
     assert_eq!((map.value(2, 0), map.value(3, 0)), (Some(100.0), None));
 }
 
+/// PV-STAT-12.9: a foil and its plating weigh as one foil, and a stack-up that lacks a dielectric has no moment.
+#[test]
+fn the_moment_needs_all_dielectrics_and_counts_all_copper() {
+    let mut b = board(20.0, 2, vec![copper(TOP, rect(100.0, 50.0, 10.0, 10.0))]);
+    let foil = |layer, t| entry(StackMaterial::Copper, Some(layer), t);
+    let core = entry(StackMaterial::Dielectric, None, 1.5);
+    b.stackup = vec![foil(TOP, 0.043), core.clone(), foil(BOTTOM, 0.018)];
+    let whole = density(&b, &[]).moment.unwrap().overall_mm2;
+    b.stackup = vec![
+        foil(TOP, 0.025),
+        foil(TOP, 0.018),
+        core,
+        foil(BOTTOM, 0.018),
+    ];
+    near(density(&b, &[]).moment.unwrap().overall_mm2, whole, 1e-12);
+
+    b.stackup = vec![foil(TOP, 0.035), foil(BOTTOM, 0.035)];
+    let found = density(&b, &[]);
+    assert_eq!(found.moment, None);
+    assert_eq!(codes(&found), ["model.statistics.moment-thickness"]);
+}
+
 /// PV-STAT-12.10: without an outline nothing is known, and odd windows are left out without a panic.
 #[test]
 fn a_board_without_an_outline_has_no_density() {

@@ -109,6 +109,14 @@ fn a_gap_without_mask_is_no_web() {
     assert_eq!(s.web_widths.narrowest_um, None);
     assert_eq!(s.web_widths.spread_um, None);
 
+    // It can lie nearer to one of the two, or start at the opening.
+    for x in [3.0, 3.05, 3.1, 3.6, 3.7] {
+        b.cutouts = vec![rect(x, 1.0, 0.3, 3.0)];
+        assert_eq!(top(&b).web_widths.narrowest_um, None, "cut-out at {x}");
+    }
+    b.cutouts = vec![rect(3.1, 5.0, 0.3, 3.0)];
+    measured(top(&b).web_widths.narrowest_um.as_ref(), 1000.0);
+
     b.cutouts.clear();
     b.holes.push(hole(
         at(3.5, 2.5),
@@ -588,4 +596,48 @@ fn a_t_has_no_web() {
     let webs = of(&b);
     measured(webs.narrowest_um.as_ref(), 8000.0);
     assert_eq!(webs.completeness.state, MinimumState::Exact);
+}
+
+/// PV-STAT-17.1, 17.7 to 17.9: pads that share one opening are sorted and measured as those with an opening of their own.
+#[test]
+fn pads_in_one_opening_are_sorted_one_by_one() {
+    let mut b = board();
+    let bare = |x: f64, y: f64, net| Pad {
+        mask: [false; 2],
+        ..pad(x, y, 0.6, 0.0, Some(net))
+    };
+    for net in 0..7 {
+        b.nets.push(ecad_model::board::Net {
+            name: format!("N{net}"),
+            class: None,
+            classes: Vec::new(),
+        });
+    }
+    // Six discs in a row that overlap, a land in each, and one land over the edge of the last.
+    for i in 0..6_u8 {
+        let x = 2.0 + f64::from(i);
+        b.graphics.push(dot(MASK, x, 5.0, 1.1));
+        b.pads.push(bare(x, 5.0, usize::from(i)));
+    }
+    b.pads.push(bare(7.55, 5.0, 6));
+    b.pads[5].position = at(2.0, 8.0);
+    b.graphics.push(dot(MASK, 2.0, 8.0, 0.4));
+    let s = top(&b);
+    assert_eq!(s.opening_count, 2);
+    let pads = s.pads.unwrap();
+    let sorted = [
+        pads.copper_defined,
+        pads.mixed,
+        pads.mask_defined,
+        pads.unclassified,
+    ];
+    assert_eq!(sorted, [5, 1, 1, 0]);
+    let expansion = s.expansion.unwrap();
+    // From the middle of a side of a land to the notch where two discs meet, and from the edge of the last disc, which lies
+    // on the middle of the land over it, to the edge of that.
+    let notch = 0.2_f64.hypot((0.55_f64 * 0.55 - 0.25).sqrt());
+    near(expansion.max_um.value, notch * 1e3, 1.0);
+    near(expansion.min_um.value, -300.0, 1.0);
+    // Every land belongs in its opening, so no copper is out of place.
+    assert_eq!(s.min_unrelated_copper_um.map(|l| l.value > 0.0), Some(true));
 }

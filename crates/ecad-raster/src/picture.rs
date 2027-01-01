@@ -3,7 +3,8 @@
 
 use std::borrow::Cow;
 
-use ecad_draw::board::{BoardOptions, board_drawing};
+use ecad_draw::board::{BoardOptions, board_drawing_with};
+use ecad_draw::lettering::{Fonts, Typeface};
 use ecad_draw::sheet::{SheetTheme, sheet_drawing, sheet_drawing_in};
 use ecad_draw::tess::resolve_fill;
 use ecad_draw::{DrawLayer, Drawing, Item, Prim};
@@ -184,6 +185,22 @@ pub fn render_board(
     render_board_with(board, &options, layers, spec)
 }
 
+/// `board` drawn with the text that is drawn as areas in the font of `spec`.
+pub(crate) fn board_shapes(
+    board: &Board,
+    options: &BoardOptions,
+    spec: &PictureSpec<'_>,
+) -> Drawing {
+    let mono = (spec.mono_font)
+        .filter(|_| cfg!(feature = "liberation-fonts"))
+        .and_then(Typeface::parse);
+    let fonts = Fonts {
+        mono: mono.as_ref(),
+        ..Fonts::default()
+    };
+    board_drawing_with(board, options, &fonts)
+}
+
 /// [`render_board`] with its colours, margin and labels on pads
 /// ([`BoardOptions::pad_labels`]) as `options` say.
 ///
@@ -196,7 +213,7 @@ pub fn render_board_with(
     layers: Option<&[Layer]>,
     spec: &PictureSpec<'_>,
 ) -> Result<Image> {
-    let d = board_drawing(board, options);
+    let d = board_shapes(board, options, spec);
     render_drawing(&d, &|l| l.is_chosen(layers, true), spec)
 }
 

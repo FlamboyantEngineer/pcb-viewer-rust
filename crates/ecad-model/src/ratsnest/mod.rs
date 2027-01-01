@@ -71,9 +71,10 @@ pub struct Island {
 ///
 /// A zone whose fill has several parts, and a pad without a plated hole on both sides, can be in more than one island.
 pub fn copper_islands(board: &Board) -> Vec<Island> {
+    let mut planes = copper::Planes::of(board);
     let nets = copper::by_net(board).into_iter();
     let islands = nets.flat_map(|(net, copper)| {
-        let islands = copper.islands(board).into_iter();
+        let islands = copper.islands(&mut planes).into_iter();
         islands.map(move |items| Island { net, items })
     });
     islands.collect()
@@ -94,8 +95,9 @@ impl Ratsnest {
     /// ([`Board::net_display`]) are here all the same.
     pub fn of(board: &Board) -> Self {
         let mut open = Vec::new();
+        let mut planes = copper::Planes::of(board);
         for (net, copper) in copper::by_net(board) {
-            let places = copper.pieces(board);
+            let places = copper.pieces(&mut planes);
             open.extend(span::shortest(places).into_iter().map(|(a, b)| {
                 let ends = [(a.at, a.owner), (b.at, b.owner)];
                 connection(net, ends[0].min(ends[1]), ends[0].max(ends[1]))

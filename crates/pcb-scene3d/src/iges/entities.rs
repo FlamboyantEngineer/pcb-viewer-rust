@@ -23,6 +23,11 @@ const MAX_FACES: usize = 500_000;
 /// Entities and their parameters that are taken over, counted again for each time one is used: a few
 /// subfigures or curves that name each other can stand for more than fits in memory.
 const MAX_STEPS: usize = 40_000_000;
+/// Shells and instances of subfigures, also those without a face.
+const MAX_GROUPS: usize = 500_000;
+/// Steps for each byte of a name, every time that a body gets it: it is written for each, a letter outside ASCII
+/// with up to twelve characters.
+const NAME_STEPS: usize = 4;
 /// How far from the origin a face may be, millimetres.
 const FARTHEST: f64 = 1e6;
 
@@ -172,6 +177,7 @@ pub(super) fn read(file: &File) -> Result<Model, ModelError> {
     for (id, _) in file.entries().filter(|(id, _)| !held.contains(id)) {
         reader.entity(id, place)?;
     }
+    file.check()?;
     if reader.steps > MAX_STEPS {
         return Err(ModelError::TooLarge("nesting"));
     }
@@ -342,7 +348,9 @@ impl Reader<'_> {
     /// the entity and those to associations.
     fn name(&mut self, values: &Values, own: usize) -> Option<String> {
         let first = own.checked_add(values.count(own)?)?.checked_add(1)?;
-        for i in 1..=values.count(first)? {
+        let count = values.count(first)?;
+        self.spend(count)?;
+        for i in 1..=count {
             let Some((property, v)) = self.values(values.whole(first + i)?) else {
                 continue;
             };
@@ -355,9 +363,13 @@ impl Reader<'_> {
         None
     }
 
-    fn group(&mut self, group: Group) -> usize {
+    fn group(&mut self, group: Group) -> Result<usize, ModelError> {
+        let steps = group.name.len().saturating_mul(NAME_STEPS);
+        if self.out.groups.len() >= MAX_GROUPS || self.spend(steps).is_none() {
+            return Err(ModelError::TooLarge("nesting"));
+        }
         self.out.groups.push(group);
-        self.out.groups.len() - 1
+        Ok(self.out.groups.len() - 1)
     }
 
     fn solid(&mut self, id: i64, place: Place) -> Result<Option<()>, ModelError> {
@@ -378,7 +390,7 @@ impl Reader<'_> {
                 name: name.clone(),
                 solid,
                 is_void: k > 0,
-            });
+            })?;
             let read = match values.whole(at) {
                 Some(shell) => self.faces(shell, Place { group, ..place })?,
                 None => None,
@@ -394,7 +406,7 @@ impl Reader<'_> {
         let group = self.group(Group {
             name,
             ..Group::default()
-        });
+        })?;
         self.faces(id, Place { group, ..place })
     }
 
@@ -447,7 +459,7 @@ impl Reader<'_> {
         place.group = self.group(Group {
             name,
             ..Group::default()
-        });
+        })?;
         for k in 0..count {
             if let Some(part) = parts.whole(3 + k) {
                 self.entity(part, place)?;

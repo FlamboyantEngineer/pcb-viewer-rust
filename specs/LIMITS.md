@@ -30,16 +30,20 @@ panics. Constants named here are in the code of the crate given.
 | Coordinates in 3D (`pcb-scene3d`) | 1 km from the scene's origin | moved to that distance |
 | Circles in solids for analysis (`pcb-scene3d`) | 720 sides | coarser circle |
 | Compressed models and archives (`pcb-scene3d`) | 256 MiB unpacked, all files together | model not loaded |
-| VRML (`pcb-scene3d`) | depth 256, 100 steps per byte, 20 million steps | model not loaded |
+| STEP assemblies of several files (`pcb-scene3d`) | 1 million pairs of a shape and a document in one file, with the further versions of each document, paths of 65 535 bytes, as many root files as the archive has files | model not loaded |
+| VRML (`pcb-scene3d`) | depth 256, 100 steps per byte, 20 million steps, 64 million numbers, of which a node or field counts as 8 | model not loaded |
 | VRML shading (`pcb-scene3d`) | the same steps again for `creaseAngle` and for cutting faces | shape drawn flat, face drawn as a fan |
-| STEP text (`pcb-scene3d`) | nesting 64, integers of 64 bits | model not loaded |
+| STEP text (`pcb-scene3d`) | nesting 64, integers of 64 bits, 48 million parameters, of which a record counts as 2 | model not loaded |
 | STEP curves and surfaces (`pcb-scene3d`) | spline degree and knot multiplicity 64 | model not loaded |
 | STEP meshes (`pcb-scene3d`) | 256 chords per spline edge or extruded or turned spline, 4096 per circle, spheres and tori to 1/100 000 of their size | coarser mesh |
+| Faces, outlines, curves and surfaces that a STEP file uses again (`pcb-scene3d`) | 10 million edges and points from the fifth use on, of which a face counts as 8 and the first 16 values of a curve or surface not at all; a chord counts as 4, from the ninth face of its edge on and where an edge has more than 257 | model not loaded |
 | STEP coordinates (`pcb-scene3d`) | 1 km from the origin | face left out |
-| STEP bodies of triangles (`pcb-scene3d`) | 2 million sets and faces, each as often as it is used, nesting 16 | model not loaded; for the nesting, set left out |
+| STEP bodies of triangles (`pcb-scene3d`) | 2 million sets and faces and 50 million numbers in triangles, strips and fans, of which a face counts as 40 more, each as often as it is used, nesting 16 | model not loaded; for the nesting, set left out |
 | STEP assemblies (`pcb-scene3d`) | 200 000 placement steps, nesting 32, 10 million triangles | model not loaded |
-| Checks of edited models (`pcb-scene3d`) | 50 million pairs of triangles per body or pair of bodies, 256 places in a body | the check is `NotChecked`; the largest triangles are tried |
-| IGES (`pcb-scene3d`) | nesting 32, 500 000 faces, 40 million parameters counted for each use, spline degree 25 | model not loaded; for the degree, face left out |
+| Names of parts and bodies of a STEP file (`pcb-scene3d`) | 64 MiB, a shared name as often as it is given | parts not listed, file not opened for editing |
+| Styles of a STEP file (`pcb-scene3d`) | 64 entities and 4096 parameters for one colour | no colour |
+| Checks of edited models (`pcb-scene3d`) | 256 places in a body, tried for being inside another one | the middles of its largest triangles are tried |
+| IGES (`pcb-scene3d`) | nesting 32, 500 000 faces, 500 000 shells and instances, 40 million parameters counted for each use, of which a byte of a name counts as 4, 32 million values read, 256 MiB of STEP, spline degree 25 | model not loaded; for the degree, face left out |
 | IGES coordinates (`pcb-scene3d`) | 1 km from the origin | face left out |
 | Flat faces in a STEP export (`pcb-scene3d`) | 50 000 triangles per model | model left out |
 | STEP in a process of its own (`pcb-scene3d`) | 128 MiB in, 256 MiB out, 45 s, or as chosen | `TooLarge` or `TimedOut` |
@@ -52,6 +56,8 @@ panics. Constants named here are in the code of the crate given.
 | Field grids and volumes (`ecad-field`) | 268 435 456 samples (2^28) | refused, `FieldError::Size` |
 | Slices of volumes (`ecad-field`) | 16 777 216 places (2^24) | refused, `FieldError::Size` |
 | Field grids drawn in 3D (`ecad-egui`) | the largest texture side of the driver | not drawn, a warning in the log |
+| Numerical cells and elements (`ecad-field`) | 250 000 in a mesh | refused, `FieldError::Size` |
+| Surfaces and sections of cells and elements (`ecad-field`) | 1 048 576 triangles each, 16 777 216 clipping steps | refused, `FieldError::Size` |
 | Isolines (`ecad-field`) | 1000 lines on one scale | refused, `FieldError::Range` |
 | Bounds of a colour scale (`ecad-field`) | ±4e37 | refused, `FieldError::Range` |
 

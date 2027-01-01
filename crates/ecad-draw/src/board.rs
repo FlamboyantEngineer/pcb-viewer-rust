@@ -12,6 +12,7 @@ use i_overlay::core::{fill_rule::FillRule, overlay_rule::OverlayRule};
 use i_overlay::float::simplify::SimplifyShape;
 use i_overlay::float::single::SingleFloatOverlay;
 
+use crate::lettering::{Fonts, ink_with, text_ink_with};
 use crate::{
     Anchor, Bounds, DrawLayer, Drawing, HAIRLINE, Item, LayerKind, Owner, Prim, Pt, Rgba,
     contour_pts, dash_pattern, dashed, len, polygon_rings, pt, shape_prims, stroke_width,
@@ -100,6 +101,12 @@ impl Default for BoardOptions {
 /// Every layer of `board`, stacked as seen from `options.side`, back to front, with drill
 /// holes last. Layers with nothing on them are left out, except copper.
 pub fn board_drawing(board: &Board, options: &BoardOptions) -> Drawing {
+    board_drawing_with(board, options, &Fonts::default())
+}
+
+/// [`board_drawing`] with text that is drawn as areas in the `fonts` of the host. A renderer that sets the other texts in
+/// them too gives the same ones here.
+pub fn board_drawing_with(board: &Board, options: &BoardOptions, fonts: &Fonts<'_>) -> Drawing {
     let front = options.side;
     let look = Look::new(board, front);
     let by_layer = ByLayer::new(board);
@@ -116,7 +123,7 @@ pub fn board_drawing(board: &Board, options: &BoardOptions) -> Drawing {
             look.visible(layer),
         );
         dl.layer = Some(layer);
-        fill_layer(&mut dl, board, &by_layer, layer, &area);
+        fill_layer(&mut dl, board, &by_layer, layer, &area, fonts);
         regions::clip(board, layer, &mut dl);
         if !dl.items.is_empty()
             || layer.is_copper()
@@ -455,9 +462,16 @@ fn board_targets(board: &Board, layers: &[DrawLayer], front: Side) -> crate::Sel
     result
 }
 
-/// The components and pads mounted on the side away from `front`.
+/// The components mounted on the side away from `front`, and the pads that are only on that side.
 fn mounted_behind(board: &Board, front: Side) -> HashSet<Owner> {
+    let is_through = |pad: &Pad| {
+        pad.drill.is_some_and(|d| d.diameter > 0)
+            || pad.copper_on(Layer::outer_copper(front)).is_some()
+    };
     let pads = board.pads.iter().enumerate().filter(|(_, pad)| {
+        if is_through(pad) {
+            return false;
+        }
         let mount = pad
             .component
             .and_then(|id| board.components.get(id))
@@ -601,7 +615,7 @@ fn edge_near(rings: &[Vec<[f64; 2]>], b: &Bounds) -> bool {
 
 /// Draws a negative plane layer (CONTRACT D6): the plane area first (each zone on the layer
 /// less the zones of other nets that win over it ([`plane_zone_beats`]), or the board area
-/// when there are none), then the layer's graphics in order, then its tracks, texts and the
+/// when there are none), then the layer's graphics in order, then its tracks, texts ([`text_area`]) and the
 /// antipads of [`negative_plane`] as clear items. A graphic removes copper; a clear graphic
 /// (Gerber `%LPC`) restores what earlier graphics removed, within the plane (CONTRACT D7, as
 /// in the 3D plane). No positive lands. Keep-out zones and graphics are drawn in the
@@ -613,6 +627,7 @@ fn draw_negative_plane(
     layer: Layer,
     plane: &NegativePlane,
     board_area: &[Vec<Vec<Pt>>],
+    fonts: &Fonts<'_>,
 ) {
     // The plane as (rings, owner, net) pieces: one simple shape each, which do not overlap
     // pieces of another net.
@@ -684,10 +699,11 @@ fn draw_negative_plane(
         }
     }
     for (i, t) in on(&by_layer.texts, &board.texts, layer).filter(|(_, t)| t.text.visible) {
-        clear(
-            dl,
-            Item::new(board_text_prim(t)).owner(Some(text_owner(i, t))),
-        );
+        for prim in text_area(t, fonts) {
+            let mut item = Item::new(prim).owner(Some(text_owner(i, t)));
+            item.lettering = true;
+            clear(dl, item);
+        }
     }
     for antipad in &plane.antipads {
         for prim in fill_prims(vec![contour_pts(antipad)]) {
@@ -706,6 +722,40 @@ fn draw_negative_plane(
             keepout_graphic(dl, i, g);
         }
     }
+}
+
+/// What a text covers, as primitives that do not take anything away from each other: the letters, or the plate of a
+/// knockout text without its letters. Letters of an outline font are areas where `fonts` can set them, and are left to the
+/// renderer otherwise.
+fn text_area(t: &BoardText, fonts: &Fonts<'_>) -> Vec<Prim> {
+    let fills = |shapes: Vec<Vec<Vec<Pt>>>| {
+        let fills = shapes.into_iter().map(|rings| Prim::Fill { rings });
+        fills.collect()
+    };
+    if let Some(ink) = ink_with(t, fonts) {
+        return fills(ink);
+    }
+    let prim = drawn_prim(t);
+    if let Some(plate) = text_plate(t, &prim) {
+        let letters = crate::tess::letter_outline(&prim, fonts);
+        return fills(plate.overlay(&letters, OverlayRule::Difference, FillRule::NonZero));
+    }
+    (Some(&prim).filter(|prim| fonts.can_set(prim)))
+        .and_then(|prim| text_ink_with(prim, fonts))
+        .map_or_else(|| vec![prim], fills)
+}
+
+/// [`board_text_prim`] as a layer shows it where it is not ink: a knockout in an outline font without a frame has no
+/// plate, and is set in the stroke font, which has one.
+fn drawn_prim(t: &BoardText) -> Prim {
+    let mut prim = board_text_prim(t);
+    if t.knockout
+        && t.frame.is_none()
+        && let Prim::Text { font, .. } = &mut prim
+    {
+        *font = crate::TextFont::Stroke;
+    }
+    prim
 }
 
 /// What a graphic is picked as: its footprint, or itself.
@@ -773,9 +823,10 @@ fn fill_layer(
     by_layer: &ByLayer,
     layer: Layer,
     area: &[Vec<Vec<Pt>>],
+    fonts: &Fonts<'_>,
 ) {
     if let Some(plane) = negative_plane(board, layer) {
-        draw_negative_plane(dl, board, by_layer, layer, &plane, area);
+        draw_negative_plane(dl, board, by_layer, layer, &plane, area, fonts);
         return;
     }
     for (i, z) in on(&by_layer.zones, &board.zones, layer) {
@@ -882,7 +933,7 @@ fn fill_layer(
     for (i, t) in on(&by_layer.texts, &board.texts, layer).filter(|(_, t)| t.text.visible) {
         let owner = Some(text_owner(i, t));
         let color = t.text.style.color.map(Rgba::from);
-        if let Some(ink) = crate::lettering::ink(t) {
+        if let Some(ink) = ink_with(t, fonts) {
             dl.items.extend(ink.into_iter().map(|rings| {
                 let mut item = Item::new(Prim::Fill { rings }).owner(owner).color(color);
                 item.lettering = true;
@@ -890,7 +941,7 @@ fn fill_layer(
             }));
             continue;
         }
-        let prim = board_text_prim(t);
+        let prim = drawn_prim(t);
         if let Some(rings) = text_plate(t, &prim) {
             // The plate, then the glyphs as clear items: they erase only the plate and what
             // the layer drew before it (CONTRACT D7).
@@ -1082,6 +1133,7 @@ mod tests {
             plane,
             &whole,
             &area,
+            &Fonts::default(),
         );
         let clear: Vec<_> = drawn.items.iter().filter(|i| i.clear).collect();
         assert_ne!(clear.len(), 0);

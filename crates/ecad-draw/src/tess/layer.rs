@@ -1,14 +1,17 @@
 //! Planar coverage for a PCB layer. The electrical objects stay separate in the
 //! display list. Only their paint is combined, once, in board coordinates.
 
+use std::borrow::Cow;
+
 use ecad_model::plane2d;
 use i_overlay::{
     core::{fill_rule::FillRule, overlay_rule::OverlayRule},
     float::{simplify::SimplifyShape, single::SingleFloatOverlay},
 };
 
-use super::{Mesh2, Ring, fill_rings, narrow, segments};
-use crate::{DrawLayer, LayerKind, Prim, Pt, Rgba};
+use super::{Mesh2, Ring, fill_rings, is_near, narrow, segments, signed_area};
+use crate::lettering::{Fonts, text_ink_with};
+use crate::{DrawLayer, LayerKind, Prim, Pt, Rgba, TextFont};
 
 /// The rings of one item (or of one erased piece) with their bounds, so that a clear run
 /// only reworks the paint it can touch.
@@ -83,7 +86,8 @@ impl Mesh2 {
     /// Tessellate a board layer without overlapping triangles, including its
     /// stroke lettering. Adjacent traces, pads, vias and pours share one coat
     /// when the layer is translucent or dimmed. Negative artwork cuts only
-    /// through this layer. Text using a system font stays with the renderer.
+    /// through this layer. Text using a system font stays with the renderer, but what such text takes away is cut out
+    /// here: in the bundled face, or in the stroke font where there is none.
     pub fn board_layer(layer: &DrawLayer) -> Self {
         let [rest, _] = Self::board_layer_split(layer, |_| false);
         rest
@@ -101,7 +105,7 @@ impl Mesh2 {
         let mut clearing: Vec<Ring> = Vec::new();
         for item in &layer.items {
             if item.clear {
-                contours(&item.prim, &mut clearing);
+                letters(&item.prim, &Fonts::default(), &mut clearing);
                 continue;
             }
             if !clearing.is_empty() {
@@ -181,11 +185,36 @@ pub(crate) fn area_outline(prims: &[Prim]) -> Vec<Vec<Pt>> {
     for prim in prims {
         contours(prim, &mut rings);
     }
-    rings
-        .simplify_shape(FillRule::Positive)
-        .into_iter()
-        .flat_map(narrow)
-        .collect()
+    joined(&rings)
+}
+
+fn joined(rings: &[Ring]) -> Vec<Vec<Pt>> {
+    let shapes = rings.simplify_shape(FillRule::Positive);
+    shapes.into_iter().flat_map(narrow).collect()
+}
+
+/// The boundary rings of the letters of a text in any font.
+pub(crate) fn letter_outline(prim: &Prim, fonts: &Fonts<'_>) -> Vec<Vec<Pt>> {
+    let mut rings = Vec::new();
+    letters(prim, fonts, &mut rings);
+    joined(&rings)
+}
+
+/// [`contours`] with the letters of outline text too: in its face, or else in strokes.
+fn letters(prim: &Prim, fonts: &Fonts<'_>, out: &mut Vec<Ring>) {
+    if let Some(ink) = text_ink_with(prim, fonts) {
+        for rings in &ink {
+            fill_rings(rings, out);
+        }
+        return;
+    }
+    let mut prim = Cow::Borrowed(prim);
+    if matches!(&*prim, Prim::Text { font, .. } if *font != TextFont::Stroke)
+        && let Prim::Text { font, .. } = prim.to_mut()
+    {
+        *font = TextFont::Stroke;
+    }
+    contours(&prim, out);
 }
 
 /// Subtracts `clear` from every paint accumulated so far. The result keeps positive
@@ -230,7 +259,7 @@ fn contours(prim: &Prim, out: &mut Vec<Ring>) {
             width,
         } => {
             let half = width.max(0.0) / 2.0;
-            if !center.iter().all(|v| v.is_finite()) || !(radius + half).is_finite() {
+            if !center.iter().all(|v| is_near(*v)) || !is_near(radius + half) {
                 return;
             }
             if radius + half > 0.0 {
@@ -265,8 +294,89 @@ fn disc(center: Pt, radius: f32) -> Ring {
         .collect()
 }
 
+/// Whether a ring is thinner than 0.1 µm all along, as between two pieces that meet and were rounded apart.
+fn is_sliver(ring: &Ring) -> bool {
+    const THIN: f64 = 1e-4;
+    let next = ring.iter().cycle().skip(1);
+    let length: f64 = ring
+        .iter()
+        .zip(next)
+        .map(|(a, b)| plane2d::distance(*a, *b))
+        .sum();
+    signed_area(ring).abs() < THIN * length / 2.0
+}
+
 /// A stroke as the convex pieces of [`super::stroke_pieces`], the outline every renderer
 /// strokes, each wound counter-clockwise for the positive fill rule.
+///
+/// Where the pen is much wider than the chords are long, each piece lies over many others, and a union of all of
+/// them at once takes longer than the square of their number. Such a stroke is joined here, neighbours first.
 fn stroke(points: &[Pt], width: f32, closed: bool, out: &mut Vec<Ring>) {
-    super::stroke_pieces(points, width, closed, |piece| out.push(piece.to_vec()));
+    /// The pieces that are joined at once.
+    const FEW: usize = 16;
+    /// How many others a piece may lie over in a stroke that is left in pieces.
+    const DEEP: f32 = 8.0;
+    let mut pieces: Vec<Ring> = Vec::new();
+    super::stroke_pieces(points, width, closed, |piece| pieces.push(piece.to_vec()));
+    let legs = points
+        .array_windows()
+        .map(|[a, b]| (a[0] - b[0]).hypot(a[1] - b[1]));
+    let length: f32 = legs.sum();
+    if pieces.len() <= 2 * FEW || width * pieces.len() as f32 <= DEEP * length {
+        out.append(&mut pieces);
+        return;
+    }
+    let mut parts: Vec<Vec<Ring>> = pieces.chunks(FEW).map(<[Ring]>::to_vec).collect();
+    loop {
+        for part in &mut parts {
+            *part = part.simplify_shape(FillRule::Positive).concat();
+            part.retain(|ring| !is_sliver(ring));
+        }
+        if parts.len() <= 1 {
+            break;
+        }
+        parts = parts.chunks(2).map(<[Vec<Ring>]>::concat).collect();
+    }
+    out.extend(parts.into_iter().flatten());
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn area(rings: &[Ring]) -> f64 {
+        let shapes = rings.to_vec().simplify_shape(FillRule::Positive);
+        shapes.iter().flatten().map(signed_area).sum()
+    }
+
+    fn wave(length: f32, n: usize) -> Vec<Pt> {
+        let at = |i: usize| i as f32 / n as f32;
+        let wave = |t: f32| [t * length, (t * 7.0).sin() * length * 0.2];
+        (0..=n).map(|i| wave(at(i))).collect()
+    }
+
+    /// PV-DRAW-5.4: a stroke whose pieces lie over each other reaches the layer as one area, which is the same.
+    #[test]
+    fn a_pen_wider_than_its_line_is_long_is_one_area() {
+        let points = wave(2000.0, 300);
+        let mut pieces: Vec<Ring> = Vec::new();
+        let mut joined: Vec<Ring> = Vec::new();
+        super::super::stroke_pieces(&points, 2000.0, false, |p| pieces.push(p.to_vec()));
+        stroke(&points, 2000.0, false, &mut joined);
+        assert!(pieces.len() > 500 && joined.len() < 50, "{}", joined.len());
+
+        // A short one, whose pieces can be joined at once to compare.
+        let points = wave(20.0, 60);
+        let (mut pieces, mut joined) = (Vec::new(), Vec::new());
+        super::super::stroke_pieces(&points, 15.0, false, |p| pieces.push(p.to_vec()));
+        stroke(&points, 15.0, false, &mut joined);
+        assert!(joined.len() < pieces.len());
+        let (a, b) = (area(&pieces), area(&joined));
+        assert!((a - b).abs() < 1e-3, "{a} {b}");
+
+        // A line of the usual width stays in pieces.
+        let mut thin = Vec::new();
+        stroke(&wave(20.0, 60), 0.2, false, &mut thin);
+        assert!(thin.len() > 60);
+    }
 }

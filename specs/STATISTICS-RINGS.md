@@ -22,6 +22,10 @@ count.
   Of equal ones it is the one whose centre is nearest to that of the hole, and then the smallest for a via and the largest
   for any other hole. So a via in the middle of a pad keeps its own land. The function decides nothing for a hole without
   a known use. The land is the shape as drawn, before drilling, without tracks, teardrops and fills that join it.
+  Artwork can draw the land of a hole as a ring. A cavity in it that a hole through the layer takes away as a whole, at its
+  nominal size or that before plating, within the tolerance of the areas, is then part of the land, here and in all other
+  statistics of lands. A cavity that is larger than the hole stays one: the hole does not meet the copper (15.6), and in a
+  recorded land it finds none.
 - **15.3** `offset_um` goes from the centre of the hole to the centre of area of its land, in X and Y of the board.
   `radial_offset_um` is its length.
 - **15.4** The axis of a round hole is its centre, and that of a slot the line between the centres of its two round ends. The

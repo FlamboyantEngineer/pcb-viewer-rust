@@ -100,15 +100,18 @@ Rust 1.95 or newer is needed.
 | Feature | Crates | Default | Cost |
 | --- | --- | --- | --- |
 | `serde` | `ecad-model`, `ecad-project`, `ecad-edit`, `ecad-generate` | on | `serde` |
-| `serde` | `ecad-draw`, `ecad-raster`, `ecad-field`, `ecad-egui`, `pcb-scene3d` | off | `serde`, and `serde_json` in `ecad-raster` |
-| `liberation-fonts` | `ecad-draw`, `ecad-svg`, `ecad-egui`, `pcb-scene3d` | off, on in `ecad-raster` | 0.8 MB of fonts |
-| `step` | `ecad-egui`, `pcb-scene3d` | off | the `truck` geometry crates, a longer build |
+| `serde` | `ecad-draw`, `ecad-raster`, `ecad-field`, `ecad-scene`, `ecad-egui`, `pcb-scene3d` | off | `serde`, and `serde_json` in `ecad-raster` |
+| `statistics` | `ecad-model` | off | `i_overlay` |
+| `electrical` | `ecad-model`, `ecad-project` | off | `serde`, and `serde_json` in `ecad-model` |
+| `liberation-fonts` | `ecad-draw`, `ecad-svg`, `ecad-scene`, `ecad-egui`, `pcb-scene3d` | off, on in `ecad-raster` | 0.8 MB of fonts |
+| `step` | `ecad-scene`, `ecad-egui`, `pcb-scene3d` | off | the `truck` geometry crates, a longer build |
 | `glb` | `pcb-scene3d`, `ecad-scene` | off | `serde_json` |
 | `kicad` | `pcb-scene3d` | off | `serde_json` |
 | `picture` | `pcb-scene3d`, `ecad-scene` | off | none |
 | `images` | `ecad-draw`, `ecad-raster`, `ecad-egui` | off | the `image` crate |
 | `svg` | `ecad-raster` | off | `resvg` |
 | `legend` | `ecad-egui` | off | `rusty-components` |
+| `generate` | `ecad-egui` | off | `ecad-generate` and `rusty-components` |
 
 ## Examples
 

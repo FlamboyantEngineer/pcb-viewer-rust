@@ -9,6 +9,7 @@ use crate::geometry::{Point, Polygon, Shape, flatten_arc_into};
 use crate::layer::Layer;
 use crate::length::{endpoints, half};
 use crate::outline::flatten_bezier;
+use crate::plane::{PlaneZones, is_negative_plane};
 use crate::plane2d::{Xy, between, bounds, length, less};
 use crate::sets::Sets;
 
@@ -56,6 +57,66 @@ pub(super) fn by_net(board: &Board) -> BTreeMap<NetId, NetCopper> {
     nets
 }
 
+/// The negative planes of a board.
+pub(super) struct Planes<'a> {
+    board: &'a Board,
+    layers: BTreeMap<Layer, PlaneZones<'a>>,
+}
+
+impl<'a> Planes<'a> {
+    pub(super) fn of(board: &'a Board) -> Self {
+        let layers = board.copper_layers().into_iter();
+        let planes = layers.filter(|&layer| is_negative_plane(board, layer));
+        Self {
+            board,
+            layers: planes.map(|l| (l, PlaneZones::new(board, l))).collect(),
+        }
+    }
+
+    /// The zone whose copper is at a point of a plane, as if the zone `without` were not there, when it has the net.
+    fn zone(
+        &mut self,
+        layer: Layer,
+        at: Point,
+        net: Option<NetId>,
+        without: Option<usize>,
+    ) -> Option<usize> {
+        let zone = self.layers.get_mut(&layer)?.at(at, without)?;
+        let has_net = net.is_some() && self.board.zones.get(zone)?.net == net;
+        has_net.then_some(zone)
+    }
+
+    /// Whether two zones of one net are apart although their outlines meet: one lies in the other, in a split of another
+    /// net.
+    fn are_split(&mut self, a: &PlaneZone, b: &PlaneZone) -> bool {
+        let mut is_inside = false;
+        for (inner, outer) in [(a, b), (b, a)] {
+            let Form::Area(area) = &outer.ink.form else {
+                continue;
+            };
+            let Some(zone) = self.board.zones.get(inner.zone) else {
+                continue;
+            };
+            for corner in zone.outline.flatten(TOLERANCE) {
+                if area.contains(at(corner)) {
+                    is_inside = true;
+                    let around = self.zone(zone.layer, corner, zone.net, Some(inner.zone));
+                    if around.is_some() {
+                        return false;
+                    }
+                }
+            }
+        }
+        is_inside
+    }
+}
+
+/// A zone without a fill on a negative plane.
+struct PlaneZone {
+    zone: usize,
+    ink: Ink,
+}
+
 /// The outline of an area of copper, with its edges filed by height for quick tests.
 struct Area {
     edges: Vec<Edge>,
@@ -79,6 +140,13 @@ enum Form {
     Area(Area),
 }
 
+impl Form {
+    fn of(polygon: &Polygon) -> Self {
+        let rings: Vec<_> = polygon.rings().map(|r| r.flatten(TOLERANCE)).collect();
+        Self::Area(Area::new(&rings))
+    }
+}
+
 /// Copper of one object on one layer.
 struct Ink {
     object: usize,
@@ -87,6 +155,31 @@ struct Ink {
     max: [f64; 2],
     half: f64,
     form: Form,
+}
+
+impl Ink {
+    fn new(object: usize, layer: Layer, half: f64, form: Form) -> Option<Self> {
+        let [min, max] = match &form {
+            Form::Line(points) => bounds(points.iter().copied()),
+            Form::Area(area) => bounds(area.edges.iter().map(|e| e.a)),
+        };
+        (min[0] <= max[0]).then(|| Self {
+            object,
+            layer,
+            min: min.map(|v| v - half),
+            max: max.map(|v| v + half),
+            half,
+            form,
+        })
+    }
+
+    /// Whether the boxes around two pieces on one layer meet.
+    fn is_near(&self, other: &Self) -> bool {
+        let meets = |axis: usize| {
+            self.min[axis] <= other.max[axis] + GAP && other.min[axis] <= self.max[axis] + GAP
+        };
+        self.layer == other.layer && meets(0) && meets(1)
+    }
 }
 
 /// What is known of the copper of a net while its objects are added.
@@ -99,6 +192,10 @@ struct Objects {
     places: Vec<(Point, usize)>,
     /// The objects that are islands of pours.
     islands: Vec<usize>,
+    /// The zones that are copper as far as the splits of other nets in them.
+    planes: Vec<PlaneZone>,
+    /// The objects with a hole that a zone of a plane is connected to, each with the zone.
+    holes: Vec<(usize, usize)>,
 }
 
 fn at(p: Point) -> [f64; 2] {
@@ -112,32 +209,17 @@ impl Objects {
     }
 
     fn add(&mut self, object: usize, layer: Layer, half: f64, form: Form) {
-        let [min, max] = match &form {
-            Form::Line(points) => bounds(points.iter().copied()),
-            Form::Area(area) => bounds(area.edges.iter().map(|e| e.a)),
-        };
-        if min[0] <= max[0] {
-            self.ink.push(Ink {
-                object,
-                layer,
-                min: min.map(|v| v - half),
-                max: max.map(|v| v + half),
-                half,
-                form,
-            });
-        }
+        self.ink.extend(Ink::new(object, layer, half, form));
     }
 
     fn polygon(&mut self, object: usize, layer: Layer, polygon: &Polygon) {
-        let rings: Vec<_> = polygon.rings().map(|r| r.flatten(TOLERANCE)).collect();
-        let area = Area::new(&rings);
-        self.add(object, layer, 0.0, Form::Area(area));
+        self.add(object, layer, 0.0, Form::of(polygon));
     }
 
-    fn pad(&mut self, board: &Board, index: usize, pad: &Pad) -> Vec<usize> {
+    fn pad(&mut self, planes: &mut Planes<'_>, index: usize, pad: &Pad) -> Vec<usize> {
         let plated = pad.has_plated_hole();
         let mut objects = Vec::new();
-        for layer in board.copper_layers() {
+        for layer in planes.board.copper_layers() {
             if !pad.copper.is_some_and(|span| span.contains(layer)) {
                 continue;
             }
@@ -158,6 +240,11 @@ impl Objects {
             for polygon in copper.iter().flat_map(|c| pad.placed_polygons(c, 0)) {
                 self.polygon(object, layer, &polygon);
             }
+            if let Some(drill) = pad.drill {
+                let center = drill.center(pad.position, pad.rotation);
+                let zone = planes.zone(layer, center, pad.net, None);
+                self.holes.extend(zone.map(|zone| (object, zone)));
+            }
             if let Some(drill) = pad.drill.filter(|_| plated) {
                 let hole = (pad.position + drill.offset).rotated(pad.position, pad.rotation);
                 self.add(
@@ -171,11 +258,13 @@ impl Objects {
         objects
     }
 
-    fn via(&mut self, board: &Board, index: usize, via: &Via) {
+    fn via(&mut self, planes: &mut Planes<'_>, index: usize, via: &Via) {
         let object = self.object(Owner::Via(index));
         self.places.push((via.position, object));
-        for layer in board.copper_layers() {
+        for layer in planes.board.copper_layers() {
             if via.span.contains(layer) {
+                let zone = planes.zone(layer, via.position, via.net, None);
+                self.holes.extend(zone.map(|zone| (object, zone)));
                 let width = via.diameter_on(layer).unwrap_or(0).max(via.drill);
                 self.add(
                     object,
@@ -189,22 +278,40 @@ impl Objects {
 
     /// A pour. Its islands are pieces of their own.
     fn zone(&mut self, board: &Board, index: usize, zone: &Zone) {
-        let plane;
-        let fill = if zone.fill.is_empty() && board.negative_planes.contains(&zone.layer) {
-            plane = [Polygon {
+        if zone.fill.is_empty() && is_negative_plane(board, zone.layer) {
+            let object = self.object(Owner::Zone(index));
+            self.islands.push(object);
+            let corners = zone.outline.flatten(TOLERANCE);
+            self.places.extend(corners.into_iter().map(|p| (p, object)));
+            let form = Form::of(&Polygon {
                 outline: zone.outline.clone(),
                 holes: zone.holes.clone(),
-            }];
-            &plane[..]
-        } else {
-            &zone.fill[..]
-        };
-        for island in fill {
+            });
+            let ink = Ink::new(object, zone.layer, 0.0, form);
+            self.planes
+                .extend(ink.map(|ink| PlaneZone { zone: index, ink }));
+            return;
+        }
+        for island in &zone.fill {
             let object = self.object(Owner::Zone(index));
             self.islands.push(object);
             let corners = island.outline.flatten(TOLERANCE);
             self.places.extend(corners.into_iter().map(|p| (p, object)));
             self.polygon(object, zone.layer, island);
+        }
+    }
+
+    /// Joins the zones of planes with each other and with the holes through them.
+    fn join_planes(&self, planes: &mut Planes<'_>, sets: &mut Sets) {
+        for (i, a) in self.planes.iter().enumerate() {
+            for (object, _) in self.holes.iter().filter(|(_, zone)| *zone == a.zone) {
+                sets.join(*object, a.ink.object);
+            }
+            for b in self.planes.iter().skip(i + 1) {
+                if a.ink.is_near(&b.ink) && touch(&a.ink, &b.ink) && !planes.are_split(a, b) {
+                    sets.join(a.ink.object, b.ink.object);
+                }
+            }
         }
     }
 
@@ -260,14 +367,15 @@ fn track_points(shape: &Shape) -> Vec<Point> {
 
 impl NetCopper {
     /// The objects of this net, and which of them hang together.
-    fn joined(&self, board: &Board) -> (Objects, Sets) {
+    fn joined(&self, planes: &mut Planes<'_>) -> (Objects, Sets) {
+        let board = planes.board;
         let mut all = Objects::default();
         let mut pads: HashMap<usize, Vec<usize>> = HashMap::new();
         for &i in &self.pads {
-            pads.insert(i, all.pad(board, i, &board.pads[i]));
+            pads.insert(i, all.pad(planes, i, &board.pads[i]));
         }
         for &i in &self.vias {
-            all.via(board, i, &board.vias[i]);
+            all.via(planes, i, &board.vias[i]);
         }
         for &i in &self.tracks {
             let track = &board.tracks[i];
@@ -295,12 +403,13 @@ impl NetCopper {
             }
         }
         join(&mut all.ink, &mut sets);
+        all.join_planes(planes, &mut sets);
         (all, sets)
     }
 
     /// What hangs together, as lists of objects of the board.
-    pub(super) fn islands(&self, board: &Board) -> Vec<Vec<Owner>> {
-        let (all, mut sets) = self.joined(board);
+    pub(super) fn islands(&self, planes: &mut Planes<'_>) -> Vec<Vec<Owner>> {
+        let (all, mut sets) = self.joined(planes);
         let mut islands: BTreeMap<usize, BTreeSet<Owner>> = BTreeMap::new();
         for (object, owner) in all.owners.into_iter().enumerate() {
             islands.entry(sets.find(object)).or_default().insert(owner);
@@ -315,8 +424,8 @@ impl NetCopper {
 
     /// The places where a connection of this net may end, each with the number of the piece of
     /// copper it is on. Places on one number hang together.
-    pub(super) fn pieces(&self, board: &Board) -> Vec<Place> {
-        let (all, mut sets) = self.joined(board);
+    pub(super) fn pieces(&self, planes: &mut Planes<'_>) -> Vec<Place> {
+        let (all, mut sets) = self.joined(planes);
         let count = all.owners.len();
         if count < 2 {
             return Vec::new();

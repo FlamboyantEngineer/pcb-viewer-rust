@@ -140,6 +140,50 @@ fn sets_without_an_end_are_refused() {
     assert_eq!(refused, Some(ModelError::TooLarge("tessellated items")));
 }
 
+/// PV-MOD-6.1: triangles that are not there take time too, each time their face is used.
+#[test]
+fn triangles_that_are_used_too_often_are_refused() {
+    let broken = vec!["(9,9,9)"; 10_000].join(",");
+    let uses = |count: usize| {
+        let data = format!(
+            "#100=TRIANGULATED_FACE('',#20,8,((0.,0.,1.)),$,(),({broken}));\n\
+             #101=TESSELLATED_GEOMETRIC_SET('',({},#31));\n{BOX}",
+            vec!["#100"; count].join(",")
+        );
+        let model = read(file("#101", "#101", &data).as_bytes(), TOLERANCE_MM);
+        model.map(|m| triangles(&m))
+    };
+    assert_eq!(uses(10), Ok(2));
+    assert_eq!(uses(2000), Err(ModelError::TooLarge("triangles")));
+}
+
+/// PV-MOD-6.1: each part has its name, and many can have that of one product.
+#[test]
+fn a_long_name_of_many_parts_is_refused() {
+    let named = |count: usize| {
+        let ids: Vec<String> = (0..count).map(|i| format!("#{}", 1000 + i)).collect();
+        let mut data = BOX.to_owned();
+        for id in &ids {
+            writeln!(data, "{id}=TESSELLATED_SHELL('',(#31),$);").unwrap();
+        }
+        let product = "p".repeat(1 << 20);
+        let data = format!(
+            "{data}#900=PRODUCT('{product}','','',());\n#901=PRODUCT_DEFINITION_FORMATION('','',#900);\n\
+             #902=PRODUCT_DEFINITION('','',#901,$);\n#903=PRODUCT_DEFINITION_SHAPE('','',#902);\n\
+             #904=SHAPE_DEFINITION_REPRESENTATION(#903,#3);\n"
+        );
+        file(&ids.join(","), "#30", &data)
+    };
+    let few = parts(named(2).as_bytes()).unwrap();
+    assert!(few.iter().all(|p| p.name.len() == 1 << 20));
+    let many = named(100);
+    assert_eq!(parts(many.as_bytes()), Err(ModelError::TooLarge("names")));
+    let model = Model::read(many.clone().into_bytes(), ModelFormat::Step);
+    assert_eq!(model.err(), Some(ModelError::TooLarge("names")));
+    // The model as it is shown has no names.
+    assert!(read(many.as_bytes(), TOLERANCE_MM).is_ok());
+}
+
 /// PV-MOD-3.16
 #[test]
 fn triangles_of_an_exact_body_or_a_note_are_not_shown() {

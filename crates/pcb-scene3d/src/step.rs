@@ -36,7 +36,7 @@ pub use parts::{RecolorError, StepPart, parts, recolor};
 pub(crate) use refine::{Removal, refined};
 
 use std::borrow::Cow;
-use std::cell::OnceCell;
+use std::cell::{Cell, OnceCell, RefCell};
 use std::collections::hash_map::Entry;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::panic::{AssertUnwindSafe, catch_unwind};
@@ -57,6 +57,13 @@ pub const TOLERANCE_MM: f64 = 0.01;
 /// Triangles one file may give, all instances of its shells counted: a few assemblies reach
 /// millions, and this many take about a gigabyte.
 const MAX_TRIANGLES: usize = 10_000_000;
+
+/// Bytes of names that the parts and bodies of one file may have together: each has a copy of its own, and they
+/// can all stand for one product.
+const MAX_NAMES: usize = 64 << 20;
+
+/// Parameters that are looked through for the colour of one style, which has some twenty.
+const MAX_STYLE: usize = 4096;
 
 /// sRGB, like the colours the file carries.
 pub(crate) const DEFAULT_COLOR: [f32; 4] = [0.55, 0.55, 0.57, 1.0];
@@ -249,8 +256,9 @@ fn mesh_shells(
     let mut triangles = 0usize;
     let nothing = PolygonMesh::default();
 
+    let mut repeats = shell::Repeats::new();
     for id in shell::all(&index) {
-        let converted = shell::convert(&index, trimmed, id);
+        let converted = shell::convert(&index, trimmed, &mut repeats, id)?;
         let outlines = outlines(&converted.shell);
         let unplaced = [Instance::new(fallback)];
         let instances = placements.get(&id).map_or(&unplaced[..], Vec::as_slice);
@@ -261,12 +269,17 @@ fn mesh_shells(
             .fold(0.0, f64::max);
         let tol = (tolerance_mm / scale).max(TOLERANCE);
         let prepared = catch_unwind(AssertUnwindSafe(|| {
-            tessellation::prepare(converted.shell, tol, scale)
+            tessellation::prepare(converted.shell, tol, scale, &mut repeats)
         }));
-        let Ok((prepared, kept)) = prepared else {
+        let Ok(prepared) = prepared else {
             continue;
         };
-        let Some(meshed) = tessellation::mesh(prepared, tol) else {
+        let (prepared, kept) = prepared?;
+        for edge in prepared.faces.iter().flat_map(|f| &f.boundaries).flatten() {
+            let chords = tessellation::chords(&prepared.edges[edge.index].curve);
+            repeats.chords(converted.edges[edge.index], chords)?;
+        }
+        let Some(meshed) = tessellation::mesh(prepared, tol)? else {
             continue;
         };
         let reach = shell_reach(&meshed);
@@ -325,7 +338,13 @@ fn mesh_shells(
         };
         each(&index, shell)?;
     }
+    let mut numbers = tessellated::MAX_READ;
     for (&id, own) in index.triangulated_bodies()? {
+        // Before any of it is made.
+        for face in own {
+            let left = numbers.checked_sub(index.triangle_numbers(*face));
+            numbers = left.ok_or(ModelError::TooLarge("triangles"))?;
+        }
         let unplaced = [Instance::new(fallback)];
         let instances = placements.get(&id).map_or(&unplaced[..], Vec::as_slice);
         let body_color = colors.get(&id).copied();
@@ -540,6 +559,10 @@ struct Index<'a> {
     /// The faces of the bodies that are there as triangles alone. `None` when there are too many.
     triangulated: Option<BTreeMap<u64, Vec<tessellated::Face>>>,
     products: OnceCell<Products>,
+    /// Bytes of names that may still be given out.
+    names: Cell<usize>,
+    /// The length unit of each context that was asked for.
+    scales: RefCell<HashMap<u64, Option<f64>>>,
 }
 
 fn args(r: &Record) -> &[Parameter] {
@@ -567,6 +590,27 @@ fn refs(p: &Parameter, out: &mut Vec<u64>) {
         Parameter::Ref(i) => out.push(*i),
         Parameter::List(v) => v.iter().for_each(|q| refs(q, out)),
         Parameter::Typed(value) => refs(value, out),
+        _ => {}
+    }
+}
+
+/// [`refs`] of the first `left` parameters.
+fn some_refs(p: &Parameter, out: &mut Vec<u64>, left: &mut usize) {
+    let Some(next) = left.checked_sub(1) else {
+        return;
+    };
+    *left = next;
+    match p {
+        Parameter::Ref(i) => out.push(*i),
+        Parameter::List(v) => {
+            for q in v {
+                if *left == 0 {
+                    return;
+                }
+                some_refs(q, out, left);
+            }
+        }
+        Parameter::Typed(value) => some_refs(value, out, left),
         _ => {}
     }
 }
@@ -653,6 +697,8 @@ impl<'a> Index<'a> {
             turned_shells,
             triangulated: None,
             products: OnceCell::new(),
+            names: Cell::new(MAX_NAMES),
+            scales: RefCell::default(),
         };
         out.triangulated = out.tessellated();
         // Such a body is placed, coloured and named as its own shell.
@@ -730,6 +776,16 @@ impl<'a> Index<'a> {
     }
 
     fn context_scale(&self, context: u64) -> Option<f64> {
+        // Many representations share a context, which can list many units.
+        if let Some(known) = self.scales.borrow().get(&context) {
+            return *known;
+        }
+        let scale = self.scale_of_context(context);
+        self.scales.borrow_mut().insert(context, scale);
+        scale
+    }
+
+    fn scale_of_context(&self, context: u64) -> Option<f64> {
         let assigned = self.record(context, "GLOBAL_UNIT_ASSIGNED_CONTEXT")?;
         let mut units = Vec::new();
         refs(args(assigned).first()?, &mut units);
@@ -807,11 +863,16 @@ impl<'a> Index<'a> {
 
     fn find_color(&self, start: &[u64]) -> Option<[f32; 4]> {
         let mut stack: Vec<u64> = start.to_vec();
+        // Styles can share an entity that is none and has no end.
+        let mut left = MAX_STYLE;
         let mut seen = HashSet::new();
         let mut color = None;
         let mut transparency = 0.0f32;
         while let Some(id) = stack.pop() {
-            if !seen.insert(id) || seen.len() > 64 {
+            if seen.len() >= 64 || left == 0 {
+                break;
+            }
+            if !seen.insert(id) {
                 continue;
             }
             let Some(rs) = self.records.get(&id) else {
@@ -838,7 +899,7 @@ impl<'a> Index<'a> {
                     "CURVE_STYLE" => {}
                     _ => {
                         for p in a {
-                            refs(p, &mut stack);
+                            some_refs(p, &mut stack, &mut left);
                         }
                     }
                 }
@@ -990,6 +1051,7 @@ impl<'a> Index<'a> {
         let mut ascent = Ascent {
             up: &up,
             budget: WALK_BUDGET,
+            turns: 100 * WALK_BUDGET,
             expanded: HashSet::new(),
             incomplete: false,
         };
@@ -1101,6 +1163,8 @@ struct Ascent<'a> {
     up: &'a Links,
     /// Steps left for the whole file.
     budget: usize,
+    /// Links back to where the walk comes from that may still be passed over.
+    turns: usize,
     /// The (representation, placed, matrix) states already expanded from the current start:
     /// reaching one again by another path finds the same placements.
     expanded: HashSet<(u64, bool, [i64; 16])>,
@@ -1139,6 +1203,12 @@ fn walk_up(
     let mut leaf = true;
     for &(parent, relation) in up.get(&rep).into_iter().flatten() {
         if path.contains(&parent) {
+            // Most links go both ways. They are no steps, but there can be as many of them at each step.
+            ascent.turns = ascent.turns.saturating_sub(1);
+            if ascent.turns == 0 {
+                ascent.incomplete = true;
+                return;
+            }
             continue;
         }
         leaf = false;

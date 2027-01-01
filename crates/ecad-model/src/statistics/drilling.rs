@@ -1,13 +1,13 @@
 //! Holes, slots and vias: kinds, sizes, depths, walls and spacing.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 #[cfg(feature = "serde")]
 use serde::{Deserialize, Serialize};
 
 use super::area::{Region, Xy, millimetres, point};
 use super::back_drills::BackDrillStatistics;
-use super::boxes::bounds_of;
+use super::boxes::{Boxes, bounds_of};
 pub use super::coincident::HoleConflicts;
 use super::edges::Edges;
 use super::figures::{least, micrometres};
@@ -15,12 +15,14 @@ use super::holes::{
     Bore, LocalPeaks, Opening, known_sum, ordered, row_of, rows_by, told_sum, weakest,
 };
 use super::measure;
+use super::solids::Slab;
 use super::{DetailOptions, Distribution, LocalPeak, Located, Measurements, Provenance};
 use crate::fabrication::{DiameterBasis, HoleFunction};
 use crate::geometry::{Coord, Point};
-use crate::layer::{Layer, LayerSpan};
+use crate::layer::{Layer, LayerSpan, StackMaterial};
 use crate::outline;
-use crate::plane2d::between;
+use crate::plane2d::{between, length, less};
+use crate::sets::Sets;
 use crate::stackup::ViaKind;
 use crate::{Diagnostic, Owner};
 
@@ -269,7 +271,8 @@ pub struct DrillingStatistics {
     pub slot_centerline_mm: f64,
     /// The finished openings with a known size, square millimetres.
     pub opening_mm2: Option<f64>,
-    /// The room in the finished holes with a known size and depth, cubic millimetres. That of a back drilled hole is
+    /// The room in the finished holes with a known size and depth, cubic millimetres. What two holes have in common counts
+    /// once, unless a back drill or a back drilled hole is one of them. That of a back drilled hole is
     /// [`BackDrilledHole::void_mm3`](super::back_drills::BackDrilledHole::void_mm3).
     pub void_mm3: Option<f64>,
     /// The finished plated walls with a known size and depth, square millimetres, as back drills leave them.
@@ -457,6 +460,102 @@ pub(super) fn along(from: Xy, to: Xy, distance: f64) -> Xy {
         [0, 1].map(|k| from[k] + d[k] / length * distance)
     } else {
         from
+    }
+}
+
+/// A finished opening of known depth.
+struct Room<'a> {
+    bore: &'a Bore,
+    span: LayerSpan,
+    depth: f64,
+    area: Region,
+}
+
+/// The room that finished openings have in common, as often as it is too many in the sum of their rooms, cubic millimetres.
+/// A hole of another size drilled over one on a part of its layers is the usual case. What back drills widen is told apart
+/// elsewhere.
+fn shared_room<'a>(measured: &Measurements<'_>, holes: impl Iterator<Item = &'a Known<'a>>) -> f64 {
+    let known = |h: &&'a Known<'a>| Some((h.bore, h.span?, h.depth?, h.finished?.radius()));
+    let holes: Vec<(&Bore, LayerSpan, f64, f64)> = holes.filter_map(|h| known(&h)).collect();
+    let boxes = holes.iter().map(|&(bore, _, _, radius)| {
+        let [left, low, right, high] = bounds_of(bore.axis());
+        [left - radius, low - radius, right + radius, high + radius]
+    });
+    let boxes: Vec<[f64; 4]> = boxes.collect();
+    let filed = Boxes::new(boxes.iter().copied().enumerate());
+    let mut groups = Sets::new(holes.len());
+    for (i, (&(one, span, _, radius), &box_)) in holes.iter().zip(&boxes).enumerate() {
+        filed.visit(box_, 0.0, |j| {
+            let Some(&(other, others, _, more)) = holes.get(j).filter(|_| j > i) else {
+                return;
+            };
+            let [a, b] = between(one.axis(), other.axis());
+            let is_apart = length(less(b, a)) >= radius + more - TOUCH;
+            if !is_apart && span.from <= others.to && others.from <= span.to {
+                groups.join(i, j);
+            }
+        });
+    }
+    let mut meeting: BTreeMap<usize, Vec<usize>> = BTreeMap::new();
+    for i in 0..holes.len() {
+        meeting.entry(groups.find(i)).or_default().push(i);
+    }
+    let room = |&i: &usize| {
+        let &(bore, span, depth, _) = holes.get(i)?;
+        let area = measured.wall(bore).inner?;
+        Some(Room {
+            bore,
+            span,
+            depth,
+            area,
+        })
+    };
+    let meeting = meeting.values().filter(|group| group.len() > 1);
+    let shared = meeting.map(|group| {
+        let rooms: Vec<Room<'_>> = group.iter().filter_map(room).collect();
+        shared_in(measured, &rooms)
+    });
+    shared.fold(0.0, |sum, v| sum + v)
+}
+
+/// The same for holes that are joined by what they have in common.
+fn shared_in(measured: &Measurements<'_>, rooms: &[Room<'_>]) -> f64 {
+    let Some(first) = rooms.first() else {
+        return 0.0;
+    };
+    // How much the areas of some holes have in common.
+    let common = |is_in: &dyn Fn(&Room<'_>) -> bool| {
+        let (mut sum, mut all) = (0.0, Region::default());
+        for room in rooms.iter().filter(|r| is_in(r)) {
+            sum += room.area.area();
+            all.add(room.area.clone());
+        }
+        sum - all.area()
+    };
+    let slabs = measured.slabs_at(first.bore.center);
+    // A depth goes from copper to copper, without what lies on the outer layers.
+    let is_copper = |s: &Slab<'_>| s.entry.material == StackMaterial::Copper;
+    let ends = (slabs.iter().position(is_copper)).zip(slabs.iter().rposition(is_copper));
+    let within = ends.and_then(|(first, last)| slabs.get(first..=last));
+    let within = within.unwrap_or_default();
+    let body = || within.iter().filter(|s| s.entry.material.structural());
+    let known = body().filter_map(|s| Some((s, s.thickness?)));
+    let listed = known.map(|(slab, t)| common(&|r| slab.is_passed(r.span)) * t);
+    let listed = listed.fold(0.0, |sum, v| sum + v);
+    // The depth of a through hole can be known where that of each layer is not.
+    let beyond = |r: &Room<'_>| {
+        let passed = body().filter(|s| s.is_passed(r.span));
+        r.depth
+            - passed
+                .filter_map(|s| s.thickness)
+                .fold(0.0, |sum, t| sum + t)
+    };
+    let is_beyond = |r: &Room<'_>| beyond(r) > TOUCH;
+    let rest = rooms.iter().map(beyond).fold(0.0, f64::max);
+    if rest > TOUCH {
+        listed + common(&is_beyond) * rest
+    } else {
+        listed
     }
 }
 
@@ -750,6 +849,8 @@ impl DrillingStatistics {
                 .iter()
                 .map(|h| after(h).map_or_else(|| h.void(), |a| a.void_mm3)),
         );
+        let shared = shared_room(measured, holes.iter().filter(|h| after(h).is_none()));
+        self.void_mm3 = self.void_mm3.map(|room| (room - shared).max(0.0));
         // A hole that may be either makes both sums incomplete.
         let walls = |plated: bool| {
             let either = holes

@@ -533,18 +533,22 @@ impl Gpu {
         let draws = draw::draws(frame, &mut self.boxes);
         let marked = draw::marked(frame);
         self.prepare(gl, &draws);
-        self.prepare(gl, &marked);
+        for list in &marked {
+            self.prepare(gl, list);
+        }
         let steps = see_through(&draws, eye.at, &mut self.boxes);
         let mut batches = Batches::default();
         let passes = [
             (Pass::Opaque, batches.opaque(&draws)),
             (Pass::Film, batches.blended(&draws, &steps, Pass::Film)),
+            (Pass::Light, batches.lights(&draws)),
             (
                 Pass::Translucent,
                 batches.blended(&draws, &steps, Pass::Translucent),
             ),
         ];
-        let over = batches.opaque(&marked);
+        let over = marked.iter().map(|list| (list, batches.opaque(list)));
+        let over: Vec<_> = over.collect();
         if self.rows.fill(gl, batches.rows).is_none() {
             return;
         }
@@ -578,7 +582,7 @@ impl Gpu {
                 match pass {
                     Pass::Opaque => {}
                     Pass::Film => gl.enable(glow::BLEND),
-                    Pass::Translucent => gl.depth_mask(false),
+                    Pass::Light | Pass::Translucent => gl.depth_mask(false),
                 }
             }
             self.draw(gl, &mut state, &draws, batches);
@@ -595,9 +599,15 @@ impl Gpu {
             }
         }
         unsafe { gl.depth_mask(true) };
-        if !over.is_empty() {
+        for (list, batches) in &over {
             unsafe { gl.clear(glow::DEPTH_BUFFER_BIT) };
-            self.draw(gl, &mut state, &marked, &over);
+            if list.iter().any(|d| d.opacity < 1.0) {
+                // The depth of the nearest surface first, so that nothing of the list behind it is blended too.
+                unsafe { gl.color_mask(false, false, false, false) };
+                self.draw(gl, &mut state, list, batches);
+                unsafe { gl.color_mask(true, true, true, true) };
+            }
+            self.draw(gl, &mut state, list, batches);
         }
         self.resume(gl, &mut state);
         unsafe { gl.disable(glow::CULL_FACE) };

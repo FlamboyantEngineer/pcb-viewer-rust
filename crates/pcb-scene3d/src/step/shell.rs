@@ -4,6 +4,8 @@
 
 use std::collections::{HashMap, HashSet};
 use std::panic::{AssertUnwindSafe, catch_unwind};
+// The geometry library has a `Result` of its own.
+use std::result::Result;
 
 use truck_geometry::prelude::*;
 use truck_topology::compress::{
@@ -11,10 +13,11 @@ use truck_topology::compress::{
 };
 
 use super::convert::{edge_curve, flag, list, surface, vertex};
-use super::exchange::Parameter;
+use super::exchange::{self, Parameter};
 use super::geometry::{Curve, StepSurface};
 use super::source::{Coedge, Loop};
 use super::{Index, args, as_ref};
+use crate::loaders::ModelError;
 
 /// A shell whose faces are all complete, and the `ADVANCED_FACE` of each.
 pub(super) struct Converted {
@@ -38,12 +41,104 @@ fn faces<'a>(index: &Index<'a>, id: u64) -> Option<&'a [Parameter]> {
     list(args(shell).get(1))
 }
 
+/// What may be converted again. The first uses are in proportion to the file and are not counted: only files that use
+/// things again and again come near this.
+const MAX_REPEATS: usize = 10_000_000;
+/// Uses of an entity that do not count. Bodies that touch can share their faces.
+const FREE_USES: usize = 4;
+/// What a chord takes: cutting a face along it is slow.
+const CHORD: usize = 4;
+/// What a face takes beside its edges.
+const FACE: usize = 8;
+/// Parameters of a curve or surface that do not count: planes and circles are shared by many faces.
+const SMALL: usize = 16;
+
+/// The edges, points and chords that a file may still repeat, and the chords of very large circles.
+pub(super) struct Repeats {
+    /// How often each entity was converted.
+    uses: HashMap<u64, usize>,
+    /// How often each edge bounds a face.
+    edges: HashMap<u64, usize>,
+    left: usize,
+}
+
+impl Repeats {
+    pub(super) fn new() -> Self {
+        Self {
+            uses: HashMap::new(),
+            edges: HashMap::new(),
+            left: MAX_REPEATS,
+        }
+    }
+
+    fn spend(&mut self, cost: usize) -> Result<(), ModelError> {
+        let left = self.left.checked_sub(cost);
+        self.left = left.ok_or(ModelError::TooLarge("repeated shapes"))?;
+        Ok(())
+    }
+
+    /// Counts a use of an entity. `cost` is what it takes.
+    fn take(&mut self, id: u64, cost: impl FnOnce() -> usize) -> Result<(), ModelError> {
+        let uses = self.uses.entry(id).or_default();
+        *uses += 1;
+        if *uses > FREE_USES {
+            self.spend(cost())
+        } else {
+            Ok(())
+        }
+    }
+
+    /// Counts a curve or surface, and the curve that a surface is swept from.
+    fn geometry(&mut self, index: &Index, id: u64) -> Result<(), ModelError> {
+        let mut next = Some(id);
+        // A swept curve is not swept itself.
+        for _ in 0..2 {
+            let Some(id) = next.take() else { break };
+            let records = index.records.get(&id).copied().unwrap_or_default();
+            self.take(id, || {
+                let sizes = records.iter().map(|r| exchange::size(args(r)));
+                sizes.sum::<usize>().saturating_sub(SMALL)
+            })?;
+            let swept = ["SURFACE_OF_LINEAR_EXTRUSION", "SURFACE_OF_REVOLUTION"];
+            let swept = records.iter().find(|r| swept.contains(&r.name.as_str()));
+            next = swept.and_then(|r| args(r).get(1)).and_then(as_ref);
+        }
+        Ok(())
+    }
+
+    /// Counts the chords of an edge of a face. Two faces of a body share an edge.
+    pub(super) fn chords(&mut self, edge: u64, chords: usize) -> Result<(), ModelError> {
+        let uses = self.edges.entry(edge).or_default();
+        *uses += 1;
+        if *uses > 2 * FREE_USES {
+            self.more_chords(chords)
+        } else {
+            Ok(())
+        }
+    }
+
+    /// Counts chords in any case.
+    pub(super) fn more_chords(&mut self, chords: usize) -> Result<(), ModelError> {
+        self.spend(chords.saturating_mul(CHORD))
+    }
+}
+
 /// Converts what can be converted of shell `id`. `trimmed` are the edges whose curve may go on
 /// beyond their vertices.
-pub(super) fn convert(index: &Index, trimmed: &HashSet<u64>, id: u64) -> Converted {
+///
+/// # Errors
+///
+/// [`ModelError::TooLarge`] for a file that repeats its faces, curves or surfaces too often.
+pub(super) fn convert(
+    index: &Index,
+    trimmed: &HashSet<u64>,
+    repeats: &mut Repeats,
+    id: u64,
+) -> Result<Converted, ModelError> {
     let mut out = Shell {
         index,
         trimmed,
+        repeats,
         vertices: HashMap::new(),
         edges: HashMap::new(),
         made: CompressedShell {
@@ -53,8 +148,17 @@ pub(super) fn convert(index: &Index, trimmed: &HashSet<u64>, id: u64) -> Convert
         },
     };
     let mut ids = Vec::new();
+    let mut taken = HashSet::new();
     for face in faces(index, id).into_iter().flatten().filter_map(as_ref) {
-        if let Some((id, face)) = out.face(face) {
+        let Some(face) = index.oriented(face, "ORIENTED_FACE", 2) else {
+            continue;
+        };
+        // A face that is named twice is there once.
+        if !taken.insert(face) {
+            continue;
+        }
+        out.count(face.0)?;
+        if let Some((id, face)) = out.face(face)? {
             out.made.faces.push(face);
             ids.push(id);
         }
@@ -65,11 +169,11 @@ pub(super) fn convert(index: &Index, trimmed: &HashSet<u64>, id: u64) -> Convert
             *edge = id;
         }
     }
-    Converted {
+    Ok(Converted {
         shell: out.made,
         faces: ids,
         edges,
-    }
+    })
 }
 
 /// The geometry library may panic on what a file says: where panics unwind, one costs only what is
@@ -81,6 +185,7 @@ fn guarded<T>(convert: impl FnOnce() -> Option<T>) -> Option<T> {
 struct Shell<'a> {
     index: &'a Index<'a>,
     trimmed: &'a HashSet<u64>,
+    repeats: &'a mut Repeats,
     /// Places in `made` by entity; an edge that does not convert has none.
     vertices: HashMap<u64, usize>,
     edges: HashMap<u64, Option<usize>>,
@@ -88,37 +193,80 @@ struct Shell<'a> {
 }
 
 impl Shell<'_> {
-    fn face(&mut self, id: u64) -> Option<(u64, CompressedFace<StepSurface>)> {
-        let (id, orientation) = self.index.oriented(id, "ORIENTED_FACE", 2)?;
-        let face = self.index.face(id)?;
-        let a = args(face);
-        let mut surface = guarded(|| surface(self.index, a.get(2).and_then(as_ref)?))?;
-        if !flag(a.get(3))? {
-            surface.invert();
+    /// Counts a face, its outlines and its surface before they are converted.
+    fn count(&mut self, id: u64) -> Result<(), ModelError> {
+        let Some(a) = self.index.face(id).map(args) else {
+            return Ok(());
+        };
+        let bounds = list(a.get(1)).unwrap_or_default();
+        self.repeats.take(id, || FACE + bounds.len())?;
+        for bound in bounds.iter().filter_map(as_ref) {
+            let bound = self.index.records.get(&bound).copied().unwrap_or_default();
+            for outline in bound
+                .iter()
+                .filter_map(|r| args(r).get(1))
+                .filter_map(as_ref)
+            {
+                let edges = self.index.record(outline, "EDGE_LOOP").map(args);
+                let edges = edges.and_then(|a| list(a.get(1))).unwrap_or_default();
+                self.repeats.take(outline, || 1 + edges.len())?;
+            }
         }
+        match a.get(2).and_then(as_ref) {
+            Some(surface) => self.repeats.geometry(self.index, surface),
+            None => Ok(()),
+        }
+    }
+
+    /// The face with its edges. `None` where one of them does not convert.
+    fn face(
+        &mut self,
+        (id, orientation): (u64, bool),
+    ) -> Result<Option<(u64, CompressedFace<StepSurface>)>, ModelError> {
+        let Some((surface, outlines)) = self.parts_of(id) else {
+            return Ok(None);
+        };
         let mut boundaries = Vec::new();
-        for outline in self.index.loops(id)? {
-            let wire = outline.edges.iter().map(|coedge| {
-                Some(CompressedEdgeIndex {
-                    index: self.edge(coedge.edge)?,
+        for outline in outlines {
+            let mut wire = Vec::with_capacity(outline.edges.len());
+            for coedge in outline.edges {
+                let Some(index) = self.edge(coedge.edge)? else {
+                    return Ok(None);
+                };
+                wire.push(CompressedEdgeIndex {
+                    index,
                     orientation: coedge.forward,
-                })
-            });
-            boundaries.push(wire.collect::<Option<_>>()?);
+                });
+            }
+            boundaries.push(wire);
         }
         let face = CompressedFace {
             boundaries,
             orientation,
             surface,
         };
-        Some((id, face))
+        Ok(Some((id, face)))
     }
 
-    fn edge(&mut self, id: u64) -> Option<usize> {
-        if let Some(&known) = self.edges.get(&id) {
-            return known;
+    /// The surface and the outlines of a face.
+    fn parts_of(&self, id: u64) -> Option<(StepSurface, Vec<Loop>)> {
+        let a = args(self.index.face(id)?);
+        let mut surface = guarded(|| surface(self.index, a.get(2).and_then(as_ref)?))?;
+        if !flag(a.get(3))? {
+            surface.invert();
         }
-        let edge = self.index.record(id, "EDGE_CURVE").and_then(|edge| {
+        Some((surface, self.index.loops(id)?))
+    }
+
+    fn edge(&mut self, id: u64) -> Result<Option<usize>, ModelError> {
+        if let Some(&known) = self.edges.get(&id) {
+            return Ok(known);
+        }
+        let record = self.index.record(id, "EDGE_CURVE");
+        if let Some(curve) = record.and_then(|edge| args(edge).get(3)).and_then(as_ref) {
+            self.repeats.geometry(self.index, curve)?;
+        }
+        let edge = record.and_then(|edge| {
             let a = args(edge);
             let vertices = [a.get(1).and_then(as_ref)?, a.get(2).and_then(as_ref)?];
             let ends = [
@@ -137,7 +285,7 @@ impl Shell<'_> {
             self.made.edges.len() - 1
         });
         self.edges.insert(id, place);
-        place
+        Ok(place)
     }
 
     fn vertex(&mut self, id: u64, at: Point3) -> usize {

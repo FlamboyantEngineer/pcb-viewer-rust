@@ -51,7 +51,11 @@ records are those of `Board::fabrication` (`HoleRecord`).
   in it the area times the depth, and its wall `(π w + 2 (l - w))` times the depth. A fill does not count against the
   room. The sums of room and walls have back drilled holes as they are after back drilling (13.20). A sum holds the
   holes with known values. It is `None` when there are holes and none has one, and when it is 0 beside an unknown one,
-  as when the only known holes are drilled away. A hole of unknown plating counts as an unknown one of both wall sums.
+  as when the only known holes are drilled away. Room that several finished openings have in common, as of a counterbore
+  and the hole in it or of slots that cross, counts once in the sum for the board. The rows have the whole room of each
+  hole, and the sums of openings and walls too. What a hole has in common with a back drill, or with a hole that one
+  widens, still counts in both, beyond what 13.20 counts once. A hole of unknown plating counts as an unknown one of
+  both wall sums.
   The centre lines of slots are `l - w`, the same before and after plating. `rows` has the values by size, plating,
   span, use and depth (13.14), with the slots of PV-STAT-3.3 together. The middle one of them stands for the row, here
   as in the drill list.

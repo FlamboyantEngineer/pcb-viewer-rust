@@ -309,7 +309,7 @@ impl Scene3dView {
                 && let Some(anchor) = self.propose(pass, at, placement)
             {
                 markers.preview = (placement == Placement::Point).then_some(at);
-                self.picture.pointed = self.pointed_by(placement, anchor).map(Arc::new);
+                self.picture.pointed = self.pointed_by(placement, anchor);
                 ev.preview = Some(anchor);
                 ev.candidate = clicked.map(|_| anchor);
             }

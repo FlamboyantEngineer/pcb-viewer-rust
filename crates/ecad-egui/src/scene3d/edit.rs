@@ -460,7 +460,12 @@ impl Scene3dView {
                 Err(problem)
             }
             // Beside everything: a click that means nothing.
-            Some(Ok(None)) | None => Ok(()),
+            Some(Ok(None)) | None => {
+                if let Ok(editing) = self.edit() {
+                    editing.clicks.forget();
+                }
+                Ok(())
+            }
         };
         if let Err(problem) = picked {
             let event = AssemblyEvent::Refused(problem);

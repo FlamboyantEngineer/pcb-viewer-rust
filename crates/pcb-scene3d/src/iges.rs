@@ -26,6 +26,7 @@ pub(crate) mod write;
 use std::collections::{BTreeMap, HashMap};
 
 use crate::archive::unpacked;
+use crate::gzip::MAX_INFLATED;
 use crate::loaders::ModelError;
 use crate::math::{cross, distance, dot, sub};
 use records::File;
@@ -110,10 +111,12 @@ pub fn to_step(bytes: &[u8]) -> Result<Converted, ModelError> {
     let has_hollows = bodies.iter().any(|b| !b.voids.is_empty());
     let write = |bodies: &[Body], is_apart| {
         let mut out = Entities::default();
-        let written = write::write(&mut out, &model.name, bodies, &model.faces, is_apart);
-        (out.file(&model.name, ABOUT), written.parts)
+        let (name, faces) = (&model.name, &model.faces);
+        let written = write::write(&mut out, name, bodies, faces, is_apart, MAX_INFLATED);
+        let written = written.map(|w| (out.file(&model.name, ABOUT), w.parts));
+        written.ok_or(ModelError::TooLarge("uncompressed size"))
     };
-    let (mut step, part_of) = write(&bodies, has_hollows);
+    let (mut step, part_of) = write(&bodies, has_hollows)?;
     // Which side of a shell is out shows in its volume.
     let volumes = volumes(&step, &part_of)?;
     let mut is_turned = false;
@@ -126,7 +129,7 @@ pub fn to_step(bytes: &[u8]) -> Result<Converted, ModelError> {
         is_turned |= part.is_inside_out;
     }
     if is_turned || has_hollows {
-        (step, _) = write(&bodies, false);
+        (step, _) = write(&bodies, false)?;
     }
     let solids = bodies.iter().filter(|b| b.outer.shell.is_closed).count();
     Ok(Converted {

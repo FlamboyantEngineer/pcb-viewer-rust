@@ -1061,3 +1061,59 @@ fn a_clear_graphic_erases_zone_fills_and_tracks_drawn_before_it() {
         }
     }
 }
+
+/// PV-CONV-7.4: the letters, or the plate without them, are the same in both views.
+#[test]
+fn text_takes_the_same_out_of_a_negative_plane_in_2d_and_3d() {
+    use ecad_model::board::BoardText;
+    use ecad_model::geometry::{Text, TextMetrics, TextStyle};
+    let copper = |text: Option<BoardText>| {
+        let mut b = board();
+        b.negative_planes.push(IN1);
+        b.texts.extend(text);
+        let options = ecad_draw::board::BoardOptions::default();
+        let drawing = ecad_draw::board::board_drawing(&b, &options);
+        let flat = ecad_draw::tess::Mesh2::board_layer(drawing.layer(&IN1.key()).unwrap());
+        let scene = build_scene(&b, &SceneOptions::default());
+        let foil = mesh(&scene, "inner_copper_1");
+        let z = (foil.positions.iter()).fold(f32::NEG_INFINITY, |z, p| z.max(p[2]));
+        let area = |[a, b, c]: [[f32; 2]; 3]| {
+            let [u, v] = [b, c].map(|p| [p[0] - a[0], p[1] - a[1]].map(f64::from));
+            (u[0] * v[1] - u[1] * v[0]).abs() / 2.0
+        };
+        let in_2d = flat.indices.as_chunks::<3>().0.iter();
+        let in_2d = in_2d.map(|t| area(t.map(|i| flat.positions[i as usize])));
+        let in_3d = foil.indices.as_chunks::<3>().0.iter();
+        let in_3d = in_3d
+            .map(|t| t.map(|i| foil.positions[i as usize]))
+            .filter(|t| t.iter().all(|p| (p[2] - z).abs() < 1e-5))
+            .map(|t| area(t.map(|p| [p[0], p[1]])));
+        [in_2d.sum::<f64>(), in_3d.sum()]
+    };
+    let whole = copper(None);
+    for font in [None, Some("Arial")] {
+        for metrics in [TextMetrics::KiCad, TextMetrics::Altium] {
+            for knockout in [false, true] {
+                let style = TextStyle {
+                    height: mm(2.0),
+                    font: font.map(str::to_owned),
+                    metrics,
+                    ..TextStyle::default()
+                };
+                let text = Text {
+                    style,
+                    ..Text::new("HELLO", Point::ZERO)
+                };
+                let text = BoardText {
+                    knockout,
+                    ..BoardText::new(IN1, text)
+                };
+                let left = copper(Some(text));
+                let [flat, solid] = [0, 1].map(|i| whole[i] - left[i]);
+                let what = format!("{font:?} {metrics:?} {knockout}: {flat} {solid}");
+                assert!(flat > 2.0, "{what}");
+                assert!((flat - solid).abs() < 0.01 * flat, "{what}");
+            }
+        }
+    }
+}

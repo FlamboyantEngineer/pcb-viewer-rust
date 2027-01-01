@@ -1,4 +1,4 @@
-//! Measuring in a 2D view (PV-V2D-5), as a user does it: by moving the pointer and clicking.
+//! Measuring in a 2D view (PV-V2D-6), as a user does it: by moving the pointer and clicking.
 
 mod fixture;
 
@@ -91,7 +91,7 @@ impl Shown {
     }
 }
 
-/// PV-V2D-5.1, 5.2, 5.3
+/// PV-V2D-6.1, 6.2, 6.3
 #[test]
 fn two_clicks_measure_from_centre_to_centre() {
     let mut shown = Shown::new(Ruler::Distance);
@@ -124,7 +124,7 @@ fn two_clicks_measure_from_centre_to_centre() {
     assert!(!shown.writes("mil"));
 }
 
-/// PV-V2D-5.2
+/// PV-V2D-6.2
 #[test]
 fn keys_held_let_go_of_places_and_keep_to_a_direction() {
     let mut shown = Shown::new(Ruler::Distance);
@@ -149,7 +149,7 @@ fn keys_held_let_go_of_places_and_keep_to_a_direction() {
     );
 }
 
-/// PV-V2D-5.2: a pointer at rest takes what is there now.
+/// PV-V2D-6.2: a pointer at rest takes what is there now.
 #[test]
 fn what_is_under_a_resting_pointer_follows_the_layers_and_the_zoom() {
     let mut shown = Shown::new(Ruler::Distance);
@@ -171,7 +171,7 @@ fn what_is_under_a_resting_pointer_follows_the_layers_and_the_zoom() {
     assert!(!shown.writes("Centre"), "{:?}", shown.texts);
 }
 
-/// PV-V2D-5.4
+/// PV-V2D-6.4
 #[test]
 fn a_clearance_is_from_edge_to_edge() {
     let mut shown = Shown::new(Ruler::Clearance);
@@ -199,7 +199,7 @@ fn a_clearance_is_from_edge_to_edge() {
     );
 }
 
-/// PV-V2D-5.5
+/// PV-V2D-6.5
 #[test]
 fn escape_drops_the_pick_and_is_the_host_s_after_that() {
     let mut shown = Shown::new(Ruler::Distance);
@@ -234,7 +234,7 @@ fn escape_drops_the_pick_and_is_the_host_s_after_that() {
     );
 }
 
-/// PV-V2D-5.1
+/// PV-V2D-6.1
 #[test]
 fn a_drag_draws_no_selection_box() {
     let mut shown = Shown::new(Ruler::Distance);
@@ -254,7 +254,7 @@ fn a_drag_draws_no_selection_box() {
     }
 }
 
-/// PV-V2D-5.6
+/// PV-V2D-6.6
 #[test]
 fn dimensions_stay_with_the_board_and_go_with_what_moved() {
     let mut shown = Shown::new(Ruler::Distance);
@@ -279,7 +279,7 @@ fn dimensions_stay_with_the_board_and_go_with_what_moved() {
     assert_eq!(shown.lengths(), ["2 mm"]);
 }
 
-/// PV-V2D-5.6
+/// PV-V2D-6.6
 #[test]
 fn retained_clearances_follow_small_shifts_but_require_the_same_objects() {
     let mut shown = Shown::new(Ruler::Clearance);
@@ -301,7 +301,7 @@ fn retained_clearances_follow_small_shifts_but_require_the_same_objects() {
     assert_eq!(shown.view.dimensions(), []);
 }
 
-/// PV-V2D-5.7
+/// PV-V2D-6.7
 #[test]
 fn a_line_that_leaves_the_picture_has_its_text_in_it() {
     let mut shown = Shown::new(Ruler::Distance);
@@ -329,7 +329,7 @@ fn the_name_of_a_place_is_in_the_words_of_the_host() {
     assert!(shown.writes("<Centre>"), "{:?}", shown.texts);
 }
 
-/// PV-V2D-5.1: a click with another button, or on the view of another program state, measures nothing.
+/// PV-V2D-6.1: a click with another button, or on the view of another program state, measures nothing.
 #[test]
 fn a_secondary_click_still_asks_for_a_menu() {
     let mut shown = Shown::new(Ruler::Distance);
@@ -350,4 +350,118 @@ fn a_secondary_click_still_asks_for_a_menu() {
         shown.view.ruler_state().map(|state| state.prompt),
         Some(RulerPrompt::FirstPoint)
     );
+}
+
+/// PV-V2D-6.6: a dimension stays though a layer that is hidden has another kind of place at its end.
+#[test]
+fn dimensions_between_places_under_hidden_ones_stay() {
+    // The track on the bottom begins at the middle of a pad on the top.
+    let mut shown = Shown::new(Ruler::Distance);
+    let same = arc(board_drawing(&shown.board, &options(Side::Top)));
+    shown.view.set_drawing(same.clone());
+    for (key, on) in &mut shown.view.visible {
+        *on = key == "bottom_copper";
+    }
+    shown.click([11.0, 3.0]);
+    shown.click([15.0, 3.0]);
+    assert_eq!(shown.lengths(), ["4 mm"]);
+    shown.view.set_drawing(same);
+    assert_eq!(shown.lengths(), ["4 mm"], "nothing has changed");
+    shown.view.set_side(&shown.board, &options(Side::Bottom));
+    assert_eq!(shown.lengths(), ["4 mm"]);
+    // The track is the last one.
+    shown.board.tracks.pop();
+    let without = board_drawing(&shown.board, &options(Side::Bottom));
+    shown.view.set_drawing(arc(without));
+    assert_eq!(shown.lengths(), [""; 0]);
+}
+
+/// PV-V2D-6.6
+#[test]
+fn a_clearance_stays_when_its_objects_get_other_numbers() {
+    let mut shown = Shown::new(Ruler::Clearance);
+    shown.click([3.2, 3.2]);
+    shown.click([5.2, 3.2]);
+    let mut other = shown.board.pads[0].clone();
+    other.position = p(14.0, 7.5);
+    shown.board.pads.insert(0, other);
+    let update = |shown: &mut Shown| {
+        let drawing = board_drawing(&shown.board, &options(Side::Top));
+        shown.view.set_drawing(arc(drawing));
+    };
+    update(&mut shown);
+    assert_eq!(shown.lengths(), ["0.9 mm"]);
+    // It follows the objects by their new numbers from then on.
+    shown.board.pads[0].position = p(14.0, 7.0);
+    update(&mut shown);
+    assert_eq!(shown.lengths(), ["0.9 mm"]);
+    shown.board.pads[1].position = p(2.5, 3.0);
+    update(&mut shown);
+    assert_eq!(shown.lengths(), [""; 0]);
+}
+
+/// PV-V2D-6.9
+#[test]
+fn a_quick_second_click_counts_after_a_miss() {
+    let mut shown = Shown::new(Ruler::Clearance);
+    let quick = |shown: &mut Shown, x: f32| {
+        let at = shown.screen([x, 3.0]);
+        shown.harness.hover(at.x, at.y);
+        for pressed in [true, false] {
+            shown.harness.primary(at.x, at.y, pressed);
+            shown.frame();
+        }
+        shown.view.ruler_state().map(|state| state.prompt)
+    };
+    // The pad begins at 2.5 mm.
+    assert!(shown.screen([2.53, 3.0]).x - shown.screen([2.4, 3.0]).x < 6.0);
+    assert_eq!(quick(&mut shown, 2.4), Some(RulerPrompt::FirstObject));
+    assert_eq!(quick(&mut shown, 2.53), Some(RulerPrompt::SecondObject));
+}
+
+/// PV-V2D-6.7: no line strikes through the text of another dimension.
+#[test]
+fn texts_lie_over_the_lines_of_all_dimensions() {
+    let mut shown = Shown::new(Ruler::Distance);
+    for at in [[3.0, 3.0], [9.0, 3.0], [5.0, 3.0], [11.0, 3.0]] {
+        shown.click(at);
+    }
+    assert_eq!(shown.lengths(), ["6 mm", "6 mm"]);
+    shown.view.set_measuring(false);
+    let color = shown.view.look.dimension;
+    let view = &mut shown.view;
+    let shapes = (shown.harness).shapes(|ui| {
+        view.show(ui, &Highlight::default(), &[]);
+    });
+    let is_line = |s: &egui::Shape| matches!(s, egui::Shape::LineSegment { stroke, .. } if stroke.color == color);
+    let is_text =
+        |s: &egui::Shape| matches!(s, egui::Shape::Text(t) if t.galley.text().starts_with("6 mm"));
+    let shapes: Vec<_> = shapes.iter().map(|s| &s.shape).collect();
+    let last = shapes.iter().rposition(|s| is_line(s)).expect("lines");
+    let first = shapes.iter().position(|s| is_text(s)).expect("texts");
+    assert!(last < first, "{last} {first}");
+}
+
+/// PV-V2D-6.4: after a hole the copper of a pad is meant, and not its drill.
+#[test]
+fn a_clearance_from_a_hole_is_to_the_copper_of_a_pad() {
+    use ecad_model::board::{Drill, Hole};
+    use ecad_model::layer::LayerSpan;
+    let mut shown = Shown::new(Ruler::Clearance);
+    let drill = |d| Drill {
+        diameter: mm(d),
+        ..Drill::default()
+    };
+    shown.board.pads[0].drill = Some(drill(0.5));
+    shown.board.pads[0].copper = Some(LayerSpan::THROUGH);
+    shown.board.holes.push(Hole {
+        position: p(1.0, 3.0),
+        drill: drill(1.0),
+        ..Hole::default()
+    });
+    let drawing = board_drawing(&shown.board, &options(Side::Top));
+    shown.view.set_drawing(arc(drawing));
+    shown.click([1.0, 3.0]);
+    shown.click([3.0, 3.0]);
+    assert_eq!(shown.lengths(), ["1 mm"]);
 }

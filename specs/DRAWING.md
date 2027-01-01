@@ -16,8 +16,8 @@ Sources: `crates/ecad-draw/src/`. Tests: `crates/ecad-draw/tests/`, mainly `draw
   circle, a text or an image.
 - **1.4** An `Item` has a colour, an `Owner` (pad, track, via, zone, component, hole, graphic, text,
   symbol, pin, wire, label and so on), a net, and flags for clear items (PV-CONV-7.2), lettering and keep-outs.
-- **1.5** Curves become chords within 5 µm; an arc uses 12 to 720 steps per turn, an ellipse 48 to
-  720, a Bézier 24 to 720.
+- **1.5** Curves become chords within 5 µm; an arc uses 16 to 720 steps per turn, an ellipse 48 to
+  720, a Bézier 24 to 720. The round ends of a stroke have at least 12 per turn.
 - **1.6** A hairline (width 0) has a nominal width of 0.05 mm.
 - **1.7** Dashed lines are cut into strokes: a dash of 11 line widths, a dot of 0.2, a gap of 4. A line
   that would need more than 20 000 marks is drawn solid. A line thinner than 0.1 mm has the dashes
@@ -159,7 +159,7 @@ Sources: `crates/ecad-draw/src/`. Tests: `crates/ecad-draw/tests/`, mainly `draw
   icon of a stack and the count.
 - **3.15** A probe of a circuit simulation (PV-SCH-7.5) is a flag whose tip is on its point, with the sign of what it
   measures (`V`, `I`, `P`, `V+`, `V-`) inside and its name and value beside it. It has its own colour, or blue for
-  voltages, red for currents and violet for powers. An inactive one is faded. Its owner is `Owner::Probe`.
+  voltages, red for currents and violet for powers. An inactive one is faded toward the paper of its sheet. Its owner is `Owner::Probe`.
 
 ## PV-DRAW-4 Picking
 
@@ -167,7 +167,8 @@ Sources: `crates/ecad-draw/src/`. Tests: `crates/ecad-draw/tests/`, mainly `draw
   pads, sheet entries and fields; labels, probes, vias and holes; tracks and wires; components and symbols;
   zones; graphics and texts of a board; sheet symbols. Within a group the smallest comes first.
 - **4.2** Fields and pads are hit only inside their shape, without tolerance.
-- **4.3** Items of a hidden layer, and pads and parts of the far side, are not picked.
+- **4.3** Items of a hidden layer, parts of the far side and pads that are only on the far side are not picked. A pad
+  with a hole or with copper on the side in view is, whichever side its part is on.
 - **4.4** A component is hit inside its courtyard, or its silkscreen or fabrication outline when it has
   none, and on its pads.
 - **4.5** `intersecting` lists what a selection box touches, `enclosed_in` what lies wholly inside one.
@@ -183,6 +184,10 @@ Sources: `crates/ecad-draw/src/`. Tests: `crates/ecad-draw/tests/`, mainly `draw
 - **5.1** `tess::Mesh2` holds the triangles of a layer for a GPU, with fills by the rule of 1.9. In the one
   coat of a layer, ink lies over all that was drawn before it, whatever its colour.
 - **5.2** `needs_coverage_mesh` tells when overlapping translucent items must be drawn as one coat.
+- **5.3** What reaches further than 1 km from the origin, or is not finite, has no triangles, and the rest of its layer
+  has.
+- **5.4** The mesh of a layer takes a stroke as one area where its pen is much wider than its chords are long, so that
+  a curve with a very wide pen does not hold up the view. The area is the same.
 
 ## PV-DRAW-6 Line endings
 
@@ -254,7 +259,7 @@ Sources: `crates/ecad-draw/src/`. Tests: `crates/ecad-draw/tests/`, mainly `draw
 
 ## PV-DRAW-10 Measuring
 
-`ecad_draw::measure` finds what a person means by a point of a drawing, for a view that measures (PV-V2D-5).
+`ecad_draw::measure` finds what a person means by a point of a drawing, for a view that measures (PV-V2D-6).
 
 - **10.1** `Drawing::place_near` gives the nearest centre (of a pad, via, hole or circle), end, corner or middle of a
   side within a reach, and only without one of these the nearest place on a centre line or an edge, within 0.6 of the
@@ -262,8 +267,9 @@ Sources: `crates/ecad-draw/src/`. Tests: `crates/ecad-draw/tests/`, mainly `draw
   neither corners nor middles. The edge of the substrate counts too. Hidden layers, texts, pictures, the dashes of
   keep-outs and missing connections do not.
 - **10.2** `Drawing::object_at` gives the object under a point: of several one on the layer that the host prefers, then
-  the smallest, then the one in front. The tolerance only helps with what is thinner than it. All items of a pad, via, track, zone,
-  hole or graphic on a layer are one object, and so is the edge of the board with its cut-outs (`BOARD_EDGE`). The artwork of a
+  a pad, a via or a hole before the track that ends in it, the copper of a pad or a via before its drill, then the smallest, then the one in front. A pad that is only
+  on the far side goes before what is on its own layer and not before what lies over it. The tolerance only helps with
+  what is thinner than it. All items of a pad, via, track, zone, hole or graphic on a layer are one object, and so is the edge of the board with its cut-outs (`BOARD_EDGE`). The artwork of a
   component is taken item by item.
 - **10.3** `Drawing::gap` is the least distance between two objects from edge to edge, with the nearest points and a
   tolerance: 5 µm for each of the two that is a curve drawn as chords (1.5), and none for straight edges, round pads, vias and
@@ -272,6 +278,9 @@ Sources: `crates/ecad-draw/src/`. Tests: `crates/ecad-draw/tests/`, mainly `draw
 - **10.4** The distance is seen from above, so objects on different layers can be compared. An object that is on the
   layer of the other one too, such as a via, is measured there. A hole is not the copper around it. The board ends at its edge or at
   the middle of its outline. What clear items take away is no part of an object.
+- **10.5** For another drawing of the same board, `Drawing::has_place` tells whether a place of the same kind is still
+  where one was, on a layer that is shown or hidden and whatever else lies there, and `Drawing::object_again` finds the
+  object that is where one was, also when its number has changed.
 
 ## Known gaps
 

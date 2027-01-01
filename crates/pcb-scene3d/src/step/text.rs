@@ -404,6 +404,7 @@ impl<'a> Found<'a> {
 
     /// What says that one of these shapes is that of a product.
     pub(crate) fn definitions_of(&self, shapes: &[u64]) -> BTreeSet<u64> {
+        let shapes: BTreeSet<u64> = shapes.iter().copied().collect();
         let is_one = |statement: &str| {
             kind_of(statement) == "SHAPE_DEFINITION_REPRESENTATION"
                 && matches!(outer_names(statement)[..], [_, shape] if shapes.contains(&shape))

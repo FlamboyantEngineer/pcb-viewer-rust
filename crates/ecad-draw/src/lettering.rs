@@ -88,6 +88,17 @@ impl<'a> Fonts<'a> {
             .or_else(|| self.fallback.first().map(|t| &t.face))
     }
 
+    /// Whether every character of a text is in its face or in one of the other fonts.
+    pub(crate) fn can_set(&self, prim: &Prim) -> bool {
+        let Prim::Text { text, font, .. } = prim else {
+            return false;
+        };
+        self.face(*font).is_some_and(|face| {
+            let mut letters = text.chars().filter_map(drawn_char);
+            letters.all(|ch| face.glyph_index(ch).is_some() || self.other(ch).is_some())
+        })
+    }
+
     /// The first other font with a glyph for `ch`.
     fn other(&self, ch: char) -> Option<&'a Face<'a>> {
         self.fallback.iter().find(|t| t.has(ch)).map(|t| &t.face)
@@ -250,15 +261,21 @@ pub fn line_width(line: &str, font: TextFont, em: f32) -> Option<f32> {
 /// Board coordinates are applied last, so reflecting a label reflects its frame,
 /// letter counters and rotation together. Stroke fonts use the regular text path, and so does
 /// a text with a character that the bundled face lacks: [`text_ink_with`] can take it from a font
-/// of the host. A knockout is cut out here and keeps its question mark.
+/// of the host. A knockout is cut out here and keeps its question mark. Monospaced text is set in the font of
+/// [`set_mono`].
 pub fn ink(t: &BoardText) -> Option<Vec<Vec<Vec<Pt>>>> {
+    ink_with(t, &Fonts::default())
+}
+
+/// [`ink`] with monospaced text, and the characters of a knockout that its face lacks, in the `fonts` of the host.
+pub fn ink_with(t: &BoardText, fonts: &Fonts<'_>) -> Option<Vec<Vec<Vec<Pt>>>> {
     let text = &t.text;
     let style = &text.style;
     if style.metrics != TextMetrics::Altium || style.font.is_none() || style.height <= 0 {
         return None;
     }
     let font = TextFont::of(style);
-    let face = bundled(font)?;
+    let face = fonts.face(font)?;
     let has = |ch| face.glyph_index(ch).is_some();
     if !t.knockout && !text.text.chars().filter_map(drawn_char).all(has) {
         return None;
@@ -276,7 +293,7 @@ pub fn ink(t: &BoardText) -> Option<Vec<Vec<Vec<Pt>>>> {
         let first = pen.rings.len();
         pen.cursor = 0.;
         for ch in line.chars().filter_map(drawn_char) {
-            pen.set(face, em, ch, &Fonts::default())?;
+            pen.set(face, em, ch, fonts)?;
         }
         for p in pen.rings[first..].iter_mut().flatten() {
             p[1] -= lines as f32 * pitch;
@@ -340,8 +357,8 @@ pub fn ink(t: &BoardText) -> Option<Vec<Vec<Vec<Pt>>>> {
 /// for the stroke font. Knockout text is a filled plate, then its letters in clear polarity. It is for a program that
 /// has no font, such as one that measures areas or writes fabrication files. Text that is not visible has none.
 ///
-/// Monospaced text without a font of [`set_mono`], and all outline text without the feature `liberation-fonts`, has the
-/// letters of the stroke font.
+/// Monospaced text without a font of [`set_mono`] has the letters of the bundled sans face. Outline text that has no face at
+/// all, as without the feature `liberation-fonts`, has those of the stroke font.
 pub fn text_graphics(t: &BoardText) -> Vec<Graphic> {
     if !t.text.visible {
         return Vec::new();

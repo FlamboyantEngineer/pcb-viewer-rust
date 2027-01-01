@@ -397,7 +397,7 @@ impl Viewer {
     }
 
     fn panel(&mut self, ui: &mut Ui) {
-        if let Some(lab) = &self.markers {
+        if let Some(lab) = &mut self.markers {
             lab.controls(&mut self.view, ui);
         }
         self.parts(ui);
@@ -475,7 +475,7 @@ mod tests {
     use eframe::egui::{Event, Modifiers, PointerButton, Pos2, RawInput, Rect, pos2, vec2};
 
     use super::*;
-    use crate::parts::{BOARD_1, BOARD_2};
+    use crate::parts::{BOARD_1, BOARD_2, ENCLOSURE, STANDOFF};
 
     /// The window, without anything that draws it.
     struct Window {
@@ -698,5 +698,39 @@ mod tests {
             Some("\"3x\" is no number")
         );
         assert_eq!(window.viewer.document.undoable(), 0);
+    }
+
+    #[test]
+    fn the_checkbox_of_a_marker_hides_it_and_shows_it_again() {
+        let mut window = Window::new();
+        window.viewer.markers = Some(crate::markers::Lab::default());
+        window.viewer.view.select_instance(None).unwrap();
+        window.settle();
+        for (name, instance, [x, y, z]) in [
+            ("Solid", STANDOFF, [1.8, 0.0, 5.0]),
+            ("Surface", ENCLOSURE, [-6.0, 0.0, 0.0]),
+        ] {
+            window.click(window.button(name));
+            let place = window.viewer.view.data().instance_transform(instance);
+            let at = place.point([x, y, z]).map(|v| v as f32);
+            window.click(window.viewer.view.project(at).unwrap());
+            let id = window.viewer.view.setup.last().unwrap().id.clone();
+            assert!(window.viewer.view.highlight().is_some(), "{name}");
+            window.click(window.button(&id));
+            assert!(window.viewer.view.highlight().is_none(), "{name}");
+            window.click(window.button(&id));
+            assert!(window.viewer.view.highlight().is_some(), "{name}");
+            // It never gets a dot.
+            assert!(!window.viewer.view.setup.last().unwrap().enabled);
+        }
+        window.click(window.button("Point"));
+        let place = window.viewer.view.data().instance_transform(BOARD_1);
+        let at = place.point([-5.0, 8.0, 0.8]).map(|v| v as f32);
+        window.click(window.viewer.view.project(at).unwrap());
+        let is_shown = |window: &Window| window.viewer.view.setup.last().unwrap().enabled;
+        assert!(is_shown(&window));
+        let id = window.viewer.view.setup.last().unwrap().id.clone();
+        window.click(window.button(&id));
+        assert!(!is_shown(&window));
     }
 }

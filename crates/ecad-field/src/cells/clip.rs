@@ -1,6 +1,6 @@
 //! Clip surface triangles to occupied boxes. Carry the original cell ID into every fragment.
 
-use super::{CellMesh, Cuboid, Tree};
+use super::{CellMesh, Cuboid, Tree, meets};
 use crate::geometry::{add, around, cross, dot, length, scaled, sub};
 use crate::{FieldError, Plane, V3, plane_box};
 
@@ -20,11 +20,31 @@ pub struct CellTriangle {
 /// whose bounding boxes intersect every cell.
 struct Budget(usize);
 
+/// How many boxes are compared in the time of one clip.
+const BOXES: usize = 64;
+
 impl Budget {
     fn take(&mut self) -> Result<(), FieldError> {
-        self.0 = self.0.checked_sub(1).ok_or(FieldError::Size)?;
+        #[cfg(test)]
+        STEPS.with(|n| n.set(n.get() + 1));
+        self.spend(1)
+    }
+
+    /// For comparing this many boxes.
+    fn compare(&mut self, boxes: usize) -> Result<(), FieldError> {
+        self.spend(boxes.div_ceil(BOXES))
+    }
+
+    fn spend(&mut self, work: usize) -> Result<(), FieldError> {
+        self.0 = self.0.checked_sub(work).ok_or(FieldError::Size)?;
         Ok(())
     }
+}
+
+#[cfg(test)]
+thread_local! {
+    /// How many polygons were compared with a cell.
+    pub(crate) static STEPS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 impl ClipCell for Cuboid {
@@ -157,6 +177,44 @@ impl CellMesh {
     }
 }
 
+/// A cell beside a polygon, with its box.
+type Near = (usize, [V3; 2]);
+
+/// The pieces of a polygon, and the cells that they are still to be compared with.
+type Divided<'a> = (Vec<Vec<V3>>, &'a [Near]);
+
+/// What the first cell of `near` that shares the plane of a polygon and covers some of it leaves of it, and
+/// the cells after that one. `None` when no cell does: the polygon stays whole.
+fn divide<'a, C: ClipCell>(
+    shape: &impl Fn(usize) -> C,
+    own: usize,
+    part: &[V3],
+    near: &'a [Near],
+    budget: &mut Budget,
+) -> Result<Option<Divided<'a>>, FieldError> {
+    let mut later = near;
+    while let Some((&(j, _), rest)) = later.split_first() {
+        later = rest;
+        budget.take()?;
+        let other = shape(j);
+        if !other.on_face(part) {
+            continue;
+        }
+        let mut pieces = Vec::new();
+        let common = other.clip(part.to_vec(), Some(&mut pieces));
+        // A neighbour that shares only an edge must not draw lines across this face.
+        if common.is_empty() {
+            continue;
+        }
+        // The lower ID owns what both cover.
+        if j > own {
+            pieces.push(common);
+        }
+        return Ok(Some((pieces, later)));
+    }
+    Ok(None)
+}
+
 impl Tree {
     pub(crate) fn sections<C: ClipCell>(
         &self,
@@ -193,48 +251,34 @@ impl Tree {
                 if polygon.is_empty() {
                     continue;
                 }
-                let bounds = around(polygon.iter().copied());
-                let on_face = cell.on_face(&polygon);
-                let mut parts = vec![polygon];
                 // A contact may cover only part of a face. Remove earlier cells from this
                 // polygon before triangulating, so opaque and translucent paint agree.
-                if on_face {
-                    for j in self
-                        .candidates(bounds)
-                        .filter(|&j| j != i && (j < i || C::PARTITION_TRACES) && visible(j))
-                    {
-                        if parts.is_empty() {
-                            break;
-                        }
-                        let other = shape(j);
-                        let mut remaining = Vec::new();
-                        for part in parts {
-                            budget.take()?;
-                            if !other.on_face(&part) {
-                                remaining.push(part);
-                            } else if j < i {
-                                other.clip(part, Some(&mut remaining));
-                            } else {
-                                let before = remaining.len();
-                                let common = other.clip(part.clone(), Some(&mut remaining));
-                                if common.is_empty() {
-                                    // A neighbour sharing only an edge must not
-                                    // introduce artificial lines across this face.
-                                    remaining.truncate(before);
-                                    remaining.push(part);
-                                } else {
-                                    remaining.push(common);
-                                }
-                            }
-                        }
-                        parts = remaining;
+                let near: Vec<Near> = if cell.on_face(&polygon) {
+                    self.boxes(around(polygon.iter().copied()))
+                        .filter(|&(j, _)| j != i && (j < i || C::PARTITION_TRACES) && visible(j))
+                        .collect()
+                } else {
+                    Vec::new()
+                };
+                budget.compare(near.len())?;
+                // Each part with the neighbours that it is still to be compared with. They are only
+                // those near it: a large face can have as many parts as neighbours.
+                let mut parts = vec![(polygon, near)];
+                while let Some((part, near)) = parts.pop() {
+                    let divided = divide(&shape, i, &part, &near, &mut budget)?;
+                    let Some((pieces, later)) = divided else {
+                        remaining = remaining
+                            .checked_sub(part.len() - 2)
+                            .ok_or(FieldError::Size)?;
+                        visit(i, &part);
+                        continue;
+                    };
+                    for piece in pieces.into_iter().rev() {
+                        budget.compare(later.len())?;
+                        let bounds = around(piece.iter().copied());
+                        let near = later.iter().filter(|(_, other)| meets(&bounds, other));
+                        parts.push((piece, near.copied().collect()));
                     }
-                }
-                for part in parts {
-                    remaining = remaining
-                        .checked_sub(part.len() - 2)
-                        .ok_or(FieldError::Size)?;
-                    visit(i, &part);
                 }
             }
         }

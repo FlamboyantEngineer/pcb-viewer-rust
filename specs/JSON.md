@@ -48,6 +48,8 @@ Sources: `crates/ecad-model/src/serde_util.rs` and the types themselves. Tests: 
 | `ecad-model` | on by default | the model |
 | `ecad-project` | on by default | project analysis results |
 | `ecad-project` | with `electrical` | electrical values, to write only, and what a router takes of them, both ways |
+| `ecad-edit` | on by default | plans, changes and reports of edits |
+| `ecad-generate` | on by default | parameters and their values |
 | `ecad-draw` | off by default | drawings, to write only |
 | `ecad-field` | off by default | samples, grids, planes, colour scales and results, checked when read |
 | `ecad-raster` | off by default | capture requests, also with names, and reports, in camelCase, without pixels |

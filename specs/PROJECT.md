@@ -128,8 +128,10 @@ in `ecad_project::codes`.
   several times gives the designator of the use that is looked at.
 - **7.7** `place_signal` puts a probe (PV-SCH-7.5) where a signal of a circuit simulation is: `V(/out)` on the longest piece
   of wire of its net on the first sheet that has it, `I(Q1:C)` on a pin, by number, name or the node that the field
-  `Sim.Pins` gives it, and `P(R1)` on a part. Names match without regard to case, with `_` for brackets, and with the letter
-  that SPICE may have in front of a designator.
+  `Sim.Pins` gives it, and `P(R1)` on a part. A pin is one of the unit that the symbol shows on that sheet instance. Names match
+  without regard to case and with the letter that SPICE may have in front of a designator. A net is found by its own name
+  first, then by the one KiCad gives to ngspice: text markup is taken out, so `V_{OUT}` is `VOUT` and `~{CLK}` is `~CLK`, and
+  each of `% ( ) , [ ] < > ~`, a space and any other brace is `_`.
 
 ## PV-PRJ-8 Comparing designs
 
@@ -145,7 +147,7 @@ in `ecad_project::codes`.
 ## PV-PRJ-9 Comparing footprints
 
 - **9.1** `compare_footprints` lists what differs between two footprints, such as that of a library and that of a part taken off
-  a board (PV-BOARD-12.1): pads by their number, on both sides, and other items as gone and as new. Equal items go
+  a board (PV-BOARD-14.1): pads by their number, on both sides, and other items as gone and as new. Equal items go
   together first, so that of two pads with one number the one that changed is named.
 - **9.2** What counts is where copper, openings, holes and lines are, on every copper layer, within a tolerance. Order, where an
   outline begins, its direction and half turns of a slot do not. A via land removed on one copper layer

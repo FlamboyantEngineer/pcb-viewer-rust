@@ -765,6 +765,33 @@ fn a_burst_that_the_tool_rejects_is_taken_back() {
 }
 
 #[test]
+fn a_burst_that_could_not_be_taken_back_is_reported_with_the_board() {
+    // PV-EDIT-5.3, PV-EDIT-5.8
+    let base = board();
+    let mut target = Memory {
+        now: base.clone(),
+        // The last one goes first: the burst finds the board at rest.
+        edits: vec![
+            |s| track(s, "x", None, at(15.0, 15.0), at(16.0, 15.0)),
+            |_| {},
+        ],
+        errors: |s| {
+            let made = !s.board.tracks.is_empty();
+            made.then(|| "new".to_owned()).into_iter().collect()
+        },
+    };
+    let options = Options::default();
+    let report = run(&mut target, &base, vec![route_a()], &options, |_, _| vec![]).unwrap();
+    assert!(!report.taken_back);
+    assert_eq!(report.applied.len(), 1);
+    assert_eq!(report.diagnostics[0].code, "edit.not-taken-back");
+    assert_eq!(report.changed_after, [Area::Tracks]);
+    let board = report.board.unwrap();
+    assert_eq!(board.board.tracks.len(), 2);
+    assert_eq!(board, target.now);
+}
+
+#[test]
 fn a_board_that_never_rests_is_left_alone() {
     // PV-EDIT-5.4
     let edit: fn(&mut Snapshot) = |s| s.board.components[0].value.push('1');
@@ -987,6 +1014,57 @@ fn touching_is_a_short_without_any_clearance() {
     base.board.graphics = vec![drawing(shape, 0.0, true, Some(1))];
     let short = add("A", at(8.0, 5.0), at(12.0, 5.0));
     assert_eq!(merge(&base, &base, &[short]).changes, []);
+}
+
+#[test]
+fn new_copper_without_a_net_may_touch_its_like() {
+    // PV-EDIT-4.1
+    let base = board();
+    let [a, b, c] = [at(5.0, 5.0), at(8.0, 5.0), at(8.0, 8.0)];
+    let free = |on: &Snapshot, points: &[Point]| {
+        let mut plan = Plan::new(on);
+        plan.track(None, Layer::TOP_COPPER, points, None).unwrap();
+        plan.finish().unwrap().changes
+    };
+    let hole = |on: &Snapshot, place| {
+        let mut plan = Plan::new(on);
+        plan.via(None, place, None, None, LayerSpan::THROUGH)
+            .unwrap();
+        plan.finish().unwrap().changes
+    };
+    let plan = [free(&base, &[a, b, c]), hole(&base, c)].concat();
+    assert_eq!(plan.len(), 3);
+    assert_eq!(base.violations(&plan).unwrap(), []);
+    let mut target = Memory::new(base.clone());
+    let report = run(&mut target, &base, plan, &Options::default(), |_, _| vec![]).unwrap();
+    assert_eq!((report.applied.len(), report.conflicts.len()), (3, 0));
+
+    // The next one goes on from there. Beside it, the distance counts, and that of holes always.
+    let now = target.now;
+    let kinds = |changes: &[Change]| {
+        let found = now.violations(changes).unwrap().into_iter();
+        found.map(|v| v.kind).collect::<Vec<_>>()
+    };
+    assert_eq!(kinds(&free(&now, &[a, at(3.0, 5.0)])), []);
+    let beside = [at(5.0, 4.75), at(7.0, 4.75)];
+    assert_eq!(kinds(&free(&now, &beside)), [ViolationKind::Clearance]);
+    assert_eq!(
+        kinds(&hole(&now, at(8.0, 8.1))),
+        [ViolationKind::HoleToHole]
+    );
+    // A pad with a net is in the way.
+    let over = [at(3.0, 9.0), at(5.0, 9.0)];
+    assert_eq!(kinds(&free(&now, &over)), [ViolationKind::Short]);
+
+    // Two parts do not get one pad, with or without a net.
+    let mut loose = base;
+    for pad in &mut loose.board.pads {
+        pad.net = None;
+    }
+    let found = loose
+        .violations(&[shift("r1", at(15.0, 10.0), 0.0)])
+        .unwrap();
+    assert!(found.iter().any(|v| v.kind == ViolationKind::Short));
 }
 
 #[test]

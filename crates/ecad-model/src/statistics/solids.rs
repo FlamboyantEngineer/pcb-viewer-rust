@@ -8,6 +8,7 @@ use crate::geometry::{Coord, Point, Polygon, Shape};
 use crate::layer::{Layer, LayerSpan, StackEntry, StackMaterial};
 use crate::outline::DEFAULT_TOLERANCE;
 use crate::plane2d::ring_part;
+use crate::stackup::total_thickness;
 
 /// A volume with its first and second moments, in powers of a millimetre.
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
@@ -174,7 +175,7 @@ fn slabs(
     let is_placed =
         listed.all(|(i, e)| !is_body(e) || known(i).is_some()) && missing_dielectrics(entries) == 0;
     let body = entries.iter().filter(|e| is_body(e));
-    let half = mm(body.map(|e| e.thickness).sum::<Coord>()) / 2.0;
+    let half = mm(total_thickness(body.map(|e| e.thickness))) / 2.0;
     let first = entries.iter().position(is_body).unwrap_or(entries.len());
     let last = entries.iter().rposition(is_body).unwrap_or(0);
     let is_paste = |e: &StackEntry| e.material == StackMaterial::SolderPaste;
@@ -197,9 +198,12 @@ fn slabs(
             height -= rise(entry);
         }
         let (above, below) = (&entries[..index], &entries[index + 1..]);
+        // The other row of a foil and its plating is the layer itself.
+        let is_beside =
+            |e: &&StackEntry| is_body(e) && !copper(entry).is_some_and(|l| is_row_of(e, l));
         let neighbours = [
-            above.iter().rev().find(|e| is_body(e)),
-            below.iter().find(|e| is_body(e)),
+            above.iter().rev().find(is_beside),
+            below.iter().find(is_beside),
         ];
         // A coating over another one needs the thickness of that.
         let carrier = if index < first {
@@ -267,27 +271,42 @@ impl Measurements<'_> {
         };
         let region = self.source.stack_regions.get(index);
         region.map_or_else(Vec::new, |r| {
-            let known = |i: usize| r.layers.get(i).map(|e| e.thickness).filter(|&t| t > 0);
-            slabs(&r.layers, known, Some(r.top))
+            slabs(&r.layers, |i| thickness_in(r, i), Some(r.top))
         })
     }
 
     /// The copper of a layer as the stack-up of the source has it, millimetres. `None` without a thickness, and where areas
-    /// with a stack of their own have another one.
+    /// with a stack of their own have another one. A foil and what is plated on it count together.
     pub(super) fn copper_thickness(&self, layer: Layer) -> Option<f64> {
-        let of = |region| {
-            let slabs = self.slabs(region);
-            let mut foils = slabs.iter().filter(|s| {
-                s.entry.material == StackMaterial::Copper && s.entry.layer == Some(layer)
-            });
-            foils.find_map(|s| s.thickness)
-        };
-        let whole = of(None)?;
+        let whole = rows_thickness(&self.source.stackup, layer, |i| self.thickness_of(i))?;
         let mut others = regional_stacks(self.source).filter(|(_, r)| r.contains_layer(layer));
         others
-            .all(|(i, _)| of(Some(i)) == Some(whole))
-            .then_some(whole)
+            .all(|(_, r)| rows_thickness(&r.layers, layer, |i| thickness_in(r, i)) == Some(whole))
+            .then_some(whole as f64 / 1e6)
     }
+}
+
+/// The thickness of a layer of an area with a stack of its own. `None` when the source has none.
+pub(super) fn thickness_in(region: &StackRegion, entry: usize) -> Option<Coord> {
+    let entry = region.layers.get(entry)?;
+    Some(entry.thickness).filter(|&t| t > 0)
+}
+
+/// Whether an entry of a stack-up is copper of this layer. A foil and what is plated on it are two of them.
+pub(super) fn is_row_of(entry: &StackEntry, layer: Layer) -> bool {
+    entry.material == StackMaterial::Copper && entry.layer == Some(layer)
+}
+
+/// The thickness of all rows of a copper layer together. `None` without a row, and when that of one is unknown.
+fn rows_thickness(
+    entries: &[StackEntry],
+    layer: Layer,
+    known: impl Fn(usize) -> Option<Coord>,
+) -> Option<Coord> {
+    let rows = entries.iter().enumerate();
+    let rows = rows.filter(|(_, e)| is_row_of(e, layer));
+    let rows: Vec<Coord> = rows.map(|(i, _)| known(i)).collect::<Option<_>>()?;
+    (!rows.is_empty()).then(|| total_thickness(rows))
 }
 
 /// The cross-section of a hole, from the wall of the laminate to its opening.

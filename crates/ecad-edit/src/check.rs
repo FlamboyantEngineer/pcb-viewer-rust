@@ -730,14 +730,23 @@ impl Checker<'_> {
             // On one net only two holes can be too close.
             let harmless = item.joins(other) && (item.hole.is_none() || other.hole.is_none());
             if !own && !harmless && other.bounds.near(&item.bounds, self.reach) {
-                self.pair(change, item, other, &mut found);
+                // New copper without a net may go on from copper that has none either. Pads of a moved part may not.
+                let may_touch = part.is_none() && item.nets.is_empty() && other.nets.is_empty();
+                self.pair(change, item, other, may_touch, &mut found);
             }
         }
         self.against_areas(change, item, part, &mut found);
         self.out.extend(found);
     }
 
-    fn pair(&self, change: usize, item: &Item, other: &Item, out: &mut Vec<Found>) {
+    fn pair(
+        &self,
+        change: usize,
+        item: &Item,
+        other: &Item,
+        may_touch: bool,
+        out: &mut Vec<Found>,
+    ) {
         let now = self.now;
         let nets = |item: &Item| {
             let nets = item.nets.iter().map(|n| Some(*n));
@@ -763,16 +772,19 @@ impl Checker<'_> {
                 },
             });
         };
-        if !item.joins(other) {
+        // Being in the box of a text proves no contact.
+        let estimated = item.kind == Kind::Text || other.kind == Kind::Text;
+        let mut is_one = item.joins(other);
+        if !is_one {
             let pairs = item.copper.iter().flat_map(|a| {
                 let same = other.copper.iter().filter(|b| b.layer == a.layer);
                 same.map(move |b| a.form.distance(&b.form, limit))
             });
             let near = closest(pairs);
-            if breaks(near.0, clearance) {
-                // Being in the box of a text proves no contact.
-                let estimated = item.kind == Kind::Text || other.kind == Kind::Text;
-                let kind = if near.0 <= 0.0 && !estimated {
+            let touches = near.0 <= 0.0 && !estimated;
+            is_one = touches && may_touch;
+            if !is_one && breaks(near.0, clearance) {
+                let kind = if touches {
                     ViolationKind::Short
                 } else {
                     ViolationKind::Clearance
@@ -780,6 +792,8 @@ impl Checker<'_> {
                 note(kind, near, clearance, false);
                 return;
             }
+        }
+        if !is_one {
             // A hole without a land on the layer still cuts what is there.
             let holed = item.hole.iter();
             let holed = holed.flat_map(|h| other.copper.iter().map(|c| h.distance(&c.form, limit)));

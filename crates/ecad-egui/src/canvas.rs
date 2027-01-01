@@ -517,6 +517,9 @@ pub struct DrawingView {
     item_bounds: ItemBounds,
     /// Owner bounds over the visible layers, keyed by the visibility they were built for.
     pick_owners: Option<(u64, HashMap<Owner, Bounds>)>,
+    /// What is seen of each part on the other side of the board: its pads that reach this side. Made with
+    /// [`Self::pick_owners`](field@Self::pick_owners).
+    through: HashMap<Owner, Bounds>,
     /// The last hover query (world point and tolerance bits, visibility key) and its answer.
     last_hover: Remembered<HoverKey, Option<Owner>>,
     /// Pointer queries run over the whole drawing (for tests that count work).
@@ -642,6 +645,7 @@ impl DrawingView {
             fonts_ready: false,
             item_bounds: ItemBounds::default(),
             pick_owners: None,
+            through: HashMap::new(),
             last_hover: Remembered::default(),
             hit_scans: 0,
             #[cfg(feature = "images")]
@@ -1120,6 +1124,17 @@ impl DrawingView {
                 .owner_bounds_in(&self.item_bounds, &|l: &DrawLayer| {
                     vis.get(&l.key).copied().unwrap_or(true)
                 });
+            self.through.clear();
+            let targets = &self.drawing.targets;
+            for (pad, part) in &targets.members {
+                if targets.opposite.contains(part)
+                    && !targets.opposite.contains(pad)
+                    && let Some(bounds) = owners.get(pad)
+                {
+                    let seen = self.through.entry(*part).or_insert(Bounds::EMPTY);
+                    seen.union(bounds);
+                }
+            }
             self.pick_owners = Some((key, owners));
         }
         key

@@ -391,14 +391,16 @@ fn knots(k: &Knots) -> [String; 2] {
     [format!("({counts})"), format!("({knots})")]
 }
 
-/// Adds the bodies as one product. With `is_apart` a hollow is a body of its own.
+/// Adds the bodies as one product. With `is_apart` a hollow is a body of its own. `None` when the text gets longer than
+/// `limit` bytes.
 pub(crate) fn write(
     out: &mut Entities,
     name: &str,
     bodies: &[Body],
     faces: &[Face],
     is_apart: bool,
-) -> Written {
+    limit: usize,
+) -> Option<Written> {
     let mut w = Writer {
         out,
         styles: HashMap::new(),
@@ -432,6 +434,9 @@ pub(crate) fn write(
     let mut sheets = vec![origin];
     let mut styled = Vec::new();
     for body in bodies {
+        if w.out.text.len() > limit {
+            return None;
+        }
         let (outer, mut own) = w.shell(&body.outer, faces);
         belong(&own);
         let mut hollows = Vec::new();
@@ -502,9 +507,9 @@ pub(crate) fn write(
             refs(&items)
         ));
     }
-    Written {
+    (w.out.text.len() <= limit).then_some(Written {
         definition,
         shape: first,
         parts,
-    }
+    })
 }

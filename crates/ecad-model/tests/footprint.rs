@@ -1,4 +1,4 @@
-//! Parts taken off a board and put on one (`PV-BOARD-12`).
+//! Parts taken off a board and put on one (`PV-BOARD-14`).
 
 use ecad_model::board::{
     Board, BoardText, Component, Drill, Graphic, Hole, Islands, Jumper, Model3d, ModelFormat,
@@ -177,7 +177,7 @@ fn near(a: Point, b: Point) -> bool {
 
 #[test]
 fn a_placed_footprint_comes_off_the_board_as_it_was() {
-    // PV-BOARD-12.1, PV-BOARD-12.2
+    // PV-BOARD-14.1, PV-BOARD-14.2
     let library = footprint();
     for side in [Side::Top, Side::Bottom] {
         for turn in [0.0, 90.0, 270.0] {
@@ -214,7 +214,7 @@ fn same_arc(new: &mut Shape, old: &Shape) {
 
 #[test]
 fn copper_and_openings_of_a_bottom_part_are_where_its_frame_has_them() {
-    // PV-BOARD-12.2
+    // PV-BOARD-14.2
     let library = footprint();
     let mut board = board();
     let part = board.place_footprint(&library, at(20.0, 10.0), 37.0, Side::Bottom);
@@ -327,7 +327,7 @@ fn a_selected_footprint_is_framed_by_all_its_copper() {
 
 #[test]
 fn a_footprint_has_nothing_of_the_placed_part() {
-    // PV-BOARD-12.1
+    // PV-BOARD-14.1
     let mut board = board();
     let part = board.place_footprint(&footprint(), Point::ZERO, 0.0, Side::Top);
     let net = board.intern_net("GND");
@@ -346,7 +346,7 @@ fn a_footprint_has_nothing_of_the_placed_part() {
 
 #[test]
 fn layers_have_their_other_side_on_the_board() {
-    // PV-BOARD-12.3
+    // PV-BOARD-14.3
     let board = board();
     for (layer, other) in [
         (Layer::TOP_COPPER, Layer::BOTTOM_COPPER),

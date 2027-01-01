@@ -4,6 +4,7 @@ use super::{
     CellTag, FieldLayer, FieldPlane, Mode, Options, Polygons, Probe, Scene3dData, SurfaceSamples,
     identity,
 };
+use crate::field::cells::check_unit;
 use ecad_field::{
     ColorScale, FieldError, FieldInfo, Plane, Reading, Samples, Stats, V3, Validity, Volume,
     cells::MAX_TRIANGLES,
@@ -183,7 +184,8 @@ impl ElementInspection {
     /// The tag body must be the parent's region. Side bits index its local rings.
     ///
     /// # Errors
-    /// A mismatched scene or tag, unusable geometry or excessive clipping work.
+    /// [`FieldError::Range`] for a scale in another unit than the field. Also a mismatched scene or tag,
+    /// unusable geometry or excessive clipping work.
     pub fn new(
         scene: &Scene3dData,
         field: &ElementField,
@@ -191,6 +193,7 @@ impl ElementInspection {
         options: &Options,
         scale: &ColorScale,
     ) -> Result<Self, FieldError> {
+        check_unit(field.info(), scale)?;
         FieldError::check_length(field.mesh().elements().len(), tags.len())?;
         let mut visible = vec![false; field.samples().len()];
         for (i, tag) in tags.iter().enumerate().filter(|(_, t)| t.visible) {
