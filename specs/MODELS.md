@@ -112,7 +112,8 @@ Sources: `crates/pcb-scene3d/src/{loaders,kicad,step,iges,vrml,archive,gzip}.rs`
 
 - **5.1** The file has no colour; the model is grey.
 - **5.2** ASCII files read in upper and lower case and with any white space between the words. A file that
-  starts with `solid` but holds no triangle in its text is read as a binary one.
+  starts with `solid` but holds no triangle in its text is read as a binary one. The name of a solid ends with its line or
+  before the next `facet normal`, so that a file may be one line.
 
 ## PV-MOD-6 Damaged files
 
