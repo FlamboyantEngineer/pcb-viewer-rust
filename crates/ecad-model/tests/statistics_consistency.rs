@@ -1120,7 +1120,8 @@ fn rows_add_up_to_distributions_and_sums() {
     }
 }
 
-/// PV-STAT-8.5: the room and the walls are those of the rows, with each back drilled hole as it is after back drilling.
+/// PV-STAT-8.5: the room and the walls are those of the rows, with each back drilled hole as it is after back drilling. The
+/// inner copper in which the stacked vias meet is in the depth of two of them, and its room counts once.
 #[test]
 fn back_drills_change_room_and_walls_once() {
     for c in cases() {
@@ -1143,7 +1144,25 @@ fn back_drills_change_room_and_walls_once() {
         };
         let mut room: Vec<_> = c.hole_rows().filter(rest).map(|r| r.void_mm3).collect();
         room.push(after.void_mm3);
-        c.same("room", list.void_mm3, sum(room));
+        // The middle via is the widest, so the room in common is that of the other two in 0.03 mm of copper. Room of unknown
+        // depth is in no sum, so nothing is in common with it.
+        let middle = c.hole_rows().find(|r| r.diameter == mm(0.20));
+        let is_middle_known = middle.is_some_and(|r| r.void_mm3.is_some());
+        let outer = |r: &&HoleRow| [mm(0.10), mm(0.11)].contains(&r.diameter);
+        let in_copper = |r: &HoleRow| {
+            r.void_mm3.filter(|_| is_middle_known)?;
+            Some(r.finished_diameter_mm?.powi(2) * PI / 4.0 * 0.03)
+        };
+        let shared: f64 = c.hole_rows().filter(outer).filter_map(in_copper).sum();
+        let once = sum(room).map(|all| all - shared);
+        c.same("room", list.void_mm3, once);
+        if c.name == "rigid" {
+            c.same(
+                "room in common",
+                shared,
+                (0.10_f64.powi(2) + 0.11_f64.powi(2)) * PI / 4.0 * 0.03,
+            );
+        }
         for (plated, all, part) in [
             (true, list.plated_wall_mm2, after.plated_wall_mm2),
             (false, list.unplated_wall_mm2, after.enlarged_wall_mm2),

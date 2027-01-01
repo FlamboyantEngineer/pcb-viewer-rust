@@ -8,7 +8,7 @@ use super::boxes::bounds_of;
 use super::coincident::{HoleConflicts, basis_of};
 use super::edges::{Edges, Grid};
 use super::figures::LocalPeak;
-use super::solids::{is_row_of, missing_dielectrics, thickness_in};
+use super::solids::{Slab, is_row_of, missing_dielectrics, thickness_in};
 use super::windows::{has_enough_board, sizes};
 use super::{DetailOptions, DrillCount, HolesToPlug, Measurements, PlugHole, Provenance};
 use crate::Owner;
@@ -586,6 +586,13 @@ impl Measurements<'_> {
         let regions = self.regions.iter();
         let around = regions.filter(move |(_, area)| area.contains_point(place));
         around.map(|(region, _)| *region)
+    }
+
+    /// The layers of the stack at a place, which is that of the first area with a stack of its own there.
+    pub(super) fn slabs_at(&self, place: Point) -> Vec<Slab<'_>> {
+        let own = self.stacks_at(place).next();
+        let same = |r: &StackRegion| own.is_some_and(|own| std::ptr::eq(own, r));
+        self.slabs(self.source.stack_regions.iter().position(same))
     }
 
     /// Whether the board has a copper layer at a place. An area with a stack of its own may lack it.

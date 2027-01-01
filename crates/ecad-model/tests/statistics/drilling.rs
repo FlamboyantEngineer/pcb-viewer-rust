@@ -12,7 +12,7 @@ use ecad_model::statistics::{
 };
 use ecad_model::{Board, Owner};
 
-use crate::common::{BOTTOM, TOP, at, near, round_hole as hole, span};
+use crate::common::{BOTTOM, TOP, area, at, disc, near, rect, round_hole as hole, span};
 
 fn board(copper: u8) -> Board {
     Board {
@@ -1170,4 +1170,64 @@ fn a_depth_says_how_it_is_known() {
     let rows: Vec<_> = s.rows.iter().map(|r| r.depth_provenance).collect();
     assert_eq!(rows, [Stated, Unavailable]);
     assert_eq!((s.depth_provenance, s.unknown_depth), (Stated, 1));
+}
+
+/// PV-STAT-13.9, 21.13: what two holes have in common is no room twice, so the room and the solid parts are the board.
+#[test]
+fn room_that_holes_share_counts_once() {
+    let plates = |b: &mut Board| {
+        for layer in b.copper_layers() {
+            b.graphics.push(area(layer, rect(0.0, 0.0, 40.0, 30.0)));
+        }
+    };
+    let whole = |b: &Board| {
+        let options = StatisticsOptions::default();
+        let measured = Measurements::new(b, &options);
+        let details = DetailOptions::default();
+        let solid = measured.mass(&details).volume_mm3.expect("a volume");
+        solid + measured.drilling(&details).void_mm3.expect("a room")
+    };
+    let mut b = board(4);
+    b.outlines = vec![rect(0.0, 0.0, 40.0, 30.0)];
+    b.stackup = stack();
+    plates(&mut b);
+    let solid = whole(&with_one_hole(&b));
+    let inner = Layer::Copper(1);
+    // A counterbore, a third hole beside it over both, and two holes that only meet in the middle of the board.
+    b.holes = vec![
+        hole(10.0, 10.0, 3.0, false),
+        Hole {
+            span: Some(span(TOP, inner)),
+            ..hole(10.0, 10.0, 6.0, false)
+        },
+        Hole {
+            span: Some(span(TOP, TOP)),
+            ..hole(13.0, 10.0, 4.0, false)
+        },
+        Hole {
+            span: Some(span(TOP, inner)),
+            ..hole(25.0, 10.0, 2.0, false)
+        },
+        Hole {
+            span: Some(span(inner, BOTTOM)),
+            ..hole(26.0, 10.0, 2.0, false)
+        },
+    ];
+    near(whole(&b), solid, 1e-2);
+
+    // Without a stack-up two slots that cross share their middle over the declared thickness.
+    b.stackup.clear();
+    b.fabrication.thickness = Some(mm(2.0));
+    b.holes = vec![
+        slot(20.0, 20.0, 1.0, 5.0, 0.0),
+        slot(20.0, 20.0, 1.0, 5.0, 90.0),
+    ];
+    let one = disc(1.0) + 4.0;
+    near(drilling(&b).void_mm3, 2.0 * (2.0 * one - 1.0), 1e-2);
+}
+
+fn with_one_hole(b: &Board) -> Board {
+    let mut b = b.clone();
+    b.holes = vec![hole(35.0, 25.0, 1.0, false)];
+    b
 }

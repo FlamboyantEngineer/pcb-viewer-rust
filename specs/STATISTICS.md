@@ -249,7 +249,7 @@ rigid board, a rigid-flex one, one with unknown holes and thicknesses, and one w
   known to be unplated.
 - **8.5** Depths, sizes and ratios of `rows`, each as often as the row has holes, make the distributions. They are those
   before back drilling. The sums of room and walls have the back drilled holes after it: they are the rows of the other
-  holes with the totals of `back_drilled`.
+  holes with the totals of `back_drilled`, and the sum of the room is less by what openings have in common (13.9).
 - **8.6** Fill, caps and residual void are the capacity of the closed vias whose three parts are all known. A cap can be
   known where the room is not, because the depth is missing. `mass` has the same fill and caps, and also those of holes that
   are no vias, such as filled back drills. A total there is `None` when one part is unknown, while `protection` has the
