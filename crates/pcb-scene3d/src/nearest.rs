@@ -235,18 +235,20 @@ impl Soup {
 
     /// Makes the box of some triangles and those within it, and gives its place.
     fn divide(&mut self, from: usize, to: usize) -> usize {
-        let mut middles = EMPTY;
-        let middle = |t: &[V3; 3], i: usize| t[0][i] + t[1][i] + t[2][i];
-        for (t, _) in &self.triangles[from..to] {
-            grow(&mut middles, [0, 1, 2].map(|i| middle(t, i)));
-        }
         let at = self.nodes.len();
-        let own = self.triangles[from..to].iter();
         self.nodes.push(Node {
-            around: around(own.flat_map(|(t, _)| *t)),
+            around: EMPTY,
             inside: Inside::Triangles(from, to),
         });
-        if to - from > LEAF {
+        if to - from <= LEAF {
+            let own = self.triangles[from..to].iter();
+            self.nodes[at].around = around(own.flat_map(|(t, _)| *t));
+        } else {
+            let middle = |t: &[V3; 3], i: usize| t[0][i] + t[1][i] + t[2][i];
+            let mut middles = EMPTY;
+            for (t, _) in &self.triangles[from..to] {
+                grow(&mut middles, [0, 1, 2].map(|i| middle(t, i)));
+            }
             let size = sub(middles.1, middles.0);
             let axis = (0..3).fold(0, |best, i| if size[i] > size[best] { i } else { best });
             let half = (to - from) / 2;
@@ -255,6 +257,8 @@ impl Soup {
             });
             let low = self.divide(from, from + half);
             let high = self.divide(from + half, to);
+            let [low_box, high_box] = [low, high].map(|i| self.nodes[i].around);
+            self.nodes[at].around = around([low_box.0, low_box.1, high_box.0, high_box.1]);
             self.nodes[at].inside = Inside::Boxes(low, high);
         }
         at
@@ -377,19 +381,20 @@ impl Search {
     /// from them. Give the same sets and places each time. Once it is ready it says the same again.
     pub fn go_on(
         &mut self,
-        (a, at_a): (&Soup, &Mat4),
-        (b, at_b): (&Soup, &Mat4),
+        a: (&Soup, &Mat4),
+        b: (&Soup, &Mat4),
         steps: &mut u64,
     ) -> Poll<Option<Nearest>> {
-        let mut open = (self.open.take()).unwrap_or_else(|| Pair::first((a, at_a), (b, at_b)));
+        let (a, b) = (Set::new(a), Set::new(b));
+        let mut open = (self.open.take()).unwrap_or_else(|| Pair::first(a, b));
         let mut limit = self.best.limit();
         let mut of_leaf = Vec::with_capacity(LEAF);
         while let Some(pair) = open.pop() {
             let mut used = 1;
             let best = &mut self.best;
             let end = pair.look(
-                (a, at_a),
-                (b, at_b),
+                a,
+                b,
                 &mut open,
                 &mut of_leaf,
                 &mut limit,
@@ -423,12 +428,43 @@ pub(crate) fn walk<B>(
     limit: &mut f64,
     visit: &mut impl FnMut(Nearest, &mut f64) -> ControlFlow<B>,
 ) -> ControlFlow<B> {
+    let (a, b) = (Set::new(a), Set::new(b));
     let mut open = Pair::first(a, b);
     let mut of_leaf = Vec::with_capacity(LEAF);
     while let Some(pair) = open.pop() {
         pair.look(a, b, &mut open, &mut of_leaf, limit, visit)?;
     }
     ControlFlow::Continue(())
+}
+
+/// One of two sets that are searched, and where it is.
+#[derive(Clone, Copy)]
+struct Set<'a> {
+    soup: &'a Soup,
+    /// `None` for one that stays in its own frame.
+    at: Option<&'a Mat4>,
+}
+
+impl<'a> Set<'a> {
+    fn new((soup, at): (&'a Soup, &'a Mat4)) -> Self {
+        let is_still = at.map(f64::to_bits) == IDENTITY.map(f64::to_bits);
+        Self {
+            soup,
+            at: (!is_still).then_some(at),
+        }
+    }
+
+    /// The box of a node where it is placed, with its number.
+    fn node(self, i: usize) -> (usize, Box3) {
+        let own = &self.soup.nodes[i].around;
+        (i, self.at.map_or(*own, |at| moved(own, at)))
+    }
+
+    /// Triangles of a leaf where they are placed, with their numbers.
+    fn leaf(self, from: usize, to: usize) -> impl Iterator<Item = ([V3; 3], usize)> + 'a {
+        let own = self.soup.triangles[from..to].iter();
+        own.map(move |(t, i)| (self.at.map_or(*t, |at| t.map(|p| apply(at, p))), *i))
+    }
 }
 
 /// The triangles of a leaf where they are placed, each with its box and its number.
@@ -453,19 +489,18 @@ impl Pair {
     }
 
     /// The boxes around everything.
-    fn first((a, at_a): (&Soup, &Mat4), (b, at_b): (&Soup, &Mat4)) -> Vec<Self> {
-        let (Some(first_a), Some(first_b)) = (a.nodes.first(), b.nodes.first()) else {
+    fn first(a: Set<'_>, b: Set<'_>) -> Vec<Self> {
+        if a.soup.is_empty() || b.soup.is_empty() {
             return Vec::new();
-        };
-        let (first_a, first_b) = (moved(&first_a.around, at_a), moved(&first_b.around, at_b));
-        vec![Self::new((0, first_a), (0, first_b))]
+        }
+        vec![Self::new(a.node(0), b.node(0))]
     }
 
     /// Puts the smaller boxes within these two on the stack, or visits their triangles.
     fn look<B>(
         self,
-        (a, at_a): (&Soup, &Mat4),
-        (b, at_b): (&Soup, &Mat4),
+        a: Set<'_>,
+        b: Set<'_>,
         open: &mut Vec<Self>,
         of_leaf: &mut Leaf,
         limit: &mut f64,
@@ -475,22 +510,16 @@ impl Pair {
             return ControlFlow::Continue(());
         }
         // Moved when they are come to: two large sets that meet in one place open few of their boxes.
-        let of_a = |i: usize| (i, moved(&a.nodes[i].around, at_a));
-        let of_b = |k: usize| (k, moved(&b.nodes[k].around, at_b));
         let size = |(_, (low, high)): &(usize, Box3)| {
             let d = sub(*high, *low);
             dot(d, d)
         };
         // Opens the larger of the two boxes.
-        let halves = match (a.nodes[self.a.0].inside, b.nodes[self.b.0].inside) {
+        let halves = match (a.soup.nodes[self.a.0].inside, b.soup.nodes[self.b.0].inside) {
             (Inside::Triangles(a0, a1), Inside::Triangles(b0, b1)) => {
                 of_leaf.clear();
-                of_leaf.extend(b.triangles[b0..b1].iter().map(|(t, place)| {
-                    let t = t.map(|p| apply(at_b, p));
-                    (t, around(t), *place)
-                }));
-                for (ta, place_a) in &a.triangles[a0..a1] {
-                    let ta = ta.map(|p| apply(at_a, p));
+                of_leaf.extend(b.leaf(b0, b1).map(|(t, place)| (t, around(t), place)));
+                for (ta, place_a) in a.leaf(a0, a1) {
                     let box_a = around(ta);
                     for (tb, box_b, place_b) in &*of_leaf {
                         let reach = *limit + ROUNDING;
@@ -502,7 +531,7 @@ impl Pair {
                             distance: distance(p, q),
                             a: p,
                             b: q,
-                            triangle_a: *place_a,
+                            triangle_a: place_a,
                             triangle_b: *place_b,
                         };
                         visit(found, limit)?;
@@ -511,11 +540,11 @@ impl Pair {
                 return ControlFlow::Continue(());
             }
             (Inside::Boxes(l, h), Inside::Boxes(..)) if size(&self.a) > size(&self.b) => {
-                [l, h].map(|i| Self::new(of_a(i), self.b))
+                [l, h].map(|i| Self::new(a.node(i), self.b))
             }
-            (_, Inside::Boxes(l, h)) => [l, h].map(|k| Self::new(self.a, of_b(k))),
+            (_, Inside::Boxes(l, h)) => [l, h].map(|k| Self::new(self.a, b.node(k))),
             (Inside::Boxes(l, h), Inside::Triangles(..)) => {
-                [l, h].map(|i| Self::new(of_a(i), self.b))
+                [l, h].map(|i| Self::new(a.node(i), self.b))
             }
         };
         let [x, y] = halves;
@@ -529,6 +558,10 @@ impl Pair {
 /// most of them: the normals of their planes and, within these, of their edges. A cheap no for pairs
 /// that only share a box.
 fn are_apart(a: &[V3; 3], b: &[V3; 3], limit: f64) -> bool {
+    // The distance of two segments takes less time than this.
+    if is_segment(a) && is_segment(b) {
+        return false;
+    }
     let gap = |axis: V3| {
         let square = dot(axis, axis);
         let span = |t: &[V3; 3]| {
@@ -546,6 +579,11 @@ fn are_apart(a: &[V3; 3], b: &[V3; 3], limit: f64) -> bool {
     })
 }
 
+/// Whether a triangle is a line between its first two corners.
+fn is_segment(t: &[V3; 3]) -> bool {
+    t[1].map(f64::to_bits) == t[2].map(f64::to_bits)
+}
+
 /// The nearest points of two triangles, the same point twice where they meet.
 fn between(a: &[V3; 3], b: &[V3; 3]) -> (V3, V3) {
     let edges = |t: &[V3; 3]| [(t[0], t[1]), (t[1], t[2]), (t[2], t[0])];
@@ -557,6 +595,19 @@ fn between(a: &[V3; 3], b: &[V3; 3]) -> (V3, V3) {
             best = (square, p, q);
         }
     };
+    if is_segment(a) && is_segment(b) {
+        let (own, other) = ((a[0], a[1]), (b[0], b[1]));
+        let (p, q) = between_segments(own, other);
+        keep(p, q);
+        // Exact also where the two are nearly parallel.
+        for p in [own.0, own.1] {
+            keep(p, between_segments((p, p), other).1);
+        }
+        for q in [other.0, other.1] {
+            keep(between_segments((q, q), own).1, q);
+        }
+        return (best.1, best.2);
+    }
     for (p, q) in edges(a) {
         if let Some(x) = pierced(p, q, b) {
             return (x, x);
@@ -619,6 +670,9 @@ fn above(p: V3, t: &[V3; 3]) -> Option<V3> {
 
 /// The point of a triangle nearest to `p`.
 pub(crate) fn on_triangle(p: V3, t: &[V3; 3]) -> V3 {
+    if is_segment(t) {
+        return between_segments((p, p), (t[0], t[1])).1;
+    }
     above(p, t).unwrap_or_else(|| {
         let on_edges = [(t[0], t[1]), (t[1], t[2]), (t[2], t[0])]
             .map(|(from, to)| between_segments((p, p), (from, to)).1);
