@@ -2,7 +2,7 @@
 
 How `ecad-draw` lays out and draws text. Anchors, angles and mirroring are in PV-CONV-5.
 
-Sources: `crates/ecad-draw/src/font.rs`, `crates/ecad-draw/src/font/`,
+Sources: `crates/ecad-draw/src/font/`,
 `crates/ecad-draw/src/lettering.rs`, `crates/ecad-model/src/lettering.rs`, `crates/ecad-egui/src/fonts.rs`. Tests:
 `crates/ecad-draw/tests/board_text.rs`, `crates/ecad-draw/tests/host_fonts.rs`.
 

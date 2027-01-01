@@ -271,7 +271,7 @@ fn footprint() -> Board {
 
 #[test]
 fn a_part_is_compared_with_its_library() {
-    // PV-PRJ-9.1, PV-PRJ-9.2, PV-BOARD-12.2
+    // PV-PRJ-9.1, PV-PRJ-9.2, PV-BOARD-14.2
     let library = footprint();
     let mut board = Board::new(6);
     let part = board.place_footprint(&library, at(40.0, 30.0), 37.0, Side::Bottom);

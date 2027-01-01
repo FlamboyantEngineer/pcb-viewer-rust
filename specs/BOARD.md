@@ -290,18 +290,6 @@ files and `crates/ecad-model/tests`.
   turn them into graphics, text and polygons.
 - There is no copper pour engine and no design rule check.
 
-## PV-BOARD-12 Footprints
-
-- **12.1** `Board::footprint_of` gives one part as a footprint: a board with that component at the origin, on the top side and
-  not turned, and all that belongs to it. What only the placed part has stays behind: designator, value, properties, nets, pin
-  names and ids. The text of an inscription stays as it is on the board.
-- **12.2** `Board::place_footprint` puts such a board on another one, at a place, an angle and a side. Taken off again, it is the
-  same footprint; at an angle that is no quarter turn points can be off by the rounding to a nanometre, and a rectangle
-  that is drawn becomes a polygon.
-- **12.3** On the bottom side mask, paste, corners, tapers, custom copper, holes, spans and texts are mirrored. An inner copper
-  layer counts from the other side of the board, and `Board::layer_pairs` change places. `Board::flipped_layer` gives
-  the other side of a layer; a layer without one stays.
-
 ## PV-BOARD-13 Fabrication records
 
 - **13.1** `Board::fabrication` has what a source states beside the geometry: the function and the definition of a land
@@ -317,3 +305,15 @@ files and `crates/ecad-model/tests`.
   of the surface finish of each side, such as its density.
 - **13.4** `unstated` lists the functions of lands that the reader cannot tell from others.
 - **13.5** It is not saved when it is empty, and boards that were saved without it are read.
+
+## PV-BOARD-14 Footprints
+
+- **14.1** `Board::footprint_of` gives one part as a footprint: a board with that component at the origin, on the top side and
+  not turned, and all that belongs to it. What only the placed part has stays behind: designator, value, properties, nets, pin
+  names and ids. The text of an inscription stays as it is on the board.
+- **14.2** `Board::place_footprint` puts such a board on another one, at a place, an angle and a side. Taken off again, it is the
+  same footprint; at an angle that is no quarter turn points can be off by the rounding to a nanometre, and a rectangle
+  that is drawn becomes a polygon.
+- **14.3** On the bottom side mask, paste, corners, tapers, custom copper, holes, spans and texts are mirrored. An inner copper
+  layer counts from the other side of the board, and `Board::layer_pairs` change places. `Board::flipped_layer` gives
+  the other side of a layer; a layer without one stays.

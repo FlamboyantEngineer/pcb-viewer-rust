@@ -9,6 +9,109 @@ The 3D scenes, alignment and measuring are in the new crate `ecad-scene`, which 
 `ecad-egui` has the same types under their old paths, so no import changes. The tools of the 3D view have one
 protocol, and what it reports can grow without breaking a program.
 
+### Results that changed
+
+No public name or signature changed here, but pictures, figures and lengths can differ from before.
+
+**Boards, sheets and edits**
+
+- Stack-up: an added copper pair is named from the top, `In1.Cu` and on for a KiCad board and `Inner 1` and on
+  elsewhere. Names that are only the number of a layer follow in `Stackup::renumber`; names that a user chose stay.
+  New dielectrics avoid names that differ only in case, spaces or signs.
+- `Board::stack` gives the copper layers of an assumed stack-up their names in the board instead of keys such as
+  `inner1_copper`.
+- A finish such as `ENIG (RoHS)` or `Immersion tin, lead-free` is found as that finish and not as solder or nothing.
+- Ratsnest: a hole in a split of another net on a negative plane is no longer joined to the plane around it, so the
+  missing connection is drawn.
+- Ecad-edit: new tracks and vias without a net may touch other copper without a net. `Report::board` and
+  `Report::changed_after` are filled when a burst could not be taken back.
+- `place_signal` finds nets by the names KiCad gives to ngspice (overbars, subscripts, `< > % ,`) and uses the pins of
+  the unit that a sheet instance shows.
+
+**Board statistics**
+
+- Copper, board and plating of areas with a stack-up of their own count once per place, also without an outline.
+- A foil and its plating in two rows are one layer with the sum of both thicknesses, for hole depth, moment, net
+  copper and mass.
+- `void_mm3` of the board counts room that holes share once. The rows are as before.
+- A land drawn as a ring around its drilled hole counts as a full land.
+- Exposed copper is `None` where the copper is unknown, and a specific heat such as `1,100` is not used.
+- Mask webs over a cut-out or hole are no longer reported, and round line ends have the exact area.
+- An extreme thickness in a file is bounded and no longer overflows.
+- They are much faster for artwork that turns from dark to clear often, for many vias in one mask opening and for
+  outlines with many corners.
+
+**Drawings and the 2D view**
+
+- Through-hole pads can be hovered, selected and highlighted from both sides of a board.
+- Board text is cut out of negative planes as glyphs, and the host's monospaced font is used for all Altium text in
+  SVG and raster output.
+- Small arcs and circles are round at any zoom, and a wide curve with thousands of bends no longer holds up a layer.
+- Inactive probes fade into the colour of their sheet.
+- Measuring in a drawing finds holes and prefers pads, vias and holes to the tracks in them. Dimensions stay when
+  layers are hidden or objects are renumbered. A quick click after a miss counts, also in 3D measuring and align mode.
+- Ways on the other side of a board are dashed around bends, and ways out of view have no label.
+- A section that was empty at first is fitted once it has something to show. Where values are drawn as a picture,
+  nothing is drawn beside the grid.
+- Panes of ItemView fit their content again when they change size until the person moves it, and their titles can be
+  read on any canvas.
+
+New: `lettering::ink_with`, `board::board_drawing_with`, `Drawing::has_place` and `Drawing::object_again` in `ecad-draw`.
+Text on a negative plane is `Prim::Fill`. `SelectionTargets::opposite` holds only pads that do not reach the side in view.
+
+**The 3D view, fields and scenes**
+
+- Parts highlighted with `MeshHighlight::through` are seen through others evenly: no seam and no double strength. What
+  was doubled is lighter.
+- `HighlightedSurface::triangles` are not drawn while their mesh has another geometry than when they were given. Give
+  them anew after `set_data`.
+- A face lit by `setup_highlight` follows `supply_features` and a scene with other coatings.
+- Lighting a board with many parts takes a few draw calls instead of two for each mesh, and highlighting thousands of
+  surfaces is faster.
+- Faces light up while materials are shown with `wireframe` on. A housing in the scene of a board lights up under the
+  pointer.
+- Texts of dimensions in the 3D view lie over the lines of all dimensions.
+- Sections at a contact of one large and many small cells or elements no longer take minutes or fail with
+  `FieldError::Size`.
+- `Sampler` gives each copper layer of a thin board the values of its own height.
+- `spacing` leaves out a listed board that is not in the scene instead of returning `None`.
+- `ElementInspection::new` refuses a colour scale in another unit than the field.
+
+**Model files**
+
+- The recommended clean-up no longer removes terminals that are set into a body, as on packages without leads. They
+  are still listed.
+- STEP, IGES and VRML files and STEP archives whose small text multiplies into very large models are refused with
+  TooLarge instead of exhausting memory. The limits are in specs/LIMITS.md.
+- An ASCII STL written on one line opens at once.
+- VRML shapes of one colour keep their own finish, and large VRML files take about half the memory.
+
+**Clearance and creepage**
+
+- Nets whose copper shows in the walls of two different openings, or in a hole that ends inside the board, now have
+  lengths where there were none. Creepage goes over the floor of a blind hole or groove where that is shorter.
+- Copper in a wall counts at every height it covers and however narrow it is. Lengths beside plated edges and slots
+  can be shorter than before.
+- Clearance with bodies: air no longer goes through the side of a large board. Such clearances were too short.
+- Creepage with `bridged`: a greater width never makes a way longer or hides one, and among bodies wide openings are
+  no longer bridged. Those creepages were too short.
+- On a board with copper on one side only, a way over the bare side names no copper in `over` and `layers`.
+
+### Measuring in a drawing
+
+`DrawingView::set_measuring` turns measuring on, and the field `ruler` says what is measured: between two places, or the
+shortest way between two objects. `dimensions` has the results, `ruler_state` the pick under way, and `ViewEvents::measured` the
+number of a new dimension. See PV-V2D-6 in [VIEW-2D.md](specs/VIEW-2D.md).
+
+### Values on numerical cells and elements
+
+`ecad_field::cells` has `CellMesh` and `CellField`, one value for each box of a solver's grid, and `ecad_field::elements` has
+`ElementMesh` and `ElementField`, values on tetrahedra, prisms and hexahedra. `ecad_scene::field::CellSurface` and
+`FieldPlane::cells` show one value for each cell on surfaces and sections, and `ecad_scene::field::inspection` shows the cells
+themselves, with picking and outlines. See PV-FIELD-1.10 to 1.14 in [FIELDS.md](specs/FIELDS.md) and PV-FIELD-50 in
+[FIELDS-DIAGNOSTICS.md](specs/FIELDS-DIAGNOSTICS.md). `Scene3dView::show_selected_setup_through_parts` shows and picks the selected
+setup markers through other surfaces.
+
 ### Probes of a circuit simulation
 
 `Sheet::probes` holds them, `sheet_drawing` draws them as flags, and `Owner::Probe` is one that someone points at.

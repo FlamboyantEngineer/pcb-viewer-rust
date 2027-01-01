@@ -1,5 +1,5 @@
 //! Every renderer covers the same area with the same polygon: triangles, SVG, the raster mask
-//! and the 3D scene, compared with a plain winding count (PV-DRAW-3, PV-BRD-2.4).
+//! and the 3D scene, compared with a plain winding count (PV-DRAW-3, PV-BOARD-2.4).
 #![allow(missing_docs, reason = "a test file has no public items to document")]
 
 use ecad_draw::board::{BoardOptions, board_drawing};

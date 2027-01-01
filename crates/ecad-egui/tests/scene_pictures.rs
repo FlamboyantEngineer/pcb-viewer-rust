@@ -453,7 +453,7 @@ fn a_browser_shows_the_same_picture_as_a_desktop() {
     assert!(empty < SIZE[0] * SIZE[1] * 97 / 100, "something is seen");
 }
 
-/// PV-V3D-2.20: a metal part has the panels of light that metal reflects, so that its flat top differs from one
+/// PV-V3D-2.24: a metal part has the panels of light that metal reflects, so that its flat top differs from one
 /// place to the next, and it keeps its own colour. A plastic one is the same all over.
 #[test]
 fn a_metal_part_reflects_and_a_plastic_one_does_not() {

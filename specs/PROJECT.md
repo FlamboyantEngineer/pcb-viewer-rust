@@ -147,7 +147,7 @@ in `ecad_project::codes`.
 ## PV-PRJ-9 Comparing footprints
 
 - **9.1** `compare_footprints` lists what differs between two footprints, such as that of a library and that of a part taken off
-  a board (PV-BOARD-12.1): pads by their number, on both sides, and other items as gone and as new. Equal items go
+  a board (PV-BOARD-14.1): pads by their number, on both sides, and other items as gone and as new. Equal items go
   together first, so that of two pads with one number the one that changed is named.
 - **9.2** What counts is where copper, openings, holes and lines are, on every copper layer, within a tolerance. Order, where an
   outline begins, its direction and half turns of a slot do not. A via land removed on one copper layer
