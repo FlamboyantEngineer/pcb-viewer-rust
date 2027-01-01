@@ -758,7 +758,9 @@ impl Edges {
         let mut points = Vec::new();
         for ((a, at), (b, _)) in edges.clone().zip(edges.cycle().skip(1)) {
             let [d, e] = [a, b].map(|e| less(e.ends[1], e.ends[0]));
-            if cross(d, e) * inward > 0.0 && dot(d, e) < POINT_TURN * a.length() * b.length() {
+            if cross(d, e) * inward > 0.0
+                && dot(d, e) < (POINT_TURN - ANGLE_MARGIN) * a.length() * b.length()
+            {
                 points.push(at + a.length() - start);
             }
         }
@@ -784,12 +786,12 @@ impl Edges {
             d.map(|v| v / length(d))
         });
         let turn = dot(before, after);
-        if turn >= CURVE_TURN || cross(before, after) * inward >= 0.0 {
+        if turn >= CURVE_TURN + ANGLE_MARGIN || cross(before, after) * inward >= 0.0 {
             return None;
         }
         let ahead = [before[0] - after[0], before[1] - after[1]];
         let ahead = ahead.map(|v| v / length(ahead));
-        if turn > SMALL_TURN {
+        if turn > SMALL_TURN + ANGLE_MARGIN {
             return Some(ahead);
         }
         // The circle straight ahead keeps the search small. Where it meets nothing at all, no way at up to 45 degrees
@@ -888,7 +890,7 @@ impl Edges {
             let way = less(nearest_on(edge.ends, center), center);
             let far = length(way);
             // Beside the chords of a curve the circle stops a little early.
-            far <= radius * 1.01 && dot(way, normal) >= far * ACROSS
+            far <= radius * 1.01 && dot(way, normal) >= far * (ACROSS - ANGLE_MARGIN)
         };
         let pole = along(center, normal, radius);
         let Some((found, i)) = self.nearest(pole, radius * 0.53, |_| true, is_across) else {
@@ -917,6 +919,10 @@ enum Opposite {
     /// The boundary beside the place, with the diameter of the circle.
     Beside(f64),
 }
+
+/// How much the cosine of an angle can be off by the rounding of coordinates: one or two thousandths of a degree at the
+/// limits here. Drawn angles and the chords of circles are often at exactly such a limit, and count as at it.
+const ANGLE_MARGIN: f64 = 1e-5;
 
 /// The cosine of 30 degrees. Two sides that are out of parallel by up to that angle face each other: the circle between
 /// them touches the second one so far from the place opposite the first.
@@ -1664,6 +1670,21 @@ mod tests {
         }
         let blunt = Edges::new([(0, &taper(31.0, 1.0))]).widths(0.1, 50.0).found;
         assert_eq!(blunt.len(), 0);
+        // Exactly 30 degrees count, however the board lies and its coordinates are rounded.
+        let sharp = [
+            [0.0, 0.0],
+            [20.0, 0.0],
+            [20.0, 1.0 + 20.0 / 3.0_f64.sqrt()],
+            [0.0, 1.0],
+        ];
+        for turn in 0..36 {
+            let (sin, cos) = (f64::from(turn) * 10.0_f64.to_radians()).sin_cos();
+            let turned = sharp.map(|[x, y]| [x * cos - y * sin, x * sin + y * cos]);
+            let found = Edges::new([(0, &polygon(&turned))]).widths(0.1, 50.0).found;
+            assert!(found.len() > 290, "{turn}: {}", found.len());
+            let least = narrowest(&found).width;
+            assert!((least - 1.268).abs() < 0.013, "{turn}: {least}");
+        }
         // Two pads whose gap opens by 10 degrees from 0.2 mm.
         let upper = 0.2 + 10.0 * 10.0_f64.to_radians().tan();
         let pads = [
