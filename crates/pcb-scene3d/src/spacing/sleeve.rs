@@ -1,17 +1,23 @@
 //! The upright wall of an opening or an edge, unrolled. A shortest way down a wall that bends is straight there,
 //! while over its narrow panels one after the other it can only be found in steps.
 
+use std::sync::Arc;
+
 use crate::edges::SAME_LINE;
 use crate::math::{Mat4, apply, rigid_inverse};
 use crate::mesh::Xy;
-use crate::nearest::V3;
+use crate::nearest::{Box3, V3, moved};
 
-use super::plan::flat;
+use super::WallBelow;
+use super::plan::{Space, flat};
 use super::rim::Rim;
+use super::span::Spans;
 
 /// A wall below a ring, between two heights.
 pub(super) struct Sleeve {
     rim: Rim,
+    /// What is filled beside it.
+    spans: Spans,
     bottom: f64,
     top: f64,
     /// From the frame of the board to that of the bodies, and back.
@@ -27,9 +33,12 @@ pub(super) struct Spot {
 }
 
 impl Sleeve {
-    pub fn new(ring: Vec<Xy>, [bottom, top]: [f64; 2], place: &Mat4) -> Self {
+    pub fn new(wall: WallBelow, filled: &[Arc<Space>], place: &Mat4) -> Self {
+        let rim = Rim::new(wall.ring);
+        let [bottom, top] = wall.heights;
         Self {
-            rim: Rim::new(ring),
+            spans: Spans::new(&rim, filled),
+            rim,
             bottom,
             top,
             place: *place,
@@ -45,10 +54,23 @@ impl Sleeve {
         Some(Spot { along, height })
     }
 
-    /// The length of the straight way over the unrolled wall.
-    pub fn length(&self, from: Spot, to: Spot) -> f64 {
-        let run = self.rim.between(from.along, to.along);
-        run.hypot(to.height - from.height)
+    /// The box around it in the frame of the bodies.
+    pub fn bounds(&self) -> Box3 {
+        let (low, high) = self.rim.edges.bounds().unwrap_or_default();
+        let own = ([low[0], low[1], self.bottom], [high[0], high[1], self.top]);
+        moved(&own, &self.place)
+    }
+
+    /// The length of the straight way over the unrolled wall, which goes straight across what is filled beside it.
+    /// `None` when it is not less than `limit`.
+    pub fn length(&self, from: Spot, to: Spot, limit: f64) -> Option<f64> {
+        let run = self.spans.run(&self.rim, [from.along, to.along], limit)?;
+        Some(run.hypot(to.height - from.height))
+    }
+
+    /// Whether something is filled beside it, so that ways at one height go by it and not only along its edges.
+    pub fn is_spanned(&self) -> bool {
+        !self.spans.is_empty()
     }
 
     /// Whether two places are at one height, where the edges along the wall can join them too.
@@ -62,9 +84,10 @@ impl Sleeve {
         (a[0] - b[0]).hypot(a[1] - b[1]) <= SAME_LINE
     }
 
-    /// Where that way goes over an upright edge.
+    /// Where that way goes over an upright edge or the side of what is filled.
     pub fn bends(&self, from: Spot, to: Spot) -> Vec<V3> {
-        let passed = self.rim.corners(from.along, to.along).into_iter();
+        let passed = self.spans.corners(&self.rim, [from.along, to.along]);
+        let passed = passed.into_iter();
         let at = |(p, part): (Xy, f64)| {
             let [x, y, _] = flat(p);
             let height = from.height + (to.height - from.height) * part;

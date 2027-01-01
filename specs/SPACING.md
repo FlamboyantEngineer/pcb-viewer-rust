@@ -44,15 +44,19 @@ Sources: `crates/pcb-scene3d/src/spacing.rs` and `spacing/`, `crates/ecad-scene/
 - **3.4** Air that has the board in its way bends around its corners.
 - **3.5** An open plated hole is an opening, also one of another net. One that is filled, capped or plugged is closed.
 - **3.6** `SpacingOptions::bridged` is a width: creepage crosses slots, holes and notches narrower than that in a straight line, as
-  IEC 60664-1 has it for its distance X. The default is 0, which follows every wall. Wider openings stay as they are, and a
-  greater width never makes a way longer.
+  IEC 60664-1 has it for its distance X. The default is 0, which follows every wall. Wider openings stay as they are but for
+  their inner corners, and a greater width never makes a way longer. The width is that of the opening and not the distance of the
+  copper. A way along a wall crosses a narrow part at any height too: along an edge it goes straight over the mouth of a
+  notch, also on its way between copper in the walls of two openings.
 - **3.7** Between boards that do not hang together there is a clearance and no creepage.
 - **3.8** The way found is the shortest there is, not the first good one. The search looks at the possible ways in the order of
   the least they can cost. Copper in a wall counts however narrow it is.
 - **3.9** Copper that shows in the walls of two openings, or at an edge and in an opening, has ways up one wall, over a face and
   down the other, also by a third opening. Such ways, and those of 3.10, come from the search on triangles of 5.6.
 - **3.10** A hole that ends inside the board has a wall and a floor. Creepage goes down, over the floor and up where that is shorter
-  than around, also over the step of a hole with two widths. Air goes straight over it.
+  than around, also over the step of a hole with two widths. Air goes straight over it. One that meets no other
+  opening and is at least as deep as a quarter of its round, such as a blind via, cannot shorten a way. It is searched only
+  where it opens inner copper of the two nets.
 
 ## PV-SPACE-4 On the picture
 
@@ -70,8 +74,8 @@ Sources: `crates/pcb-scene3d/src/spacing.rs` and `spacing/`, `crates/ecad-scene/
 ## PV-SPACE-5 With bodies
 
 - **5.1** `Surroundings` holds any number of boards, each at its place, and bodies as triangles. `between` takes two ends, each made
-  of nets and bodies, and gives a `BodySpacing` with the same three lengths. With one board and no body they are those of
-  `SpacingFinder`.
+  of nets and bodies, and gives a `BodySpacing` with the same three lengths. With one board and no body, or with others too far
+  away to matter, they are those of `SpacingFinder`.
 - **5.2** A closed body is solid: air goes around it, and creepage over its surface. So is a board of any size, however little
   of it is near to the ends. Other boards also block air between nets
   of the same board. A sheet, which encloses nothing, stops air and carries creepage.
@@ -87,7 +91,8 @@ Sources: `crates/pcb-scene3d/src/spacing.rs` and `spacing/`, `crates/ecad-scene/
 - **5.6** A length is that of a way that is really there, so it is never too short by more than the joints of 5.3. On a face
   the way is straight, whatever triangles the face is divided into, and around the bends of an upright wall of a board it is
   straight when that is unrolled. Compared with the exact search and with trying all ways between places on the rims of
-  boards, it is no more than 0.05 % and 0.002 mm too long.
+  boards, it is no more than 0.05 % and 0.002 mm too long, whichever end comes first. Where the places to try are too many, they
+  are set farther apart.
 - **5.7** `BodyPath::legs` tells for each line what it runs over: air, a board or a body. `BodyPath::layers` names the copper
   at each end, including inner layers, and is `None` for bodies and plated walls.
 
@@ -111,8 +116,10 @@ Sources: `crates/pcb-scene3d/src/spacing.rs` and `spacing/`, `crates/ecad-scene/
 ## Known gaps
 
 - A hole between two inner layers is closed by the layers around it and opens nothing.
-- With `bridged`, a way between copper in the walls of two openings crosses narrow openings at the faces. Between copper in the
-  wall of one opening it crosses that at any height.
+- With `bridged` and another board or a body near the ends, a way that goes over those crosses narrow openings of a board at
+  its faces only.
+- With `bridged`, a narrow notch in an edge or a wall that an opening ending inside the board cuts into is crossed at the
+  height where that opening ends, at the faces or between the two, and not on a slant past it.
 - Solder mask, coatings and potting are not there: what they add or bridge has to be judged apart.
 - A cemented or moulded joint, which a standard takes for solid insulation, counts as an open one.
 - Grooves in a body narrower than `bridged` are not crossed. Those of a board are.
@@ -122,7 +129,8 @@ Sources: `crates/pcb-scene3d/src/spacing.rs` and `spacing/`, `crates/ecad-scene/
   way.
 - The result is geometry. Voltages, pollution degrees, material groups and the limits of a standard are the host's.
 - In 3D, a way is over the picture also where a component hides it.
-- On a very large or dense board, a creepage that has another way of nearly the same length can be longer than 5.6 says: the last
-  look for such ways is left out when there are too many places to try.
-- Two nets at opposite corners of a board with hundreds of holes in between can take some seconds. Nets close to each other
-  take well under one, or up to a few among thousands of vias that end inside the board. With hundreds of packages in the way it can take some seconds more.
+- Among many bodies, or on a very large or dense board, a creepage that has another way of nearly the same length can be longer
+  than 5.6 says: the last looks for such ways are made with places farther apart, and left out where those are still too many.
+- Two nets at opposite corners of a board with hundreds of holes in between can take some seconds, and so can nets with a wide
+  groove between them or with copper in two openings. Other nets close to each other take well under one. With another board or
+  a package close to both, or with hundreds of packages in the way, it can take some seconds more.

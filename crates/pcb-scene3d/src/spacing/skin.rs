@@ -4,10 +4,9 @@ use std::ops::ControlFlow;
 
 use crate::edges::SAME_LINE;
 use crate::math::{add, cross, distance, dot, length, lerp, normalize, scaled, sub};
-use crate::nearest::{Box3, Soup, V3, normal_of};
+use crate::nearest::{Box3, Soup, V3, apart, normal_of};
 
-use super::over::on_line;
-use super::sleeve::Sleeve;
+use super::sleeve::{Sleeve, Spot};
 
 /// Corners that are this near to each other are one, millimetres.
 const WELD: f64 = 1e-5;
@@ -34,7 +33,7 @@ pub(super) struct Edge {
 }
 
 /// Where a point of a surface is.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(super) enum Place {
     Corner(u32),
     Edge(u32),
@@ -61,6 +60,8 @@ pub(super) struct Skin {
     folds: Soup,
     /// The walls of a board, for the ways around their bends.
     pub sleeves: Vec<Sleeve>,
+    /// The diagonals of the boxes around them, to find those at a place.
+    boxes: Soup,
     /// Whether each of them has a triangle on both sides, so that no flat part goes on behind it.
     is_firm: Vec<bool>,
 }
@@ -140,7 +141,24 @@ impl Skin {
     }
 
     pub fn with_sleeves(self, sleeves: Vec<Sleeve>) -> Self {
-        Self { sleeves, ..self }
+        let boxes = sleeves.iter().map(Sleeve::bounds);
+        Self {
+            boxes: Soup::new(boxes.map(|(low, high)| [low, high, high])),
+            sleeves,
+            ..self
+        }
+    }
+
+    /// The walls that a point is on, by index, and where.
+    pub fn spots(&self, p: V3) -> Vec<(usize, Spot)> {
+        let mut found = Vec::new();
+        let is_near = |around: &Box3| apart(around, &(p, p)) <= SAME_LINE * SAME_LINE;
+        let end: ControlFlow<()> = self.boxes.search(is_near, |_, i| {
+            found.extend(self.sleeves[i].spot(p).map(|spot| (i, spot)));
+            ControlFlow::Continue(())
+        });
+        debug_assert!(end.is_continue(), "nothing above ends the search");
+        found
     }
 
     /// The corners of triangles, each once, and the triangles by the numbers of their corners.
@@ -212,6 +230,7 @@ impl Skin {
             flat_of: Vec::new(),
             folds: Soup::default(),
             sleeves: Vec::new(),
+            boxes: Soup::default(),
             is_firm: Vec::new(),
         };
         skin.turn_outward();
@@ -424,23 +443,6 @@ impl Skin {
 
     pub fn triangle(&self, i: u32) -> [V3; 3] {
         self.triangles[i as usize].map(|c| self.corners[c as usize])
-    }
-
-    /// The place at a point of the surface: a corner or an edge where there is one.
-    pub fn place_at(&self, p: V3) -> Option<Place> {
-        let triangle = self.soup.nearest_to(p, SAME_LINE)?.triangle_b as u32;
-        let edges = self.edges_of[triangle as usize];
-        let corners = edges.iter().flat_map(|e| self.edges[*e as usize].ends);
-        let mut corners = corners.filter(|c| distance(self.corners[*c as usize], p) <= SAME_LINE);
-        if let Some(corner) = corners.next() {
-            return Some(Place::Corner(corner));
-        }
-        let is_on = |e: &&u32| {
-            let [a, b] = self.ends(**e);
-            distance(on_line(p, a, b), p) <= SAME_LINE
-        };
-        let edge = edges.iter().find(is_on).map(|e| Place::Edge(*e));
-        edge.or(Some(Place::Face(triangle)))
     }
 
     /// The triangles that a place is on.

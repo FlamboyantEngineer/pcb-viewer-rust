@@ -46,8 +46,11 @@ mod plan;
 mod rim;
 mod skin;
 mod sleeve;
+mod span;
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::cell::OnceCell;
+use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::sync::{Arc, OnceLock};
 
 use ecad_model::Board;
 use ecad_model::board::NetId;
@@ -72,6 +75,7 @@ use crate::sweep::Flat;
 use crate::{Builder, SceneOptions, copper};
 use plan::{End, Field, Space, Wall, bridged, edges, flat};
 use rim::{Crossing, Leg, Level, Rim, Stop, Stretch, crossing, drop_of};
+use span::Spans;
 
 pub use bodies::{BodyPath, BodySpacing, Conductor, On, SpacingEnd, Surroundings, pieces};
 
@@ -162,6 +166,30 @@ struct Void {
     rims: Vec<usize>,
 }
 
+/// An opening that ends inside the board.
+struct Pit {
+    /// The lowest and the highest place of it.
+    heights: [f64; 2],
+    ring: Vec<Xy>,
+    is_plated: bool,
+    /// Whether no way goes down into it: see [`Pit::is_deep`].
+    is_idle: bool,
+}
+
+impl Pit {
+    /// Whether it goes through all of a tier.
+    fn is_in(&self, tier: &Tier) -> bool {
+        let middle = f64::midpoint(tier.bottom, tier.top);
+        self.heights[0] < middle && middle < self.heights[1]
+    }
+
+    /// Whether the way down and up again is longer than any around it.
+    fn is_deep(&self) -> bool {
+        let round: f64 = segments(&self.ring).map(|[a, b]| distance(a, b)).sum();
+        round / 2.0 <= 2.0 * (self.heights[1] - self.heights[0])
+    }
+}
+
 /// The laminate between two heights with the same openings all the way.
 struct Tier {
     bottom: f64,
@@ -169,6 +197,8 @@ struct Tier {
     area: Region,
     /// The edges of the area.
     walls: Soup,
+    /// What is filled of its openings, as they are narrow.
+    filled: Vec<Arc<Space>>,
 }
 
 /// Copper that shows in the wall below a rim.
@@ -195,6 +225,7 @@ struct Sheet {
 
 /// The copper of one net.
 struct Copper {
+    net: NetId,
     sheets: Vec<Sheet>,
     /// The edges of all of them.
     edges: Soup,
@@ -212,8 +243,55 @@ struct Copper {
 #[derive(Default)]
 struct Surface {
     triangles: Vec<[V3; 3]>,
-    /// The rings with a wall below, each with the lowest and the highest place of that.
-    walls: Vec<(Vec<Xy>, [f64; 2])>,
+    walls: Vec<WallBelow>,
+}
+
+impl Surface {
+    /// Adds a wall below all others, or makes the one that it goes on from longer.
+    fn add_wall(&mut self, ring: &Vec<Xy>, [bottom, top]: [f64; 2], tier: usize) {
+        let around = bounds(std::slice::from_ref(ring));
+        let is_above = |wall: &&mut WallBelow| {
+            let is_near = |a: f64, b: f64| (a - b).abs() <= SAME_LINE;
+            let is_around = |(a, b): (Flat, Flat)| a.iter().zip(b).all(|(a, b)| is_near(*a, b));
+            is_near(wall.heights[0], top)
+                && wall.around.zip(around).is_some_and(is_around)
+                && is_same_ring(&wall.ring, ring)
+        };
+        if let Some(above) = self.walls.iter_mut().find(is_above) {
+            above.heights[0] = bottom;
+            return;
+        }
+        self.walls.push(WallBelow {
+            ring: ring.clone(),
+            around,
+            heights: [bottom, top],
+            tier,
+        });
+    }
+}
+
+/// Whether two rings have the same points in the same order, from whichever on.
+fn is_same_ring(a: &[Xy], b: &[Xy]) -> bool {
+    let is_near = |p: Xy, q: Xy| distance(p, q) <= SAME_LINE;
+    let Some(first) = a.first() else {
+        return b.is_empty();
+    };
+    let Some(shift) = b.iter().position(|p| is_near(*first, *p)) else {
+        return false;
+    };
+    let same = b.iter().cycle().skip(shift);
+    a.len() == b.len() && a.iter().zip(same).all(|(p, q)| is_near(*p, *q))
+}
+
+/// The wall of an opening, or the edge of the board, as far down as it stays the same.
+struct WallBelow {
+    ring: Vec<Xy>,
+    /// The box around the ring.
+    around: Option<Flat>,
+    /// The lowest and the highest place of it.
+    heights: [f64; 2],
+    /// The highest one that it is in, by index in [`SpacingFinder::tiers`].
+    tier: usize,
 }
 
 /// The copper of a net as triangles in the frame of the board's scene.
@@ -246,14 +324,24 @@ pub struct SpacingFinder<'a> {
     /// For each rim the parts of the faces that end there.
     homes: Vec<[Option<usize>; 2]>,
     voids: Vec<Void>,
-    /// What is around each opening, from the top down. Openings that end inside the board make more than one.
-    tiers: Vec<Tier>,
-    /// The parts of the board that hang together.
-    solids: Vec<Space>,
+    /// The area of the board less the openings through all of it.
+    through: Region,
+    /// Those openings as they were drilled.
+    holes: Region,
+    /// The openings that end inside the board.
+    pits: Vec<Pit>,
+    /// See [`Self::tiers`] and [`Self::solids`].
+    tiers: OnceLock<Vec<Tier>>,
+    solids: OnceLock<Vec<Space>>,
+    /// See [`Self::fillings`].
+    fillings: OnceLock<Vec<Arc<Space>>>,
     /// The rims that an opening which ends inside the board cuts into, so that the wall below is not whole.
     cut_rims: BTreeSet<usize>,
-    /// The edges of the openings that end inside the board, and the rims that they cut into.
+    /// The edges of the openings that end inside the board and that a way may go down into, and the rims that they
+    /// cut into.
     blind: Soup,
+    /// The edges of the others that are not plated: they can show inner copper.
+    bare: Soup,
     /// The scene's origin, board millimetres.
     origin: Xy,
     notes: Vec<SpacingNote>,
@@ -272,6 +360,11 @@ fn home_of(spaces: &[Space], p: Xy) -> Option<usize> {
             .then(|| (i, ring_area(&outline.ring).abs()))
     });
     holding.min_by(|a, b| a.1.total_cmp(&b.1)).map(|(i, _)| i)
+}
+
+/// Whether narrow openings count as filled.
+fn is_bridging(options: &SpacingOptions) -> bool {
+    options.bridged > 0.0 && options.bridged.is_finite()
 }
 
 fn nearer(best: &mut Option<SpacingPath>, found: SpacingPath) {
@@ -326,8 +419,7 @@ impl<'a> SpacingFinder<'a> {
         let last = slabs.len().saturating_sub(1);
         let heights = [Side::Top, Side::Bottom].map(|s| levels.laminate(s));
         let mut openings: [Region; 3] = Default::default();
-        // Those that end inside the board, with the lowest and the highest place of each.
-        let mut blind: Vec<([f64; 2], &Vec<Xy>)> = Vec::new();
+        let mut pits: Vec<Pit> = Vec::new();
         for bore in bores.iter().filter(|b| !is_closed(b.protection)) {
             let is_all = is_through(bore.span);
             let Some((from, to)) = slab_range(bore.span, &section.stack, &slabs, is_all) else {
@@ -344,7 +436,12 @@ impl<'a> SpacingFinder<'a> {
                 if high - low <= SAME_LINE {
                     continue;
                 }
-                blind.push(([low, high], &bore.ring));
+                pits.push(Pit {
+                    heights: [low, high],
+                    ring: bore.ring.clone(),
+                    is_plated: bore.clearance.is_some(),
+                    is_idle: false,
+                });
             }
             for (openings, _) in openings.iter_mut().zip(reaches).filter(|(_, r)| *r) {
                 openings.push(vec![bore.ring.clone()]);
@@ -354,10 +451,8 @@ impl<'a> SpacingFinder<'a> {
             .each_ref()
             .map(|o| clipped(section.area.clone(), &section.area, o));
         let areas = [top, bottom];
-        let tiers = tiers(&section.area, &through, heights, &openings[2], &blind);
         let faces = areas.each_ref().map(|area| {
-            let filled = (options.bridged > 0.0 && options.bridged.is_finite())
-                .then(|| bridged(area, options.bridged, tolerance));
+            let filled = is_bridging(options).then(|| bridged(area, options.bridged, tolerance));
             let shapes = filled.as_ref().unwrap_or(area).iter();
             shapes.map(|shape| Space::over(shape)).collect::<Vec<_>>()
         });
@@ -367,9 +462,15 @@ impl<'a> SpacingFinder<'a> {
             .iter()
             .map(|rim| [0, 1].map(|side| home_of(&faces[side], rim.at(0.0))))
             .collect();
-        let cut_rims = rims_cut(&rims, &blind);
-        let edges_of_blind = blind.iter().map(|(_, ring)| *ring);
-        let blind = edges(edges_of_blind.chain(cut_rims.iter().map(|i| rims[*i].ring())));
+        let (cut_rims, is_met) = rims_cut(&rims, &pits);
+        let is_met = is_met.into_iter().zip(meeting(&pits));
+        for (pit, (is_cutting, is_meeting)) in pits.iter_mut().zip(is_met) {
+            pit.is_idle = pit.is_deep() && !is_cutting && !is_meeting;
+        }
+        let of = |is_idle: bool| pits.iter().filter(move |p| p.is_idle == is_idle);
+        let cut = cut_rims.iter().map(|i| rims[*i].ring());
+        let blind = edges(of(false).map(|pit| &pit.ring).chain(cut));
+        let bare = edges(of(true).filter(|p| !p.is_plated).map(|pit| &pit.ring));
         let mut notes = Vec::new();
         if b.limit.is_none() {
             notes.push(SpacingNote::NoOutline);
@@ -394,15 +495,38 @@ impl<'a> SpacingFinder<'a> {
             rims,
             homes,
             voids: voids(&through),
-            tiers,
-            solids: through.iter().map(|shape| Space::over(shape)).collect(),
+            through,
+            holes: openings[2].clone(),
+            pits,
+            tiers: OnceLock::new(),
+            solids: OnceLock::new(),
+            fillings: OnceLock::new(),
             cut_rims,
             blind,
+            bare,
             origin: [origin.x as f64 / 1e6, origin.y as f64 / 1e6],
             notes,
             section,
             scene,
         }
+    }
+
+    /// What is around each opening, from the top down. Openings that end inside the board make more than one.
+    fn tiers(&self) -> &[Tier] {
+        self.tiers.get_or_init(|| {
+            let area = &self.section.area;
+            let mut tiers = tiers(area, &self.through, self.heights, &self.holes, &self.pits);
+            for tier in tiers.iter_mut().filter(|_| is_bridging(&self.asked)) {
+                tier.filled = self.filled_in(tier);
+            }
+            tiers
+        })
+    }
+
+    /// The parts of the board that hang together.
+    fn solids(&self) -> &[Space] {
+        let of = || self.through.iter().map(|s| Space::over(s)).collect();
+        self.solids.get_or_init(of)
     }
 
     /// How far over its faces a part lies that stands on the board: on the copper, the solder mask and the paste.
@@ -442,7 +566,13 @@ impl<'a> SpacingFinder<'a> {
     /// ends inside the board. Those on the faces and by one rim are found without this.
     fn has_more(&self, from: &Copper, to: &Copper, limit: f64) -> bool {
         // Copper that comes up to a face has all its ways from there.
-        let is_inside = |copper: &Copper| copper.strips.iter().any(|s| s.faces == [false; 2]);
+        let [top, bottom] = self.heights;
+        let is_inner = |s: &&Sheet| s.top < top - SAME_LINE && bottom + SAME_LINE < s.bottom;
+        let is_inside = |copper: &Copper| {
+            let mut inner = copper.sheets.iter().filter(is_inner);
+            copper.strips.iter().any(|s| s.faces == [false; 2])
+                || inner.any(|s| s.edges.nearest_in(&self.bare, SAME_LINE).is_some())
+        };
         if is_inside(from) || is_inside(to) {
             return true;
         }
@@ -568,6 +698,7 @@ impl<'a> SpacingFinder<'a> {
             parts.into_iter().map(edges).collect()
         });
         Copper {
+            net,
             strips: self.strips(&sheets),
             edges: edges(sheets.iter().flat_map(|s| s.region.iter().flatten())),
             sheets,
@@ -671,7 +802,7 @@ impl<'a> SpacingFinder<'a> {
             for z in [sheet.top, sheet.bottom] {
                 flat_triangles(&mut all, &sheet.region, z, true);
             }
-            for tier in &self.tiers {
+            for tier in self.tiers() {
                 let (low, high) = (sheet.bottom.max(tier.bottom), sheet.top.min(tier.top));
                 if high - low <= SAME_LINE {
                     continue;
@@ -706,17 +837,17 @@ impl<'a> SpacingFinder<'a> {
     /// cuts. The outlines of `copper` become edges on the faces.
     fn surfaces_within(&self, limits: Option<Flat>, copper: &[&Copper]) -> Vec<Surface> {
         let mut found: Vec<Surface> = Vec::new();
-        found.resize_with(self.solids.len(), Surface::default);
+        found.resize_with(self.solids().len(), Surface::default);
         let mut add = |area: &Region, z: f64, up: bool| {
             for shape in area {
                 let corner = shape.first().and_then(|ring| ring.first());
-                let solid = corner.and_then(|p| home_of(&self.solids, *p));
+                let solid = corner.and_then(|p| home_of(self.solids(), *p));
                 if let Some(found) = solid.and_then(|i| found.get_mut(i)) {
                     flat_triangles(&mut found.triangles, std::slice::from_ref(shape), z, up);
                 }
             }
         };
-        let areas: Vec<Region> = self.tiers.iter().map(|t| cut(&t.area, limits)).collect();
+        let areas: Vec<Region> = self.tiers().iter().map(|t| cut(&t.area, limits)).collect();
         for (side, area) in [areas.first(), areas.last()].into_iter().enumerate() {
             let Some(area) = area else {
                 continue;
@@ -731,24 +862,25 @@ impl<'a> SpacingFinder<'a> {
             }
         }
         // The floors of the openings that end inside the board.
-        for (tiers, [above, below]) in self.tiers.array_windows::<2>().zip(areas.array_windows()) {
+        for (tiers, [above, below]) in self.tiers().array_windows::<2>().zip(areas.array_windows())
+        {
             let z = tiers[1].top;
             add(&combine(below, above, OverlayRule::Difference), z, true);
             add(&combine(above, below, OverlayRule::Difference), z, false);
         }
-        for (tier, area) in self.tiers.iter().zip(&areas) {
+        for (i, (tier, area)) in self.tiers().iter().zip(&areas).enumerate() {
             for shape in area {
                 let corner = shape.first().and_then(|ring| ring.first());
-                let solid = corner.and_then(|p| home_of(&self.solids, *p));
+                let solid = corner.and_then(|p| home_of(self.solids(), *p));
                 let Some(found) = solid.and_then(|i| found.get_mut(i)) else {
                     continue;
                 };
                 let sides = shape.iter().flat_map(|ring| segments(ring));
                 let sides = sides.flat_map(|[a, b]| panel(a, b, tier.bottom, tier.top));
                 found.triangles.extend(sides);
-                let walls = shape.iter().filter(|ring| ring.len() > 2);
-                let walls = walls.map(|ring| (ring.clone(), [tier.bottom, tier.top]));
-                found.walls.extend(walls);
+                for ring in shape.iter().filter(|ring| ring.len() > 2) {
+                    found.add_wall(ring, [tier.bottom, tier.top], i);
+                }
             }
         }
         found
@@ -1018,35 +1150,60 @@ impl<'a> SpacingFinder<'a> {
             }
             let rim = &self.rims[i];
             let [starts, ends] = [0, 1].map(|net| self.levels(nets[net], on_faces(net, i), &[i]));
-            let run = |a: &Stop, b: &Stop, _: f64| {
-                let around = rim.between(a.along, b.along).abs();
-                Some(self.span(i, a, b).map_or(around, |long| long.min(around)))
-            };
+            let spans = Spans::new(rim, self.fillings());
+            let run = |a: &Stop, b: &Stop, most: f64| spans.run(rim, [a.along, b.along], most);
             if let Some(found) = crossing(&[(i, rim)], &starts, &ends, limit, &run) {
                 let [a, b] = &found.stops;
-                let bends = if self.span(i, a, b).is_some() {
-                    Vec::new()
-                } else {
-                    rim.corners(a.along, b.along)
-                };
+                let bends = spans.corners(rim, [a.along, b.along]);
                 nearer(&mut best, self.path(&found, [&starts, &ends], &bends));
             }
         }
         best
     }
 
-    /// The straight way between two places on the wall of an opening, when it is narrow enough to be bridged there.
-    fn span(&self, rim: usize, a: &Stop, b: &Stop) -> Option<f64> {
-        let long = distance(a.at, b.at);
-        if long > self.asked.bridged {
-            return None;
+    /// What is filled of the openings through the board and of the notches at its edge, as they are narrow.
+    fn fillings(&self) -> &[Arc<Space>] {
+        self.fillings.get_or_init(|| {
+            if !is_bridging(&self.asked) {
+                return Vec::new();
+            }
+            let sides = if self.pits.is_empty() { 1 } else { 2 };
+            let of = |side: usize| {
+                let filled = self.faces[side].iter().map(Space::rings).collect();
+                fillings(&filled, &self.through, self.options.tolerance)
+            };
+            // Most of them are on both faces.
+            let mut known = HashSet::new();
+            let key = |filling: &Arc<Space>| -> Vec<[u64; 2]> {
+                let points = filling.rings().into_iter().flatten();
+                points.map(|p| p.map(f64::to_bits)).collect()
+            };
+            let all = (0..sides).flat_map(of);
+            all.filter(|filling| known.insert(key(filling))).collect()
+        })
+    }
+
+    /// The same between two heights, with the openings that end inside the board.
+    fn filled_in(&self, tier: &Tier) -> Vec<Arc<Space>> {
+        let pits = self.pits.iter().filter(|p| !p.is_idle && p.is_in(tier));
+        let pits: Region = pits.map(|p| vec![p.ring.clone()]).collect();
+        if pits.is_empty() {
+            return self.fillings().to_vec();
         }
-        let void = self.voids.iter().find(|v| v.rims.contains(&rim))?;
-        let is_filled = (0..2).any(|side| {
-            let part = self.homes[rim][side].and_then(|part| self.faces[side].get(part));
-            part.is_some_and(|face| face.bar(a.at, b.at).is_none())
-        });
-        (is_filled && void.space.bar(a.at, b.at).is_none()).then_some(long)
+        let area = clipped(self.through.clone(), &self.through, &pits);
+        let filled = bridged(&area, self.asked.bridged, self.options.tolerance);
+        fillings(&filled, &area, self.options.tolerance)
+    }
+
+    /// The shortest creepage on the board alone, also by several walls where openings are bridged. What is on the board
+    /// can be in the way of it.
+    fn best_creepage(&self, from: &Copper, to: &Copper) -> Option<SpacingPath> {
+        let known = self.creepage(from, to);
+        if !is_bridging(&self.asked) || !self.has_more(from, to, length_of(known.as_ref())) {
+            return known;
+        }
+        let [_, creepage] = Surroundings::on_one_board(self, [from.net, to.net], [None, known]);
+        creepage
     }
 
     /// The other nets whose copper is under a creepage path.
@@ -1136,6 +1293,25 @@ impl<'a> SpacingFinder<'a> {
     }
 }
 
+/// The parts that `filled` has more than `area`. Rounding and the chords of an arc leave thinner ones beside the walls of wide
+/// openings, which are left out.
+fn fillings(filled: &Region, area: &Region, tolerance: f64) -> Vec<Arc<Space>> {
+    let all = combine(filled, area, OverlayRule::Difference).into_iter();
+    let is_wide = |shape: &Vec<Vec<Xy>>| {
+        let long = |ring: &Vec<Xy>| -> f64 {
+            let next = ring.iter().cycle().skip(1);
+            ring.iter().zip(next).map(|(a, b)| distance(*a, *b)).sum()
+        };
+        let around: f64 = shape.iter().map(long).sum();
+        let holes: f64 = shape.iter().skip(1).map(|ring| ring_area(ring).abs()).sum();
+        let area = shape.first().map_or(0.0, |ring| ring_area(ring).abs()) - holes;
+        area > tolerance / 2.0 * around
+    };
+    all.filter(is_wide)
+        .map(|shape| Arc::new(Space::over(&shape)))
+        .collect()
+}
+
 /// Adds a flat area as triangles that look up or down.
 fn flat_triangles(found: &mut Vec<[V3; 3]>, area: &[Vec<Vec<Xy>>], z: f64, up: bool) {
     for shape in area {
@@ -1166,18 +1342,18 @@ fn tiers(
     through: &Region,
     [top, bottom]: [f64; 2],
     holes: &Region,
-    blind: &[([f64; 2], &Vec<Xy>)],
+    pits: &[Pit],
 ) -> Vec<Tier> {
-    let mut heights: Vec<f64> = blind.iter().flat_map(|(h, _)| *h).collect();
+    let mut heights: Vec<f64> = pits.iter().flat_map(|p| p.heights).collect();
     heights.extend([top, bottom]);
     heights.sort_by(|a, b| b.total_cmp(a));
     heights.dedup_by(|a, b| (*a - *b).abs() <= SAME_LINE);
     let tier = |&[top, bottom]: &[f64; 2]| {
         let middle = f64::midpoint(top, bottom);
-        let here = blind
+        let here = pits
             .iter()
-            .filter(|([low, high], _)| *low < middle && middle < *high);
-        let here: Region = here.map(|(_, ring)| vec![(*ring).clone()]).collect();
+            .filter(|p| p.heights[0] < middle && middle < p.heights[1]);
+        let here: Region = here.map(|p| vec![p.ring.clone()]).collect();
         let area = if here.is_empty() {
             through.clone()
         } else {
@@ -1187,14 +1363,15 @@ fn tiers(
             bottom,
             top,
             walls: edges(area.iter().flatten()),
+            filled: Vec::new(),
             area,
         }
     };
     heights.array_windows().map(tier).collect()
 }
 
-/// The rims that openings which end inside the board cut into or are around.
-fn rims_cut(rims: &[Rim], blind: &[([f64; 2], &Vec<Xy>)]) -> BTreeSet<usize> {
+/// The rims that openings which end inside the board cut into or are around, and whether each of these does.
+fn rims_cut(rims: &[Rim], pits: &[Pit]) -> (BTreeSet<usize>, Vec<bool>) {
     let boxes = rims.iter().map(|rim| {
         let [x0, y0, x1, y1] = bounds(std::slice::from_ref(rim.ring()))?;
         Some([
@@ -1206,17 +1383,41 @@ fn rims_cut(rims: &[Rim], blind: &[([f64; 2], &Vec<Xy>)]) -> BTreeSet<usize> {
     });
     let boxes: Vec<Option<Flat>> = boxes.collect();
     let mut found = BTreeSet::new();
-    for (_, ring) in blind {
-        let Some(around) = bounds(std::slice::from_ref(*ring)) else {
-            continue;
+    let cuts = |pit: &Pit| {
+        let ring = &pit.ring;
+        let Some(around) = bounds(std::slice::from_ref(ring)) else {
+            return false;
         };
-        let own = edges([*ring]);
+        let own = OnceCell::new();
         let near = rims.iter().zip(&boxes).enumerate();
         let near = near.filter(|(_, (_, b))| b.is_some_and(|b| overlaps(&b, &around)));
         let cut = near.filter(|(_, (rim, _))| {
-            rim.edges.nearest_in(&own, SAME_LINE).is_some() || ring_contains(ring, rim.at(0.0))
+            let own = own.get_or_init(|| edges([ring]));
+            rim.edges.nearest_in(own, SAME_LINE).is_some() || ring_contains(ring, rim.at(0.0))
         });
-        found.extend(cut.map(|(i, _)| i));
+        let cut: Vec<usize> = cut.map(|(i, _)| i).collect();
+        found.extend(&cut);
+        !cut.is_empty()
+    };
+    let is_cutting = pits.iter().map(cuts).collect();
+    (found, is_cutting)
+}
+
+/// Whether the box around each opening meets that of another one.
+fn meeting(pits: &[Pit]) -> Vec<bool> {
+    let boxes = pits.iter().enumerate().filter_map(|(i, pit)| {
+        let [x0, y0, x1, y1] = bounds(std::slice::from_ref(&pit.ring))?;
+        Some((i, [x0, y0, x1 + SAME_LINE, y1 + SAME_LINE]))
+    });
+    let mut boxes: Vec<(usize, Flat)> = boxes.collect();
+    boxes.sort_by(|a, b| a.1[0].total_cmp(&b.1[0]));
+    let mut found = vec![false; pits.len()];
+    for (at, (i, own)) in boxes.iter().enumerate() {
+        let next = boxes[at + 1..].iter().take_while(|(_, b)| b[0] <= own[2]);
+        for (k, _) in next.filter(|(_, b)| overlaps(own, b)) {
+            found[*i] = true;
+            found[*k] = true;
+        }
     }
     found
 }
@@ -1273,4 +1474,91 @@ fn voids(area: &Region) -> Vec<Void> {
     let mut voids = vec![make(None)];
     voids.extend(holes.map(|(i, (ring, _))| make(Some((i, *ring)))));
     voids
+}
+
+#[cfg(test)]
+mod tests {
+    use ecad_model::board::{Drill, Hole, Net, Via};
+    use ecad_model::geometry::{Contour, Point, mm};
+    use ecad_model::layer::{LayerSpan, StackEntry, StackMaterial};
+
+    use super::*;
+
+    const DOWN: LayerSpan = LayerSpan {
+        from: Layer::TOP_COPPER,
+        to: Layer::Copper(1),
+    };
+
+    /// Whether two vias 10 mm apart are also asked for ways by more than one wall.
+    fn has_more(between: impl Fn(&mut Board)) -> bool {
+        let row = |material, layer, thickness| StackEntry {
+            layer,
+            material,
+            thickness: mm(thickness),
+            ..StackEntry::default()
+        };
+        let foil = |layer| row(StackMaterial::Copper, Some(layer), 0.035);
+        let core = || row(StackMaterial::Dielectric, None, 0.7);
+        let via = |net, x, span| Via {
+            net: Some(net),
+            span,
+            ..Via::new(Point::from_mm(x, 5.0), mm(0.6), mm(0.3))
+        };
+        let mut board = Board {
+            outlines: vec![Contour::rect(
+                Point::from_mm(0.0, 0.0),
+                Point::from_mm(20.0, 10.0),
+            )],
+            copper_layer_count: 3,
+            stackup: vec![
+                foil(Layer::TOP_COPPER),
+                core(),
+                foil(Layer::Copper(1)),
+                core(),
+                foil(Layer::BOTTOM_COPPER),
+            ],
+            thickness: mm(1.505),
+            nets: ["L", "N", "PE"].map(Net::new).into(),
+            vias: vec![via(0, 5.0, LayerSpan::THROUGH), via(1, 15.0, DOWN)],
+            ..Board::new(2)
+        };
+        between(&mut board);
+        let finder = SpacingFinder::new(&board, &SpacingOptions::default());
+        let b = builder(&board, &finder.scene, &finder.options);
+        let [from, to] = [0, 1].map(|net| finder.copper(&b, net));
+        let known = finder.creepage(&from, &to);
+        finder.has_more(&from, &to, length_of(known.as_ref()))
+    }
+
+    /// PV-SPACE-3.10
+    #[test]
+    fn only_openings_that_can_shorten_a_way_are_searched_for_more_ways() {
+        let small = |board: &mut Board| {
+            for column in 0..8 {
+                for row in 0..9 {
+                    let at = Point::from_mm(6.5 + f64::from(column), 1.0 + f64::from(row));
+                    board.vias.push(Via {
+                        net: Some(2),
+                        span: DOWN,
+                        ..Via::new(at, mm(0.6), mm(0.3))
+                    });
+                }
+            }
+        };
+        assert!(!has_more(small), "around each is shorter than down and up");
+        let groove = |board: &mut Board| {
+            board.holes.push(Hole {
+                position: Point::from_mm(10.0, 5.0),
+                drill: Drill {
+                    diameter: mm(1.0),
+                    slot_length: Some(mm(8.0)),
+                    slot_rotation: 90.0,
+                    ..Drill::default()
+                },
+                span: Some(DOWN),
+                ..Hole::default()
+            });
+        };
+        assert!(has_more(groove), "the floor can be shorter than around");
+    }
 }

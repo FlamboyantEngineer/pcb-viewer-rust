@@ -521,22 +521,33 @@ fn blind(x: f64, y: f64, diameter: f64, [from, to]: [Layer; 2]) -> Hole {
 const DOWN: f64 = (BODY - FOIL) / 2.0;
 const THROUGH: f64 = DOWN + FOIL;
 
-/// The clearance and the creepage in [`Surroundings`] of the board alone.
+/// Round walls with fewer sides than usual, which are searched sooner.
+const COARSE: SpacingOptions = SpacingOptions {
+    tolerance: 0.004,
+    bridged: 0.0,
+};
+
+/// The clearance and the creepage in [`Surroundings`] of the board alone, from the second net to the first.
 fn surrounded(board: &Board) -> [Option<f64>; 2] {
-    let mut all = Surroundings::new(&SpacingOptions::default());
+    let mut all = Surroundings::new(&COARSE);
     let id = all.add_board(board, &rotate_y(30.0));
     let [a, b] = [L, N].map(|net| SpacingEnd {
         nets: vec![(id, net)],
         ..SpacingEnd::default()
     });
-    let found = all.between(&a, &b);
+    let found = all.between(&b, &a);
     [found.clearance, found.creepage].map(|p| p.map(|p| p.length))
 }
 
-/// Both ways have a length, from one net to the other and back, and also in [`Surroundings`].
+/// Both ways have a length, from one net to the other, and back in [`Surroundings`].
 #[track_caller]
 fn both_are(board: &Board, clearance: f64, creepage: f64, tolerance: f64) {
-    let found = spacing(board);
+    let finder = SpacingFinder::new(board, &COARSE);
+    let found = finder.between(L, N).unwrap();
+    [&found.gap, &found.clearance, &found.creepage]
+        .into_iter()
+        .flatten()
+        .for_each(consistent);
     let all = surrounded(board);
     close(length(found.clearance.as_ref()), clearance, tolerance);
     close(length(found.creepage.as_ref()), creepage, tolerance);
@@ -617,6 +628,81 @@ fn copper_in_the_walls_of_a_narrow_slot_is_as_far_apart_as_the_slot_is_wide() {
     );
 }
 
+/// The creepage where openings of up to 1 mm are bridged, also in [`Surroundings`].
+fn bridged(board: &Board) -> [f64; 2] {
+    let options = SpacingOptions {
+        bridged: 1.0,
+        ..SpacingOptions::default()
+    };
+    let alone = SpacingFinder::new(board, &options).between(L, N).unwrap();
+    let mut all = Surroundings::new(&options);
+    let id = all.add_board(board, &rotate_y(30.0));
+    let [a, b] = [L, N].map(|net| SpacingEnd {
+        nets: vec![(id, net)],
+        ..SpacingEnd::default()
+    });
+    let among = all.between(&a, &b).creepage.expect("there is a way");
+    [length(alone.creepage.as_ref()), among.length]
+}
+
+/// PV-SPACE-3.6
+#[test]
+fn a_way_along_an_edge_goes_straight_over_the_mouth_of_a_narrow_notch() {
+    let mut board = with_inner(board());
+    board.outlines = vec![Contour::from_points(&[
+        at(0.0, 0.0),
+        at(10.0, 0.0),
+        at(10.0, 8.0),
+        at(10.5, 8.0),
+        at(10.5, 0.0),
+        at(40.0, 0.0),
+        at(40.0, 20.0),
+        at(0.0, 20.0),
+    ])];
+    for beside in [0.2, 0.3, 1.0] {
+        board.zones = vec![
+            copper(L, INNER, [5.0, 0.0, 10.0 - beside, 3.0]),
+            copper(N, INNER, [10.5 + beside, 0.0, 15.0, 3.0]),
+        ];
+        for found in bridged(&board) {
+            close(found, 0.5 + 2.0 * beside, 1e-5);
+        }
+    }
+    let plated = PlatedEdge {
+        contour: EdgeContour::Outline(0),
+        part: Some([at(5.0, 0.0), at(9.7, 0.0)]),
+        net: Some(L),
+        span: LayerSpan::THROUGH,
+        thickness: Some(mm(0.025)),
+    };
+    board.plated_edges = vec![plated];
+    board.zones = vec![copper(N, INNER, [10.8, 0.0, 15.0, 3.0])];
+    for found in bridged(&board) {
+        close(found, 1.1, 1e-5);
+    }
+
+    // A notch in the long side of a wide cut-out.
+    board.plated_edges.clear();
+    board.outlines = vec![rect(0.0, 0.0, 40.0, 20.0)];
+    board.cutouts = vec![Contour::from_points(&[
+        at(10.0, 10.0),
+        at(19.5, 10.0),
+        at(19.5, 5.0),
+        at(20.0, 5.0),
+        at(20.0, 10.0),
+        at(30.0, 10.0),
+        at(30.0, 15.0),
+        at(10.0, 15.0),
+    ])];
+    board.zones = vec![
+        copper(L, INNER, [12.0, 7.0, 18.0, 10.0]),
+        copper(N, INNER, [21.5, 7.0, 28.0, 10.0]),
+    ];
+    for found in bridged(&board) {
+        close(found, 3.5, 1e-5);
+    }
+}
+
 /// PV-SPACE-2.1, 3.3, 5.1
 #[test]
 fn a_plated_edge_counts_at_every_height_of_the_wall() {
@@ -646,8 +732,12 @@ fn copper_in_the_walls_of_two_openings_has_ways_over_the_face_between() {
     ];
     board.holes = vec![hole(9.0, 10.0, 1.0), hole(13.0, 10.0, 1.0)];
     both_are(&board, 3.0 + 2.0 * DOWN, 3.0 + 2.0 * DOWN, 3e-3);
+}
 
-    // One at the edge of the board and the other in a hole.
+/// PV-SPACE-2.3, 3.9
+#[test]
+fn copper_at_an_edge_and_in_an_opening_has_ways_over_the_face_between() {
+    let mut board = with_inner(board());
     board.zones = vec![
         copper(L, INNER, [0.0, 5.0, 2.0, 15.0]),
         copper(N, INNER, [3.0, 5.0, 20.0, 15.0]),

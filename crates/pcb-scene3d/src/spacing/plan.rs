@@ -123,6 +123,11 @@ impl Wall {
         })
     }
 
+    /// The box around it.
+    pub fn bounds(&self) -> &Flat {
+        &self.around
+    }
+
     /// Whether a point is inside the ring or on it.
     pub fn holds(&self, p: Xy) -> bool {
         let near = [p[0], p[1], p[0], p[1]];
@@ -209,6 +214,11 @@ impl Space {
                 .filter_map(|(i, ring)| Wall::new(ring.clone(), i == 0))
                 .collect(),
         )
+    }
+
+    /// The corners that a way can bend at.
+    pub fn bends(&self) -> impl Iterator<Item = Xy> {
+        self.walls.iter().flat_map(|w| &w.corners).map(|c| c.at)
     }
 
     /// The rings of its walls as a shape, with the openings wound against the outline.
@@ -696,7 +706,55 @@ pub(super) fn bridged(area: &Region, width: f64, tolerance: f64) -> Region {
     let style = |offset| OutlineStyle::new(offset).line_join(LineJoin::Round(angle));
     let grown: Region = area.outline(&style(radius));
     let filled: Region = grown.outline(&style(-radius));
-    combine(&filled, area, OverlayRule::Union)
+    let filled = combine(&filled, area, OverlayRule::Union);
+    let mouths = mouths(&filled, area, width, tolerance);
+    if mouths.is_empty() {
+        return filled;
+    }
+    combine(&filled, &mouths, OverlayRule::Union)
+}
+
+/// What is between the filled part of a narrow opening and the straight line across its mouth. Filling rounds it there, so
+/// that a way along an edge would dip into each notch.
+fn mouths(filled: &Region, area: &Region, width: f64, tolerance: f64) -> Region {
+    let sides = edges(area.iter().flatten());
+    let corners = area.iter().flatten().flatten().map(|p| [flat(*p); 3]);
+    let corners = Soup::new(corners);
+    let mut found = Region::new();
+    for ring in filled.iter().flatten() {
+        let is_on = |p: &Xy| sides.is_within(flat(*p), tolerance / 2.0);
+        let is_on: Vec<bool> = ring.iter().map(is_on).collect();
+        let Some(first) = is_on.iter().position(|on| *on) else {
+            continue;
+        };
+        // From one place on the real edge to the next.
+        let n = ring.len();
+        let mut from = first;
+        for to in (first + 1..=first + n).filter(|i| is_on[i % n]) {
+            let arc = (from..=to).map(|i| ring[i % n]);
+            let ends = [from, to].map(|i| ring[i % n]);
+            let is_side = to - from < 2;
+            from = to;
+            if is_side {
+                continue;
+            }
+            // The corners that it goes between. Rounding leaves it a little beside them.
+            let [a, b] = ends.map(|p| {
+                let near = corners.nearest_to(flat(p), 4.0 * tolerance)?;
+                Some([near.b[0], near.b[1]])
+            });
+            // One that touches two straight sides is in the corner of an opening and not at its mouth.
+            let is_mouth = a.is_some() || b.is_some();
+            let long = distance(a.unwrap_or(ends[0]), b.unwrap_or(ends[1]));
+            if is_mouth && long <= width + 4.0 * tolerance {
+                let arc = a.into_iter().chain(arc).chain(b).collect();
+                let mut shape = vec![vec![arc]];
+                crate::surface::wind(&mut shape);
+                found.extend(shape);
+            }
+        }
+    }
+    found
 }
 
 #[cfg(test)]

@@ -9,7 +9,8 @@ use ecad_model::plane2d::distance;
 
 use crate::edges::{SAME_LINE, shared};
 use crate::mesh::Xy;
-use crate::nearest::{Nearest, Soup, V3};
+use crate::nearest::{Nearest, Soup, V3, apart};
+use crate::sweep::Flat;
 
 use super::plan::{Field, From, edges, flat};
 
@@ -112,6 +113,17 @@ impl Rim {
             .collect();
         passed.sort_unstable_by(|a, b| a.1.total_cmp(&b.1));
         passed
+    }
+
+    /// Whether the box around it meets another one.
+    pub fn is_near(&self, [x0, y0, x1, y1]: &Flat) -> bool {
+        let grown = (
+            [x0 - SAME_LINE, y0 - SAME_LINE, 0.0],
+            [x1 + SAME_LINE, y1 + SAME_LINE, 0.0],
+        );
+        self.edges
+            .bounds()
+            .is_some_and(|own| apart(&own, &grown) <= 0.0)
     }
 
     /// The places where the stretches of `other` that run along the rim begin and end, and one of each that only
