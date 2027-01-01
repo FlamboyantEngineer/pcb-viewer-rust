@@ -567,7 +567,13 @@ impl Surface {
             },
             StepSurface::SweptCurve(s) => match s.as_ref() {
                 SweptCurve::Extruded(_) => of(false),
-                SweptCurve::Revolved(_) => None,
+                SweptCurve::Revolved(s) => match s.entity().entity_curve() {
+                    Curve::Line(_) => of(s.orientation()),
+                    Curve::Polyline(_)
+                    | Curve::Conic(_)
+                    | Curve::BSplineCurve(_)
+                    | Curve::NurbsCurve(_) => None,
+                },
             },
             StepSurface::BSplineSurface(_) | StepSurface::NurbsSurface(_) => None,
         }
@@ -665,24 +671,53 @@ impl Surface {
         (back(u, self.closed[0]), back(v, self.closed[1]))
     }
 
+    /// The ranges of the parameters along which the surface has an end or comes back to its start. A straight line, a
+    /// parabola and a hyperbola go on past the range that their curve has for a start of a search.
+    fn bounds(&self) -> [Option<Range>; 2] {
+        let has_bounds = |curve: &Curve| match curve {
+            Curve::Line(_) | Curve::Conic(Conic::Hyperbola(_) | Conic::Parabola(_)) => false,
+            Curve::Polyline(_)
+            | Curve::Conic(Conic::Ellipse(_))
+            | Curve::BSplineCurve(_)
+            | Curve::NurbsCurve(_) => true,
+        };
+        // The profile has the first parameter, and a surface that is turned over has them swapped.
+        let turned = |profile: bool, is_along: bool| {
+            if is_along {
+                [profile, true]
+            } else {
+                [true, profile]
+            }
+        };
+        let [has_us, has_vs] = match &self.shape {
+            StepSurface::ElementarySurface(e) => match e.as_ref() {
+                ElementarySurface::Plane(_) => [false; 2],
+                ElementarySurface::Cylinder(s) | ElementarySurface::Cone(s) => {
+                    turned(false, s.orientation())
+                }
+                ElementarySurface::Sphere(_) | ElementarySurface::Torus(_) => [true; 2],
+            },
+            StepSurface::SweptCurve(s) => match s.as_ref() {
+                SweptCurve::Extruded(s) => [has_bounds(s.entity_curve()), false],
+                SweptCurve::Revolved(s) => {
+                    turned(has_bounds(s.entity().entity_curve()), s.orientation())
+                }
+            },
+            StepSurface::BSplineSurface(_) | StepSurface::NurbsSurface(_) => [true; 2],
+        };
+        let (us, vs) = self.shape.try_range_tuple();
+        [us.filter(|_| has_us), vs.filter(|_| has_vs)]
+    }
+
     /// Whether the mesher can take these parameters. It compares them, which panics for one that is not a number. Where
     /// an edge is not on the surface the search can end any number of turns away, and the mesher would follow each.
     fn is_usable(&self, &(u, v): &(f64, f64)) -> bool {
-        let straight = self.straight();
-        let is_near = |at: f64, range: Option<Range>, axis: Axis| {
-            let Some((from, to)) = range.filter(|_| straight != Some(axis)) else {
-                return at.is_finite();
-            };
-            (at - from.midpoint(to)).abs() <= MAX_LENGTHS_OUTSIDE * (to - from)
+        let is_near = |at: f64, range: Option<Range>| match range {
+            Some((from, to)) => (at - from.midpoint(to)).abs() <= MAX_LENGTHS_OUTSIDE * (to - from),
+            None => at.is_finite(),
         };
-        let is_plane = matches!(&self.shape, StepSurface::ElementarySurface(e)
-            if matches!(e.as_ref(), ElementarySurface::Plane(_)));
-        let (us, vs) = if is_plane {
-            (None, None)
-        } else {
-            self.shape.try_range_tuple()
-        };
-        is_near(u, us, Axis::First) && is_near(v, vs, Axis::Second)
+        let [us, vs] = self.bounds();
+        is_near(u, us) && is_near(v, vs)
     }
 
     /// Parameters moved into the knots of a spline surface, which has no shape of its own outside them.

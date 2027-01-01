@@ -85,9 +85,12 @@ Sources: `crates/pcb-scene3d/src/{loaders,kicad,step,iges,vrml,archive,gzip}.rs`
   the pole of a sphere or on the axis of a turned curve, when a seam is its only outline, when a closed spline surface
   starts again at its seam, when a turned arc is far larger than the face, and when one end of a spline surface is next
   to nothing wide. No triangle goes through the inside of a cylinder, cone or extruded curve.
+  A straight line, a parabola and a hyperbola have no end, so a face can be anywhere along one that is swept,
+  whatever the length of its `VECTOR`.
 - **3.10** A conical face that is bounded by one circle, or by edges that meet in the tip, ends at the tip,
   whichever way its axis points and wherever on the cone its surface is given. A `VERTEX_LOOP` at the tip
   changes nothing.
+  A turned line that meets its axis is such a cone, or a disc when it is square to the axis.
 - **3.11** A file may have several `DATA` sections. All are read as one, and what `step::recolor` adds goes into the last.
 - **3.12** All of the reader takes bytes, compressed ones too; `step::recolor` gives a file that is not compressed. A file that is not UTF-8 is read as ISO 8859-1, and `step::recolor` keeps every byte
   that it does not change.

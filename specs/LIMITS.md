@@ -36,10 +36,10 @@ panics. Constants named here are in the code of the crate given.
 | VRML shading (`pcb-scene3d`) | the same steps again for `creaseAngle` and for cutting faces | shape drawn flat, face drawn as a fan |
 | STEP text (`pcb-scene3d`) | nesting 64, integers of 64 bits, 48 million parameters, of which a record counts as 2 | model not loaded |
 | STEP curves and surfaces (`pcb-scene3d`) | spline degree and knot multiplicity 64 | model not loaded |
-| STEP meshes (`pcb-scene3d`) | 256 chords per spline edge or extruded or turned spline, 4096 per circle, spheres and tori to 1/100 000 of their size, 64 added rows for a cylinder, cone or extruded curve, 200 million pairs of a grid place and a chord of the outline for one face | coarser mesh |
+| STEP meshes (`pcb-scene3d`) | 256 chords per spline edge or extruded or turned spline, 4096 per circle, spheres and tori to 1/100 000 of their size, 64 added rows for a cylinder, cone, turned line or extruded curve, 200 million pairs of a grid place and a chord of the outline for one face | coarser mesh |
 | Faces, outlines, curves and surfaces that a STEP file uses again (`pcb-scene3d`) | 10 million edges and points from the fifth use on, of which a face counts as 8 and the first 16 values of a curve or surface not at all; a chord counts as 4, from the ninth face of its edge on and where an edge has more than 257 | model not loaded |
 | STEP coordinates (`pcb-scene3d`) | 1 km from the origin | face left out |
-| Places of an edge that is off its STEP surface (`pcb-scene3d`) | 4 turns around an axis, or 4 lengths of a curve, from the middle of the surface | face left out |
+| Places of an edge that is off its STEP surface (`pcb-scene3d`) | 4 turns around an axis, or 4 lengths of a curve that has an end, from the middle of the surface. A straight line, a parabola and a hyperbola have none | face left out |
 | Radius of a round STEP surface whose ends close an open outline (`pcb-scene3d`) | 1 km | face left out when its outline is open |
 | STEP bodies of triangles (`pcb-scene3d`) | 2 million sets and faces and 50 million numbers in triangles, strips and fans, of which a face counts as 40 more, each as often as it is used, nesting 16 | model not loaded; for the nesting, set left out |
 | STEP assemblies (`pcb-scene3d`) | 200 000 placement steps, nesting 32, 10 million triangles | model not loaded |
