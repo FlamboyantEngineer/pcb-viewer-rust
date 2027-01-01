@@ -13,7 +13,6 @@ use ecad_model::board::ModelFormat;
 use super::exchange::{self, Parameter};
 use super::text::Found;
 use super::{Index, args, as_ref, decode, refs};
-use crate::archive::normalized;
 use crate::loaders::ModelError;
 
 /// The bytes of each file by its number, with its shapes that are in others and the numbers of these.
@@ -61,9 +60,10 @@ pub(crate) fn join(
         // Where each path leads, by its address: reading it again for each of its shapes takes too long.
         let mut known: HashMap<*const u8, Option<usize>> = HashMap::new();
         let references = references(&decode(&bytes))?;
+        let folder = names.folder(at);
         for Reference { shape, path } in &references {
             let to = known.entry(path.as_ptr());
-            let to = *to.or_insert_with(|| names.find(at, path).filter(|to| *to != at));
+            let to = *to.or_insert_with(|| names.find(&folder, path).filter(|to| *to != at));
             if let Some(to) = to {
                 let shape = *shape;
                 named.push((shape, to));
@@ -187,48 +187,115 @@ fn plain(name: &str) -> &str {
     name.strip_suffix(['z', 'Z']).unwrap_or(name)
 }
 
-fn filename(path: &str) -> &str {
-    path.rsplit('/').next().unwrap_or_default()
+/// A part of a path.
+struct Step<'a> {
+    name: &'a str,
+    /// The number of the folder that it is in, and its own if it is one. `None` for one that no file is in.
+    within: Option<usize>,
+    own: Option<usize>,
 }
 
-/// The ways to compare a path, the strictest first.
-const KEYS: [fn(&str) -> &str; 4] = [|path| path, plain, filename, |p| plain(filename(p))];
+/// Files by their names without case, or `None` where several are called so.
+type ByName<K> = HashMap<K, Option<usize>>;
 
 /// The files of an archive by their names.
 struct Names<'a> {
-    names: &'a [&'a str],
-    /// For each of [`KEYS`] the file, or `None` where several are called so.
-    by_key: [HashMap<String, Option<usize>>; 4],
+    paths: &'a [&'a str],
+    /// The number of each folder by that of the one around it, 0 for the whole archive, and its name without case. A path
+    /// is followed from the folder of its file, whose own length then does not count for each.
+    folders: HashMap<(usize, String), usize>,
+    /// By folder and name, and by folder and name without the ending of a compressed file.
+    there: [ByName<(usize, String)>; 2],
+    /// The same in any folder.
+    anywhere: [ByName<String>; 2],
 }
 
 impl<'a> Names<'a> {
     fn new(names: &'a [&'a str]) -> Self {
-        let by_key = KEYS.map(|key| {
-            let mut out = HashMap::new();
-            for (i, name) in names.iter().enumerate() {
-                let place = out.entry(key(name).to_ascii_lowercase());
-                place.and_modify(|i| *i = None).or_insert(Some(i));
+        fn add<K: std::hash::Hash + Eq>(files: &mut ByName<K>, key: K, file: usize) {
+            let place = files.entry(key);
+            place.and_modify(|i| *i = None).or_insert(Some(file));
+        }
+        let mut out = Self {
+            paths: names,
+            folders: HashMap::new(),
+            there: Default::default(),
+            anywhere: Default::default(),
+        };
+        for (i, path) in names.iter().enumerate() {
+            let (folder, name) = path.rsplit_once('/').unwrap_or(("", path));
+            let mut within = 0;
+            for part in folder.split('/').filter(|part| !part.is_empty()) {
+                let next = out.folders.len() + 1;
+                let key = (within, part.to_ascii_lowercase());
+                within = *out.folders.entry(key).or_insert(next);
             }
-            out
-        });
-        Self { names, by_key }
+            let keys = [name, plain(name)].map(str::to_ascii_lowercase);
+            for (place, key) in keys.into_iter().enumerate() {
+                add(&mut out.there[place], (within, key.clone()), i);
+                add(&mut out.anywhere[place], key, i);
+            }
+        }
+        out
     }
 
     fn count(&self) -> usize {
-        self.names.len()
+        self.paths.len()
     }
 
-    /// The file that a path in the file `from` means: the one there, or else the one with that name wherever it is.
-    fn find(&self, from: usize, path: &str) -> Option<usize> {
+    /// The path of the folder of a file.
+    fn folder(&self, file: usize) -> Vec<Step<'a>> {
+        let (folder, _) = self.paths[file].rsplit_once('/').unwrap_or_default();
+        // A path that leads out of the archive leads nowhere.
+        self.follow(&[], folder).unwrap_or_default().1
+    }
+
+    /// Follows a path from a folder: how much of the way to the folder it keeps, and what it adds to that.
+    fn follow<'p>(&self, folder: &[Step], path: &'p str) -> Option<(usize, Vec<Step<'p>>)> {
+        let mut kept = folder.len();
+        let mut added: Vec<Step> = Vec::new();
+        for name in path.split('/') {
+            match name {
+                "" | "." => {}
+                ".." => {
+                    if added.pop().is_none() {
+                        kept = kept.checked_sub(1)?;
+                    }
+                }
+                name => {
+                    let around = match added.last() {
+                        Some(step) => step.own,
+                        None => (folder[..kept].last()).map_or(Some(0), |step| step.own),
+                    };
+                    let key = around.map(|around| (around, name.to_ascii_lowercase()));
+                    added.push(Step {
+                        name,
+                        within: around,
+                        own: key.and_then(|key| self.folders.get(&key).copied()),
+                    });
+                }
+            }
+        }
+        Some((kept, added))
+    }
+
+    /// The file that a path in a folder means: the one there, or else the one with that name wherever it is.
+    fn find(&self, folder: &[Step], path: &str) -> Option<usize> {
         let path = path.replace('\\', "/");
-        let from = self.names[from];
-        let folder = from.rfind('/').map_or("", |end| &from[..=end]);
-        let there = normalized(&format!("{folder}{path}"))?;
+        let (kept, added) = self.follow(folder, &path)?;
+        let last = added.last().or_else(|| folder[..kept].last())?;
+        let keys = [last.name, plain(last.name)].map(str::to_ascii_lowercase);
         // Only move to a weaker match if none exist at this level. Two parts
         // with the same spelling must not be selected by ZIP directory order.
-        let mut levels = KEYS.iter().zip(&self.by_key);
-        let found = levels.find_map(|(key, files)| files.get(&key(&there).to_ascii_lowercase()));
-        found.copied().flatten()
+        let there = last.within.and_then(|within| {
+            let mut levels = self.there.iter().zip(&keys);
+            levels.find_map(|(files, key)| files.get(&(within, key.clone())))
+        });
+        let anywhere = || {
+            let mut levels = self.anywhere.iter().zip(&keys);
+            levels.find_map(|(files, key)| files.get(key))
+        };
+        there.or_else(anywhere).copied().flatten()
     }
 }
 
@@ -345,12 +412,12 @@ fn references(file: &str) -> Result<Vec<Reference>, ModelError> {
     let mut found: BTreeSet<(u64, u64)> = BTreeSet::new();
     for (&id, records) in &index.records {
         for r in *records {
-            let (products, documents) = match r.name.as_str() {
-                "APPLIED_DOCUMENT_REFERENCE" => {
-                    let documents = id_at(r, 0).into_iter().flat_map(files_of);
-                    (listed(r, 2), documents.collect::<Vec<u64>>())
-                }
-                "PRODUCT_DEFINITION_WITH_ASSOCIATED_DOCUMENTS" => (vec![id], listed(r, 4)),
+            let (products, document) = match r.name.as_str() {
+                "APPLIED_DOCUMENT_REFERENCE" => match id_at(r, 0) {
+                    Some(document) => (listed(r, 2), Some(document)),
+                    None => continue,
+                },
+                "PRODUCT_DEFINITION_WITH_ASSOCIATED_DOCUMENTS" => (vec![id], None),
                 "PROPERTY_DEFINITION_REPRESENTATION" => {
                     let of = id_at(r, 0).and_then(|p| index.record(p, "PROPERTY_DEFINITION"));
                     let of = of.filter(|p| text(args(p).first()) == Some("external definition"));
@@ -363,9 +430,22 @@ fn references(file: &str) -> Result<Vec<Reference>, ModelError> {
                 }
                 _ => continue,
             };
-            look_at(documents.len())?;
-            for linked in products.iter().filter_map(|p| shapes.get(p)) {
-                look_at(documents.len() * linked.len().max(1))?;
+            let linked: Vec<_> = products.iter().filter_map(|p| shapes.get(p)).collect();
+            if linked.is_empty() {
+                continue;
+            }
+            let documents: Vec<u64> = match document {
+                Some(document) => {
+                    // One version is usual. More of them may have no files.
+                    let versions = versions.get(&document).map_or(0, Vec::len);
+                    look_at(versions.saturating_sub(1))?;
+                    files_of(document).collect()
+                }
+                None => listed(r, 4),
+            };
+            let shapes: usize = linked.iter().map(|shapes| shapes.len().max(1)).sum();
+            look_at(documents.len().saturating_mul(shapes))?;
+            for linked in linked {
                 if linked.is_empty()
                     && documents
                         .iter()
@@ -418,4 +498,58 @@ fn kind_of(index: &Index, shape: u64) -> (bool, bool) {
     let mut items = items.into_iter();
     let is_empty = items.all(|i| index.record(i, "AXIS2_PLACEMENT_3D").is_some());
     (representations().next().is_some(), is_empty)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// PV-MOD-9.3: a path is followed from the folder of its file, and else its name counts.
+    #[test]
+    fn a_path_means_the_file_there_or_the_only_one_with_its_name() {
+        let names = [
+            "Top/whole.stp",
+            "top/pin.stp",
+            "top/sub/pin.stp",
+            "other/lid.stpz",
+            "other/pin.stp",
+            "one/box.stp.gz",
+            "two/box.stp",
+        ];
+        let names = Names::new(&names);
+        for (from, path, file) in [
+            (0, "pin.stp", Some(1)),
+            (0, "PIN.STP", Some(1)),
+            (0, "./sub//pin.stp", Some(2)),
+            (0, "sub\\pin.stp", Some(2)),
+            (0, "sub/../pin.stp", Some(1)),
+            (0, "../other/pin.stp", Some(4)),
+            (0, "../../pin.stp", None),
+            (0, "nowhere/../pin.stp", Some(1)),
+            (0, "nowhere/pin.stp", None),
+            (0, "nowhere/lid.stp", Some(3)),
+            (0, "lid.stpz", Some(3)),
+            (2, "../whole.stp", Some(0)),
+            (4, "lid.stp", Some(3)),
+            (5, "box.stp", Some(5)),
+            (0, "box.stp", Some(6)),
+            (0, "box.stp.gz", Some(5)),
+            (0, "..", None),
+            (0, "", None),
+        ] {
+            assert_eq!(names.find(&names.folder(from), path), file, "{from} {path}");
+        }
+    }
+
+    /// PV-MOD-6.1: a folder is not read again for each path in it.
+    #[test]
+    fn a_path_in_a_deep_folder_keeps_only_its_own_parts() {
+        let root = format!("{}root.stp", "deep/".repeat(1000));
+        let names = [root.as_str()];
+        let names = Names::new(&names);
+        let folder = names.folder(0);
+        assert_eq!(folder.len(), 1000);
+        let (kept, added) = names.follow(&folder, "../a/b.pdf").unwrap();
+        assert_eq!((kept, added.len()), (999, 2));
+    }
 }

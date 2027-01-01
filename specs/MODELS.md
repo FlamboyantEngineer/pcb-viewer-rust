@@ -70,7 +70,7 @@ Sources: `crates/pcb-scene3d/src/{loaders,kicad,step,iges,vrml,archive,gzip}.rs`
   and says which it was.
 - **3.5** Faces the geometry library cannot cut are left out, and only these: the other faces of the
   shell keep their outlines and colours. When nothing remains the model is not loaded. The findings of
-  PV-REPAIR-2.2 name such faces.
+  PV-REPAIR-2.2 name such faces. A face that a shell names twice is there once.
 - **3.6** The text may start with a byte order mark, blank lines and comments. Empty lists and binary
   literals read as a value that is not given.
 - **3.7** The length of a `DIRECTION` has no meaning. The default reference direction of a placement is

@@ -256,8 +256,9 @@ fn mesh_shells(
     let mut triangles = 0usize;
     let nothing = PolygonMesh::default();
 
+    let mut repeats = shell::Repeats::new();
     for id in shell::all(&index) {
-        let converted = shell::convert(&index, trimmed, id);
+        let converted = shell::convert(&index, trimmed, &mut repeats, id)?;
         let outlines = outlines(&converted.shell);
         let unplaced = [Instance::new(fallback)];
         let instances = placements.get(&id).map_or(&unplaced[..], Vec::as_slice);
@@ -268,12 +269,17 @@ fn mesh_shells(
             .fold(0.0, f64::max);
         let tol = (tolerance_mm / scale).max(TOLERANCE);
         let prepared = catch_unwind(AssertUnwindSafe(|| {
-            tessellation::prepare(converted.shell, tol, scale)
+            tessellation::prepare(converted.shell, tol, scale, &mut repeats)
         }));
-        let Ok((prepared, kept)) = prepared else {
+        let Ok(prepared) = prepared else {
             continue;
         };
-        let Some(meshed) = tessellation::mesh(prepared, tol) else {
+        let (prepared, kept) = prepared?;
+        for edge in prepared.faces.iter().flat_map(|f| &f.boundaries).flatten() {
+            let chords = tessellation::chords(&prepared.edges[edge.index].curve);
+            repeats.chords(converted.edges[edge.index], chords)?;
+        }
+        let Some(meshed) = tessellation::mesh(prepared, tol)? else {
             continue;
         };
         let reach = shell_reach(&meshed);

@@ -62,6 +62,21 @@ thread_local! {
     pub(crate) static READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
+/// How many parameters there are, with those in lists.
+pub(super) fn size(args: &[Parameter]) -> usize {
+    let sizes = args.iter().map(|p| match p {
+        Parameter::List(list) => 1 + size(list),
+        Parameter::Typed(value) => 1 + size(std::slice::from_ref(value)),
+        Parameter::NotProvided
+        | Parameter::Integer(_)
+        | Parameter::Real(_)
+        | Parameter::String(_)
+        | Parameter::Enumeration(_)
+        | Parameter::Ref(_) => 1,
+    });
+    sizes.sum()
+}
+
 /// Reads the data sections of an exchange file. A byte order mark, white space and comments
 /// may stand before its first keyword; the header is stepped over unread.
 ///

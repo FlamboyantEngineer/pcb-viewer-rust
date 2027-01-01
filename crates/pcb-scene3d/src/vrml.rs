@@ -98,6 +98,8 @@ struct Node<'a> {
     kind: &'a str,
     /// The name that `DEF` gives it.
     name: &'a str,
+    /// The id of the finish that the name makes a material, or nothing.
+    finish: &'static str,
     fields: HashMap<&'a str, Value<'a>>,
 }
 
@@ -180,6 +182,7 @@ impl<'a> Parser<'a> {
                 };
                 let n = self.node()?;
                 self.nodes[n].name = name;
+                self.nodes[n].finish = finish_of(name);
                 self.defs.insert(name, n);
                 Some(n)
             }
@@ -191,6 +194,7 @@ impl<'a> Parser<'a> {
                 let mut node = Node {
                     kind: w,
                     name: "",
+                    finish: "",
                     fields: HashMap::new(),
                 };
                 loop {
@@ -483,6 +487,14 @@ fn transform(n: &Node, m: &Mat4) -> Mat4 {
     mul(m, &local)
 }
 
+/// The id of the finish with this name, or nothing. A name must be given once only, so that a second material of the
+/// finish has a number.
+fn finish_of(name: &str) -> &'static str {
+    let plain = name.trim_end_matches(|c: char| c.is_ascii_digit());
+    let finish = crate::refine::finish(plain.strip_suffix('_').unwrap_or(name));
+    finish.map_or("", |f| f.id)
+}
+
 fn shape(nodes: &[Node], id: NodeId, m: &Mat4, w: &mut Walk) {
     let n = &nodes[id];
     let Some(geom) = n
@@ -514,13 +526,8 @@ fn shape(nodes: &[Node], id: NodeId, m: &Mat4, w: &mut Walk) {
         .and_then(|v| v.first().copied())
         .unwrap_or(0.2);
     let roughness = (1.0 - shininess as f32).clamp(0.2, 1.0);
-    // A name must be given once only, so that a second material of the finish has a number.
-    let finish = material.and_then(|m| {
-        let name = m.name.trim_end_matches(|c: char| c.is_ascii_digit());
-        crate::refine::finish(name.strip_suffix('_').unwrap_or(m.name))
-    });
     // The mesh of one colour; colours of a `Color` node replace the diffuse colour.
-    let finish = finish.map_or("", |f| f.id);
+    let finish = material.map_or("", |m| m.finish);
     let mesh_for = |out: &mut LoadedModel, by_color: &mut HashMap<Look, usize>, color: [f64; 3]| {
         let rgba = [color[0], color[1], color[2], alpha].map(|v| v as f32);
         let [r, g, b, a] = rgba;
@@ -981,6 +988,32 @@ mod tests {
                 assert_eq!((material.name == "gold", triangles), (i == place, 2));
                 assert_eq!(material.metallic > 0.5, i == place);
             }
+        }
+    }
+
+    /// PV-MOD-4.2, PV-MOD-6.1: the name of a material is looked at once, however often it is used.
+    #[test]
+    fn a_node_keeps_the_finish_that_its_name_gives() {
+        let long = format!("DEF gold_{} Material {{}}", "1".repeat(1000));
+        for (text, finish) in [
+            ("DEF gold Material {}", "gold"),
+            ("DEF gold_2 Material {} USE gold_2", "gold"),
+            (&long, "gold"),
+            ("DEF gold2 Material {}", ""),
+            ("DEF old Material {}", ""),
+            ("Material {}", ""),
+        ] {
+            let mut parser = Parser {
+                ahead: token(text),
+                left: MAX_NUMBERS,
+                nodes: Vec::new(),
+                defs: HashMap::new(),
+                depth: 0,
+                over: None,
+            };
+            let first = parser.node().unwrap();
+            assert_eq!(parser.nodes[first].finish, finish, "{text}");
+            assert!(parser.ahead.is_none() || parser.node() == Some(first));
         }
     }
 
