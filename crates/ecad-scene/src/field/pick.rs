@@ -6,7 +6,7 @@ use std::sync::Arc;
 use ecad_field::geometry::{add, cross, dot, length, scaled, sub};
 use ecad_field::{FieldInfo, Reading, Transform, V3, Validity};
 
-use super::layer::{FieldLayer, Part, Place};
+use super::layer::{FieldLayer, Part, Place, Placed};
 use super::places::mixed;
 use super::plane::{FieldPlane, NOTHING};
 use crate::scene3d::picking::{self, Picker};
@@ -131,15 +131,17 @@ pub fn bind(scene: &Scene3dData, layers: &[Arc<FieldLayer>]) -> Vec<Bound> {
     for layer in shown {
         for (part, p) in layer.parts().iter().enumerate() {
             // Triangles that a host gave do not go along when the instance of their mesh moves.
-            let waits = matches!(
-                p.place,
+            let waits = match p.place {
                 Place::Own {
                     on: Some(_),
                     follows: false,
                     ..
-                }
-            );
-            if (layer.outlines().is_some() || waits) && layer.arrangement() != scene.arrangement() {
+                } => !p.placed.is_arranged_as(&Placed::of(scene, None)),
+                Place::Own { .. } | Place::Mesh(_) => false,
+            };
+            let is_stale =
+                || layer.outlines().is_some() && layer.arrangement() != scene.arrangement();
+            if waits || is_stale() {
                 continue;
             }
             let mesh = match p.place {

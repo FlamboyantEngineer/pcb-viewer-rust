@@ -94,7 +94,10 @@ modules under `scene3d/`, and `field-viewer --verify` for the pixels.
   lengths is made anew for each phase. When the frames of the fields differ, the second keeps its own but
   for the phase, and the name says both.
 - **43.10** A difference on surfaces of the fields is shown where and while the fields are: on triangles of the host not
-  while an instance is elsewhere than when they were made (PV-ASM-1.6). Two fields made for different places have none.
+  while an instance is elsewhere than when they were made (PV-ASM-1.6). Two fields made for different places have none:
+  where the instance of a mesh was moved between them, grids and surfaces on it are refused (`Revision`), also when they lie at
+  the same place of the scene. Values on vertices, triangles and cells of the mesh itself are compared wherever it was, and
+  another instance that was moved does not matter, except for triangles of the host.
 
 ## PV-FIELD-44 Saved views
 

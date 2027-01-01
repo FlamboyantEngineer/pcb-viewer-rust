@@ -9,8 +9,8 @@ use ecad_field::{
 };
 use ecad_scene::assembly::Pose;
 use ecad_scene::field::{
-    CellSurface, Difference, FieldLayer, FieldPlane, LayerPlaces, MarkChoice, ResultSurface,
-    SampleId, Sampler, SurfaceMesh, SurfaceSamples,
+    CellSurface, Difference, DifferenceError, FieldLayer, FieldPlane, LayerPlaces, MarkChoice,
+    ResultSurface, SampleId, Sampler, SurfaceMesh, SurfaceSamples,
 };
 use ecad_scene::{MeshId, Scene3dData};
 use pcb_scene3d::mesh::Mesh;
@@ -412,6 +412,143 @@ fn a_sampler_asks_for_the_places_of_a_body_that_moved() -> Result<(), Failure> {
         let on = [[x + 3.3, 2.0, 2.0], [x + 3.4, 2.0, 2.0]];
         let value = read_at(&layer, &scene, on, [0.0, 0.0, 1.0])?.ok_or("no value")?;
         assert!((f64::from(value) - x - 3.3).abs() < 1e-3, "{value} at {x}");
+    }
+    Ok(())
+}
+
+/// Three strips along X. The first instance lies between the other two.
+fn strips() -> Result<Scene3dData, Failure> {
+    let (board, _) = strip()?;
+    let mut scene = Scene3dData::default();
+    for (instance, x) in [(1, 20.0), (2, 0.0), (3, 90.0)] {
+        scene.append(&board, &Pose::at([x, 0.0, 0.0]).transform()?, instance, 0)?;
+    }
+    Ok(scene)
+}
+
+/// PV-FIELD-43.10: the grid of a `Sampler` spans all boards, and is the same again after a board between
+/// others has moved.
+#[test]
+fn two_runs_made_before_and_after_a_move_have_no_difference_on_grids() -> Result<(), Failure> {
+    let stated = Stated {
+        same_quantity: true,
+        registered: true,
+        frames: FrameMatch::ANY,
+    };
+    let sampler = Sampler::new(101, 1.0);
+    let run = |scene: &Scene3dData, on: &[MeshId], divides: bool| -> Result<_, Failure> {
+        let info = FieldInfo::default();
+        let mut layer = FieldLayer::new(scene, info, ColorScale::linear(0.0, 300.0)?);
+        let along = |p: V3| (3.0 * p[0]) as f32;
+        if divides {
+            for id in on {
+                let surface = SurfaceMesh::divided(scene, *id, 1.0)?;
+                let values = surface.points().map(along).collect::<Vec<_>>();
+                layer.on(
+                    scene,
+                    &surface,
+                    SurfaceSamples::Vertices(Samples::new(values)),
+                )?;
+            }
+        } else {
+            sampler.put(&mut layer, scene, on.iter().copied(), |points| {
+                Samples::new(points.map(along).collect::<Vec<_>>())
+            })?;
+        }
+        Ok(Arc::new(layer))
+    };
+    let before = strips()?;
+    let all: Vec<MeshId> = before.meshes.iter().map(|m| m.id).collect();
+    let others: Vec<MeshId> = all.iter().copied().filter(|m| m.instance != 1).collect();
+    let mut after = before.clone();
+    after.set_instance_pose(1, Pose::at([40.0, 0.0, 0.0]))?;
+    for divides in [false, true] {
+        let a = run(&before, &all, divides)?;
+        let refused = Difference::new(&after, &a, &run(&after, &all, divides)?, stated, 0.0);
+        assert_eq!(refused.err(), Some(DifferenceError::Revision), "{divides}");
+        // Both of one place, shown at another one.
+        let same = Difference::new(&after, &a, &run(&before, &all, divides)?, stated, 0.0)?;
+        assert_eq!(same.layer().stats().bounds, Some((0.0, 0.0)));
+        // The boards that stayed are compared.
+        let a = run(&before, &others, divides)?;
+        let made = Difference::new(&after, &a, &run(&after, &others, divides)?, stated, 0.0)?;
+        assert_eq!(made.layer().stats().bounds, Some((0.0, 0.0)));
+        assert_eq!(made.apart(), 0);
+        let on = [[92.0, 2.0, TOP], [92.1, 2.0, TOP]];
+        let value = read_at(made.layer(), &after, on, [0.0, 0.0, 1.0])?;
+        assert_eq!(value, Some(0.0), "{divides}");
+    }
+
+    // The same place by other angles has other last bits, while another board moved on.
+    let turned = |rotation| Pose {
+        position: [20.0, 0.0, 0.0],
+        rotation,
+    };
+    let (mut first, mut back) = (before.clone(), before);
+    first.set_instance_pose(1, turned([0.0, 0.0, 37.3]))?;
+    back.set_instance_pose(1, turned([180.0, 180.0, 37.3 - 180.0]))?;
+    back.set_instance_pose(2, Pose::at([0.0, 30.0, 0.0]))?;
+    assert_ne!(first.instance_transform(1), back.instance_transform(1));
+    let of_board = grid(3.0)?;
+    let run = |scene: &Scene3dData| -> Result<_, Failure> {
+        let scale = ColorScale::linear(0.0, 30.0)?;
+        let mut layer = FieldLayer::new(scene, FieldInfo::default(), scale);
+        let there = of_board.placed(&scene.instance_transform(1))?;
+        layer.on_grid(scene, all[0], &Arc::new(there), 0.1)?;
+        Ok(Arc::new(layer))
+    };
+    Difference::new(&back, &run(&first)?, &run(&back)?, stated, 1e-9)?;
+    Ok(())
+}
+
+/// PV-ASM-1.4, PV-FIELD-40.1: the places of one frame hold for the next one, which was made after the
+/// board had moved.
+#[test]
+fn places_hold_for_frames_made_before_and_after_a_move() -> Result<(), Failure> {
+    let mut scene = strips()?;
+    let id = scene.meshes.first().ok_or("no mesh")?.id;
+    let of_board = grid(3.0)?;
+    let surface = SurfaceMesh::divided(&scene, id, 1.0)?;
+    let frame = |scene: &Scene3dData, divides: bool| -> Result<FieldLayer, Failure> {
+        let info = FieldInfo::default();
+        let mut layer = FieldLayer::new(scene, info, ColorScale::linear(0.0, 30.0)?);
+        if divides {
+            let values = Samples::new(vec![4.0; surface.points().len()]);
+            layer.on(scene, &surface, SurfaceSamples::Vertices(values))?;
+        } else {
+            let there = of_board.placed(&scene.instance_transform(1))?;
+            layer.on_grid(scene, id, &Arc::new(there), 0.1)?;
+        }
+        Ok(layer)
+    };
+    let poses = [[20.0, -50.0, 70.0], [-31.0, 12.0, 5.0], [77.0, 3.0, 141.0]];
+    let mut frames = Vec::new();
+    for rotation in poses {
+        let position = [33.3, -7.7, 12.1];
+        scene.set_instance_pose(1, Pose { position, rotation })?;
+        frames.push([frame(&scene, false)?, frame(&scene, true)?]);
+    }
+    let place = scene.instance_transform(1);
+    let path = [1.5, 9.5].map(|x| place.point([x, 2.0, TOP]));
+    let up = place.direction([0.0, 0.0, 1.0]);
+    for kind in 0..2 {
+        let first = &frames[0][kind];
+        let places = LayerPlaces::of(&scene, first);
+        let along = first.profile_places(&scene, None, &path, Spacing::Count(9), up, 0.1)?;
+        let values = |layer: &FieldLayer| -> Result<Vec<_>, Failure> {
+            let profile = along.read(&scene, layer)?;
+            let values = profile.points.iter().map(|p| p.reading().value());
+            Ok(values
+                .map(|v| v.map(|v| (v * 1000.0).round() as i32))
+                .collect())
+        };
+        for layer in frames.iter().map(|f| &f[kind]) {
+            assert!(places.fits(&scene, layer), "{kind}");
+            let hottest = places.hotspots(&scene, layer, Extreme::Highest, 1, 0.0)?;
+            assert_eq!(hottest.len(), 1);
+            assert_eq!(places.gaps(&scene, layer, 9)?.regions.len(), 1 - kind);
+            assert_eq!(values(layer)?, values(first)?);
+        }
     }
     Ok(())
 }
