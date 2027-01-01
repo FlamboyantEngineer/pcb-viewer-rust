@@ -187,7 +187,8 @@ impl StepAssembly {
             return None;
         }
         let before = (self.out.text.len(), self.out.last);
-        let written = write::write(&mut self.out, name, &shapes.bodies, &shapes.faces, false);
+        let (bodies, faces) = (&shapes.bodies, &shapes.faces);
+        let written = write::write(&mut self.out, name, bodies, faces, false, usize::MAX)?;
         let Some(shape) = written.shape.filter(|_| self.out.last <= text::HIGHEST) else {
             self.out.text.truncate(before.0);
             self.out.last = before.1;

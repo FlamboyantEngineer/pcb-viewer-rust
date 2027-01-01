@@ -42,7 +42,7 @@ panics. Constants named here are in the code of the crate given.
 | Names of parts and bodies of a STEP file (`pcb-scene3d`) | 64 MiB, a shared name as often as it is given | parts not listed, file not opened for editing |
 | Styles of a STEP file (`pcb-scene3d`) | 64 entities and 4096 parameters for one colour | no colour |
 | Checks of edited models (`pcb-scene3d`) | 50 million pairs of triangles per body or pair of bodies, 256 places in a body | the check is `NotChecked`; the largest triangles are tried |
-| IGES (`pcb-scene3d`) | nesting 32, 500 000 faces, 40 million parameters counted for each use, spline degree 25 | model not loaded; for the degree, face left out |
+| IGES (`pcb-scene3d`) | nesting 32, 500 000 faces, 500 000 shells and instances, 40 million parameters counted for each use, of which a byte of a name counts as 4, 32 million values read, 256 MiB of STEP, spline degree 25 | model not loaded; for the degree, face left out |
 | IGES coordinates (`pcb-scene3d`) | 1 km from the origin | face left out |
 | Flat faces in a STEP export (`pcb-scene3d`) | 50 000 triangles per model | model left out |
 | STEP in a process of its own (`pcb-scene3d`) | 128 MiB in, 256 MiB out, 45 s, or as chosen | `TooLarge` or `TimedOut` |
