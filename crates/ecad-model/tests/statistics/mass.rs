@@ -7,7 +7,7 @@ use ecad_model::board::{
     StackRegion, Track, Via, ViaMask, ViaProtection, Zone,
 };
 use ecad_model::fabrication::{DiameterBasis, Evidence, HoleFunction, HoleRecord};
-use ecad_model::geometry::{Polygon, Shape, Text, mm};
+use ecad_model::geometry::{Contour, Polygon, Shape, Text, mm};
 use ecad_model::layer::{Layer, LayerInfo, LayerSpan, Side, StackEntry, StackMaterial};
 use ecad_model::stackup::{MaterialProperties, SurfaceFinish};
 use ecad_model::statistics::mass::{
@@ -879,6 +879,48 @@ fn the_finish_follows_the_stack_of_each_area() {
         (height - f64::midpoint(0.602, 0.302)).abs() < 1e-9,
         "{height}"
     );
+}
+
+/// PV-STAT-21.10: an area without copper on the side needs no height for the finish, when the finish ends at its border
+/// at any angle.
+#[test]
+fn a_finish_up_to_an_area_without_copper_has_a_centre() {
+    for degrees in [0.0_f64, 17.0, 30.0, 45.0, 61.0] {
+        for step in 0..6 {
+            let (sin, cos) = degrees.to_radians().sin_cos();
+            let ring = |corners: &[[f64; 2]]| {
+                let turned = corners
+                    .iter()
+                    .map(|&[x, y]| at(x * cos - y * sin, x * sin + y * cos));
+                Contour::from_points(&turned.collect::<Vec<_>>())
+            };
+            let d = 0.37 * f64::from(step);
+            let land = ring(&[[5.0, 2.0 + d], [40.0, 3.0], [40.0, 20.0 - d], [5.0, 20.0]]);
+            let mut b = coated();
+            b.zones.clear();
+            b.pads.clear();
+            b.outlines = vec![ring(&[[0.0, 0.0], [50.0, 0.0], [50.0, 25.0], [0.0, 25.0]])];
+            b.graphics = vec![area(TOP, land.clone()), area(MASK, land)];
+            b.stack_regions.push(StackRegion {
+                name: "Tail".to_owned(),
+                stack_name: "Flex".to_owned(),
+                is_flex: true,
+                polygon: Polygon::simple(ring(&[
+                    [40.0, 0.0],
+                    [50.0, 0.0],
+                    [50.0, 25.0],
+                    [40.0, 25.0],
+                ])),
+                layers: vec![laminate(0.2), foil(BOTTOM, 0.1)],
+                materials: Vec::new(),
+                top: mm(0.3),
+                bottom: mm(0.0),
+            });
+            let m = mass(&b);
+            let finish = row(&m, MassPart::SurfaceFinish);
+            assert!(finish.center_mm.is_some(), "{degrees} {step}: {finish:?}");
+        }
+    }
 }
 
 /// PV-STAT-21.1: an area with a stack of its own has its own layers and heights.

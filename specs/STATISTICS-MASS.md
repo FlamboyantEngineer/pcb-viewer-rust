@@ -95,7 +95,7 @@ Tests: `crates/ecad-model/tests/statistics/mass.rs` and those in `solids.rs`.
 - **21.10** `finished` has the totals of the finished board: the structural subtotal with silkscreen and surface finish.
   `legend` and `surface_finish` have each of the two by itself, and are `None` when the board has none. The finish lies on
   the exposed copper of PV-STAT-2.2, outside its outer face, at the height that the copper has in each area with a stack of
-  its own. There is none over an open hole, also with `StatisticsOptions::subtract_holes` off. Its density and specific heat
+  its own. An area in which no more than a hair of 4 nm of it lies needs no height. There is none over an open hole, also with `StatisticsOptions::subtract_holes` off. Its density and specific heat
   are those of `FabricationData::finishes`, and 21.17 where that has no density. `plated_finish` has the finish on the walls of
   holes and on plated edges (21.14, 21.15), which counts in `finished` too and is in no row of a layer.
 - **21.11** A total of `finished` is `None` when one part that is on the board lacks a figure that it needs, and

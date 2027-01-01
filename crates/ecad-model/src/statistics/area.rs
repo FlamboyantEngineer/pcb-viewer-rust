@@ -12,7 +12,7 @@ use super::boxes::{Boxes, around, bounds_of, is_near};
 use crate::geometry::{Contour, Coord, PathSegment, Point, Polygon, Shape, arc_steps};
 
 pub(super) use crate::plane2d::Xy;
-use crate::plane2d::crosses_right_of;
+use crate::plane2d::{along, crosses_right_of, dot, length, less};
 
 /// Shapes, each a counter-clockwise outline and its clockwise holes. They may overlap.
 #[derive(Debug, Clone, Default)]
@@ -463,6 +463,48 @@ impl Region {
         let lengths = self.edges().map(|[a, b]| (b[0] - a[0]).hypot(b[1] - a[1]));
         // An empty sum of floats is -0.
         lengths.fold(0.0, |sum, length| sum + length)
+    }
+
+    /// Whether nothing of a [merged](Region::merged) region is wider than what rounding leaves where two areas should
+    /// only touch: a hair of up to 4 nm.
+    pub fn is_rounding(&self) -> bool {
+        // A hair has half its width times its boundary as its area.
+        self.area() <= 2e-6 * self.perimeter()
+    }
+
+    /// The same area with every edge moved outwards by `step` millimetres. It is for steps far below the details of the
+    /// area: what runs into itself by that is not looked after.
+    #[must_use]
+    pub fn grown(&self, step: f64) -> Self {
+        /// The longest way of a corner, in times of the way of its edges. Only a tip of less than 6 degrees needs more.
+        const TIP: f64 = 20.0;
+        let moved = |ring: &Vec<Xy>| {
+            let mut ring = ring.clone();
+            ring.dedup();
+            let count = ring.len();
+            let to_right = |a: Xy, b: Xy| {
+                let d = less(b, a);
+                let long = length(d);
+                if long > 0.0 {
+                    [d[1] / long, -d[0] / long]
+                } else {
+                    [0.0; 2]
+                }
+            };
+            let corner = |i: usize| {
+                let [before, at, after] = [i + count - 1, i, i + 1].map(|i| ring[i % count]);
+                let [a, b] = [to_right(before, at), to_right(at, after)];
+                let middle = [a[0] + b[0], a[1] + b[1]];
+                let far = (1.0 + dot(a, b)).max(2.0 / (TIP * TIP));
+                along(at, middle, step / far)
+            };
+            (0..count).map(corner).collect()
+        };
+        let shapes = self.shapes.iter();
+        Self {
+            shapes: shapes.map(|s| s.iter().map(moved).collect()).collect(),
+            is_merged: false,
+        }
     }
 
     /// The box of each shape, as [`bounds`](Self::bounds).

@@ -31,7 +31,8 @@ Sources: `crates/ecad-model/src/statistics/profile.rs`. Tests: `crates/ecad-mode
   no radius of 0 stands for them.
 - **10.7** `minimum_neck_mm` is the shortest way across the board between two places of its boundary that face each other
   (PV-STAT-7.5), including the webs beside cut-outs. Corners that point into the board count as well: from there the way
-  goes to the nearest place of another edge or corner, where it is a shortest one at both ends. Samples lie
+  goes to the nearest place of another edge or corner, where it is a shortest one at both ends. So the web beside a notch
+  counts from its corner at right angles to its side, at any angle of the board. Samples lie
   `DetailOptions::sample_mm` apart, so a neck between two curves can come out larger by the square of that step over the
   radius. A board without a neck has its full width here. On a board that tapers it is the way between the two sides at
   the narrow end, where the circle of PV-STAT-7.5 touches them and the end, so it is longer than the end. A board where no two
