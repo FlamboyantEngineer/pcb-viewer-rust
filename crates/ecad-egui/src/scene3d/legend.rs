@@ -6,7 +6,7 @@ use rusty_components::{Button, Glyph, Size};
 
 use super::{Projection, Scene3dView};
 use crate::legend::{
-    LayerAction, LayerList, ListedLayer, OverlayLayer, overlay_rows, switch_overlays,
+    LayerAction, LayerList, ListedLayer, OverlayLayer, overlay_rows, shared_start, switch_overlays,
 };
 use crate::words::{ViewWord, say};
 
@@ -46,7 +46,8 @@ pub fn scene_legend_with_overlays(
         active: false,
     });
     let listed: Vec<ListedLayer> = overlay_rows(overlays).chain(layers).collect();
-    let mut list = LayerList::new(&listed);
+    let start = shared_start(board.layers.iter().map(|l| l.name.as_str()));
+    let mut list = LayerList::new(&listed).without_start(start);
     if max_height.is_finite() {
         list = list.max_height(max_height);
     }
