@@ -20,7 +20,8 @@ use crate::{ComponentRow, NetRow, Project, annotated, by_pin, footprint_name, na
 pub enum ChangedField {
     /// [`ComponentRow::value`].
     Value,
-    /// [`ComponentRow::footprint`], without the library.
+    /// [`ComponentRow::footprint`] or, when both designs have a board, [`ComponentRow::board_footprint`], without the
+    /// library.
     Footprint,
     /// [`ComponentRow::part_number`].
     PartNumber,
@@ -71,9 +72,14 @@ fn fields(c: &ComponentRow) -> Fields<'_> {
 
 fn changed(left: &ComponentRow, right: &ComponentRow) -> Vec<ChangedField> {
     let (a, b) = (fields(left), fields(right));
+    let placed = left
+        .board_footprint
+        .as_deref()
+        .zip(right.board_footprint.as_deref());
+    let other_placed = placed.is_some_and(|(a, b)| footprint_name(a) != footprint_name(b));
     [
         (ChangedField::Value, a.0 != b.0),
-        (ChangedField::Footprint, a.1 != b.1),
+        (ChangedField::Footprint, a.1 != b.1 || other_placed),
         (ChangedField::PartNumber, a.2 != b.2),
         (ChangedField::Fitted, a.3 != b.3),
     ]

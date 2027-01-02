@@ -4,6 +4,7 @@
 use ecad_draw::LayerKind;
 use ecad_model::Board;
 use egui::{Color32, Response, ScrollArea, Sense, Ui, Vec2, vec2};
+use rusty_components::theme::Weight;
 use rusty_components::{
     Button, Glyph, List, ListRow, Menu, MenuItem, Size, Theme, Variant, context_menu, tooltip,
 };
@@ -54,6 +55,7 @@ pub struct LayerList<'a> {
     rows: &'a [ListedLayer],
     order: Option<&'a [usize]>,
     max_height: Option<f32>,
+    start: &'a str,
 }
 
 impl<'a> LayerList<'a> {
@@ -63,12 +65,20 @@ impl<'a> LayerList<'a> {
             rows,
             order: None,
             max_height: None,
+            start: "",
         }
     }
 
     /// Lists the rows in this order, by index. The actions keep the indices of `rows`.
     pub fn order(mut self, order: &'a [usize]) -> Self {
         self.order = Some(order);
+        self
+    }
+
+    /// Leaves this start of the names out of the rows, such as that of [`shared_start`]. The tooltip of a row has the
+    /// whole name.
+    pub fn without_start(mut self, start: &'a str) -> Self {
+        self.start = start;
         self
     }
 
@@ -127,7 +137,8 @@ impl<'a> LayerList<'a> {
         more: &mut impl FnMut(&mut Menu<'_>),
     ) -> Option<LayerAction> {
         let mut asked = None;
-        let item = ListRow::new(&row.key, &row.name)
+        let short = without_start(&row.name, self.start);
+        let item = ListRow::new(&row.key, short)
             .action()
             .current(row.active)
             .size(Size::Xs);
@@ -137,7 +148,7 @@ impl<'a> LayerList<'a> {
             } else {
                 Glyph::EyeSlash
             };
-            let name = say(ui.ctx(), ViewWord::ShowLayer(&row.name));
+            let name = say(ui.ctx(), ViewWord::ShowLayer(short));
             let eye = Button::icon(glyph, name)
                 .selected(row.shown)
                 .variant(Variant::Ghost)
@@ -152,6 +163,9 @@ impl<'a> LayerList<'a> {
             (eye, swatch)
         };
         let ((eye, swatch), name, ()) = list.row_between(item, lead, |_| ());
+        // The button has 6 points on both sides of the name.
+        let width = name.rect.width() - 12.0;
+        let name = tooltip_of_cut(name, width, short, &row.name);
         if name.clicked() {
             asked = Some(if name.ctx.input(|i| i.modifiers.alt) {
                 LayerAction::Only(i)
@@ -187,6 +201,64 @@ impl<'a> LayerList<'a> {
             });
         }
         asked
+    }
+}
+
+/// The start that all names have in common, up to a separator. It is empty unless it is long enough to push the rest of
+/// the name out of a narrow list, as in a set of Gerber files that are all called after the project.
+pub fn shared_start<'a>(names: impl IntoIterator<Item = &'a str>) -> &'a str {
+    /// The fewest letters that are worth leaving out. `Inner Layer ` and `Mechanical ` say something.
+    const SHORTEST: usize = 13;
+    let mut names = names.into_iter().filter(|name| !name.is_empty());
+    let Some(first) = names.next() else {
+        return "";
+    };
+    let mut count = 1;
+    let mut shared = first;
+    for name in names {
+        count += 1;
+        let same = shared.chars().zip(name.chars());
+        let same = same.take_while(|(a, b)| a == b).map(|(c, _)| c.len_utf8());
+        shared = first.get(..same.sum()).unwrap_or_default();
+        // Something of each name has to stay.
+        if shared.len() == name.len() || shared.len() == first.len() {
+            shared = before_last(shared);
+        }
+    }
+    let end = shared.rfind(['-', '_', '.', ' ']).map_or(0, |at| at + 1);
+    let start = shared.get(..end).unwrap_or_default();
+    if count > 1 && start.chars().count() >= SHORTEST {
+        start
+    } else {
+        ""
+    }
+}
+
+fn before_last(text: &str) -> &str {
+    let mut letters = text.chars();
+    letters.next_back();
+    letters.as_str()
+}
+
+/// The rest of a name after the start that is left out. A name that is no longer than that stays.
+pub fn without_start<'a>(name: &'a str, start: &str) -> &'a str {
+    let rest = name.strip_prefix(start).filter(|rest| !rest.is_empty());
+    rest.unwrap_or(name)
+}
+
+/// Shows the whole name of a small row in a tooltip when `shown` is not all of it, or does not fit in `width`.
+pub fn tooltip_of_cut(row: Response, width: f32, shown: &str, name: &str) -> Response {
+    let is_cut = || {
+        let theme = Theme::of_ctx(&row.ctx);
+        let font = theme.font(theme.tokens.font_size_xs, Weight::Strong);
+        let galley = (row.ctx)
+            .fonts_mut(|fonts| fonts.layout_no_wrap(shown.to_owned(), font, Color32::WHITE));
+        galley.size().x > width
+    };
+    if (row.hovered() || row.has_focus()) && (shown != name || is_cut()) {
+        tooltip(row, name)
+    } else {
+        row
     }
 }
 
@@ -324,7 +396,10 @@ pub fn layer_legend_with_overlays(
         let layers = view.physical_order(board);
         (0..count).chain(layers.iter().map(|i| i + count)).collect()
     });
-    let mut list = LayerList::new(&listed);
+    let of_board = (view.drawing().layers.iter())
+        .filter(|l| !matches!(l.kind, LayerKind::Drill | LayerKind::Ratsnest));
+    let start = shared_start(of_board.map(|l| l.name.as_str())).to_owned();
+    let mut list = LayerList::new(&listed).without_start(&start);
     if let Some(order) = &order {
         list = list.order(order);
     }

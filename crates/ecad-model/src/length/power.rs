@@ -13,6 +13,28 @@ const WORDS: [&str; 16] = [
 /// Longer prefixes are ordinary words that happen to end in a rail word.
 const RAIL_PREFIX: usize = 3;
 
+/// Words of a signal that measures a rail or reports on it, after the name of the rail: `12V_FB`, `VBUS_DET_1V8`.
+const MEASURING: [&str; 4] = ["FB", "SENSE", "DET", "MON"];
+
+/// Last words of a signal that controls a rail or reports on it: `VBUS_EN`, `3V3_PG`.
+const CONTROL: [&str; 14] = [
+    "EN", "ENB", "ENABLE", "PG", "PGOOD", "GOOD", "BAD", "FAULT", "FLT", "BUT", "BTN", "BUTTON",
+    "CTL", "CTRL",
+];
+
+/// Whether a name in capitals is that of a signal about a rail, with or without a number or a mark of active low.
+fn is_signal(base: &str) -> bool {
+    let words = base.split(|c: char| !c.is_alphanumeric());
+    let words = words.map(|w| w.trim_end_matches(|c: char| c.is_ascii_digit()));
+    let mut words: Vec<&str> = words.filter(|w| !w.is_empty()).collect();
+    words.pop_if(|w| matches!(*w, "N" | "L"));
+    let is_light_of_power = words.ends_with(&["PWR", "LED"]) || words.ends_with(&["POWER", "LED"]);
+    words.iter().skip(1).any(|w| MEASURING.contains(w))
+        || words.last().is_some_and(|w| CONTROL.contains(w))
+        // A light is fed by `5V_LED`.
+        || is_light_of_power
+}
+
 /// Rail words that take any suffix: VDDIO, VCCINT.
 const OPEN: [&str; 3] = ["VCC", "VDD", "VEE"];
 
@@ -38,6 +60,8 @@ pub(super) fn rail(net: &Net) -> bool {
 /// `VCC`, `VDD` and `VEE` also count behind a prefix of at most three letters
 /// (`AVDD`, `IOVDD_1V8`, `DVDD18`), and as a later token (`LCD_VCC`, `IO_AVDD`), as do
 /// `VBUS`, `VBAT`, `VBATT`, `VSYS`, `VIN` and `PWR` (`USB_VBUS`, `SYS_PWR`).
+///
+/// The name of a signal that controls, measures or reports on a rail is no rail: `VBUS_EN`, `3V3_PG`, `PWR_BUT`, `12V_FB`.
 pub fn is_power_net(name: &str, class: Option<&str>) -> bool {
     if class.is_some_and(power_class) || is_ground(name) {
         return true;
@@ -46,7 +70,7 @@ pub fn is_power_net(name: &str, class: Option<&str>) -> bool {
     let base = base
         .trim_start_matches(['+', '-', '~'])
         .to_ascii_uppercase();
-    if base.is_empty() {
+    if base.is_empty() || is_signal(&base) {
         return false;
     }
     let separator = |rest: &str| {
@@ -186,6 +210,10 @@ mod tests {
             "VPH_PWR",
             "SHIELDGND",
             "0V",
+            "VDD_IO",
+            "3V3_AUX",
+            "5V_LED",
+            "VDD_1",
         ] {
             assert!(is_power_net(n, None), "{n}");
         }
@@ -217,6 +245,21 @@ mod tests {
             "U1VDD",
             "AVDDX",
             "PWRGOOD",
+            // Signals about a rail.
+            "/CM5/PWR_BUT",
+            "/CM5/VBUS_EN",
+            "POWER_EN",
+            "1V35_PG",
+            "3V3_PG",
+            "12V_REG_ENB",
+            "VDD_CORE_EN",
+            "12V_FB",
+            "VBUS_EN1",
+            "VBUS_DET_N",
+            "/SoM_IO/USBC2_VBUS_DET_1V8",
+            "/DCDC/~{VDDIN_PWR_BAD}",
+            "/DCDC/5V_{AON}_EN",
+            "PWR_LED",
             // Signals about the ground.
             "GND_SENSE",
             "AGND_DET",

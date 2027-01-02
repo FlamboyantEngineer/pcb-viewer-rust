@@ -112,6 +112,8 @@ pub struct ComponentRow {
     pub symbols: Vec<SymbolRef>,
     /// Index into the board's components.
     pub board: Option<usize>,
+    /// The footprint that is on the board, which can differ from `footprint`.
+    pub board_footprint: Option<String>,
     /// Match state.
     pub reconciliation: Reconciliation,
     /// Not fitted, in the source or in the selected variant.
@@ -233,8 +235,8 @@ pub struct Check {
     /// The line in that file, counted from 1.
     #[cfg_attr(feature = "serde", serde(skip_serializing_if = "Option::is_none"))]
     pub line: Option<u32>,
-    /// What it is about besides `designator`. For [`codes::VALUE_MISMATCH`] the value of the schematic and that of the
-    /// board.
+    /// What it is about besides `designator`. For [`codes::VALUE_MISMATCH`] and [`codes::FOOTPRINT_MISMATCH`]
+    /// what the schematic has and what the board has.
     #[cfg_attr(feature = "serde", serde(skip_serializing_if = "Vec::is_empty"))]
     pub items: Vec<String>,
     /// The layer.
@@ -355,6 +357,7 @@ impl Project {
                         lib_id: sym.lib_id.clone(),
                         symbols: Vec::new(),
                         board: None,
+                        board_footprint: None,
                         reconciliation: Reconciliation::SchematicOnly,
                         dnp: false,
                         exclude_from_bom: false,
@@ -450,25 +453,12 @@ impl Project {
                     Some(row) => {
                         row.board = Some(bi);
                         row.reconciliation = Reconciliation::Matched;
+                        row.board_footprint = Some(c.footprint.clone());
+                        if annotated(&c.designator) {
+                            out.checks.extend(disagreements(row, c));
+                        }
                         if row.footprint.is_empty() {
                             row.footprint.clone_from(&c.footprint);
-                        }
-                        if annotated(&c.designator)
-                            && !row.value.is_empty()
-                            && !c.value.is_empty()
-                            && row.value != c.value
-                        {
-                            let mut found = check(
-                                Severity::Warning,
-                                codes::VALUE_MISMATCH,
-                                format!(
-                                    "{} has different saved schematic and PCB values: {} and {}.",
-                                    c.designator, row.value, c.value
-                                ),
-                                Some(c.designator.as_str()),
-                            );
-                            found.items = vec![row.value.clone(), c.value.clone()];
-                            out.checks.push(found);
                         }
                         row.dnp |= c.do_not_populate;
                         row.exclude_from_bom |= c.exclude_from_bom;
@@ -483,6 +473,7 @@ impl Project {
                                 lib_id: String::new(),
                                 symbols: Vec::new(),
                                 board: Some(bi),
+                                board_footprint: Some(c.footprint.clone()),
                                 reconciliation: Reconciliation::PcbOnly,
                                 dnp: c.do_not_populate,
                                 exclude_from_bom: c.exclude_from_bom,
@@ -722,7 +713,12 @@ impl Project {
             // Of several footprints with one designator only the first was compared with the symbol.
             let compared = |i: &usize| {
                 let row = self.components.get(*i);
-                found.code != codes::VALUE_MISMATCH
+                let codes = [
+                    codes::VALUE_MISMATCH,
+                    codes::FOOTPRINT_MISMATCH,
+                    codes::ASSEMBLY_MISMATCH,
+                ];
+                !codes.contains(&found.code.as_str())
                     || row.is_some_and(|c| c.reconciliation == Reconciliation::Matched)
             };
             found.components = named
@@ -824,6 +820,54 @@ fn unknown_variant(design: &Design, asked: &str) -> Check {
         format!("The design has no variant {asked}. {known}. The parts are as drawn."),
         None,
     )
+}
+
+/// What the saved symbol in `row` and its footprint on the board say differently.
+fn disagreements(row: &ComponentRow, placed: &ecad_model::board::Component) -> Vec<Check> {
+    let designator = placed.designator.as_str();
+    let warning = |code, message| check(Severity::Warning, code, message, Some(designator));
+    let mut out = Vec::new();
+    let mut differ = |code, what: &str, drawn: &str, placed: &str, same: bool| {
+        if !drawn.is_empty() && !placed.is_empty() && !same {
+            let text = format!(
+                "{designator} has different saved schematic and PCB {what}: {drawn} and {placed}."
+            );
+            let mut found = warning(code, text);
+            found.items = vec![drawn.to_owned(), placed.to_owned()];
+            out.push(found);
+        }
+    };
+    let (drawn, on_board) = (row.value.trim(), placed.value.trim());
+    let same = drawn == on_board;
+    differ(codes::VALUE_MISMATCH, "values", drawn, on_board, same);
+    let names = [&row.footprint, &placed.footprint].map(|name| footprint_name(name).trim());
+    let [drawn, on_board] = names;
+    // Allegro and the OrCAD schematic beside it write one name in different cases.
+    let same = drawn.eq_ignore_ascii_case(on_board);
+    differ(
+        codes::FOOTPRINT_MISMATCH,
+        "footprints",
+        drawn,
+        on_board,
+        same,
+    );
+    for (mark, drawn, placed) in [
+        ("do not populate", row.dnp, placed.do_not_populate),
+        (
+            "exclude from BOM",
+            row.exclude_from_bom,
+            placed.exclude_from_bom,
+        ),
+    ] {
+        let side = match (drawn, placed) {
+            (true, false) => "in the schematic, not on the PCB",
+            (false, true) => "on the PCB, not in the schematic",
+            (true, true) | (false, false) => continue,
+        };
+        let text = format!("{designator} is marked {mark} only {side}.");
+        out.push(warning(codes::ASSEMBLY_MISMATCH, text));
+    }
+    out
 }
 
 /// The parts that only one side has.

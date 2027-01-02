@@ -1231,6 +1231,63 @@ fn a_check_leads_to_its_parts_and_values() {
 }
 
 #[test]
+fn footprints_and_assembly_marks_that_differ_are_found() {
+    // PV-PRJ-5.2, PV-PRJ-5.6
+    let of = |drawn: [&str; 2], placed: [&str; 2], marks: [[bool; 2]; 2]| {
+        let mut design = linked();
+        for sheet in &mut design.schematic.as_mut().unwrap().sheets {
+            for symbol in &mut sheet.symbols {
+                symbol.value = drawn[0].into();
+                symbol.footprint = Some(drawn[1].into());
+                symbol.do_not_populate = marks[0][0];
+                symbol.exclude_from_bom = marks[0][1];
+            }
+        }
+        let parts = &mut design.board.as_mut().unwrap().components;
+        for part in parts.iter_mut() {
+            part.value = placed[0].into();
+            part.footprint = placed[1].into();
+            part.do_not_populate = marks[1][0];
+            part.exclude_from_bom = marks[1][1];
+        }
+        Project::analyze(&design, None)
+    };
+    let found = |project: &Project| -> Vec<String> {
+        let checks = project.checks.iter();
+        let of_r2 = checks.filter(|c| c.designator.as_deref() == Some("R2"));
+        let own = of_r2.filter(|c| c.code.ends_with("_MISMATCH"));
+        own.map(|c| format!("{} {}", c.code, c.message)).collect()
+    };
+    let fitted = [[false; 2]; 2];
+    let same = of(["10k ", "R:R_0603"], ["10k", "r_0603"], fitted);
+    assert_eq!(found(&same), [""; 0]);
+    let none = of(["10k", ""], ["10k", "R_0603"], [[true; 2]; 2]);
+    assert_eq!(found(&none), [""; 0]);
+    let other = of(["10k", "R:R_0603"], ["11k", "R:R_1206"], fitted);
+    assert_eq!(
+        found(&other),
+        [
+            "VALUE_MISMATCH R2 has different saved schematic and PCB values: 10k and 11k.",
+            "FOOTPRINT_MISMATCH R2 has different saved schematic and PCB footprints: R_0603 and R_1206.",
+        ]
+    );
+    let row = other.component("R2").unwrap();
+    assert_eq!(row.board_footprint.as_deref(), Some("R:R_1206"));
+    let marked = of(["", "R"], ["", "R"], [[false, true], [true, false]]);
+    assert_eq!(
+        found(&marked),
+        [
+            "ASSEMBLY_MISMATCH R2 is marked do not populate only on the PCB, not in the schematic.",
+            "ASSEMBLY_MISMATCH R2 is marked exclude from BOM only in the schematic, not on the PCB.",
+        ]
+    );
+    // PV-PRJ-8.1: another footprint on the board alone is a change too.
+    let changes = compare(&same, &of(["10k", "R_0603"], ["10k", "R_1206"], fitted));
+    let r2 = changes.iter().find(|c| c.designator == "R2").unwrap();
+    assert!(r2.fields.contains(&ChangedField::Footprint), "{r2:?}");
+}
+
+#[test]
 fn a_board_net_of_another_schematic_net_is_not_taken_for_its_name() {
     // PV-PRJ-7.2: the board is a step behind, and what is `Net-(R1-Pad2)` there is another net now.
     let mut design = linked();
