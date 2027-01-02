@@ -160,7 +160,8 @@ The same schemes in the 3D view (PV-V3D-3.2):
   holes does not cover the same pixels hundreds of times.
 - **4.11** Three or more layers on the GPU that follow each other and are painted again as they were are drawn once more into a
   picture and then shown as that picture, until the camera, the size, a layer or the highlight changes. What egui draws over them, such
-  as the outline of what is under the pointer, does not change it.
+  as the outline of what is under the pointer, does not change it. A camera restored outside all the layers keeps
+  the GPU path available when the drawing comes into view.
 
 ## PV-V2D-5 Library parts
 

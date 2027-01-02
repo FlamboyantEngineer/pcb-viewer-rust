@@ -365,6 +365,7 @@ pub(super) struct Gpu {
     /// The last frame of a large scene.
     kept: Kept<Drawn>,
     copy: Once<Program<CopyUniforms>>,
+    empty: Once<glow::VertexArray>,
     /// Bytes of positions and triangles given to the driver.
     pub(super) uploaded: u64,
     /// The triangles of the parts of divided meshes, by the address of the list.
@@ -388,9 +389,17 @@ impl Drop for Gpu {
         let slices = self.slices.drain().map(|(_, s)| Orphan::Buffer(s.ebo));
         let program = self.program.take().map(|p| Orphan::Program(p.handle));
         let copy = self.copy.take().map(|p| Orphan::Program(p.handle));
+        let empty = self.empty.take().map(Orphan::Array);
         let textures = [self.rows.texture.take(), self.kept.take_picture()];
         let textures = textures.into_iter().flatten().map(Orphan::Texture);
-        abandon(&context, slices.chain(program).chain(copy).chain(textures));
+        abandon(
+            &context,
+            slices
+                .chain(program)
+                .chain(copy)
+                .chain(empty)
+                .chain(textures),
+        );
     }
 }
 
@@ -724,7 +733,12 @@ impl Gpu {
         let made = self
             .copy
             .get_or(|| Program::new(gl, "3D copy", [COMPOSITE_VS, COPY_FS], &[]));
-        let (Some(Program { handle, at }), Ok(empty)) = (made, unsafe { gl.create_vertex_array() })
+        let Some(Program { handle, at }) = made else {
+            return false;
+        };
+        let Some(&empty) = self
+            .empty
+            .get_or(|| unsafe { gl.create_vertex_array().ok() })
         else {
             return false;
         };
@@ -738,7 +752,6 @@ impl Gpu {
             gl.draw_arrays(glow::TRIANGLE_STRIP, 0, 4);
             gl.bind_vertex_array(None);
             gl.bind_texture(glow::TEXTURE_2D, None);
-            gl.delete_vertex_array(empty);
         }
         true
     }
@@ -966,6 +979,7 @@ mod orphan_tests {
             gpu.adopt(&context);
             gpu.program = program(1);
             gpu.rows.texture = Some(glow::NativeTexture(id(1)));
+            gpu.empty = Once::Made(glow::NativeVertexArray(id(9)));
             gpu.fields = FieldGpu::pretend(&context, id(round + 2));
             let mesh = mesh(None, 0.0);
             let kept = pretend(&context, &mesh, 1);
@@ -974,7 +988,8 @@ mod orphan_tests {
             // What `free_orphans` takes at the start of the paint of another view: also the array, the
             // three buffers of the mesh, and the texture of the rows.
             let left = take_orphans(&context);
-            assert_eq!(left.len(), 6 + FieldGpu::PRETENDED, "{round}");
+            assert!(left.contains(&Orphan::Array(glow::NativeVertexArray(id(9)))));
+            assert_eq!(left.len(), 7 + FieldGpu::PRETENDED, "{round}");
             assert_eq!(take_orphans(&context), []);
         }
         // A view that was never painted made nothing and hands nothing over.

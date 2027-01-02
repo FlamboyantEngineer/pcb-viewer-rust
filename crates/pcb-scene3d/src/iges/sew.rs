@@ -59,7 +59,9 @@ struct Use {
 /// Sews each group of faces, given by their places among `all`. The shells of a group are in the order of their first
 /// faces.
 pub(super) fn sew(all: &[Face], groups: &[Vec<usize>]) -> Vec<Vec<Shell>> {
-    if let [faces] = groups {
+    if let [faces] = groups
+        && jobs::threads() > 1
+    {
         // The narrowest reach does for most files, and the others have the same work to do.
         let first = attempt(all, faces, REACH[0]);
         if first.0 == 0 {
@@ -73,7 +75,7 @@ pub(super) fn sew(all: &[Face], groups: &[Vec<usize>]) -> Vec<Vec<Shell>> {
     })
 }
 
-/// The first of the attempts with the fewest open edges. None is made after one without any.
+/// The first of the attempts with the fewest open edges. On one thread we can stop at the first closed shell.
 fn best(attempts: impl Iterator<Item = (usize, Vec<Shell>)>) -> Vec<Shell> {
     let mut best: Option<(usize, Vec<Shell>)> = None;
     for (open, shells) in attempts {

@@ -117,19 +117,19 @@ pub(crate) fn read_model(bytes: &[u8], tolerance_mm: f64) -> Result<LoadedModel,
 
 /// The text of a STEP file. A byte that is not UTF-8 is taken for the character of ISO 8859-1.
 pub(crate) fn decode(bytes: &[u8]) -> Cow<'_, str> {
-    let text = match std::str::from_utf8(bytes) {
-        Ok(text) => Cow::Borrowed(text),
-        Err(_) => Cow::Owned(bytes.iter().map(|b| char::from(*b)).collect()),
-    };
-    match header::mended(&text) {
-        Some(mended) => Cow::Owned(mended),
-        None => text,
-    }
+    text_of(bytes).0
 }
 
 /// [`decode`], and whether the file is in ISO 8859-1, as [`encode`] asks.
 pub(crate) fn text_of(bytes: &[u8]) -> (Cow<'_, str>, bool) {
-    (decode(bytes), std::str::from_utf8(bytes).is_err())
+    let (text, is_latin) = match std::str::from_utf8(bytes) {
+        Ok(text) => (Cow::Borrowed(text), false),
+        Err(_) => (
+            Cow::Owned(bytes.iter().copied().map(char::from).collect()),
+            true,
+        ),
+    };
+    (header::mended(&text).map_or(text, Cow::Owned), is_latin)
 }
 
 /// An edited text as bytes, in the characters that the file is written in.

@@ -335,55 +335,46 @@ fn roots<'a>(archive: &mut Archive, entries: &'a [Entry]) -> Result<Vec<&'a Entr
         let place = files.entry(entry.name.to_ascii_lowercase());
         place.and_modify(|e| *e = None).or_insert(Some(entry));
     }
-    let unique = |name: &str| match files.get(&name.to_ascii_lowercase()) {
+    // Taking a file out also prevents listing the same root under two spellings.
+    let mut take = |name: &str| match files.remove(&name.to_ascii_lowercase()) {
         Some(None) => Err(ModelError::Damaged),
-        Some(Some(entry)) => Ok(Some(*entry)),
-        None => Ok(None),
+        other => Ok(other.flatten()),
     };
-    if let Some(list) = unique("stpa.ini")? {
+    if let Some(list) = take("stpa.ini")? {
         let text = archive.read(list)?;
-        let named = listed_roots(&String::from_utf8_lossy(&text), entries.len());
-        if named.len() > entries.len() {
-            return Err(ModelError::Damaged);
+        let mut named = Vec::new();
+        for path in listed_roots(&String::from_utf8_lossy(&text)) {
+            // Guessing a different root can turn a single part into the whole assembly.
+            let name = normalized(&path.replace('\\', "/")).ok_or(ModelError::Damaged)?;
+            named.push(take(&name)?.ok_or(ModelError::Damaged)?);
         }
         if !named.is_empty() {
-            // Guessing a different root can turn a single part into the whole assembly.
-            return named
-                .iter()
-                .map(|name| {
-                    let name = normalized(name).ok_or(ModelError::Damaged)?;
-                    unique(&name)?.ok_or(ModelError::Damaged)
-                })
-                .collect();
+            return Ok(named);
         }
     }
-    let standard = match unique("ISO-10303.p21")? {
+    let standard = match take("ISO-10303.p21")? {
         Some(entry) => Some(entry),
-        None => unique("ISO10303.p21")?,
+        None => take("ISO10303.p21")?,
     };
     Ok(standard.into_iter().collect())
 }
 
-/// The names under `[root files]` in a `stpa.ini`. Of more than `most` no more than one in excess.
-fn listed_roots(text: &str, most: usize) -> Vec<String> {
+/// Read names under `[root files]` only until the first missing or repeated file.
+fn listed_roots(text: &str) -> impl Iterator<Item = &str> {
     let mut is_inside = false;
-    let mut out = Vec::new();
-    for line in text.lines().map(str::trim) {
+    let lines = text.lines().map(str::trim).filter_map(move |line| {
         if let Some(section) = line.strip_prefix('[') {
             let section = section.trim_end_matches(']').trim();
             is_inside = section.eq_ignore_ascii_case("root files");
-        } else if is_inside
-            && let Some((key, value)) = line.split_once('=')
-            && key.trim().eq_ignore_ascii_case("names")
-        {
-            let names = value.split([',', ';']).map(|n| n.trim().trim_matches('"'));
-            let names = names.map(|n| n.replace('\\', "/"));
-            let names = names.map(|n| n.trim_start_matches("./").to_owned());
-            let left = most + 1 - out.len().min(most + 1);
-            out.extend(names.filter(|n| !n.is_empty()).take(left));
+            return None;
         }
-    }
-    out
+        let (key, value) = line.split_once('=')?;
+        (is_inside && key.trim().eq_ignore_ascii_case("names")).then_some(value)
+    });
+    lines
+        .flat_map(|value| value.split([',', ';']))
+        .map(|name| name.trim().trim_matches('"'))
+        .filter(|name| !name.is_empty())
 }
 
 #[cfg(test)]
@@ -447,8 +438,7 @@ mod tests {
         let iso = zip(&[("ISO-10303.p21", STEP)], false);
         assert_eq!(open(&iso).as_deref(), Ok(STEP));
         let ini = "[scenegraph]\r\nNames = \"no.json\"\r\n[Root Files]\r\nNames = \"sub/a.stp\" , \"b.stp\"\r\n";
-        assert_eq!(listed_roots(ini, 2), ["sub/a.stp", "b.stp"]);
-        assert_eq!(listed_roots(ini, 0), ["sub/a.stp"]);
+        assert!(listed_roots(ini).eq(["sub/a.stp", "b.stp"]));
         // The shapes of an assembly in XML are in other files.
         for files in [
             &[("a.stpx", &b"<?xml"[..])][..],

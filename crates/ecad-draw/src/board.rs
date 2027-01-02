@@ -136,7 +136,9 @@ pub fn board_drawing_with(board: &Board, options: &BoardOptions, fonts: &Fonts<'
     }
 
     // Under the holes, which open the plating where they cut the edge.
-    layers.extend(edge_plating::layer(board, &options.colors));
+    if let Some(plating) = edge_plating::layer(board, &options.colors, &layers) {
+        layers.push(plating);
+    }
 
     let mut holes = DrawLayer::new(
         HOLES_KEY,

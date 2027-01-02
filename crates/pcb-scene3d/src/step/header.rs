@@ -3,35 +3,27 @@
 //! Some libraries put the name of a part into the `FILE_NAME` of a finished file and lose a quote on the way. What is
 //! behind it then reads as text and the text as keywords, to the end of the file.
 
+use super::exchange;
+
 /// What takes the place of a `FILE_NAME` that cannot be read.
 const UNNAMED: &str = "FILE_NAME('','',(''),(''),'','',''";
 
 /// The file with a `FILE_NAME` without a name in place of one that lacks a quote, on as many lines. `None` for a file
 /// with a sound header, and for one that this does not help.
 pub(super) fn mended(file: &str) -> Option<String> {
-    let header = file.get(..header_end(file)?)?;
+    let header = file.get(..exchange::header_end(file)?)?;
     if has_all_quotes(header) {
         return None;
     }
-    let start = header.find("FILE_NAME")?;
+    let start = exchange::broken_name(file, header)?;
     let end = start + header.get(start..)?.find(");")?;
     let lines = header.get(start..end)?.matches('\n').count();
     let (before, behind) = (header.get(..start)?, header.get(end..)?);
-    if !has_all_quotes(before) || !has_all_quotes(behind) {
+    if !has_all_quotes(behind) {
         return None;
     }
     let breaks = "\n".repeat(lines);
     Some([before, UNNAMED, &breaks, file.get(end..)?].concat())
-}
-
-/// Where the header ends, whatever its quotes say: at the first `ENDSEC;` that the word `DATA` follows.
-fn header_end(file: &str) -> Option<usize> {
-    let mut ends = file.match_indices("ENDSEC;");
-    let (at, _) = ends.find(|(at, word)| {
-        let next = file.get(at + word.len()..).unwrap_or_default();
-        next.trim_start().starts_with("DATA")
-    })?;
-    Some(at)
 }
 
 /// Whether each string that starts has an end. Quotes in comments do not count.
@@ -80,11 +72,26 @@ mod tests {
         assert!(mended.ends_with(REST), "{mended}");
     }
 
+    /// PV-MOD-3.18: the repair replaces only the record, even when the description mentions it.
+    #[test]
+    fn quoted_and_commented_names_stay_in_the_header() {
+        let sample = |name: &str| {
+            file(name)
+                .replace("(''),'2;1'", "('FILE_NAME'),'2;1'")
+                .replace("the maker's", "the maker's FILE_NAME")
+                .replace("\nDATA;", "\n/* section */ DATA;")
+        };
+        let broken = sample("FILE_NAME(a','',(''),(''),'','','');");
+        let expected = sample(&format!("{UNNAMED});"));
+        assert_eq!(mended(&broken), Some(expected));
+    }
+
     #[test]
     fn other_files_stay_as_they_are() {
         for name in [
             "FILE_NAME('the maker''s','',(''),(''),'','','');",
             "FILE_NAME('a/b /* c','',(''),(''),'','','');",
+            "FILE_NAME('a);ENDSEC;DATA; b','',(''),(''),'','','');",
             "FILE_NAME('',",
             "",
         ] {

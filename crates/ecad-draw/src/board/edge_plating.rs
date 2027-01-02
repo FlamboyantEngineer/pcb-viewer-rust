@@ -21,8 +21,11 @@ const CHORD: f64 = 5_000.0;
 /// How far inside the edge copper is looked for, millimetres: more than a tool rounds the edge of a zone by, and less
 /// than any clearance from the edge.
 const INSET: f64 = 0.05;
-/// Largest distance between two places where copper is looked for, millimetres.
+/// Usual maximum distance between places where copper is looked for, millimetres.
 const STEP: f64 = 0.25;
+/// Budget for probes along a contour, besides one per chord. Even an implausibly long
+/// board must not turn a few coordinates into trillions of point tests.
+const PROBES: f64 = 1_000_000.0;
 /// How well the end of a plated part is found, millimetres.
 const PRECISION: f64 = 0.001;
 /// Shortest plated part that copper at the edge stands for, millimetres. Shorter ones are ends of tracks.
@@ -58,6 +61,10 @@ pub struct EdgePlating<'a> {
 ///
 /// That is an estimate for pictures. [`Board::plated_edges`] keeps only what a source states.
 pub fn edge_plating(board: &Board) -> EdgePlating<'_> {
+    resolve(board, None)
+}
+
+fn resolve<'a>(board: &'a Board, layers: Option<&[DrawLayer]>) -> EdgePlating<'a> {
     let stated = EdgePlating {
         edges: Cow::Borrowed(&board.plated_edges),
         place: PlatingPlace::Stated,
@@ -65,7 +72,12 @@ pub fn edge_plating(board: &Board) -> EdgePlating<'_> {
     if !board.build.edge_plating || !board.plated_edges.is_empty() || board.outlines.is_empty() {
         return stated;
     }
-    let found = copper_at_edges(board);
+    // A board drawing already has the clipped artwork. A standalone estimate
+    // (for instance, in 3D) needs just the two outer layers.
+    let found = match layers {
+        Some(layers) => copper_at_edges(board, layers),
+        None => copper_at_edges(board, &outer_layers(board)),
+    };
     if !found.is_empty() {
         return EdgePlating {
             edges: Cow::Owned(found),
@@ -107,22 +119,9 @@ fn narrow(p: Xy) -> Pt {
     p.map(|v| v as f32)
 }
 
-/// The parts of all contours that copper of one net reaches on both sides.
-fn copper_at_edges(board: &Board) -> Vec<PlatedEdge> {
-    let outlines = board.outlines.iter().enumerate();
-    let cutouts = board.cutouts.iter().enumerate();
-    let contours: Vec<_> = outlines
-        .map(|(i, c)| (EdgeContour::Outline(i), corners(c)))
-        .chain(cutouts.map(|(i, c)| (EdgeContour::Cutout(i), corners(c))))
-        .filter(|(_, ring)| ring.len() > 2)
-        .collect();
-    let edges: Vec<Bounds> = contours
-        .iter()
-        .flat_map(|(_, ring)| ring.iter().zip(ring.iter().cycle().skip(1)))
-        .map(|(a, b)| Bounds::of([narrow(*a), narrow(*b)]).expand(2.0 * INSET as f32))
-        .collect();
+fn outer_layers(board: &Board) -> [DrawLayer; 2] {
     let (area, by_layer) = (board_area(board), ByLayer::new(board));
-    let sides = [Side::Top, Side::Bottom].map(|side| {
+    [Side::Top, Side::Bottom].map(|side| {
         let layer = Layer::outer_copper(side);
         let color = BoardColors::kicad().layer(board, layer, side);
         let mut drawn = DrawLayer::new(layer.key(), "", kind_of(layer), color, true);
@@ -136,11 +135,36 @@ fn copper_at_edges(board: &Board) -> Vec<PlatedEdge> {
             &Fonts::default(),
         );
         regions::clip(board, layer, &mut drawn);
-        let items = drawn.items.into_iter();
+        drawn
+    })
+}
+
+/// The parts of all contours that copper of one net reaches on both sides.
+fn copper_at_edges(board: &Board, layers: &[DrawLayer]) -> Vec<PlatedEdge> {
+    let outlines = board.outlines.iter().enumerate();
+    let cutouts = board.cutouts.iter().enumerate();
+    let contours: Vec<_> = outlines
+        .map(|(i, c)| (EdgeContour::Outline(i), corners(c)))
+        .chain(cutouts.map(|(i, c)| (EdgeContour::Cutout(i), corners(c))))
+        .filter(|(_, ring)| ring.len() > 2)
+        .collect();
+    let edges: Vec<Bounds> = contours
+        .iter()
+        .flat_map(|(_, ring)| ring.iter().zip(ring.iter().cycle().skip(1)))
+        .map(|(a, b)| Bounds::of([narrow(*a), narrow(*b)]).expand(2.0 * INSET as f32))
+        .collect();
+    let sides = [Layer::TOP_COPPER, Layer::BOTTOM_COPPER].map(|layer| {
+        let drawn = layers.iter().find(|l| l.layer == Some(layer));
+        let items = drawn.into_iter().flat_map(|l| &l.items);
         let near = |bounds: &Bounds| edges.iter().any(|e| e.intersects(bounds));
-        let copper = items.filter(is_run_of_copper).map(|i| (i.bounds(), i));
+        let copper = items
+            .filter(|i| is_run_of_copper(i))
+            .map(|i| (i.bounds(), i));
         Foil(copper.filter(|(bounds, _)| near(bounds)).collect())
     });
+    if sides.iter().any(|foil| foil.0.is_empty()) {
+        return Vec::new();
+    }
     contours
         .iter()
         .flat_map(|(contour, ring)| Walk::new(*contour, ring, &sides).parts())
@@ -160,9 +184,9 @@ fn is_run_of_copper(item: &Item) -> bool {
 struct Copper(Option<NetId>);
 
 /// The copper of an outer layer near the edges.
-struct Foil(Vec<(Bounds, Item)>);
+struct Foil<'a>(Vec<(Bounds, &'a Item)>);
 
-impl Foil {
+impl Foil<'_> {
     fn copper_at(&self, p: Pt) -> Option<Copper> {
         let mut hit = (self.0.iter().rev())
             .filter(|(bounds, item)| bounds.contains(p) && item_hit(item, p, 0.0));
@@ -179,11 +203,11 @@ struct Walk<'a> {
     reached: Vec<f64>,
     /// 1 when the board is to the left of the way, -1 when it is to the right.
     inside: f64,
-    sides: &'a [Foil; 2],
+    sides: &'a [Foil<'a>; 2],
 }
 
 impl<'a> Walk<'a> {
-    fn new(contour: EdgeContour, ring: &'a [Xy], sides: &'a [Foil; 2]) -> Self {
+    fn new(contour: EdgeContour, ring: &'a [Xy], sides: &'a [Foil<'a>; 2]) -> Self {
         let mut reached = vec![0.0];
         let mut way = 0.0;
         for (a, b) in ring.iter().zip(ring.iter().cycle().skip(1)) {
@@ -227,10 +251,12 @@ impl<'a> Walk<'a> {
     }
 
     /// Where what is found changes between two places with different copper.
-    fn change(&self, mut from: f64, mut to: f64) -> f64 {
-        let start = self.found(from);
+    fn change(&self, mut from: f64, mut to: f64, start: Option<Copper>) -> f64 {
         while to - from > PRECISION {
             let middle = from.midpoint(to);
+            if middle <= from || middle >= to {
+                break;
+            }
             if self.found(middle) == start {
                 from = middle;
             } else {
@@ -241,25 +267,30 @@ impl<'a> Walk<'a> {
     }
 
     fn parts(&self) -> Vec<PlatedEdge> {
-        let mut places = Vec::new();
-        for &[from, to] in self.reached.array_windows::<2>() {
-            let count = ((to - from) / STEP).ceil().max(1.0);
-            let step = (to - from) / count;
-            places.extend((0..count as usize).map(|k| from + (k as f64 + 0.5) * step));
+        let length = self.length();
+        if length < SHORTEST {
+            return Vec::new();
         }
-        let found: Vec<Option<Copper>> = places.iter().map(|&way| self.found(way)).collect();
-        let count = places.len();
+        let spacing = STEP.max(length / PROBES);
+        let places = self.reached.array_windows::<2>().flat_map(|&[from, to]| {
+            let count = ((to - from) / spacing).ceil().max(1.0);
+            let step = (to - from) / count;
+            (0..count as usize).map(move |k| from + (k as f64 + 0.5) * step)
+        });
+        let mut probes = places.map(|way| (way, self.found(way)));
+        let Some((first, copper)) = probes.next() else {
+            return Vec::new();
+        };
         // Each change, with what follows it. The last one before the start goes on over the start.
-        let changes: Vec<(f64, Option<Copper>)> = (0..count)
-            .filter(|&k| found[k] != found[(k + 1) % count])
-            .map(|k| {
-                let next = (k + 1) % count;
-                let over = if next == 0 { self.length() } else { 0.0 };
-                (self.change(places[k], places[next] + over), found[next])
-            })
-            .collect();
+        let mut changes = Vec::new();
+        let mut previous = (first, copper);
+        for (way, next) in probes.chain([(first + length, copper)]) {
+            if previous.1 != next {
+                changes.push((self.change(previous.0, way, previous.1), next));
+            }
+            previous = (way, next);
+        }
         if changes.is_empty() {
-            let copper = found.first().copied().flatten();
             return copper
                 .map(|copper| plated(self.contour, None, copper.0))
                 .into_iter()
@@ -268,7 +299,7 @@ impl<'a> Walk<'a> {
         let after = changes.iter().cycle().skip(1);
         let parts = changes.iter().zip(after).filter_map(|(from, to)| {
             let Copper(net) = from.1?;
-            let size = (to.0 - from.0).rem_euclid(self.length());
+            let size = (to.0 - from.0).rem_euclid(length);
             let ends = [from.0, to.0].map(|way| {
                 let [x, y] = self.at(way).0;
                 Point::new((x * 1e6).round() as Coord, (y * 1e6).round() as Coord)
@@ -280,8 +311,12 @@ impl<'a> Walk<'a> {
 }
 
 /// The plated edges of `board` as lines along its contours, `None` without one that has a place.
-pub(super) fn layer(board: &Board, colors: &BoardColors) -> Option<DrawLayer> {
-    let plating = edge_plating(board);
+pub(super) fn layer(
+    board: &Board,
+    colors: &BoardColors,
+    layers: &[DrawLayer],
+) -> Option<DrawLayer> {
+    let plating = resolve(board, Some(layers));
     let name = match plating.place {
         PlatingPlace::Stated => "Edge plating",
         PlatingPlace::CopperAtEdge | PlatingPlace::Outline => "Edge plating (estimated)",
@@ -299,10 +334,7 @@ pub(super) fn layer(board: &Board, colors: &BoardColors) -> Option<DrawLayer> {
 }
 
 fn line(board: &Board, edge: &PlatedEdge) -> Option<Item> {
-    let contour = match edge.contour {
-        EdgeContour::Outline(i) => board.outlines.get(i),
-        EdgeContour::Cutout(i) => board.cutouts.get(i),
-    }?;
+    let contour = edge.contour.get(board)?;
     let ring = corners(contour);
     let path = match edge.part {
         None if ring.len() > 2 => ring,

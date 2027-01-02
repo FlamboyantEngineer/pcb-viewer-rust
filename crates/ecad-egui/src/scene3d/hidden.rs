@@ -30,8 +30,7 @@ struct Slab<'a> {
 /// What is hidden of an instance, in the frame of its board.
 struct Hidden<'a> {
     frame: &'a [f32; 16],
-    low: f32,
-    high: f32,
+    bounds: ([f32; 3], [f32; 3]),
     /// Whether what is above, and what is below the board, has no pixel but for its thickness. That is at most the
     /// number, in millimetres.
     far: [Option<f32>; 2],
@@ -46,16 +45,20 @@ fn is_same(a: &[f32; 16], b: &[f32; 16]) -> bool {
 const SLIVER: f64 = 0.5;
 
 impl Hidden<'_> {
-    /// Whether a layer of the board has no pixel to be seen. `range` is where it is along the height.
-    fn has(&self, mesh: &CpuMesh, [from, to]: [f32; 2]) -> bool {
-        if !is_same(&mesh.transform, self.frame) {
+    /// A layer that reaches past the board can show even when seen straight from above.
+    fn has(&self, mesh: &CpuMesh, (from, to): ([f32; 3], [f32; 3])) -> bool {
+        let (low, high) = self.bounds;
+        if !is_same(&mesh.transform, self.frame)
+            || (0..2).any(|k| from[k] < low[k] || to[k] > high[k])
+        {
             return false;
         }
-        let is_inside = from > self.low + ONE_HEIGHT && to < self.high - ONE_HEIGHT;
+        let (from, to, low, high) = (from[2], to[2], low[2], high[2]);
+        let is_inside = from > low + ONE_HEIGHT && to < high - ONE_HEIGHT;
         let [above, below] = self.far;
         is_inside
-            || above.is_some_and(|room| from >= self.high - ONE_HEIGHT && to - self.high <= room)
-            || below.is_some_and(|room| to <= self.low + ONE_HEIGHT && self.low - from <= room)
+            || above.is_some_and(|room| from >= high - ONE_HEIGHT && to - high <= room)
+            || below.is_some_and(|room| to <= low + ONE_HEIGHT && low - from <= room)
     }
 }
 
@@ -109,8 +112,7 @@ impl<'a> Slab<'a> {
         let room = self.sliver(eye, own, &corners).map(|room| room as f32);
         Some(Hidden {
             frame: &self.first.transform,
-            low,
-            high,
+            bounds: ([from[0], from[1], low], [to[0], to[1], high]),
             far: [room.filter(|_| down), room.filter(|_| up)],
         })
     }
@@ -187,10 +189,7 @@ pub(super) fn leave_out(frame: &Frame<'_>, draws: &mut Vec<Draw<'_>>, boxes: &mu
         let by = hidden
             .get(&mesh.id.instance)
             .filter(|_| is_layer && !draw.is_cap);
-        !by.is_some_and(|by| {
-            let (low, high) = boxes.of(mesh);
-            by.has(mesh, [low[2], high[2]])
-        })
+        !by.is_some_and(|by| by.has(mesh, boxes.of(mesh)))
     });
 }
 
@@ -271,6 +270,24 @@ mod tests {
         view.camera.pitch = 60.0;
         let all = ["barrels", "bottom", "laminate", "part", "top"];
         assert_eq!(drawn_from(&mut view, Some(5.0)), all);
+    }
+
+    /// PV-V3D-4.19
+    #[test]
+    fn layers_overhanging_the_board_remain_visible() {
+        let mut scene = board();
+        // Both internal and far-side copper protrude beyond the laminate.
+        for (mesh, axis) in scene.meshes[2..4].iter_mut().zip([0, 1]) {
+            for vertex in Arc::make_mut(&mut mesh.vertices).as_chunks_mut::<6>().0 {
+                vertex[axis] += 5.0;
+            }
+        }
+        let mut view = Scene3dView::new(Arc::new(scene));
+        view.camera.pitch = 60.0;
+        assert_eq!(
+            drawn(&mut view),
+            ["barrels", "bottom", "inner", "laminate", "part", "top"]
+        );
     }
 
     /// PV-V3D-4.19

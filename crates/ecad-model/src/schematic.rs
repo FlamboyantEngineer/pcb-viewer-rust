@@ -1144,6 +1144,81 @@ pub struct SchGraphic {
     pub fill: Fill,
 }
 
+/// The `key=value` pairs of a simulation field, such as KiCad's `Sim.Pins` or `Sim.Params`.
+/// Both sides may be quoted. Spaces around the separator are optional. Skip standalone words.
+pub fn simulation_pairs(text: &str) -> Vec<(String, String)> {
+    let mut out = Vec::new();
+    let mut input = text.trim_start();
+    while !input.is_empty() {
+        let (key, value, rest) = simulation_entry(input);
+        if let Some(value) = value {
+            out.push((key, value));
+        }
+        input = rest;
+    }
+    out
+}
+
+/// Read one simulation field entry and return the remaining text without leading spaces.
+/// Unlike the list reader, this also returns standalone words, so edits can preserve them.
+pub fn simulation_entry(input: &str) -> (String, Option<String>, &str) {
+    let (key, rest) = simulation_word(input.trim_start(), true);
+    let rest = rest.trim_start();
+    let Some(after) = rest.strip_prefix('=') else {
+        return (key, None, rest);
+    };
+    let input = after.trim_start();
+    // In "a= b = 2" the next assignment begins after the space. Keep a's empty value.
+    let spaced = after.len() != input.len();
+    let (value, rest) = simulation_word(input, spaced);
+    let rest = rest.trim_start();
+    if spaced && rest.starts_with('=') {
+        (key, Some(String::new()), input)
+    } else {
+        (key, Some(value), rest)
+    }
+}
+
+fn simulation_word(input: &str, stop_at_equals: bool) -> (String, &str) {
+    let mut word = String::new();
+    let mut quoted = false;
+    let mut chars = input.char_indices().peekable();
+    while let Some((i, ch)) = chars.next() {
+        match ch {
+            '\\' if quoted && chars.next_if(|&(_, c)| c == '"').is_some() => word.push('"'),
+            '"' => quoted = !quoted,
+            _ if !quoted && (ch.is_whitespace() || (stop_at_equals && ch == '=')) => {
+                return (word, &input[i..]);
+            }
+            _ => word.push(ch),
+        }
+    }
+    (word, "")
+}
+
+/// Append a key or value for a simulation field, quoting it as needed or when required by the device.
+pub fn write_simulation_word(out: &mut String, text: &str, force_quotes: bool) {
+    if force_quotes
+        || text.is_empty()
+        || text.contains(['"', '='])
+        || text.contains(char::is_whitespace)
+    {
+        out.push('"');
+        // A final backslash inside the quotes would escape the closing quote.
+        let quoted = text.trim_end_matches('\\');
+        for ch in quoted.chars() {
+            if ch == '"' {
+                out.push('\\');
+            }
+            out.push(ch);
+        }
+        out.push('"');
+        out.push_str(&text[quoted.len()..]);
+    } else {
+        out.push_str(text);
+    }
+}
+
 /// The SPICE model of a symbol.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 #[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
@@ -2172,6 +2247,13 @@ impl SchImage {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn simulation_fields_keep_quoted_pin_numbers_and_node_names() {
+        let pairs = simulation_pairs(r#""1=2"  = "out \"A\""  ignore  "A B"=IN 3= 4 = VCC"#);
+        let expected = [("1=2", "out \"A\""), ("A B", "IN"), ("3", ""), ("4", "VCC")];
+        assert_eq!(pairs, expected.map(|(k, v)| (k.to_owned(), v.to_owned())));
+    }
 
     #[test]
     fn compile_masks_cover_points_inside_their_region() {

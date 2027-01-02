@@ -244,6 +244,7 @@ fn clearances_leave_out_the_pairs_within_an_instance() -> Result<(), Failure> {
         return Err(format!("{} meshes", assembly.meshes.len()).into());
     };
     assert!(Arc::ptr_eq(&first.vertices, &second.vertices));
+    assert!(Arc::ptr_eq(&first.indices, &second.indices));
     let found = clearances(&assembly, Settings::default(), &|_| true)?;
     assert_eq!(found.bodies.len(), 2);
     assert_eq!((found.report.pairs.len(), found.report.left_out), (0, 1));

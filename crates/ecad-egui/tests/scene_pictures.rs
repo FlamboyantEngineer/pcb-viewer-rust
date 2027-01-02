@@ -929,6 +929,15 @@ fn layers_on_the_gpu_look_the_same_when_they_are_kept_and_as_on_the_cpu() {
                     view.show(ui, &ecad_egui::Highlight::default(), &[]);
                 })
             };
+            if is_gpu {
+                view.restore_camera(ecad_egui::Camera2d {
+                    center: [1e6; 2],
+                    ..ecad_egui::Camera2d::default()
+                });
+                show(&mut view);
+                assert!(view.gpu(), "an empty viewport is not a driver failure");
+                view.fit();
+            }
             show(&mut view);
             view.camera.scale *= zoom;
             view.camera.center[0] += 10.0 * (zoom - 1.0);

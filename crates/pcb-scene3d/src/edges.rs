@@ -1,7 +1,7 @@
 //! Copper plated on the routed edges of a board ([`ecad_model::board::PlatedEdge`]): where a
 //! part of a contour lies on the real edge, and the area its plating takes.
 
-use ecad_model::board::{EdgeContour, NetId, PlatedEdge};
+use ecad_model::board::{NetId, PlatedEdge};
 use ecad_model::layer::LayerSpan;
 use ecad_model::outline::DEFAULT_TOLERANCE;
 use ecad_model::plane2d::{PartError, distance, ring_part};
@@ -199,10 +199,7 @@ impl Builder<'_> {
         plated: &PlatedEdge,
         area: &Region,
     ) -> Result<(Band, f64), EdgeProblem> {
-        let contour = match plated.contour {
-            EdgeContour::Outline(i) => self.board.outlines.get(i),
-            EdgeContour::Cutout(i) => self.board.cutouts.get(i),
-        };
+        let contour = plated.contour.get(self.board);
         let ring = contour.map(|c| self.ring(c)).unwrap_or_default();
         if ring.len() < 3 {
             return Err(EdgeProblem::NoContour);

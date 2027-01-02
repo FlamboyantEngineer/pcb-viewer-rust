@@ -552,13 +552,14 @@ fn the_index_links_what_is_drawn_to_parts_and_nets() {
     assert_eq!(index.shown_net(3), Some("SHIELD"));
     assert_eq!(index.shown_net(9), None);
     for name in [wired, "Net-(R2-Pad1)"] {
-        assert_eq!(index.board_nets(name), [0]);
+        assert_eq!(index.board_net_ids(name), [0]);
         assert_eq!(
             index.schematic_net(name).map(|i| &project.nets[i].name[..]),
             Some(wired)
         );
     }
-    assert_eq!(index.board_nets("SHIELD"), [3]);
+    assert_eq!(index.board_net_ids("SHIELD"), [3]);
+    assert_eq!(index.board_net_ids("MISSING"), [] as [usize; 0]);
     assert_eq!(index.schematic_net("SHIELD"), None);
     assert_eq!(index.net_rows().to_vec(), project.net_rows());
 

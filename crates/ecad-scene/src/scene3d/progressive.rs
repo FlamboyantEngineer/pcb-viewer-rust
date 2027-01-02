@@ -1,6 +1,6 @@
 //! Incremental model loading shares immutable geometry across placements and updates.
 
-use super::{Buffers, CpuMesh, PreparedModel, Scene3dData, Surface, m32, next_generation};
+use super::{CpuMesh, PreparedModel, Scene3dData, Surface, m32, next_generation};
 use ecad_model::Board;
 use ecad_model::board::Model3d;
 use pcb_scene3d::SceneLayer;
@@ -8,7 +8,8 @@ use pcb_scene3d::loaders::{ModelError, ModelKey, ModelLoader};
 use pcb_scene3d::math::{IDENTITY, mul};
 use pcb_scene3d::mesh::Mesh;
 use pcb_scene3d::{ComponentNode, Material, Scene};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
+use std::hash::{Hash, Hasher};
 use std::sync::Arc;
 
 /// The scene so far, how many components are complete, and of how many.
@@ -34,14 +35,48 @@ pub struct Progress {
 /// The bodies made for components, by their vertices and triangles. Parts of one size have the same box, and share its
 /// buffers as placements of a model do: thousands of them are then drawn at once.
 #[derive(Default)]
-struct Shapes(HashMap<(Vec<u32>, Vec<u32>), Buffers>);
+struct Shapes(HashSet<Shape>);
+
+/// Keep the buffers themselves as the key. Bitwise comparison preserves signed zero and NaN payloads.
+struct Shape {
+    vertices: Arc<[f32]>,
+    indices: Arc<[u32]>,
+}
+
+impl Shape {
+    fn bits(&self) -> impl Iterator<Item = u32> {
+        self.vertices.iter().map(|v| v.to_bits())
+    }
+}
+
+impl PartialEq for Shape {
+    fn eq(&self, other: &Self) -> bool {
+        self.indices == other.indices && self.bits().eq(other.bits())
+    }
+}
+
+impl Eq for Shape {}
+
+impl Hash for Shape {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        self.indices.hash(state);
+        self.vertices.len().hash(state);
+        for bits in self.bits() {
+            bits.hash(state);
+        }
+    }
+}
 
 impl Shapes {
     fn share(&mut self, mesh: &mut CpuMesh) {
-        let places = mesh.vertices.iter().map(|v| v.to_bits()).collect();
-        let key = (places, mesh.indices.to_vec());
-        let known = self.0.entry(key).or_insert_with(|| mesh.buffers());
-        (mesh.vertices, mesh.indices) = known.clone();
+        let (vertices, indices) = mesh.buffers();
+        let shape = Shape { vertices, indices };
+        if let Some(known) = self.0.get(&shape) {
+            mesh.vertices = Arc::clone(&known.vertices);
+            mesh.indices = Arc::clone(&known.indices);
+        } else {
+            self.0.insert(shape);
+        }
     }
 }
 

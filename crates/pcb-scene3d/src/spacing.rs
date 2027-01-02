@@ -57,7 +57,7 @@ use ecad_model::Board;
 use ecad_model::board::NetId;
 use ecad_model::layer::{Layer, Side};
 use ecad_model::plane::lacks_fill;
-use ecad_model::plane2d::{distance, ring_contains};
+use ecad_model::plane2d::{along, distance, less, ring_contains};
 use i_overlay::core::overlay_rule::OverlayRule;
 
 use crate::analysis::solids::{
@@ -643,6 +643,15 @@ impl<'a> SpacingFinder<'a> {
         made
     }
 
+    fn band_range(&self, band: &Band) -> Option<(usize, usize)> {
+        slab_range(
+            band.span,
+            &self.section.stack,
+            &self.slabs,
+            is_through(band.span),
+        )
+    }
+
     fn copper_of(&self, b: &Builder<'_>, net: NetId) -> Copper {
         #[cfg(test)]
         MADE.set(MADE.get() + 1);
@@ -666,8 +675,7 @@ impl<'a> SpacingFinder<'a> {
             }
         }
         for band in self.bands.iter().filter(|b| b.net == Some(net)) {
-            let is_all = is_through(band.span);
-            if let Some(range) = slab_range(band.span, stack, &self.slabs, is_all) {
+            if let Some(range) = self.band_range(band) {
                 pillars.push((range, band.region.clone()));
             }
         }
@@ -1401,53 +1409,56 @@ impl<'a> SpacingFinder<'a> {
     fn crossed(&self, b: &Builder<'_>, path: &SpacingPath, nets: &[NetId]) -> Vec<Option<NetId>> {
         let is_other = |net: Option<NetId>| !net.is_some_and(|n| nets.contains(&n));
         let mut found = BTreeSet::new();
-        let points: Vec<(Xy, f64)> = path
+        let mut points: Vec<(Xy, f64)> = path
             .points
             .iter()
             .map(|p| ([p[0] - self.origin[0], p[1] - self.origin[1]], p[2]))
             .collect();
+        // Touching nets have a single point, which can itself be on other copper.
+        if let [point] = &points[..] {
+            points.push(*point);
+        }
         for side in 0..2 {
-            let on_face = |z: f64| (z - self.heights[side]).abs() <= SAME_LINE;
-            let legs: Vec<[Xy; 2]> = points
-                .array_windows()
-                .filter(|[p, q]| on_face(p.1) && on_face(q.1))
-                .map(|[p, q]| [p.0, q.0])
-                .collect();
             let layer = self.outer_layer(side);
-            let foil = self.section.stack.iter().find(|f| Some(f.layer) == layer);
-            let Some(foil) = foil.filter(|_| !legs.is_empty()) else {
+            let Some(foil) = self.section.stack.iter().find(|f| Some(f.layer) == layer) else {
                 continue;
             };
-            let limits = bounds(&legs.iter().map(|l| l.to_vec()).collect::<Vec<_>>());
+            let z = self.heights[side];
+            let (way, starts) = projected(&points, z, z);
+            let Some(([x0, y0, _], [x1, y1, _])) = way.bounds() else {
+                continue;
+            };
             // Two lines that cross are some rounding apart.
-            let limits = limits.map(|[x0, y0, x1, y1]| {
-                [
-                    x0 - SAME_LINE,
-                    y0 - SAME_LINE,
-                    x1 + SAME_LINE,
-                    y1 + SAME_LINE,
-                ]
-            });
-            let way = Soup::new(legs.iter().map(|&[p, q]| [flat(p), flat(q), flat(q)]));
+            let limits = [
+                x0 - SAME_LINE,
+                y0 - SAME_LINE,
+                x1 + SAME_LINE,
+                y1 + SAME_LINE,
+            ];
             for ((_, net), origins) in by_net(self.board, foil, is_other) {
                 if found.contains(&net) {
                     continue;
                 }
                 let is_under = |origin: &Origin| {
-                    let near = self.reach_of(b, *origin);
-                    if near.zip(limits).is_none_or(|(a, b)| !overlaps(&a, &b)) {
-                        return false;
-                    }
-                    let area = area_of(b, foil, *origin);
-                    let edges = edges(area.iter().flatten());
-                    way.nearest_in(&edges, SAME_LINE).is_some()
-                        || legs
-                            .iter()
-                            .any(|[p, _]| area.iter().any(|shape| Rings::of(shape).contain(*p)))
+                    self.reach_of(b, *origin)
+                        .is_some_and(|a| overlaps(&a, &limits))
+                        && runs_over(&way, &starts, &area_of(b, foil, *origin))
                 };
                 if origins.iter().any(is_under) {
                     found.insert(net);
                 }
+            }
+        }
+        for band in &self.bands {
+            if !is_other(band.net) || found.contains(&band.net) {
+                continue;
+            }
+            let Some((first, last)) = self.band_range(band) else {
+                continue;
+            };
+            let (way, starts) = projected(&points, self.slabs[last].bottom, self.slabs[first].top);
+            if !way.is_empty() && runs_over(&way, &starts, &band.region) {
+                found.insert(band.net);
             }
         }
         // The wall that it goes down may be that of a plated hole.
@@ -1491,6 +1502,34 @@ impl<'a> SpacingFinder<'a> {
         let pen = pen.max(0) as f64 / 1e6;
         Some([x0 - pen, y0 - pen, x1 + pen, y1 + pen])
     }
+}
+
+/// A slanted way can cross an edge above or below its plating. Keep only the part of each leg
+/// between the two heights before looking down on it.
+fn projected(points: &[(Xy, f64)], low: f64, high: f64) -> (Soup, Vec<Xy>) {
+    let mut starts = Vec::new();
+    let legs = points.array_windows().filter_map(|&[p, q]| {
+        let ((a, z), (b, h)) = if p.1 <= q.1 { (p, q) } else { (q, p) };
+        if h < low - SAME_LINE || z > high + SAME_LINE {
+            return None;
+        }
+        let at = |height: f64| along(a, less(b, a), (height.clamp(z, h) - z) / (h - z));
+        let start = if z < low - SAME_LINE { at(low) } else { a };
+        let end = if h > high + SAME_LINE { at(high) } else { b };
+        starts.push(start);
+        Some([flat(start), flat(end), flat(end)])
+    });
+    (Soup::new(legs), starts)
+}
+
+/// A leg wholly inside a shape meets none of its edges.
+fn runs_over(way: &Soup, starts: &[Xy], area: &Region) -> bool {
+    way.nearest_in(&edges(area.iter().flatten()), SAME_LINE)
+        .is_some()
+        || area.iter().any(|shape| {
+            let rings = Rings::of(shape);
+            starts.iter().any(|&p| rings.contain(p))
+        })
 }
 
 /// The parts that `filled` has more than `area`. Rounding and the chords of an arc leave thinner ones beside the walls of wide

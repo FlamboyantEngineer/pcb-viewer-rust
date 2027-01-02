@@ -267,11 +267,16 @@ impl DesignIndex {
     ///
     /// A board that is behind can have a net of this name that belongs to another schematic net. That one is not in the
     /// list. Neither is a board net that keeps the name of another schematic net, although a pad of this net is on it.
-    pub fn board_nets(&self, name: &str) -> Vec<NetId> {
+    pub fn board_net_ids(&self, name: &str) -> &[NetId] {
         let Some(net) = self.schematic_net(name) else {
-            return self.board_nets.get(name).copied().into_iter().collect();
+            return self.board_nets.get(name).map_or(&[], std::slice::from_ref);
         };
-        self.on_board.get(&net).cloned().unwrap_or_default()
+        self.on_board.get(&net).map_or(&[], Vec::as_slice)
+    }
+
+    /// An owned copy of [`Self::board_net_ids`].
+    pub fn board_nets(&self, name: &str) -> Vec<NetId> {
+        self.board_net_ids(name).to_vec()
     }
 
     /// The part and the net of an object of the board. A footprint hole identifies its part,

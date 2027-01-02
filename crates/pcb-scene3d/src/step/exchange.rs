@@ -163,6 +163,35 @@ struct Reader<'a> {
     open: Vec<Parameter<'a>>,
 }
 
+/// Where `FILE_NAME` starts, ignoring mentions in the description and comments. The apparent end of a
+/// damaged header can itself be part of a sound name, so check the arguments in the original text.
+pub(super) fn broken_name(file: &str, header: &str) -> Option<usize> {
+    let mut reader = Reader::new(header, 0);
+    let word = b"FILE_NAME";
+    reader.through(word)?;
+    let mut name = Reader::new(file, reader.at);
+    if name.peek()? != b'(' || name.list(MAX_NESTING).is_some() {
+        return None;
+    }
+    reader.at.checked_sub(word.len())
+}
+
+/// Where the header ends even if a quote is missing. Skip comments before the next word only once.
+pub(super) fn header_end(file: &str) -> Option<usize> {
+    let mut reader = Reader::new(file, 0);
+    let end = "ENDSEC;";
+    loop {
+        let at = reader.at + file.get(reader.at..)?.find(end)?;
+        reader.at = at + end.len();
+        if reader.peek()? == b'D'
+            && reader.run(is_word) == b"DATA"
+            && matches!(reader.peek()?, b';' | b'(')
+        {
+            return Some(at);
+        }
+    }
+}
+
 /// The arguments of `FILE_SCHEMA`, ignoring mentions inside comments and quoted file names.
 pub(super) struct Schema {
     pub span: std::ops::Range<usize>,

@@ -278,18 +278,16 @@ impl Batch {
         if shells.len() > 1 {
             let counts: Vec<_> = shells.iter().map(|s| Counts::of(&s.shell)).collect();
             let tol = shells[0].tol;
-            let whole = joined(shells.into_iter().map(|s| (s.shell, s.sizes)));
-            let meshed = guarded(&whole.0, tol);
-            if let Some(mut meshed) = meshed {
-                finish(&whole.0, tol, &mut meshed);
+            let (whole, sizes) = joined(shells.into_iter().map(|s| (s.shell, s.sizes)));
+            if let Some(mut meshed) = guarded(&whole, tol) {
+                finish(&whole, tol, &mut meshed);
                 return Ok(parted(meshed, &counts).map(Some).collect());
             }
             // Which shell it was is not known: mesh each alone.
-            let (whole, mut sizes) = whole;
+            let mut sizes = sizes.into_iter();
             shells = parted(whole, &counts)
                 .map(|shell| {
-                    let rest = sizes.split_off(shell.faces.len());
-                    let sizes = std::mem::replace(&mut sizes, rest);
+                    let sizes = sizes.by_ref().take(shell.faces.len()).collect();
                     Measured { shell, tol, sizes }
                 })
                 .collect();

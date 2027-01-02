@@ -3,7 +3,7 @@
 use super::Measurements;
 use super::area::{Moments, Region, Xy};
 use super::holes::{Bore, Opening};
-use crate::board::{Board, EdgeContour, PlatedEdge, StackRegion};
+use crate::board::{Board, PlatedEdge, StackRegion};
 use crate::geometry::{Coord, Point, Polygon, Shape};
 use crate::layer::{Layer, LayerSpan, StackEntry, StackMaterial};
 use crate::outline::DEFAULT_TOLERANCE;
@@ -382,11 +382,7 @@ impl Measurements<'_> {
 /// The part of a contour that is plated, as a line. `None` when the board has no such contour, or its place on it is not
 /// to be found.
 pub(super) fn edge_path(measured: &Measurements<'_>, edge: &PlatedEdge) -> Option<Shape> {
-    let board = measured.source;
-    let contour = match edge.contour {
-        EdgeContour::Outline(i) => board.outlines.get(i),
-        EdgeContour::Cutout(i) => board.cutouts.get(i),
-    }?;
+    let contour = edge.contour.get(measured.source)?;
     let nanometres = |p: Point| [p.x as f64, p.y as f64];
     let ring = contour.flatten(measured.options.tolerance).into_iter();
     let ring: Vec<Xy> = ring.map(nanometres).collect();

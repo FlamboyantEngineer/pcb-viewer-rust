@@ -680,6 +680,17 @@ impl Memory {
     }
 }
 
+fn run_route_a(target: &mut impl Target<Error = String>, base: &Snapshot) -> ecad_edit::Report {
+    run(
+        target,
+        base,
+        vec![route_a()],
+        &Options::default(),
+        |_, _| Vec::new(),
+    )
+    .unwrap()
+}
+
 impl Target for Memory {
     type Error = String;
 
@@ -757,8 +768,7 @@ fn a_burst_that_the_tool_rejects_is_taken_back() {
             errors
         },
     };
-    let options = Options::default();
-    let report = run(&mut target, &base, vec![route_a()], &options, |_, _| vec![]).unwrap();
+    let report = run_route_a(&mut target, &base);
     assert!(report.taken_back && report.applied.is_empty());
     assert_eq!(report.new_errors, ["new"]);
     assert_eq!(target.now.content(), base.content());
@@ -780,8 +790,7 @@ fn a_burst_that_could_not_be_taken_back_is_reported_with_the_board() {
             made.then(|| "new".to_owned()).into_iter().collect()
         },
     };
-    let options = Options::default();
-    let report = run(&mut target, &base, vec![route_a()], &options, |_, _| vec![]).unwrap();
+    let report = run_route_a(&mut target, &base);
     assert!(!report.taken_back);
     assert_eq!(report.applied.len(), 1);
     assert_eq!(report.diagnostics[0].code, "edit.not-taken-back");
@@ -1575,6 +1584,17 @@ fn draw_outline(s: &mut Snapshot) {
 /// PV-EDIT-5.8: the slot of a part moves with it, which nobody else did. Another change of the edge is still named.
 #[test]
 fn a_part_takes_its_edge_along_and_another_edge_is_a_change() {
+    fn rotated(s: &mut Snapshot) {
+        s.board.graphics[..4].rotate_left(1);
+        draw_outline(s);
+    }
+
+    fn reordered(s: &mut Snapshot) {
+        s.board.graphics.swap(4, 5);
+        draw_outline(s);
+        s.board.plated_edges[0].contour = EdgeContour::Cutout(0);
+    }
+
     let edge = |shape, component| Graphic {
         component,
         ..Graphic::new(Layer::BoardOutline, shape, Stroke::default())
@@ -1661,12 +1681,56 @@ fn a_part_takes_its_edge_along_and_another_edge_is_a_change() {
 
     // A part without an edge, and an outline that the source has as an item of its own.
     let cut = |s: &mut Snapshot| s.board.cutouts.clear();
+    // The slot's drawing is still there. Losing the cut-out itself is a separate edit.
+    assert_eq!(after(&base, cut).0, [Area::Board]);
     let mut plain = base.clone();
     plain.board.graphics[drawing].component = None;
     assert_eq!(after(&plain, cut).0, [Area::Board]);
     let mut own = base.clone();
     own.board.outlines = vec![Contour::rect(at(-1.0, 0.0), at(20.0, 20.0))];
     assert_eq!(after(&own, cut).0, [Area::Board]);
+
+    // Moving the slot leaves the outer edge and its plating in place.
+    base.board.plated_edges.push(PlatedEdge {
+        contour: EdgeContour::Outline(0),
+        part: Some([at(1.0, 0.0), at(3.0, 0.0)]),
+        net: None,
+        span: LayerSpan::THROUGH,
+        thickness: None,
+    });
+    assert_eq!(after(&base, moved), (vec![], true));
+    let replated = |s: &mut Snapshot| {
+        draw_outline(s);
+        s.board.plated_edges[0].part = Some([at(1.0, 0.0), at(4.0, 0.0)]);
+    };
+    assert_eq!(after(&base, replated).0, [Area::Board]);
+
+    // A different starting side still describes the same plated outline.
+    assert_eq!(after(&base, rotated), (vec![], true));
+    assert_eq!(
+        after(&base, |s| {
+            rotated(s);
+            s.board.plated_edges[0].part = Some([at(1.0, 0.0), at(4.0, 0.0)]);
+        })
+        .0,
+        [Area::Board]
+    );
+
+    // The stationary slot changes index when the tool writes it before the moving one.
+    let fixed = Shape::Circle {
+        center: at(12.0, 10.0),
+        radius: mm(1.0),
+    };
+    base.board.graphics.push(edge(fixed, None));
+    draw_outline(&mut base);
+    base.board.plated_edges[0].contour = EdgeContour::Cutout(1);
+    base.board.plated_edges[0].part = Some([at(11.0, 10.0), at(13.0, 10.0)]);
+    assert_eq!(after(&base, reordered), (vec![], true));
+    let replated = |s: &mut Snapshot| {
+        reordered(s);
+        s.board.plated_edges[0].part = Some([at(11.0, 10.0), at(12.0, 11.0)]);
+    };
+    assert_eq!(after(&base, replated).0, [Area::Board]);
 }
 
 #[test]
@@ -1738,15 +1802,14 @@ fn a_target_that_knows_what_it_wrote_is_read_once() {
     let base = board();
     let mut target = Tool::new(base.clone());
     (target.checks, target.keeps_written) = (false, true);
-    let options = Options::default();
-    let report = run(&mut target, &base, vec![route_a()], &options, |_, _| vec![]).unwrap();
+    let report = run_route_a(&mut target, &base);
     assert_eq!(target.reads, 1);
     assert_eq!(report.board.unwrap(), target.board.now);
 
     // After a check of its own the board can be another one.
     let mut target = Tool::new(base.clone());
     target.keeps_written = true;
-    run(&mut target, &base, vec![route_a()], &options, |_, _| vec![]).unwrap();
+    run_route_a(&mut target, &base);
     assert_eq!(target.reads, 2);
 }
 
@@ -1819,8 +1882,7 @@ fn errors_of_someone_else_do_not_count() {
             theirs.then(|| "theirs".to_owned()).into_iter().collect()
         },
     };
-    let options = Options::default();
-    let report = run(&mut target, &base, vec![route_a()], &options, |_, _| vec![]).unwrap();
+    let report = run_route_a(&mut target, &base);
     assert!(!report.taken_back);
     assert_eq!(
         (report.applied, report.new_errors),
@@ -1853,12 +1915,11 @@ fn what_was_removed_comes_back_as_it_was() {
         base.board.vias = vec![via];
         base.ids.vias = vec![Some("v".into())];
         let mut target = Memory {
-            now: base.clone(),
-            edits: Vec::new(),
             errors: |s| {
                 let gone = s.board.vias.is_empty();
                 gone.then(|| "open".to_owned()).into_iter().collect()
             },
+            ..Memory::new(base.clone())
         };
         let plan = vec![Change::RemoveVia { id: "v".into() }; 2];
         let report = run(&mut target, &base, plan, &Options::default(), |_, _| vec![]).unwrap();
@@ -2238,9 +2299,8 @@ fn the_check_of_the_tool_can_be_left_out() {
     // PV-EDIT-5.3 and 5.10
     let base = board();
     let mut target = Memory {
-        now: base.clone(),
-        edits: Vec::new(),
         errors: |s| vec!["new".to_owned(); s.board.tracks.len()],
+        ..Memory::new(base.clone())
     };
     let mut options = Options {
         tool_check: ToolCheck::Report,
@@ -2323,4 +2383,9 @@ fn fields_of_parts_have_the_same_form_for_each_format() {
     assert_eq!(json["conflicts"][0], several);
     let back: FieldsChanged = serde_json::from_value(json).unwrap();
     assert_eq!(back.conflicts, done.conflicts);
+    assert!(back.conflicts[0].1.to_string().contains("a or b"));
+    for id in ["", "a"] {
+        let conflict = FieldConflict::SeveralParts(vec!["a".into(), id.into()]);
+        assert!(conflict.to_string().contains("unique designator"));
+    }
 }

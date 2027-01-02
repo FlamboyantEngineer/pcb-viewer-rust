@@ -241,8 +241,8 @@ Sources: `scene3d.rs` and `scene3d/` in `crates/ecad-scene/src/` and in `crates/
   come through the layer above it.
 - **4.19** What the board hides is not drawn: layers between its two faces, and those on its far side when no more than
   half a pixel of them could be seen past its edge or through a hole. That holds while the laminate is opaque,
-  uncut and in sight as a whole, lies between two heights and has the eye outside. Components are always drawn. So are
-  plating of holes and edges, which reach through the board.
+  uncut and in sight as a whole, lies between two heights and has the eye outside. Layers that extend past the bounds
+  of the laminate are kept. Components and the plating of holes and edges are always drawn.
 
 ## PV-V3D-5 Models in the background
 

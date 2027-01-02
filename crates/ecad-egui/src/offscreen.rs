@@ -119,6 +119,13 @@ impl Target {
             );
             let most = gl.get_parameter_i32(glow::MAX_SAMPLES);
             let samples = samples.clamp(0, most.max(0));
+            // A complete multisample buffer is of no use if its destination texture failed to allocate.
+            if samples > 1 && !is_complete(gl, &[]) {
+                gl.delete_framebuffer(resolve);
+                gl.delete_texture(texture);
+                log::warn!("no offscreen texture of {} x {} pixels", size.0, size.1);
+                return None;
+            }
             if samples > 1
                 && let Ok(draw) = gl.create_framebuffer()
             {

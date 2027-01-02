@@ -1227,8 +1227,12 @@ fn compile_masked_symbols_wires_and_labels_are_left_out() {
     let (a, b) = (p(40.0, -10.0), p(70.0, 10.0));
     s.areas.push(compile_mask(a, b, false));
     let board = board_of(&[("R1", "1", "A"), ("R1", "2", "B")]);
-    let project = Project::analyze(&kicad(vec![s], Some(board)), None);
+    let design = kicad(vec![s], Some(board));
+    let project = Project::analyze(&design, None);
     assert!(project.component("R2").is_none());
+    for signal in ["I(R2)", "P(R2)"] {
+        assert!(ecad_project::place_signal(&design, &project, signal).is_none());
+    }
     assert_eq!(project.bom[0].quantity, 1);
     let unmatched = messages(&project, "UNMATCHED_REFERENCE");
     assert!(unmatched.is_empty(), "{unmatched:?}");

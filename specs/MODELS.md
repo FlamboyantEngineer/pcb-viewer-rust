@@ -110,6 +110,7 @@ Sources: `crates/pcb-scene3d/src/{loaders,kicad,step,iges,vrml,archive,gzip}.rs`
 - **3.17** An outline that runs around its face the wrong way asks for the rest of a closed surface, such as a torus. It is
   turned over when it goes along an edge there and back: that edge is the cut through the face, and the rest does not have it.
 - **3.18** A file whose `FILE_NAME` lacks a quote, as some part libraries write it, is read without that name.
+  Mentions of the record in comments and descriptions stay as written. A quoted section marker inside a sound name leaves it intact.
   `step::recolor` and the other writers write such a file with an empty one.
 
 ## PV-MOD-4 VRML
@@ -133,7 +134,9 @@ Sources: `crates/pcb-scene3d/src/{loaders,kicad,step,iges,vrml,archive,gzip}.rs`
 ## PV-MOD-6 Damaged files
 
 - **6.1** A damaged or hostile file gives no model, never a panic. The limits are in
-  [LIMITS.md](LIMITS.md); a file that needs more is refused whole, and 1.4 says so. A STEP surface with a number that it
+  [LIMITS.md](LIMITS.md); a file that needs more is refused whole, and 1.4 says so. Each reference the reader
+  visits in a tessellated set counts, including repeated links to annotations and to the set itself.
+  A STEP surface with a number that it
   cannot have, as a torus with a radius of 0, leaves out its face alone (3.5).
 - **6.2** A model with a coordinate that is not finite is not used.
 - **6.3** Where a STEP file breaks the grammar, `ModelError::DamagedAt` has the line, counted from 1 in the unpacked file.
@@ -191,10 +194,13 @@ The module `archive`. Which container a file has is told by its contents, never 
   the readers take them. `archive::unpack` gives the bytes within, up to a limit, and the same bytes for a file without a container.
 - **9.2** A ZIP archive of several STEP files is an assembly (`.stpA`). It starts with the files that `stpa.ini`
   has under `[root files]`, or else with `ISO-10303.p21`, or else with the one file that no other one names.
+  A repeated root gives `Damaged`, also when two spellings refer to the same file.
   When none of these tells, the archive is not supported. Folders and what macOS adds are passed over.
 - **9.3** The files become one: the shape of a file stands where the product that names it stands, each time it is used. The name is
   that of a `DOCUMENT_FILE` or of the `APPLIED_EXTERNAL_IDENTIFICATION_ASSIGNMENT` on it, even when the file's own
-  identifier is empty. It is looked up beside
+  identifier is empty. STEP escapes in the source and file name are decoded before splitting the path.
+  When the external source already contains the file name, its folder is kept.
+  The part is looked up beside
   the file that has it, then in its compressed form, then in all folders when only one file is called so. The search across folders
   tries a compressed part after an exact name. Ambiguous matches, links to absent or non-shape records and referenced parts
   without shape representations give `Damaged`. A placed child that names a STEP document also needs a link

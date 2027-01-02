@@ -115,7 +115,9 @@ New copper and moved parts are checked against the board as it is now.
   after the burst, such as while the tool's own check ran. Rounding by up to 100 nm of what the burst itself made is no change, including
   the position of a moved jumper's pads. Where the outline is made of the drawings on the edge and a moved part has some of
   them, the outline that follows from the new places is no change, and any other drawing on the edge that differs is one of
-  the board. A net that the tool drops with the last item on it is no change either.
+  the board. An outline that no longer agrees with its drawings, or a plating change on a stationary
+  contour, is also a board change. Stationary contours keep their plating positions even when a tool reorders
+  the drawings. A net that the tool drops with the last item on it is no change either.
 - **5.9** `preview` goes the same way as `run`, bonded nets, planning again and 5.7 included, and stops before the first
   check and the burst. Its report has what would be applied, left out and warned about.
 - **5.10** After a check of the tool, `Report::written` has the board from right after the burst, before the check. It tells
@@ -141,6 +143,8 @@ New copper and moved parts are checked against the board as it is now.
   old text changes the field in any case.
 - **7.2** A `FieldsChanged` lists the changes that were made, those that added a field, those with nothing to do, and the
   conflicts with a reason, with what to know about them in `diagnostics`. Its JSON leaves out the bytes of the file.
+  If several parts match, the conflict lists their recorded IDs. Its message suggests those IDs only if they
+  are all present and distinct.
 
 ## PV-EDIT-8 Files
 

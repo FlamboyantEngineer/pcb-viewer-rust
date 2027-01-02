@@ -969,6 +969,8 @@ void main() {
             let old = |picture| unsafe { gl.delete_texture(picture) };
             let is_drawn = match group.kept.step(key, old) {
                 Step::Draw => all(self, host),
+                // A restored camera may see no ink. No layer has needed a shader or drawn a pixel yet.
+                Step::Keep if matches!(self.programs, Once::New) => true,
                 Step::Keep => {
                     let mut is_drawn = true;
                     let is_kept = group.kept.keep(gl, viewport, |into| {
@@ -1022,8 +1024,30 @@ void main() {
                 },
                 None => None,
             };
-            let is_coat = draw.mesh.planar;
-            let (alpha, dim) = tint_uniforms(if is_coat { Tint::from(1.0) } else { draw.tint });
+            // Making a target binds a texture on the same unit as the net mask.
+            let (size, into) = (canvas.size, canvas.into);
+            let target = if draw.mesh.planar {
+                // Coats are anti-aliased like the rest of the scene: four samples where the driver offers them.
+                let target = target_for(
+                    &mut self.targets,
+                    &draw.failed,
+                    size,
+                    || Target::new(gl, size, 4),
+                    |t| t.free(gl),
+                );
+                let Some(target) = target else {
+                    unsafe { gl.bind_framebuffer(glow::FRAMEBUFFER, into) };
+                    return false;
+                };
+                Some(target)
+            } else {
+                None
+            };
+            let (alpha, dim) = tint_uniforms(if target.is_some() {
+                Tint::from(1.0)
+            } else {
+                draw.tint
+            });
             unsafe {
                 gl.use_program(Some(ink.handle));
                 let at = &ink.at;
@@ -1040,27 +1064,14 @@ void main() {
                 gl.uniform_1_f32(at.alpha.as_ref(), alpha);
                 gl.uniform_4_f32_slice(at.dim.as_ref(), &dim);
 
-                if !is_coat {
+                let Some(target) = target else {
                     // Straight onto the screen, blended like egui's own meshes.
                     gl.bind_vertex_array(Some(vao));
                     draw_runs(gl, &runs);
                     gl.bind_vertex_array(None);
                     return true;
-                }
-
-                // Coats are anti-aliased like the rest of the scene: four samples where the driver offers them.
-                let (size, into) = (canvas.size, canvas.into);
-                let target = target_for(
-                    &mut self.targets,
-                    &draw.failed,
-                    size,
-                    || Target::new(gl, size, 4),
-                    |t| t.free(gl),
-                );
-                let Some(target) = target else {
-                    gl.bind_framebuffer(glow::FRAMEBUFFER, into);
-                    return false;
                 };
+
                 // Nothing of it is beside these pixels, so the rest of the target stays as it is.
                 let [from, to] = pixels(draw, &around, size);
                 // Draw the coat: last ink wins, clear items write transparency.
