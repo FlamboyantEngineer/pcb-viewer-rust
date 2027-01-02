@@ -61,7 +61,8 @@ Sources: `crates/pcb-scene3d/src/{loaders,kicad,step,iges,vrml,archive,gzip}.rs`
 - **3.2** Colours come from `STYLED_ITEM`, per face. A face without a colour is grey, and its material has the
   name `uncolored`. A `COLOUR_RGB` with the name of a finish shines as that does ([REFINE.md](REFINE.md)).
 - **3.3** Assemblies are placed, nested ones too, by representation relationships and by `MAPPED_ITEM`.
-  All instances of a part are shown. A `MAPPED_ITEM` whose target is a
+  All instances of a part are shown. Where a product has several shapes, such as one for each body, the place of one is
+  that of all. A `MAPPED_ITEM` whose target is a
   `CARTESIAN_TRANSFORMATION_OPERATOR_3D` is not read. The wall of a void has the place and the colour
   of its solid, and belongs to the same part.
 - **3.4** `step::parts` lists the parts of a file with their names and colours, the same ones each time. Names are decoded from
