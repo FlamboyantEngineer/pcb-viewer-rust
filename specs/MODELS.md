@@ -198,7 +198,8 @@ The module `archive`. Which container a file has is told by its contents, never 
   When none of these tells, the archive is not supported. Folders and what macOS adds are passed over.
 - **9.3** The files become one: the shape of a file stands where the product that names it stands, each time it is used. The name is
   that of a `DOCUMENT_FILE` or of the `APPLIED_EXTERNAL_IDENTIFICATION_ASSIGNMENT` on it, even when the file's own
-  identifier is empty. When the external source already contains the file name, its folder is kept.
+  identifier is empty. STEP escapes in the source and file name are decoded before splitting the path.
+  When the external source already contains the file name, its folder is kept.
   The part is looked up beside
   the file that has it, then in its compressed form, then in all folders when only one file is called so. The search across folders
   tries a compressed part after an exact name. Ambiguous matches, links to absent or non-shape records and referenced parts

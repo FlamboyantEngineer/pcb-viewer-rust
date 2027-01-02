@@ -3,6 +3,8 @@
 //! The types are the same for each format, so that a host shows one list of what was changed and what was not. What a
 //! field is called, and what is added or refused, is up to the reader.
 
+use std::collections::BTreeSet;
+use std::fmt;
 use std::path::PathBuf;
 
 use ecad_model::Diagnostic;
@@ -37,7 +39,7 @@ pub struct FieldChange {
 pub enum FieldConflict {
     /// The file has no such part.
     NoPart,
-    /// Several parts have this designator; holds their unique ids.
+    /// Several parts match this reference. The recorded IDs may be missing or repeated.
     SeveralParts(Vec<String>),
     /// The field has another text by now, or none.
     Changed {
@@ -46,6 +48,25 @@ pub enum FieldConflict {
     },
     /// The field cannot be changed, such as a designator or a field that is locked.
     Fixed,
+}
+
+impl fmt::Display for FieldConflict {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::NoPart => f.write_str("the sheet has no such part"),
+            Self::SeveralParts(ids) => {
+                let mut seen = BTreeSet::new();
+                if !ids.is_empty() && ids.iter().all(|id| !id.is_empty() && seen.insert(id)) {
+                    write!(f, "several parts match. Use ID {}", ids.join(" or "))
+                } else {
+                    f.write_str("several parts match. Use a unique designator or ID")
+                }
+            }
+            Self::Changed { now: Some(text) } => write!(f, "the field now contains {text:?}"),
+            Self::Changed { now: None } => f.write_str("the field is missing"),
+            Self::Fixed => f.write_str("the field is locked or a designator"),
+        }
+    }
 }
 
 /// A file with changed fields. A reader starts with the default one.

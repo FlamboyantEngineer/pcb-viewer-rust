@@ -11,6 +11,7 @@ use std::rc::Rc;
 use ecad_model::board::ModelFormat;
 
 use super::exchange::{self, Parameter};
+use super::parts::decoded;
 use super::text::Found;
 use super::{Index, args, as_ref, decode, refs};
 use crate::loaders::ModelError;
@@ -324,8 +325,7 @@ fn references(file: &str) -> Result<Vec<Reference>, ModelError> {
     };
     // The path of each document that is a file.
     let mut paths: BTreeMap<u64, Rc<str>> = BTreeMap::new();
-    let decoded = |path: &str| -> Result<Rc<str>, ModelError> {
-        let path = super::parts::decoded(path);
+    let checked = |path: String| -> Result<Rc<str>, ModelError> {
         (path.len() <= MAX_PATH)
             .then(|| path.into())
             .ok_or(ModelError::Damaged)
@@ -341,7 +341,7 @@ fn references(file: &str) -> Result<Vec<Reference>, ModelError> {
                 "DOCUMENT_FILE" => {
                     // The external identification can supply the whole path, even for an empty id.
                     let path = text(args(r).first()).unwrap_or_default();
-                    paths.insert(id, decoded(path)?);
+                    paths.insert(id, checked(decoded(path))?);
                 }
                 "DOCUMENT_PRODUCT_EQUIVALENCE" => {
                     if let (Some(document), Some(version)) = (id_at(r, 2), id_at(r, 3)) {
@@ -381,20 +381,23 @@ fn references(file: &str) -> Result<Vec<Reference>, ModelError> {
         let folder = source
             .and_then(|s| text(args(s).first()))
             .unwrap_or_default();
-        let name = text(args(r).first()).unwrap_or_default();
+        // Decode first so reverse soliduses in STEP escapes cannot act as path separators.
+        let folder = decoded(folder);
+        let name = decoded(text(args(r).first()).unwrap_or_default());
         // An external source can already include the file name. Keep the path
         // so a part of the same name beside the assembly cannot take its place.
         let leaf = folder.rsplit(['/', '\\']).next().unwrap_or_default();
-        let path = if name.is_empty() || leaf.eq_ignore_ascii_case(name) {
-            decoded(folder)?
+        let path = if name.is_empty() || leaf.eq_ignore_ascii_case(&name) {
+            folder
         } else if folder.is_empty() || name.contains(['/', '\\']) {
-            decoded(name)?
+            name
         } else {
-            decoded(&format!("{}/{name}", folder.trim_end_matches(['/', '\\'])))?
+            format!("{}/{name}", folder.trim_end_matches(['/', '\\']))
         };
         if path.is_empty() {
             continue;
         }
+        let path = checked(path)?;
         for document in listed(r, 3) {
             if let Some(known) = paths.get_mut(&document) {
                 *known = Rc::clone(&path);

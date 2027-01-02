@@ -1584,6 +1584,17 @@ fn draw_outline(s: &mut Snapshot) {
 /// PV-EDIT-5.8: the slot of a part moves with it, which nobody else did. Another change of the edge is still named.
 #[test]
 fn a_part_takes_its_edge_along_and_another_edge_is_a_change() {
+    fn rotated(s: &mut Snapshot) {
+        s.board.graphics[..4].rotate_left(1);
+        draw_outline(s);
+    }
+
+    fn reordered(s: &mut Snapshot) {
+        s.board.graphics.swap(4, 5);
+        draw_outline(s);
+        s.board.plated_edges[0].contour = EdgeContour::Cutout(0);
+    }
+
     let edge = |shape, component| Graphic {
         component,
         ..Graphic::new(Layer::BoardOutline, shape, Stroke::default())
@@ -1691,6 +1702,33 @@ fn a_part_takes_its_edge_along_and_another_edge_is_a_change() {
     let replated = |s: &mut Snapshot| {
         draw_outline(s);
         s.board.plated_edges[0].part = Some([at(1.0, 0.0), at(4.0, 0.0)]);
+    };
+    assert_eq!(after(&base, replated).0, [Area::Board]);
+
+    // A different starting side still describes the same plated outline.
+    assert_eq!(after(&base, rotated), (vec![], true));
+    assert_eq!(
+        after(&base, |s| {
+            rotated(s);
+            s.board.plated_edges[0].part = Some([at(1.0, 0.0), at(4.0, 0.0)]);
+        })
+        .0,
+        [Area::Board]
+    );
+
+    // The stationary slot changes index when the tool writes it before the moving one.
+    let fixed = Shape::Circle {
+        center: at(12.0, 10.0),
+        radius: mm(1.0),
+    };
+    base.board.graphics.push(edge(fixed, None));
+    draw_outline(&mut base);
+    base.board.plated_edges[0].contour = EdgeContour::Cutout(1);
+    base.board.plated_edges[0].part = Some([at(11.0, 10.0), at(13.0, 10.0)]);
+    assert_eq!(after(&base, reordered), (vec![], true));
+    let replated = |s: &mut Snapshot| {
+        reordered(s);
+        s.board.plated_edges[0].part = Some([at(11.0, 10.0), at(12.0, 11.0)]);
     };
     assert_eq!(after(&base, replated).0, [Area::Board]);
 }
@@ -2345,4 +2383,9 @@ fn fields_of_parts_have_the_same_form_for_each_format() {
     assert_eq!(json["conflicts"][0], several);
     let back: FieldsChanged = serde_json::from_value(json).unwrap();
     assert_eq!(back.conflicts, done.conflicts);
+    assert!(back.conflicts[0].1.to_string().contains("a or b"));
+    for id in ["", "a"] {
+        let conflict = FieldConflict::SeveralParts(vec!["a".into(), id.into()]);
+        assert!(conflict.to_string().contains("unique designator"));
+    }
 }

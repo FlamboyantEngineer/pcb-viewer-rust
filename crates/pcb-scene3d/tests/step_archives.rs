@@ -277,13 +277,21 @@ fn a_relative_reference_wins_over_another_part_with_the_same_name() {
     let pin = shape("pin", 2.0);
     let packed = pack_step("pin", &pin).unwrap();
     let other = shape("other", 9.0);
-    for (source, path, bytes) in [
-        ("../parts/./", "parts/pin.stp", &pin),
-        ("../parts/./", "parts/pin.stpZ", &packed),
-        ("../parts/pin.stp", "parts/pin.stp", &pin),
-        ("../parts/PIN.STP", "parts/pin.stpZ", &packed),
+    let escaped = r"\X2\0070\X0\in.stp";
+    for (source, name, path, bytes) in [
+        ("../parts/./", "pin.stp", "parts/pin.stp", &pin),
+        ("../parts/./", "pin.stp", "parts/pin.stpZ", &packed),
+        ("../parts/pin.stp", "pin.stp", "parts/pin.stp", &pin),
+        ("../parts/PIN.STP", "pin.stp", "parts/pin.stpZ", &packed),
+        ("../parts", escaped, "parts/pin.stp", &pin),
+        (
+            r"../parts/\X2\0070\X0\in.stp",
+            escaped,
+            "parts/pin.stp",
+            &pin,
+        ),
     ] {
-        let whole = master(Way::Direct, source, "pin.stp");
+        let whole = master(Way::Direct, source, name);
         let archive = zip(&[
             ("stpa.ini", ini),
             ("top/whole.stp", &whole),

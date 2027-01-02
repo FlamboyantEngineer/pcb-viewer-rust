@@ -187,7 +187,7 @@ pub(crate) fn changed_after(before: &Snapshot, changes: &[Change], after: &Snaps
         && is_drawn(old)
         && is_drawn(new)
     {
-        (ours.redrawn, theirs.redrawn) = (Some(new), Some(old));
+        ours.redraw(&mut theirs, old, new);
         if !same_edges(&expected.board, new) {
             changed.insert(Area::Board);
         }

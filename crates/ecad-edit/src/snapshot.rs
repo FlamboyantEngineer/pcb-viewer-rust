@@ -3,7 +3,8 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::hash::{DefaultHasher, Hash, Hasher};
 
-use ecad_model::board::{Board, ModelSource, NetId};
+use ecad_model::board::{Board, EdgeContour, ModelSource, NetId};
+use ecad_model::geometry::{Contour, PathSegment};
 use ecad_model::rules::Rules;
 #[cfg(feature = "serde")]
 use serde::{Deserialize, Serialize};
@@ -151,18 +152,70 @@ impl Content {
 
 /// Items to leave out of a [`Content`], by index. A part goes with all that belongs to it.
 #[derive(Default)]
-pub(crate) struct Except<'a> {
+pub(crate) struct Except {
     pub(crate) parts: HashSet<usize>,
     pub(crate) tracks: HashSet<usize>,
     pub(crate) vias: HashSet<usize>,
     pub(crate) nets: HashSet<usize>,
-    /// When the outline follows a part, ignore plating positions only on contours that moved.
-    pub(crate) redrawn: Option<&'a Board>,
+    /// When the outline follows a part, the original indices of contours that stayed in place.
+    redrawn: Option<HashMap<EdgeContour, EdgeContour>>,
 }
 
-impl Except<'_> {
+impl Except {
     fn has(&self, component: Option<usize>) -> bool {
         component.is_some_and(|c| self.parts.contains(&c))
+    }
+
+    /// A tool can reorder the drawings while moving a part. Match stationary contours by shape
+    /// so their plating still counts even when they have a different index on readback.
+    pub(crate) fn redraw(&mut self, other: &mut Self, old: &Board, new: &Board) {
+        let before = self.redrawn.get_or_insert_default();
+        let after = other.redrawn.get_or_insert_default();
+        if old.plated_edges.is_empty() || new.plated_edges.is_empty() {
+            return;
+        }
+        // The first drawing can also change the starting vertex and direction of a loop.
+        let geometry = |c: &Contour| {
+            let mut from = c.start;
+            let mut pieces = Vec::with_capacity(c.segments.len());
+            for segment in &c.segments {
+                let to = segment.end();
+                let arc = match *segment {
+                    PathSegment::Line { .. } => None,
+                    PathSegment::Arc { center, sweep, .. } => {
+                        let angle = if from > to { -sweep } else { sweep };
+                        Some((center, angle.to_bits()))
+                    }
+                };
+                pieces.push((from.min(to), from.max(to), arc));
+                from = to;
+            }
+            pieces.sort_unstable();
+            pieces
+        };
+        let mut pair = |a: &[Contour], b: &[Contour], edge: fn(usize) -> EdgeContour| {
+            let mut keep = |i, j| {
+                before.insert(edge(i), edge(i));
+                after.insert(edge(j), edge(i));
+            };
+            let mut original = HashMap::new();
+            for (i, c) in a.iter().enumerate() {
+                if b.get(i) == Some(c) {
+                    keep(i, i);
+                } else {
+                    original.insert(geometry(c), i);
+                }
+            }
+            for (j, c) in b.iter().enumerate() {
+                if a.get(j) != Some(c)
+                    && let Some(i) = original.remove(&geometry(c))
+                {
+                    keep(i, j);
+                }
+            }
+        };
+        pair(&old.outlines, &new.outlines, EdgeContour::Outline);
+        pair(&old.cutouts, &new.cutouts, EdgeContour::Cutout);
     }
 }
 
@@ -271,7 +324,7 @@ impl Snapshot {
     }
 
     /// [`Snapshot::content`] without some items.
-    pub(crate) fn content_except(&self, except: &Except<'_>) -> Content {
+    pub(crate) fn content_except(&self, except: &Except) -> Content {
         let b = &self.board;
         let mut out = BTreeMap::new();
         let mut add = |area, items| {
@@ -287,14 +340,15 @@ impl Snapshot {
         let planes = (&b.negative_planes, b.plane_clearance);
         let stack = (&b.stackup, b.copper_layer_count, planes, build);
         let edges = b.plated_edges.iter().map(|e| {
-            let moved = except
-                .redrawn
-                .is_some_and(|other| e.contour.get(b) != e.contour.get(other));
-            if moved {
-                hashed(&(e.part.is_some(), e.span, e.thickness, self.net(e.net)))
-            } else {
-                let place = Some((e.contour, e.part));
+            let original = match &except.redrawn {
+                Some(kept) if e.contour.get(b).is_some() => kept.get(&e.contour).copied(),
+                _ => Some(e.contour),
+            };
+            if let Some(contour) = original {
+                let place = Some((contour, e.part));
                 hashed(&(place, e.span, e.thickness, self.net(e.net)))
+            } else {
+                hashed(&(e.part.is_some(), e.span, e.thickness, self.net(e.net)))
             }
         });
         let plating = (sorted(edges), &b.plating);
