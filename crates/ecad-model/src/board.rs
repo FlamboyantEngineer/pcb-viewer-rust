@@ -288,6 +288,16 @@ pub enum EdgeContour {
     Cutout(usize),
 }
 
+impl EdgeContour {
+    /// The referenced board edge, or `None` when its contour is missing.
+    pub fn get(self, board: &Board) -> Option<&Contour> {
+        match self {
+            Self::Outline(i) => board.outlines.get(i),
+            Self::Cutout(i) => board.cutouts.get(i),
+        }
+    }
+}
+
 /// Copper plated on the routed edge of the board, over a contour or a part of it.
 ///
 /// The contour is the finished edge, as the diameter of a [`Drill`] is the finished hole: the

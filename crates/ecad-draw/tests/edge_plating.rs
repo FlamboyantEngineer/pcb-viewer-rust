@@ -67,8 +67,47 @@ fn parts(board: &Board) -> Vec<(EdgeContour, [[f64; 2]; 2], Option<NetId>)> {
 }
 
 fn is_near(found: [[f64; 2]; 2], wanted: [[f64; 2]; 2]) -> bool {
-    let pairs = found.as_flattened().iter().zip(wanted.as_flattened());
-    pairs.into_iter().all(|(a, b)| (a - b).abs() < 0.002)
+    found
+        .as_flattened()
+        .iter()
+        .zip(wanted.as_flattened())
+        .all(|(a, b)| (a - b).abs() < 0.002)
+}
+
+fn assert_whole_edge(board: &Board, place: PlatingPlace, contour: EdgeContour, net: Option<NetId>) {
+    let plating = edge_plating(board);
+    assert_eq!(plating.place, place);
+    assert_eq!(plating.edges.len(), 1);
+    let edge = &plating.edges[0];
+    assert_eq!((edge.contour, edge.part, edge.net), (contour, None, net));
+}
+
+/// PV-DRAW-9.4: even a complete contour must meet the minimum length.
+#[test]
+fn a_short_cutout_does_not_qualify_even_when_both_faces_reach_it() {
+    let mut b = board();
+    b.cutouts.push(Contour::rect(at(4.0, 3.0), at(4.1, 3.1)));
+    b.zones = BOTH
+        .map(|layer| zone(layer, Some(GND), at(2.0, 2.0), at(13.0, 8.0)))
+        .into();
+    assert_whole_edge(
+        &b,
+        PlatingPlace::CopperAtEdge,
+        EdgeContour::Cutout(0),
+        Some(GND),
+    );
+    for side in [Side::Top, Side::Bottom] {
+        let drawing = board_drawing(
+            &b,
+            &BoardOptions {
+                side,
+                ..BoardOptions::default()
+            },
+        );
+        let edges = drawing.layer(EDGE_PLATING_KEY).unwrap();
+        assert_eq!(edges.items.len(), 1);
+        assert_eq!(edges.items[0].net, Some(GND));
+    }
 }
 
 /// PV-DRAW-9.1
@@ -216,13 +255,12 @@ fn a_part_goes_on_over_the_start_of_a_contour() {
         b.zones = BOTH
             .map(|l| zone(l, Some(GND), at(7.0, 2.0), at(13.0, 8.0)))
             .into();
-        let plating = edge_plating(&b);
-        let whole: Vec<_> = plating
-            .edges
-            .iter()
-            .map(|e| (e.contour, e.part, e.net))
-            .collect();
-        assert_eq!(whole, [(EdgeContour::Cutout(0), None, Some(GND))]);
+        assert_whole_edge(
+            &b,
+            PlatingPlace::CopperAtEdge,
+            EdgeContour::Cutout(0),
+            Some(GND),
+        );
         for contour in b.outlines.iter_mut().chain(&mut b.cutouts) {
             let mut corners = contour.flatten(1.0);
             corners.dedup();
@@ -265,14 +303,7 @@ fn pads_and_ends_of_tracks_at_the_edge_do_not_count() {
             }
         })
         .collect();
-    let plating = edge_plating(&b);
-    assert_eq!(plating.place, PlatingPlace::Outline);
-    let edges: Vec<_> = plating
-        .edges
-        .iter()
-        .map(|e| (e.contour, e.part, e.net))
-        .collect();
-    assert_eq!(edges, [(EdgeContour::Outline(0), None, None)]);
+    assert_whole_edge(&b, PlatingPlace::Outline, EdgeContour::Outline(0), None);
     b.outlines.clear();
     assert!(edge_plating(&b).edges.is_empty(), "no edge to plate");
 }

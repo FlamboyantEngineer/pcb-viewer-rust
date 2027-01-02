@@ -151,16 +151,16 @@ impl Content {
 
 /// Items to leave out of a [`Content`], by index. A part goes with all that belongs to it.
 #[derive(Default)]
-pub(crate) struct Except {
+pub(crate) struct Except<'a> {
     pub(crate) parts: HashSet<usize>,
     pub(crate) tracks: HashSet<usize>,
     pub(crate) vias: HashSet<usize>,
     pub(crate) nets: HashSet<usize>,
-    /// The outlines, the cut-outs and the places of plated edges on them.
-    pub(crate) outline: bool,
+    /// When the outline follows a part, ignore plating positions only on contours that moved.
+    pub(crate) redrawn: Option<&'a Board>,
 }
 
-impl Except {
+impl Except<'_> {
     fn has(&self, component: Option<usize>) -> bool {
         component.is_some_and(|c| self.parts.contains(&c))
     }
@@ -271,21 +271,31 @@ impl Snapshot {
     }
 
     /// [`Snapshot::content`] without some items.
-    pub(crate) fn content_except(&self, except: &Except) -> Content {
+    pub(crate) fn content_except(&self, except: &Except<'_>) -> Content {
         let b = &self.board;
         let mut out = BTreeMap::new();
         let mut add = |area, items| {
             out.insert(area, items);
         };
-        let outline = (!except.outline).then_some((&b.outlines, &b.cutouts));
+        let outline = except
+            .redrawn
+            .is_none()
+            .then_some((&b.outlines, &b.cutouts));
         let shape = (outline, &b.stack_regions, b.thickness);
         let look = (&b.mask_color, &b.silkscreen_color, &b.finish);
         let build = (&b.finish_layers, &b.build, &b.via_spans);
         let planes = (&b.negative_planes, b.plane_clearance);
         let stack = (&b.stackup, b.copper_layer_count, planes, build);
         let edges = b.plated_edges.iter().map(|e| {
-            let place = (!except.outline).then_some((e.contour, e.part));
-            hashed(&(place, e.span, e.thickness, self.net(e.net)))
+            let moved = except
+                .redrawn
+                .is_some_and(|other| e.contour.get(b) != e.contour.get(other));
+            if moved {
+                hashed(&(e.part.is_some(), e.span, e.thickness, self.net(e.net)))
+            } else {
+                let place = Some((e.contour, e.part));
+                hashed(&(place, e.span, e.thickness, self.net(e.net)))
+            }
         });
         let plating = (sorted(edges), &b.plating);
         let jumpers = b.jumpers.iter().map(|jumper| {

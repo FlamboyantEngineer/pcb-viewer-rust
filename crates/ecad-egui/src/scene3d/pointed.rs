@@ -144,10 +144,16 @@ impl Scene3dView {
         if let Some(lit) = self.picture.last_lit.get(&key) {
             return lit;
         }
-        let own = self.data.meshes.iter().filter(|m| m.has_pixels());
-        let meshes: HashSet<_> = own.filter(|m| part.has(m)).map(|m| m.id).collect();
-        let is_all = || self.data.meshes.iter().all(|m| meshes.contains(&m.id));
-        let is_dark = meshes.is_empty() || matches!(part, LitPart::OneOfSeveral(_)) && is_all();
+        let mut meshes = HashSet::new();
+        let mut has_other = false;
+        for mesh in self.data.meshes.iter().filter(|m| m.has_pixels()) {
+            if part.has(mesh) {
+                meshes.insert(mesh.id);
+            } else {
+                has_other = true;
+            }
+        }
+        let is_dark = meshes.is_empty() || matches!(part, LitPart::OneOfSeveral(_)) && !has_other;
         let lit = (!is_dark).then(|| {
             Arc::new(Pointed {
                 meshes,
@@ -291,6 +297,21 @@ mod tests {
         assert!(pointed.meshes.contains(&id));
         assert_eq!(shown.lit(BOARD), None);
         assert_eq!(shown.lit(PART), Some(2));
+    }
+
+    /// PV-V3D-4.18: a transparent mesh is no second part to tell apart.
+    #[test]
+    fn a_housing_alone_with_transparent_meshes_does_not_light_up() {
+        let mut data = scene();
+        for mesh in &mut data.meshes {
+            if mesh.id.instance == 1 {
+                mesh.color[3] = 0.0;
+            }
+        }
+        let mut shown = Shown::of(data);
+        assert_eq!(shown.lit(HOUSING), None);
+        shown.view.set_assembly_editing(true);
+        assert_eq!(shown.lit(HOUSING), Some(1));
     }
 
     /// PV-V3D-4.18

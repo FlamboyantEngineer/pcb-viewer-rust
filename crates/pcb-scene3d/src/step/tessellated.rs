@@ -173,15 +173,20 @@ impl Index<'_> {
 
     /// Adds the faces of an item to `walk`.
     fn collect(&self, item: u64, at: Mat4, walk: &mut Walk) {
-        // An item within itself has no end.
-        if walk.path.len() > MAX_NESTING || walk.path.contains(&item) || walk.notes.contains(&item)
+        // Repeated groups can spend most of the walk on cycles or annotations alone.
+        walk.left = walk.left.saturating_sub(1);
+        if walk.left == 0
+            || walk.path.len() > MAX_NESTING
+            || walk.path.contains(&item)
+            || walk.notes.contains(&item)
         {
             return;
         }
         let records = self.records.get(&item).copied().unwrap_or_default();
-        // No record of this kind has many arguments, but one could be looked through as often as it is named.
+        // Each use scans the records of a complex item, including any with no arguments.
         let arguments: usize = records.iter().map(|r| args(r).len()).sum();
-        walk.left = walk.left.saturating_sub(1 + arguments / 16);
+        let extra = arguments + records.len().saturating_sub(1);
+        walk.left = walk.left.saturating_sub(extra / 16);
         if walk.left == 0 {
             return;
         }
@@ -323,6 +328,28 @@ impl Index<'_> {
 mod tests {
     use super::super::exchange;
     use super::*;
+
+    /// PV-MOD-6.1: an ignored item still counts each time its group is used.
+    #[test]
+    fn cycles_and_annotations_count_towards_the_walk_limit() {
+        let source = "ISO-10303-21;HEADER;ENDSEC;DATA;
+            #1=TESSELLATED_GEOMETRIC_SET('',(#1,#2,#3));
+            #2=TRIANGULATED_FACE('',#4,4,(),$,(1,2,3),((1,2,3)));
+            #3=TRIANGULATED_FACE('',#4,4,(),$,(1,2,3),((1,2,3)));
+            ENDSEC;END-ISO-10303-21;";
+        let entities = exchange::read(source).unwrap();
+        let index = Index::new(&entities);
+        let mut walk = Walk {
+            notes: HashSet::from([2]),
+            path: Vec::new(),
+            faces: Vec::new(),
+            left: 5,
+        };
+        index.collect(1, IDENTITY, &mut walk);
+        assert_eq!(walk.left, 1);
+        assert_eq!(walk.faces.len(), 1);
+        assert_eq!(walk.faces[0].id, 3);
+    }
 
     #[test]
     fn only_referenced_coordinates_belong_to_each_face() {

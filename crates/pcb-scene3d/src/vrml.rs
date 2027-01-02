@@ -783,9 +783,9 @@ pub(crate) fn triangulate(face: &[[f64; 3]], n: [f64; 3], cut: bool) -> Vec<[usi
     };
     let u = normalize(cross(helper, n));
     let v = cross(n, u);
-    let flat: Vec<[f64; 2]> = face.iter().map(|p| [dot(*p, u), dot(*p, v)]).collect();
+    let flat = face.iter().map(|p| [dot(*p, u), dot(*p, v)]);
     let mut tris: Vec<u32> = Vec::new();
-    earcut::Earcut::new().earcut(flat.iter().copied(), &[], &mut tris);
+    earcut::Earcut::new().earcut(flat, &[], &mut tris);
     if tris.is_empty() {
         return fan();
     }

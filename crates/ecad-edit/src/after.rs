@@ -67,8 +67,10 @@ fn is_drawn(board: &Board) -> bool {
 /// Whether two boards have the same drawings on the edge, apart from rounding.
 fn same_edges(a: &Board, b: &Board) -> bool {
     let mut left: Vec<&Shape> = edges(b).map(|g| &g.shape).collect();
+    // Most edges stay in drawing order. Take them from the back without shifting the rest.
+    left.reverse();
     let mut take = |is: &dyn Fn(&Shape) -> bool| {
-        let found = left.iter().position(|shape| is(shape));
+        let found = left.iter().rposition(|shape| is(shape));
         found.map(|i| left.remove(i)).is_some()
     };
     // Those that are equal go first, so that none of them is taken for its neighbour.
@@ -183,8 +185,9 @@ pub(crate) fn changed_after(before: &Snapshot, changes: &[Change], after: &Snaps
     if (&old.outlines, &old.cutouts) != (&new.outlines, &new.cutouts)
         && edges(&expected.board).any(moved)
         && is_drawn(old)
+        && is_drawn(new)
     {
-        (ours.outline, theirs.outline) = (true, true);
+        (ours.redrawn, theirs.redrawn) = (Some(new), Some(old));
         if !same_edges(&expected.board, new) {
             changed.insert(Area::Board);
         }

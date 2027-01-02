@@ -595,7 +595,7 @@ impl<'a> Gathered<'a> {
         let index = DesignIndex::new(design, project);
         let mut found: BTreeMap<NetId, Vec<usize>> = BTreeMap::new();
         for (i, net) in self.nets.iter().enumerate() {
-            for id in index.board_nets(net.name) {
+            for &id in index.board_net_ids(net.name) {
                 found.entry(id).or_default().push(i);
             }
         }

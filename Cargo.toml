@@ -19,7 +19,7 @@ ecad-scene = { path = "crates/ecad-scene", version = "0.1.0", default-features =
 ecad-svg = { path = "crates/ecad-svg", version = "0.1.0" }
 ecad-draw = { path = "crates/ecad-draw", version = "0.1.0" }
 pcb-scene3d = { path = "crates/pcb-scene3d", version = "0.1.0", default-features = false }
-earcut = "0.4"
+earcut = "0.4.12"
 i_overlay = { version = "9.3.0", default-features = false }
 serde = { version = "1", features = ["derive"] }
 # `float_roundtrip`: without it some numbers read back one unit in the last place off.

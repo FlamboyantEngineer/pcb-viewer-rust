@@ -303,7 +303,8 @@ Sources: `crates/ecad-draw/src/`. Tests: `crates/ecad-draw/tests/`, mainly `draw
 - **9.4** When a source says only that the edge is plated (`BuildOptions::edge_plating`), they are the parts of outlines
   and cut-outs that copper of one net reaches on the top and on the bottom, as a fabricator asks for it. Copper reaches
   the edge when it is there 0.05 mm inside. Copper without a net goes with any. Pads, vias and texts do not count, nor do
-  parts shorter than 0.5 mm, which are ends of tracks.
+  parts shorter than 0.5 mm, including whole contours of that size. The estimate probes every chord at intervals
+  up to 0.25 mm. For contours longer than 250 m the interval grows with the perimeter to bound the work.
 - **9.5** When no copper reaches an edge that way, it is every outline as a whole, without the cut-outs.
 - **9.6** The name of the layer and `EdgePlating::place` tell an estimate from what the source states. `Board` keeps
   only what is stated.

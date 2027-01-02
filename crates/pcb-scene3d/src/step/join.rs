@@ -382,16 +382,19 @@ fn references(file: &str) -> Result<Vec<Reference>, ModelError> {
             .and_then(|s| text(args(s).first()))
             .unwrap_or_default();
         let name = text(args(r).first()).unwrap_or_default();
-        let is_whole = folder.is_empty() || name.contains(['/', '\\']) || folder.ends_with(name);
-        let path = match (name.is_empty(), is_whole) {
-            (true, _) => folder.to_owned(),
-            (false, true) => name.to_owned(),
-            (false, false) => format!("{}/{name}", folder.trim_end_matches(['/', '\\'])),
+        // An external source can already include the file name. Keep the path
+        // so a part of the same name beside the assembly cannot take its place.
+        let leaf = folder.rsplit(['/', '\\']).next().unwrap_or_default();
+        let path = if name.is_empty() || leaf.eq_ignore_ascii_case(name) {
+            decoded(folder)?
+        } else if folder.is_empty() || name.contains(['/', '\\']) {
+            decoded(name)?
+        } else {
+            decoded(&format!("{}/{name}", folder.trim_end_matches(['/', '\\'])))?
         };
         if path.is_empty() {
             continue;
         }
-        let path = decoded(&path)?;
         for document in listed(r, 3) {
             if let Some(known) = paths.get_mut(&document) {
                 *known = Rc::clone(&path);
@@ -424,6 +427,7 @@ fn references(file: &str) -> Result<Vec<Reference>, ModelError> {
                     if let (Some(document), Some(shape)) =
                         (of.and_then(|p| id_at(p, 2)), id_at(r, 1))
                     {
+                        look_at(1)?;
                         found.insert((shape, document));
                     }
                     continue;
@@ -443,7 +447,10 @@ fn references(file: &str) -> Result<Vec<Reference>, ModelError> {
                 }
                 None => listed(r, 4),
             };
-            let shapes: usize = linked.iter().map(|shapes| shapes.len().max(1)).sum();
+            let shapes = linked
+                .iter()
+                .map(|s| s.len().max(1))
+                .fold(0, usize::saturating_add);
             look_at(documents.len().saturating_mul(shapes))?;
             for linked in linked {
                 if linked.is_empty()

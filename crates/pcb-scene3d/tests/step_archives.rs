@@ -125,44 +125,40 @@ fn starts(part: &StepPart) -> Vec<f32> {
     xs
 }
 
-/// PV-MOD-6.1: the files of a document and the products that name it are lists that multiply each other.
-#[test]
-fn references_that_multiply_are_refused() {
-    let pin = shape("pin", 2.0);
-    let open = |count: usize| {
-        let whole = String::from_utf8(master(Way::Managed, "", "pin.stp")).unwrap();
-        let many = |id: &str| vec![id; count].join(",");
-        let whole = (whole.replace("#62,#3,(#51)", &format!("#62,#3,({})", many("#51"))))
-            .replace("#60,'',(#22)", &format!("#60,'',({})", many("#22")));
-        let ini: &[u8] = b"[root files]\nNames = whole.stp\n";
-        let files = [
-            ("stpa.ini", ini),
-            ("whole.stp", whole.as_bytes()),
-            ("pin.stp", &pin),
-        ];
-        parts(&zip(&files)).map(|p| p.len())
-    };
-    assert_eq!(open(3), Ok(1));
-    assert_eq!(open(1500), Err(ModelError::TooLarge("references")));
-}
-
-/// PV-MOD-6.1: each pair of a shape and a document counts once.
-#[test]
-fn references_up_to_the_limit_are_read() {
+fn repeated_references(documents: usize, products: usize) -> Result<usize, ModelError> {
     let pin = shape("pin", 2.0);
     let whole = String::from_utf8(master(Way::Managed, "", "pin.stp")).unwrap();
-    let files = vec!["#51"; 600_000].join(",");
-    let whole = whole.replace("#62,#3,(#51)", &format!("#62,#3,({files})"));
+    let files = vec!["#51"; documents].join(",");
+    let products = vec!["#22"; products].join(",");
+    let whole = whole
+        .replace("#60,'',(#22)", &format!("#60,'',({products})"))
+        .replace("#62,#3,(#51)", &format!("#62,#3,({files})"));
     let ini: &[u8] = b"[root files]\nNames = whole.stp\n";
     let files = [
         ("stpa.ini", ini),
         ("whole.stp", whole.as_bytes()),
         ("pin.stp", &pin),
     ];
-    assert_eq!(parts(&zip(&files)).map(|p| p.len()), Ok(1));
+    parts(&zip(&files)).map(|p| p.len())
 }
 
-/// PV-MOD-9.2: a list of roots that is longer than the archive.
+/// PV-MOD-6.1: the files of a document and the products that name it are lists that multiply each other.
+#[test]
+fn references_that_multiply_are_refused() {
+    assert_eq!(repeated_references(3, 3), Ok(1));
+    assert_eq!(
+        repeated_references(1500, 1500),
+        Err(ModelError::TooLarge("references"))
+    );
+}
+
+/// PV-MOD-6.1: each pair of a shape and a document counts once.
+#[test]
+fn references_up_to_the_limit_are_read() {
+    assert_eq!(repeated_references(600_000, 1), Ok(1));
+}
+
+/// PV-MOD-9.2: a root can only be used once, even in a very long list.
 #[test]
 fn more_roots_than_files_are_refused() {
     let pin = shape("pin", 2.0);
@@ -175,6 +171,7 @@ fn more_roots_than_files_are_refused() {
         .map(std::borrow::Cow::into_owned)
     };
     assert_eq!(open("pin.stp"), Ok(pin.clone()));
+    assert_eq!(open(r"pin.stp;dir\..\PIN.STP"), Err(ModelError::Damaged));
     assert_eq!(open(&"pin.stp;".repeat(1000)), Err(ModelError::Damaged));
 }
 
@@ -277,14 +274,20 @@ fn the_relationships_added_by_joining_also_count_towards_the_limit() {
 #[test]
 fn a_relative_reference_wins_over_another_part_with_the_same_name() {
     let ini = b"[root files]\nNames = \"./top/./whole.stp\"\n";
-    let whole = master(Way::Direct, "../parts/./", "pin.stp");
     let pin = shape("pin", 2.0);
     let packed = pack_step("pin", &pin).unwrap();
     let other = shape("other", 9.0);
-    for (path, bytes) in [("parts/pin.stp", &pin), ("parts/pin.stpZ", &packed)] {
+    for (source, path, bytes) in [
+        ("../parts/./", "parts/pin.stp", &pin),
+        ("../parts/./", "parts/pin.stpZ", &packed),
+        ("../parts/pin.stp", "parts/pin.stp", &pin),
+        ("../parts/PIN.STP", "parts/pin.stpZ", &packed),
+    ] {
+        let whole = master(Way::Direct, source, "pin.stp");
         let archive = zip(&[
             ("stpa.ini", ini),
             ("top/whole.stp", &whole),
+            ("top/pin.stp", &other),
             ("other/pin.stp", &other),
             (path, bytes),
         ]);

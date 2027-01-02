@@ -294,16 +294,25 @@ fn collect_bodies<'a>(
     limit: usize,
 ) -> Result<(Vec<Triangle>, Vec<Triangle>), PictureError> {
     let (mut models, mut around) = (Vec::new(), Vec::new());
+    let mut fallback = Ok(());
     for body in bodies {
-        let (to, other) = if body.is_around {
-            (&mut around, models.len())
+        if body.is_around {
+            if board {
+                collect(&mut around, &body, limit - models.len())?;
+            } else if models.is_empty() && fallback.is_ok() {
+                // A hidden board only needs to fit if there is no model to draw.
+                fallback = collect(&mut around, &body, limit);
+            }
         } else {
-            (&mut models, around.len())
-        };
-        // Without a view of the board only one of the two lists will be drawn.
-        collect(to, &body, if board { limit - other } else { limit })?;
+            let available = if board { limit - around.len() } else { limit };
+            collect(&mut models, &body, available)?;
+            if !board && !models.is_empty() && !around.is_empty() {
+                around = Vec::new();
+            }
+        }
     }
     if models.is_empty() {
+        fallback?;
         // A board alone fills the picture.
         std::mem::swap(&mut models, &mut around);
     }
@@ -398,8 +407,12 @@ pub fn draw_pieces(
         if models.len() + face.triangles.len() > MAX_TRIANGLES {
             return Err(PictureError::Triangles);
         }
-        models.extend(face.triangles.iter().map(|corners| Triangle {
-            corners: *corners,
+        let finite = face
+            .triangles
+            .iter()
+            .filter(|corners| corners.iter().flatten().all(|v| v.is_finite()));
+        models.extend(finite.map(|&corners| Triangle {
+            corners,
             color: [r, g, b, 1.0],
             is_metal: shade.is_metal,
             id: i as u32 + 1,
@@ -521,6 +534,7 @@ impl Canvas {
         let scale = size * FILL / span;
         let middle = [0, 1].map(|k| f64::midpoint(low[k], high[k]));
         let light = normalize([-0.35, 0.45, 0.82]);
+        let half = normalize([light[0], light[1], light[2] + 1.0]);
         let mut clear = Vec::new();
         for triangle in around.iter().chain(models) {
             let eye = seen(triangle);
@@ -535,7 +549,6 @@ impl Canvas {
             let shade = if triangle.is_metal {
                 // It shows what is around: bright above, dark below, and a lamp.
                 let ray = [0, 1].map(|k| 2.0 * normal[2] * normal[k]);
-                let half = normalize([light[0], light[1], light[2] + 1.0]);
                 0.72 + 0.3 * ray[1] - 0.12 * ray[0] + 0.75 * dot(normal, half).max(0.0).powi(24)
             } else {
                 0.38 + 0.62 * dot(normal, light).max(0.0)
@@ -643,7 +656,15 @@ mod tests {
             ));
             let (models, around) = collect_bodies(bodies, true, 2 * one).unwrap();
             assert_eq!((models.len(), around.len()), (one, one));
-            assert!(collect_bodies(bodies, false, one).is_ok());
         }
+        for bodies in [[model, board, board], [board, board, model]] {
+            let (models, around) = collect_bodies(bodies, false, one).unwrap();
+            assert_eq!(models.len(), one);
+            assert!(around.is_empty());
+        }
+        assert!(matches!(
+            collect_bodies([board, board], false, one),
+            Err(PictureError::Triangles)
+        ));
     }
 }

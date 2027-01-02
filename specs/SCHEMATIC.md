@@ -60,6 +60,9 @@ Sources: `crates/ecad-model/src/schematic.rs`. Tests: the test module in that fi
 - **3.6** `Field::role` marks reference, value, footprint and datasheet. Hidden fields stay in the
   list with `text.visible == false`.
 - **3.7** `simulation` carries a SPICE model reference as read. Nothing here runs a simulation.
+  `simulation_pairs` reads assignments in `Sim.Pins` and `Sim.Params`. Either side may contain spaces,
+  equals signs and escaped quotes inside double quotes. Spaces around the separator are optional.
+  A word without an assignment is skipped. `write_simulation_word` quotes a key or value for the same format.
 - **3.8** `fields::part_number`, `manufacturer` and `description` pick the property that says so, best name first and not in the
   order of the alphabet. Case, spaces and signs in a name do not count, and values that are empty or `~` are passed over.
   The part number is `MPN`, then the manufacturer part number, then a plain part number. `MFN` is a manufacturer.

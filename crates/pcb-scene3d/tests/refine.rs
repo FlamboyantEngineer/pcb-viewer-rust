@@ -810,7 +810,7 @@ fn a_picture_names_the_face_at_a_pixel() {
         board: false,
     };
     for (bytes, format) in pins() {
-        let found = pieces(&bytes, format).unwrap();
+        let mut found = pieces(&bytes, format).unwrap();
         let mut shades = vec![
             Shade {
                 color: [40, 40, 200],
@@ -838,6 +838,11 @@ fn a_picture_names_the_face_at_a_pixel() {
         assert_eq!(found.faces[top].part, 0);
         let none = draw_pieces(&found, &shades, &above, 0, None);
         assert_eq!(none.unwrap_err(), PictureError::Size);
+        for triangle in found.faces.iter_mut().flat_map(|face| &mut face.triangles) {
+            triangle[0][0] = f64::NAN;
+        }
+        let invalid = draw_pieces(&found, &shades, &above, 10, None);
+        assert_eq!(invalid.unwrap_err(), PictureError::NoModel(None));
     }
     let empty = draw_pieces(&Pieces::default(), &[], &above, 10, None);
     assert_eq!(empty.unwrap_err(), PictureError::NoModel(None));

@@ -1,46 +1,29 @@
 //! PV-PRJ-7.7: signals of a circuit simulation on the sheets.
 
+mod common;
+
+use common::{kicad, label, p, pin, two_pin_symbol, wire};
 use ecad_model::Design;
-use ecad_model::geometry::{Point, Text};
-use ecad_model::schematic::{
-    LabelKind, NetLabel, Pin, SchSymbol, Schematic, Sheet, SimProbeKind, UnitBody, Wire,
-};
+use ecad_model::geometry::Point;
+use ecad_model::schematic::{LabelKind, SchSymbol, Sheet, SimProbeKind, UnitBody, Wire};
 use ecad_project::{Project, place_signal};
 
 fn design() -> Design {
-    let pin = |number: &str, x: f64| Pin {
-        number: number.into(),
-        position: Point::from_mm(x, 0.0),
-        ..Pin::default()
-    };
-    let wire = |points: &[(f64, f64)]| Wire {
-        points: points.iter().map(|&(x, y)| Point::from_mm(x, y)).collect(),
-        ..Wire::default()
-    };
     let part = |designator: &str, x: f64, pins: &str| SchSymbol {
-        designator: designator.into(),
-        position: Point::from_mm(x, 0.0),
-        pins: vec![pin("1", x - 5.0), pin("2", x + 5.0)],
+        position: p(x, 0.0),
         properties: [("Sim.Pins".to_owned(), pins.to_owned())].into(),
-        ..SchSymbol::default()
+        ..two_pin_symbol(designator, "", p(x - 5.0, 0.0), p(x + 5.0, 0.0))
     };
     let sheet = Sheet {
         symbols: vec![part("R1", 10.0, "1=+ 2=-"), part("U1", 40.0, "1=IN 2=OUT")],
-        wires: vec![wire(&[(15.0, 0.0), (35.0, 0.0), (35.0, 2.0)])],
-        labels: vec![NetLabel::new(
-            LabelKind::Local,
-            Text::new("out", Point::from_mm(45.0, 0.0)),
-        )],
+        wires: vec![Wire {
+            points: vec![p(15.0, 0.0), p(35.0, 0.0), p(35.0, 2.0)],
+            ..Wire::default()
+        }],
+        labels: vec![label(LabelKind::Local, "out", p(45.0, 0.0))],
         ..Sheet::default()
     };
-    let schematic = Schematic {
-        sheets: vec![sheet],
-        ..Schematic::default()
-    };
-    let mut design = Design::new(ecad_model::SourceFormat::KiCad, "a.kicad_sch");
-    design.schematic = Some(schematic);
-    design.ensure_instances();
-    design
+    kicad(vec![sheet], None)
 }
 
 #[test]
@@ -55,27 +38,54 @@ fn signals_are_found_on_nets_pins_and_parts() {
     // The middle of the longer piece of the wire.
     assert_eq!(
         at("V(net-_r1-pad2_)"),
-        Some((SimProbeKind::Voltage, Point::from_mm(25.0, 0.0)))
+        Some((SimProbeKind::Voltage, p(25.0, 0.0)))
     );
-    assert_eq!(
-        at("V(/OUT)"),
-        Some((SimProbeKind::Voltage, Point::from_mm(45.0, 0.0)))
-    );
-    assert_eq!(
-        at("I(R1)"),
-        Some((SimProbeKind::Current, Point::from_mm(5.0, 0.0)))
-    );
+    assert_eq!(at("V(/OUT)"), Some((SimProbeKind::Voltage, p(45.0, 0.0))));
+    assert_eq!(at("I(R1)"), Some((SimProbeKind::Current, p(5.0, 0.0))));
     assert_eq!(
         at("i(xu1:out)"),
-        Some((SimProbeKind::Current, Point::from_mm(45.0, 0.0)))
+        Some((SimProbeKind::Current, p(45.0, 0.0)))
     );
-    assert_eq!(
-        at("P(U1)"),
-        Some((SimProbeKind::Power, Point::from_mm(40.0, 0.0)))
-    );
-    for wrong in ["V(/in)", "I(R2)", "V(/out) * 2", "X(R1)", "", "P()"] {
+    assert_eq!(at("P(U1)"), Some((SimProbeKind::Power, p(40.0, 0.0))));
+    for wrong in [
+        "V(/in)",
+        "I(R2)",
+        "V(/out) * 2",
+        "X(R1)",
+        "",
+        "P()",
+        "I(U1:)",
+        "I(U1:missing)",
+        "I(U1:OUT) * I(R1)",
+        "P(1U1)",
+    ] {
         assert_eq!(at(wrong), None, "{wrong}");
     }
+}
+
+#[test]
+fn a_quoted_spice_node_uses_only_its_mapped_pin() {
+    let mut design = design();
+    let part = &mut design.schematic.as_mut().unwrap().sheets[0].symbols[1];
+    part.pins[1].number = "B=2".into();
+    part.properties
+        .insert("Sim.Pins".into(), r#"1=IN "B=2"="OUT 2" 9=OUT"#.into());
+    assert_eq!(place(&design, "I(XU1:out 2)"), Some(p(45.0, 0.0)));
+    assert_eq!(place(&design, "I(U1:OUT)"), None);
+}
+
+#[test]
+fn longest_wire_uses_the_whole_coordinate_range() {
+    let mut design = design();
+    let project = Project::analyze(&design, None);
+    let wire = &mut design.schematic.as_mut().unwrap().sheets[0].wires[0];
+    wire.points = vec![
+        Point::new(i64::MIN + 1, 0),
+        Point::new(i64::MAX, 0),
+        Point::new(i64::MAX, 100),
+    ];
+    let (_, probe) = place_signal(&design, &project, "V(net-_r1-pad2_)").unwrap();
+    assert_eq!(probe.position, Point::ZERO);
 }
 
 /// PV-PRJ-7.7: the number of a pin goes before the name of another.
@@ -87,12 +97,9 @@ fn a_pin_is_found_by_its_number_before_a_name() {
     for (pin, (number, name)) in part.pins.iter_mut().zip([("7", "A1"), ("A1", "VDDQ")]) {
         (pin.number, pin.name) = (number.into(), name.into());
     }
-    assert_eq!(place(&design, "I(U1:a1)"), Some(Point::from_mm(45.0, 0.0)));
-    assert_eq!(place(&design, "I(U1:7)"), Some(Point::from_mm(35.0, 0.0)));
-    assert_eq!(
-        place(&design, "I(U1:vddq)"),
-        Some(Point::from_mm(45.0, 0.0))
-    );
+    assert_eq!(place(&design, "I(U1:a1)"), Some(p(45.0, 0.0)));
+    assert_eq!(place(&design, "I(U1:7)"), Some(p(35.0, 0.0)));
+    assert_eq!(place(&design, "I(U1:vddq)"), Some(p(45.0, 0.0)));
 }
 
 /// Where the probe for a signal is, on the first sheet instance.
@@ -114,25 +121,20 @@ fn a_part_has_the_pins_of_the_unit_that_the_sheet_shows() {
     let part = &mut sheet.symbols[0];
     part.unit = 1;
     part.instance_units = [(path, 2)].into();
-    let pin = |number: &str, x: f64| Pin {
-        number: number.into(),
-        position: Point::from_mm(x, 0.0),
-        ..Pin::default()
-    };
     part.other_units = vec![UnitBody {
         unit: 2,
-        pins: vec![pin("5", 25.0), pin("6", 35.0)],
+        pins: vec![pin("5", p(25.0, 0.0)), pin("6", p(35.0, 0.0))],
         ..UnitBody::default()
     }];
-    assert_eq!(place(&design, "I(R1:6)"), Some(Point::from_mm(35.0, 0.0)));
-    assert_eq!(place(&design, "I(R1)"), Some(Point::from_mm(25.0, 0.0)));
+    assert_eq!(place(&design, "I(R1:6)"), Some(p(35.0, 0.0)));
+    assert_eq!(place(&design, "I(R1)"), Some(p(25.0, 0.0)));
 
     // A net that is nothing but two pins at one place.
     let project = Project::analyze(&design, None);
     let net = project.nets.iter().find(|n| n.pins.len() == 2).unwrap();
     assert!(net.wires.is_empty() && net.labels.is_empty());
     let signal = format!("V({})", net.name);
-    assert_eq!(place(&design, &signal), Some(Point::from_mm(35.0, 0.0)));
+    assert_eq!(place(&design, &signal), Some(p(35.0, 0.0)));
 }
 
 #[test]
@@ -143,28 +145,18 @@ fn nets_are_found_by_the_names_that_spice_has_for_them() {
     let names = [
         "~{CLK}", "V_{OUT}", "D<1>", "a%b,c", "X{1}", "N~1", "n(1", "N[1",
     ];
-    let pins = (1..=names.len()).map(|y| Pin {
-        number: y.to_string(),
-        position: Point::from_mm(-1.0, y as f64),
-        ..Pin::default()
-    });
+    let pins = (1..=names.len()).map(|y| pin(&y.to_string(), p(-1.0, y as f64)));
     sheet.symbols = vec![SchSymbol {
         designator: "J1".into(),
         pins: pins.collect(),
         ..SchSymbol::default()
     }];
     sheet.wires = (1..=names.len())
-        .map(|y| Wire {
-            points: [-1.0, 1.0].map(|x| Point::from_mm(x, y as f64)).into(),
-            ..Wire::default()
-        })
+        .map(|y| wire(p(-1.0, y as f64), p(1.0, y as f64)))
         .collect();
     sheet.labels = (1..)
         .zip(names)
-        .map(|(y, name)| {
-            let at = Point::from_mm(0.0, f64::from(y));
-            NetLabel::new(LabelKind::Local, Text::new(name, at))
-        })
+        .map(|(y, name)| label(LabelKind::Local, name, p(0.0, f64::from(y))))
         .collect();
     for (signal, y) in [
         ("V(/_clk)", 1.0),
@@ -177,11 +169,7 @@ fn nets_are_found_by_the_names_that_spice_has_for_them() {
         ("V(/n(1)", 7.0),
         ("V(/n[1)", 8.0),
     ] {
-        assert_eq!(
-            place(&design, signal),
-            Some(Point::from_mm(0.0, y)),
-            "{signal}"
-        );
+        assert_eq!(place(&design, signal), Some(p(0.0, y)), "{signal}");
     }
     assert!(place(&design, "V(/n_1)").is_some());
     assert_eq!(place(&design, "V(/clk)"), None);

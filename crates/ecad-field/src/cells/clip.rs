@@ -282,6 +282,9 @@ impl Tree {
             let [low, high] = around(points.iter().copied());
             [low.map(|v| v - rounding), high.map(|v| v + rounding)]
         };
+        // The subdivision stack empties before the next cell. Reuse its allocation
+        // even when most triangles never need to be split.
+        let mut parts = Vec::new();
         for polygon in polygons {
             budget.take()?;
             if !polygon.as_flattened().iter().all(|f| f.is_finite()) {
@@ -306,7 +309,7 @@ impl Tree {
                 budget.compare(near.len())?;
                 // Each part with the neighbours that it is still to be compared with. They are only
                 // those near it: a large face can have as many parts as neighbours.
-                let mut parts = vec![(polygon, near)];
+                parts.push((polygon, near));
                 while let Some((part, near)) = parts.pop() {
                     let divided = divide(&shape, i, &part, &near, &mut budget)?;
                     let Some((pieces, later)) = divided else {

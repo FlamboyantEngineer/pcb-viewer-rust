@@ -2,9 +2,9 @@
 
 use ecad_model::Design;
 use ecad_model::geometry::Point;
-use ecad_model::schematic::{Pin, SchSymbol, Sheet, SimProbe, SimProbeKind};
+use ecad_model::schematic::{SchSymbol, Sheet, SimProbe, SimProbeKind, simulation_pairs};
 
-use crate::{PinRef, Project, SchNet};
+use crate::{PinRef, Project, SchNet, SymbolRef};
 
 /// Places a probe for a signal by its SPICE name: `V(/out)` on its net, `I(R1)` and `I(Q1:C)` on a pin and `P(R1)` on a
 /// part. Returns the sheet instance with the probe. `None` for an expression, and for a name that the design does not
@@ -15,16 +15,26 @@ use crate::{PinRef, Project, SchNet};
 pub fn place_signal(design: &Design, project: &Project, signal: &str) -> Option<(usize, SimProbe)> {
     let signal = signal.trim();
     let (kind, inner) = signal.strip_suffix(')')?.split_once('(')?;
-    let (kind, (instance, position)) = match kind.to_ascii_uppercase().as_str() {
-        "V" => {
+    let (kind, (instance, position)) = match kind {
+        "V" | "v" => {
             let net = net_called(project, inner.trim())?;
             (SimProbeKind::Voltage, point_of_net(design, net)?)
         }
-        "I" => {
-            let (part, pin) = inner.split_once(':').unwrap_or((inner, ""));
-            (SimProbeKind::Current, point_of_pin(design, part, pin)?)
+        "I" | "i" => {
+            let (part, pin) = match inner.split_once(':') {
+                Some((part, pin)) if !pin.trim().is_empty() => (part, Some(pin.trim())),
+                Some(_) => return None,
+                None => (inner, None),
+            };
+            (
+                SimProbeKind::Current,
+                point_of_pin(design, project, part, pin)?,
+            )
         }
-        "P" => (SimProbeKind::Power, point_of_part(design, inner)?),
+        "P" | "p" => {
+            let part = uses(design, project, inner)?.next()?;
+            (SimProbeKind::Power, (part.instance, part.symbol.position))
+        }
         _ => return None,
     };
     let probe = SimProbe {
@@ -41,26 +51,30 @@ pub fn place_signal(design: &Design, project: &Project, signal: &str) -> Option<
 
 /// The net with a name, or else the first whose name is the same but for case, or else in SPICE.
 fn net_called<'p>(project: &'p Project, name: &str) -> Option<&'p SchNet> {
-    let (small, spice) = (name.to_lowercase(), spice_name(name));
-    let rank = |net: &SchNet| {
-        if net.name == name {
-            Some(0)
-        } else if net.name.to_lowercase() == small {
-            Some(1)
+    // Most names match directly. Only normalize markup when neither spelling matches.
+    let nets = &project.nets;
+    if let Some(net) = nets.iter().find(|net| net.name == name) {
+        return Some(net);
+    }
+    let small = name.to_lowercase();
+    let same = |net: &&SchNet| {
+        if name.is_ascii() && net.name.is_ascii() {
+            net.name.eq_ignore_ascii_case(name)
         } else {
-            (spice_name(&net.name) == spice).then_some(2)
+            net.name.to_lowercase() == small
         }
     };
-    let nets = project.nets.iter();
-    let found = nets.filter_map(|net| Some((rank(net)?, net)));
-    found.min_by_key(|(rank, _)| *rank).map(|(_, net)| net)
+    nets.iter().find(same).or_else(|| {
+        let spice = spice_name(&small);
+        nets.iter()
+            .find(|net| spice_name(&net.name.to_lowercase()) == spice)
+    })
 }
 
 /// A net name as ngspice gives it back: in small letters, without the braces of an overbar `~{}`, a subscript `_{}` and a
 /// superscript `^{}`, and with `_` for the signs that SPICE reads otherwise. The bar stays as such a sign.
-fn spice_name(name: &str) -> String {
-    let small = name.to_lowercase();
-    let mut out = String::new();
+fn spice_name(small: &str) -> String {
+    let mut out = String::with_capacity(small.len());
     // For each open brace whether it belongs to the markup.
     let mut open = Vec::new();
     let mut chars = small.chars().peekable();
@@ -97,9 +111,8 @@ fn point_of_net(design: &Design, net: &SchNet) -> Option<(usize, Point)> {
     let wires = net.wires.iter().filter(|w| Some(w.0) == first);
     let pieces = wires.filter_map(|&(i, w)| Some((i, sheet_of(design, i)?.wires.get(w)?)));
     let pieces = pieces.flat_map(|(i, wire)| wire.points.array_windows::<2>().map(move |p| (i, p)));
-    let length = |[a, b]: &[Point; 2]| ((a.x - b.x) as f64).hypot((a.y - b.y) as f64);
-    let longest = pieces.max_by(|a, b| length(a.1).total_cmp(&length(b.1)));
-    if let Some((i, [a, b])) = longest {
+    let lengths = pieces.map(|(i, [a, b])| (i, [a, b], a.distance(*b)));
+    if let Some((i, [a, b], _)) = lengths.max_by(|a, b| a.2.total_cmp(&b.2)) {
         return Some((
             i,
             Point::new(i64::midpoint(a.x, b.x), i64::midpoint(a.y, b.y)),
@@ -130,70 +143,67 @@ struct Use<'d> {
     symbol: &'d SchSymbol,
 }
 
-/// The use of each symbol with a designator. SPICE may have a letter in front of it, as in `XU1`.
-fn uses<'d>(design: &'d Design, part: &str) -> Vec<Use<'d>> {
-    let Some(schematic) = &design.schematic else {
-        return Vec::new();
-    };
+/// Use the analyzed placements so a masked symbol cannot capture another part's probe.
+/// SPICE may add a letter to the designator, as in `XU1`.
+fn uses<'d>(
+    design: &'d Design,
+    project: &'d Project,
+    part: &str,
+) -> Option<impl Iterator<Item = Use<'d>> + Clone> {
+    let schematic = design.schematic.as_ref()?;
     let named = |wanted: &str| {
-        let sheets = schematic.instances.iter().enumerate();
-        let all = sheets.flat_map(|(i, instance)| {
-            let sheet = schematic.sheets.get(instance.sheet);
-            let symbols = sheet.into_iter().flat_map(|s| &s.symbols);
-            symbols.map(move |symbol| Use {
-                instance: i,
-                path: &instance.path,
-                symbol,
-            })
-        });
-        let is_it = |u: &Use| {
-            let designator = u.symbol.designator_in(u.path);
-            designator.eq_ignore_ascii_case(wanted)
-        };
-        all.filter(is_it).collect::<Vec<_>>()
+        project
+            .components
+            .iter()
+            .find(|row| !row.symbols.is_empty() && row.designator.eq_ignore_ascii_case(wanted))
     };
     let part = part.trim();
-    let found = named(part);
-    if found.is_empty()
-        && let Some(rest) = part.get(1..).filter(|r| !r.is_empty())
-    {
-        return named(rest);
-    }
-    found
+    let row =
+        named(part).or_else(|| named(part.strip_prefix(|c: char| c.is_ascii_alphabetic())?))?;
+    Some(
+        row.symbols
+            .iter()
+            .filter_map(move |&SymbolRef { instance, symbol }| {
+                let sheet = schematic.instances.get(instance)?;
+                Some(Use {
+                    instance,
+                    path: &sheet.path,
+                    symbol: schematic.sheets.get(sheet.sheet)?.symbols.get(symbol)?,
+                })
+            }),
+    )
 }
 
-/// A pin by its number, its name or the name of the SPICE node. Without one, the first pin.
-fn point_of_pin(design: &Design, part: &str, pin: &str) -> Option<(usize, Point)> {
-    let uses = uses(design, part);
-    let pins = || {
-        uses.iter().flat_map(|u| {
-            let pins = u.symbol.pins_in(u.path).iter();
-            pins.map(move |p| (u.instance, p))
-        })
+/// A pin by the SPICE node, its number or its name. Only a current without a selector uses the first pin.
+fn point_of_pin(
+    design: &Design,
+    project: &Project,
+    part: &str,
+    pin: Option<&str>,
+) -> Option<(usize, Point)> {
+    let mut symbols = uses(design, project, part)?;
+    let mut pins = symbols.clone().flat_map(|u| {
+        let pins = u.symbol.pins_in(u.path).iter();
+        pins.map(move |p| (u.instance, p))
+    });
+    let Some(pin) = pin else {
+        return pins.next().map(|(i, p)| (i, p.position));
     };
-    if pin.is_empty() {
-        return pins().next().map(|(i, p)| (i, p.position));
-    }
     // `1=C 2=B 3=E`, the pins of a KiCad model.
-    let number = uses.iter().find_map(|u| {
+    let number = symbols.find_map(|u| {
         let all = u.symbol.properties.get("Sim.Pins")?;
-        let mut pairs = all.split_whitespace().filter_map(|p| p.split_once('='));
-        pairs
+        simulation_pairs(all)
+            .into_iter()
             .find(|(_, node)| node.eq_ignore_ascii_case(pin))
             .map(|(number, _)| number)
     });
-    let find = |is: &dyn Fn(&Pin) -> bool| pins().find(|(_, p)| is(p));
     let found = match number {
-        Some(number) => find(&|p| p.number == number),
+        Some(number) => pins.find(|(_, p)| p.number == number),
         // A memory has an address `A1` and a ball `A1`, which are two pins.
-        None => find(&|p| p.number.eq_ignore_ascii_case(pin))
-            .or_else(|| find(&|p| p.name.eq_ignore_ascii_case(pin))),
+        None => pins
+            .clone()
+            .find(|(_, p)| p.number.eq_ignore_ascii_case(pin))
+            .or_else(|| pins.find(|(_, p)| p.name.eq_ignore_ascii_case(pin))),
     };
-    let found = found.or_else(|| pins().next());
     found.map(|(i, p)| (i, p.position))
-}
-
-fn point_of_part(design: &Design, part: &str) -> Option<(usize, Point)> {
-    let found = uses(design, part);
-    found.first().map(|u| (u.instance, u.symbol.position))
 }

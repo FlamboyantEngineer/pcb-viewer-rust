@@ -80,6 +80,16 @@ fn copper(net: usize, layer: Layer, [x0, y0, x1, y1]: [f64; 4]) -> Zone {
     }
 }
 
+fn plating(net: usize, ends: [Point; 2]) -> PlatedEdge {
+    PlatedEdge {
+        contour: EdgeContour::Outline(0),
+        part: Some(ends),
+        net: Some(net),
+        span: LayerSpan::THROUGH,
+        thickness: Some(mm(0.025)),
+    }
+}
+
 fn hole(x: f64, y: f64, diameter: f64) -> Hole {
     Hole {
         position: at(x, y),
@@ -340,6 +350,26 @@ fn copper_of_another_net_on_the_way_is_named() {
 
 /// PV-SPACE-2.4
 #[test]
+fn a_slanting_way_names_plating_only_where_it_reaches_that_height() {
+    let mut board = with_inner(board());
+    board.zones = vec![
+        copper(L, TOP, [30.0, 5.0, 38.0, 8.0]),
+        copper(N, BOTTOM, [30.0, 12.0, 37.0, 15.0]),
+    ];
+    // On the right edge the way runs from y = 9.23 to 10.15. At y = 9.9 it is below the middle.
+    for (from, to, crosses) in [(TOP, INNER, false), (INNER, BOTTOM, true)] {
+        board.plated_edges = vec![PlatedEdge {
+            span: LayerSpan { from, to },
+            ..plating(PE, [at(40.0, 9.9), at(40.0, 10.0)])
+        }];
+        let found = spacing(&board).creepage.unwrap();
+        close(found.length, (2.0 + BODY + 3.0).hypot(4.0), 1e-6);
+        assert_eq!(found.over, if crosses { vec![Some(PE)] } else { vec![] });
+    }
+}
+
+/// PV-SPACE-2.4
+#[test]
 fn copper_that_a_slanting_way_crosses_is_named_wherever_it_lies() {
     for step in 0..40 {
         let part = |i: u32| f64::from((step * i + 3) % 41) / 41.0;
@@ -425,13 +455,7 @@ fn a_net_is_on_both_faces_with_its_plated_holes_and_edges() {
     close(length(found.clearance.as_ref()), 3.0, 1e-6);
 
     board.pads.clear();
-    board.plated_edges = vec![PlatedEdge {
-        contour: EdgeContour::Outline(0),
-        part: Some([at(40.0, 0.0), at(40.0, 20.0)]),
-        net: Some(L),
-        span: LayerSpan::THROUGH,
-        thickness: Some(mm(0.025)),
-    }];
+    board.plated_edges = vec![plating(L, [at(40.0, 0.0), at(40.0, 20.0)])];
     let found = spacing(&board);
     close(length(found.creepage.as_ref()), 20.0 - 0.025, 1e-6);
     close(length(found.gap.as_ref()), 20.0 - 0.025, 1e-6);
@@ -555,18 +579,20 @@ fn what_is_missing_or_assumed_is_noted_and_unknown_nets_have_no_answer() {
     assert!(finder.between(0, 1).is_none());
 }
 
-/// PV-SPACE-1.4
+/// PV-SPACE-1.4, 2.4
 #[test]
 fn copper_that_touches_is_0_apart() {
     let mut board = board();
     board.zones = vec![
         copper(L, TOP, [5.0, 5.0, 10.0, 10.0]),
         copper(N, TOP, [6.0, 6.0, 7.0, 7.0]),
+        copper(PE, TOP, [4.0, 4.0, 11.0, 11.0]),
     ];
     let found = spacing(&board);
     close(length(found.gap.as_ref()), 0.0, 0.0);
     close(length(found.clearance.as_ref()), 0.0, 0.0);
     close(length(found.creepage.as_ref()), 0.0, 0.0);
+    assert_eq!(found.creepage.unwrap().over, [Some(PE)]);
 }
 
 /// A hole from one layer to another.
@@ -780,13 +806,7 @@ fn a_way_along_an_edge_goes_straight_over_the_mouth_of_a_narrow_notch() {
             close(found, 0.5 + 2.0 * beside, 1e-5);
         }
     }
-    let plated = PlatedEdge {
-        contour: EdgeContour::Outline(0),
-        part: Some([at(5.0, 0.0), at(9.7, 0.0)]),
-        net: Some(L),
-        span: LayerSpan::THROUGH,
-        thickness: Some(mm(0.025)),
-    };
+    let plated = plating(L, [at(5.0, 0.0), at(9.7, 0.0)]);
     board.plated_edges = vec![plated];
     board.zones = vec![copper(N, INNER, [10.8, 0.0, 15.0, 3.0])];
     for found in bridged(&board) {
@@ -819,13 +839,7 @@ fn a_way_along_an_edge_goes_straight_over_the_mouth_of_a_narrow_notch() {
 #[test]
 fn a_plated_edge_counts_at_every_height_of_the_wall() {
     let mut board = with_inner(board());
-    board.plated_edges = vec![PlatedEdge {
-        contour: EdgeContour::Outline(0),
-        part: Some([at(40.0, 0.0), at(40.0, 8.0)]),
-        net: Some(L),
-        span: LayerSpan::THROUGH,
-        thickness: Some(mm(0.025)),
-    }];
+    board.plated_edges = vec![plating(L, [at(40.0, 0.0), at(40.0, 8.0)])];
     board.zones = vec![copper(N, INNER, [35.0, 8.5, 40.0, 15.0])];
     both_are(&board, 0.5, 0.5, 1e-5);
     let found = spacing(&board).creepage.unwrap();

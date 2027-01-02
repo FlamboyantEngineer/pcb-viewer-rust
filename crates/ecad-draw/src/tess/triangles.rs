@@ -22,8 +22,12 @@ fn triangulated_to(rings: &[Vec<Xy>], depth: usize, visit: &mut dyn FnMut(&[Xy],
     if rings.first().is_none_or(|ring| ring.len() < 3) {
         return;
     }
+    // Most pads and tracks have no holes. Their outline is already contiguous.
+    if let [outline] = rings {
+        face(outline, &[], visit);
+        return;
+    }
     let rings: Vec<&Vec<Xy>> = rings.iter().filter(|r| r.len() >= 3).collect();
-    let outer = rings[0];
     if rings.len() > MAX_HOLES + 1
         && depth < MAX_SPLITS
         && let Some(pieces) = split(&rings)
@@ -33,21 +37,25 @@ fn triangulated_to(rings: &[Vec<Xy>], depth: usize, visit: &mut dyn FnMut(&[Xy],
         }
         return;
     }
-    if outer.len() == 3 && rings.len() == 1 {
-        visit(outer, &[0, 1, 2]);
-        return;
-    }
-    let mut data: Vec<Xy> = Vec::new();
-    let mut holes: Vec<u32> = Vec::new();
+    let mut data = Vec::with_capacity(rings.iter().map(|r| r.len()).sum());
+    let mut holes = Vec::with_capacity(rings.len() - 1);
     for (i, r) in rings.iter().enumerate() {
         if i > 0 {
             holes.push(data.len() as u32);
         }
-        data.extend(r.iter().copied());
+        data.extend_from_slice(r);
     }
-    let mut tris: Vec<u32> = Vec::new();
-    earcut::Earcut::new().earcut(data.iter().copied(), &holes, &mut tris);
-    visit(&data, &tris);
+    face(&data, &holes, visit);
+}
+
+fn face(data: &[Xy], holes: &[u32], visit: &mut dyn FnMut(&[Xy], &[u32])) {
+    if data.len() == 3 {
+        visit(data, &[0, 1, 2]);
+        return;
+    }
+    let mut tris = Vec::new();
+    earcut::Earcut::new().earcut_slice(data, holes, &mut tris);
+    visit(data, &tris);
 }
 
 /// The face `rings` (outline first) cut in two across the longer side of its outline, at the
