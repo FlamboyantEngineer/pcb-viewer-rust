@@ -448,16 +448,16 @@ fn other_components_are_put_on_the_same_board() {
         },
         ..Model3d::from_path("body.stl")
     }];
-    let files = files();
+    let mut files = files();
     let parts = pcb_scene3d::build_components(&changed, &options);
-    assert!(parts.meshes.is_empty());
+    assert_eq!(parts.meshes.len(), 0);
     let now = before.with_components(&parts, &changed, &mut |model| {
         let read = files.try_load_with(model, |bytes, format| {
             pcb_scene3d::loaders::read_bytes(bytes, format)
         });
         read.map(Into::into)
     });
-    let whole = Scene3dData::build(&changed, &options, &mut files.clone());
+    let whole = Scene3dData::build(&changed, &options, &mut files);
     assert_eq!(now.meshes.len(), whole.meshes.len());
     for (a, b) in now.meshes.iter().zip(&whole.meshes) {
         assert_eq!((a.id, a.bounds), (b.id, b.bounds));
