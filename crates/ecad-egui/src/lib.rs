@@ -95,9 +95,9 @@ pub use ecad_scene;
 
 pub use camera::Camera2d;
 pub use canvas::{
-    BoxArea, Dimension, DrawingLook, DrawingView, FitArea, GpuLayers, Highlight, LayerStyle,
-    NET_DIM, Overlay, OverlayKind, OverlayLook, Ruler, RulerPrompt, RulerState, SelectionLook,
-    ViewEvents, ViewPadLabels, ViewState,
+    BoxArea, Dimension, DrawingLook, DrawingView, FitArea, GpuLayers, Highlight, KeptDimensions,
+    LayerStyle, NET_DIM, Overlay, OverlayKind, OverlayLook, Ruler, RulerPrompt, RulerState,
+    SelectionLook, ViewEvents, ViewPadLabels, ViewState,
 };
 /// What [`DrawingView::pickable`] is made of.
 pub use ecad_draw::{OwnerKind, OwnerKinds};

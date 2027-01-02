@@ -152,7 +152,38 @@ pub(super) struct Measuring {
     was_typing: bool,
 }
 
+/// The dimensions of a view, kept while its drawing is read again ([`DrawingView::keep_dimensions`]).
+#[derive(Debug, Clone, Default)]
+pub struct KeptDimensions {
+    dimensions: Vec<Dimension>,
+    last_id: u64,
+}
+
+impl KeptDimensions {
+    /// The dimensions, the oldest first.
+    pub fn all(&self) -> &[Dimension] {
+        &self.dimensions
+    }
+}
+
 impl DrawingView {
+    /// The dimensions on the picture, for [`Self::restore_dimensions`] of another view of the same board.
+    pub fn keep_dimensions(&self) -> KeptDimensions {
+        KeptDimensions {
+            dimensions: self.measuring.dimensions.clone(),
+            last_id: self.measuring.last_id,
+        }
+    }
+
+    /// Puts kept dimensions on the picture in place of those that are there. Those whose ends or objects are not where
+    /// they were go, as with [`Self::set_drawing`]. Gives how many went.
+    pub fn restore_dimensions(&mut self, kept: &KeptDimensions) -> usize {
+        self.measuring.dimensions.clone_from(&kept.dimensions);
+        self.measuring.last_id = self.measuring.last_id.max(kept.last_id);
+        self.check_dimensions();
+        kept.dimensions.len() - self.measuring.dimensions.len()
+    }
+
     /// Turns measuring on or off. It is off at first. While it is on, clicks pick what [`Self::ruler`] measures,
     /// nothing is selected or hovered and no selection box is drawn; the camera moves as always. Turning it off
     /// keeps the dimensions.
