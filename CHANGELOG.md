@@ -39,6 +39,13 @@ No earlier public name or signature changed here, but pictures, figures and leng
 - `DesignIndex`: a board net that has the name of one of its schematic nets keeps it and belongs to that net alone, so
   one pad on the wrong net no longer renames a whole net or joins two. Otherwise the schematic net with the most pins on
   the board net names it.
+- Project checks: the new `FOOTPRINT_MISMATCH` and `ASSEMBLY_MISMATCH` tell of a footprint and of "do not populate" or "exclude
+  from BOM" that differ between schematic and board. They are silent where a file format cannot hold the mark or the design allows
+  the difference. `compare` counts another footprint on the board as a change.
+- Project checks: a value that one of the variants gives a part is no longer reported as VALUE_MISMATCH.
+- Signals that control or measure a rail, such as `VBUS_EN`, `3V3_PG` and `12V_FB`, are no longer taken for the rail, so their
+  lengths are listed.
+- `Report::changed_after` no longer names the board after a part was moved whose edge drawings leave a gap.
 
 **Board statistics**
 
@@ -93,6 +100,8 @@ No earlier public name or signature changed here, but pictures, figures and leng
 - The ruler no longer snaps to an edge inside the ink at the bend of a wide line.
 - A press on the scroll bar of a contact list or layer list that has just become empty no longer panics.
 - A drag ends without a click when another mouse button was pressed on the way, in the 2D, 3D and section views.
+- The layer lists of a board leave out a long start that all its names have in common, as in Gerber files called after one
+  project. The tooltip of a row has the whole name.
 
 New: `lettering::ink_with`, `board::board_drawing_with`, `Drawing::has_place` and `Drawing::object_again` in `ecad-draw`.
 Text on a negative plane is `Prim::Fill`, unless no font has one of its characters.
@@ -160,6 +169,7 @@ Text on a negative plane is `Prim::Fill`, unless no font has one of its characte
   being refused as damaged.
 - Damaged files that made the reader panic or run without end now leave out the face alone.
 - The terminals of packages that show only their underside are no longer recommended for removal.
+- STEP: all shapes of a product go to its place. Of a product with several shapes only one was moved.
 - Faces on a straight line or parabola that is extruded or turned are drawn wherever they lie along it, and a turned
   line that meets its axis ends there.
 
@@ -251,6 +261,9 @@ holes and over the edges of the board. `Route` draws such a path in `DrawingView
 whether the packages on the boards and the other bodies count. `pcb_scene3d::spacing::Surroundings` is the same for boards
 and triangles without a scene. See
 [SPACING.md](specs/SPACING.md).
+
+A search ends early when another thread sets a flag: `ecad_scene::spacing::spacing_until`, `Surroundings::stop_by` and
+`SpacingFinder::stop_by`.
 
 ### Stack-up in a narrow pane
 
@@ -472,6 +485,9 @@ what an object is called, and `compare_footprints` compares a part with its libr
 `compare_footprints` no longer overflows when coordinates are as far apart as their type allows, and no longer rounds the nearest
 place of a line to 1 nm.
 
+New: `ComponentRow::board_footprint`, the footprint that a part has on the board. `SourceInfo::board_version` is the file version
+of the board where `version` is that of the schematic. A reader that fills it gets better checks.
+
 Removed: `DesignIndex::component_of_placement` and `DesignIndex::pads_of_net`, whose maps were filled at every opening. The
 part of a placement is the one in `Project::components` whose `board` is its index, and the pads of a net are those in
 `Board::pads` whose `net` it is.
@@ -547,6 +563,7 @@ Removed: `sheet::kicad_label` and `sheet::kicad_global_label`. `sheet_drawing` d
 New: `DrawingView::{fit_area, fit_to, keep_fit, gestures, look, prepare}`, `ViewEvents::box_area`, `SelectionLook::Outline`,
 `legend::drawing_controls`, `legend::NavigationLegend`, and `layer_legend_with_overlays`, which lists the markers of the host
 (`legend::OverlayLayer`) above the layers. Two fingers pan as well as zoom, and draw no selection box.
+`DrawingView::keep_dimensions` and `restore_dimensions` carry the dimensions over to a new view of the same board.
 
 ### The lists of layers
 
@@ -557,6 +574,8 @@ Layers that have no one colour have no square in the list: the markers of the ho
 | `ListedLayer::color: Color32` | An `Option`; `None` draws no square |
 | `LayerRow::color: Color32` | An `Option`; `None` for `SceneLayer::Models` and `SceneLayer::NotFitted` |
 | `OverlayLayer::new(key, name, color, shown_by_default)` | `OverlayLayer::new(key, name, shown_by_default)`, and no field `color` |
+
+New: `legend::{shared_start, without_start, tooltip_of_cut}` and `LayerList::without_start` for names with a long start in common.
 
 ### Captures and checks
 
@@ -680,6 +699,8 @@ New:
   a scene. `Raycaster::pick` finds what a ray meets, `ModelStream` loads models beside any window, and
   `Scene3dData::from_model` makes a scene of one model file. `to_board_of`, `from_board_of` and `instance_board` give the
   coordinates of each board of an assembly.
+- `pcb_scene3d::build_components` places the components of a board without a mesh of the board, and
+  `Scene3dData::with_components` puts them on a scene that is there, which keeps the meshes of its board.
 - `Surface::is_laminate` tells the body of a board, rigid or flexible. `pcb_scene3d::levels` has the usual thicknesses of copper,
   finish, mask and paste.
 - **Contacts**: `contact::clearances` and `contact::bodies_of` check a scene, `contact::ClearanceChecker` checks one again after
