@@ -457,9 +457,9 @@ fn a_file_without_a_format_keeps_its_surfaces() {
 /// A block twice as one product, with a shape for each of the two bodies.
 fn two_shapes() -> String {
     let text = String::from_utf8(block()).expect("ASCII");
+    let text = text.replace('#', "#10000");
     let data = text.find("DATA;").expect("a section") + "DATA;\n".len();
     let end = text[data..].find("ENDSEC;").expect("an end") + data;
-    let text = text.replace('#', "#10000");
     let again = text[data..end].replace("#1", "#2");
     let shape = |data: &str| {
         let at = data
@@ -487,20 +487,17 @@ fn all_shapes_of_a_product_go_to_its_place() {
     let file = two_shapes();
     let part = out.model_file("blocks", file.as_bytes(), ModelFormat::Step);
     let part = part.expect("a part");
-    let low = |file: &[u8]| -> Vec<f64> {
-        let bodies = inventory(file).bodies;
-        bodies.iter().map(|b| b.totals.bounds.0[0]).collect()
-    };
-    let before = low(file.as_bytes());
-    assert_eq!(before.len(), 2);
     out.place(None, "a", part, &translate(100.0, 0.0, 0.0));
     let file = out.finish();
-    let moved: Vec<f64> = before.iter().map(|x| x + 100.0).collect();
-    assert_eq!(low(&file), moved);
+    let places = inventory(&file).bodies.into_iter().map(|b| {
+        let places = b.placements.iter().map(|m| m[12]);
+        places.collect::<Vec<f64>>()
+    });
+    assert_eq!(places.collect::<Vec<_>>(), [[100.0], [100.0]]);
     let drawn = shown(&file);
     let all = drawn.meshes.iter().flat_map(|m| &m.positions);
     let least = all.fold(f32::INFINITY, |least, v| least.min(v[0]));
-    assert_near(f64::from(least), moved[0], 1e-4);
+    assert_near(f64::from(least), 100.0, 1e-4);
 }
 
 /// PV-EXPORT-1.6: a file that leaves no ids for what the assembly adds is refused.
