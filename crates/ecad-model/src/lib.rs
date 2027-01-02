@@ -155,6 +155,13 @@ pub struct SourceInfo {
         serde(default, skip_serializing_if = "Option::is_none")
     )]
     pub board_file: Option<String>,
+    /// As [`Self::version`] for the file that [`Design::board`] was read from, where `version` is that of the schematic
+    /// beside it. `None` when the reader does not say.
+    #[cfg_attr(
+        feature = "serde",
+        serde(default, skip_serializing_if = "Option::is_none")
+    )]
+    pub board_version: Option<String>,
     /// Whether the source tool shows places with Y pointing down, where [`SourceFormat::y_down`] does not know it or
     /// is wrong for this design. The model itself always has Y up.
     #[cfg_attr(

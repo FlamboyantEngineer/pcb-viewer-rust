@@ -455,7 +455,7 @@ impl Project {
                         row.reconciliation = Reconciliation::Matched;
                         row.board_footprint = Some(c.footprint.clone());
                         if annotated(&c.designator) {
-                            out.checks.extend(disagreements(row, c));
+                            out.checks.extend(disagreements(row, c, design));
                         }
                         if row.footprint.is_empty() {
                             row.footprint.clone_from(&c.footprint);
@@ -822,9 +822,59 @@ fn unknown_variant(design: &Design, asked: &str) -> Check {
     )
 }
 
-/// What the saved symbol in `row` and its footprint on the board say differently.
-fn disagreements(row: &ComponentRow, placed: &ecad_model::board::Component) -> Vec<Check> {
+/// Whether both the schematic and the board of a design can mark a part "do not populate" and "exclude from BOM".
+fn shared_marks(source: &ecad_model::SourceInfo) -> [bool; 2] {
+    use ecad_model::SourceFormat as Format;
+    // KiCad 6 is the first with "exclude from BOM" in both files. KiCad 7 has "do not populate" in the schematic only.
+    const BOM: u64 = 20_211_014;
+    const DNP_DRAWN: u64 = 20_220_914;
+    const DNP_ON_BOARD: u64 = 20_230_410;
+    match source.format {
+        Format::KiCad => {
+            let number = |version: &Option<String>| version.as_ref()?.parse::<u64>().ok();
+            let drawn = number(&source.version).unwrap_or(u64::MAX);
+            // A project is mostly saved by one KiCad.
+            let placed = number(&source.board_version).unwrap_or(drawn);
+            [
+                drawn >= DNP_DRAWN && placed >= DNP_ON_BOARD,
+                drawn.min(placed) >= BOM,
+            ]
+        }
+        // A part that is not fitted is so in a variant, which the board does not keep.
+        Format::Altium => [false, true],
+        Format::Other => [true; 2],
+        // The board of EAGLE has the mark of the current variant, and the schematic those of all variants. The others
+        // have neither.
+        _ => [false; 2],
+    }
+}
+
+/// The footprints that the symbol allows beside its own. Allegro places any of `ALT_SYMBOLS`, such as `(T:A,B;B:C)` with
+/// those for the top and for the bottom.
+fn alternates(row: &ComponentRow) -> impl Iterator<Item = &str> {
+    let lists = row.properties.iter();
+    let lists = lists.filter(|(name, _)| name.trim().eq_ignore_ascii_case("ALT_SYMBOLS"));
+    lists
+        .flat_map(|(_, list)| list.split(['(', ')', ',', ';']))
+        .map(|name| footprint_name(name).trim())
+}
+
+/// What the saved symbol in `row` and its footprint on the board say differently. What a variant of the design gives the
+/// part is no difference: the board can have been saved for it.
+fn disagreements(
+    row: &ComponentRow,
+    placed: &ecad_model::board::Component,
+    design: &Design,
+) -> Vec<Check> {
     let designator = placed.designator.as_str();
+    let varied = design.variants.iter().filter_map(|v| {
+        let mut varied = row.clone();
+        apply_variant(&mut varied, v.part(designator)?, design.source.format);
+        Some(varied)
+    });
+    let varied: Vec<ComponentRow> = varied.collect();
+    let allows =
+        |is_same: &dyn Fn(&ComponentRow) -> bool| is_same(row) || varied.iter().any(is_same);
     let warning = |code, message| check(Severity::Warning, code, message, Some(designator));
     let mut out = Vec::new();
     let mut differ = |code, what: &str, drawn: &str, placed: &str, same: bool| {
@@ -838,12 +888,14 @@ fn disagreements(row: &ComponentRow, placed: &ecad_model::board::Component) -> V
         }
     };
     let (drawn, on_board) = (row.value.trim(), placed.value.trim());
-    let same = drawn == on_board;
+    let same = allows(&|row| row.value.trim() == on_board);
     differ(codes::VALUE_MISMATCH, "values", drawn, on_board, same);
     let names = [&row.footprint, &placed.footprint].map(|name| footprint_name(name).trim());
     let [drawn, on_board] = names;
     // Allegro and the OrCAD schematic beside it write one name in different cases.
-    let same = drawn.eq_ignore_ascii_case(on_board);
+    let is_placed = |name: &str| name.eq_ignore_ascii_case(on_board);
+    let same = allows(&|row| is_placed(footprint_name(&row.footprint).trim()))
+        || alternates(row).any(is_placed);
     differ(
         codes::FOOTPRINT_MISMATCH,
         "footprints",
@@ -851,18 +903,28 @@ fn disagreements(row: &ComponentRow, placed: &ecad_model::board::Component) -> V
         on_board,
         same,
     );
-    for (mark, drawn, placed) in [
-        ("do not populate", row.dnp, placed.do_not_populate),
+    let [has_dnp, has_bom] = shared_marks(&design.source);
+    let is_fitted_so = allows(&|row| row.dnp == placed.do_not_populate);
+    let is_listed_so = allows(&|row| row.exclude_from_bom == placed.exclude_from_bom);
+    for (mark, is_on_board, same) in [
+        (
+            "do not populate",
+            placed.do_not_populate,
+            is_fitted_so || !has_dnp,
+        ),
         (
             "exclude from BOM",
-            row.exclude_from_bom,
             placed.exclude_from_bom,
+            is_listed_so || !has_bom,
         ),
     ] {
-        let side = match (drawn, placed) {
-            (true, false) => "in the schematic, not on the PCB",
-            (false, true) => "on the PCB, not in the schematic",
-            (true, true) | (false, false) => continue,
+        if same {
+            continue;
+        }
+        let side = if is_on_board {
+            "on the PCB, not in the schematic"
+        } else {
+            "in the schematic, not on the PCB"
         };
         let text = format!("{designator} is marked {mark} only {side}.");
         out.push(warning(codes::ASSEMBLY_MISMATCH, text));

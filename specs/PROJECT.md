@@ -102,6 +102,12 @@ in `ecad_project::codes`.
   first, and in `pins` those pins of it that are not where most of the net is, or all when no side has more. `designator`
   is the part of the first of these pins, and the message lists up to five. `VALUE_MISMATCH` and
   `FOOTPRINT_MISMATCH` have both sides in `items`, that of the schematic first.
+- **5.7** A footprint that the symbol lists in `ALT_SYMBOLS`, from which Allegro can place any, is no mismatch.
+- **5.8** `ASSEMBLY_MISMATCH` looks only at marks that both files can hold. KiCad boards have "do not populate" from file
+  version 20230410 on, schematics from 20220914, and both have "exclude from BOM" from KiCad 6 on. Without
+  `SourceInfo::board_version` the board counts as old as the schematic. Altium boards have "exclude from BOM" only. EAGLE,
+  OrCAD and PADS have neither: the mark of an EAGLE board is that of its current variant.
+- **5.9** What any variant of the design gives a part is no mismatch on the board, which can have been saved for it.
 
 ## PV-PRJ-6 Features
 
