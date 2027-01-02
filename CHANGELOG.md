@@ -148,6 +148,11 @@ Text on a negative plane is `Prim::Fill`, unless no font has one of its characte
   minutes.
 - Many ordinary parts that were torn, had bulges or missed faces are drawn right, among them axial inductors, disc and
   tantalum capacitors, metal cans, ball grid arrays and tactile switches. Some that took many seconds open at once.
+- STEP and IGES files open in about half the time, and STEP files with thousands of small bodies in a third.
+- STEP: the rounded rings of D-sub and other connectors no longer show the far side of their tube. Threads and other
+  spline faces that are lines between two curves have no cuts through them, and the corners of some packages no spikes.
+- STEP files with numbers such as `.5` and `1E-05`, and those whose `FILE_NAME` lacks a quote, are read instead of
+  being refused as damaged.
 - Damaged files that made the reader panic or run without end now leave out the face alone.
 - The terminals of packages that show only their underside are no longer recommended for removal.
 - Faces on a straight line or parabola that is extruded or turned are drawn wherever they lie along it, and a turned

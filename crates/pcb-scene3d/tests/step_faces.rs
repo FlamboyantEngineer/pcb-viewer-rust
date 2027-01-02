@@ -390,6 +390,31 @@ fn an_edge_takes_its_part_of_a_longer_curve() {
     }
 }
 
+/// PV-MOD-3.8: a vertex that lies further off its curve than rounding takes it still ends the edge there, and not at the
+/// end of the curve far beyond.
+#[test]
+fn an_edge_ends_next_to_a_vertex_off_its_curve() {
+    for off in [-5e-4, 5e-4] {
+        let mut r = Records::default();
+        let plane = r.place(ORIGIN, Z, X);
+        let plane = r.add(&format!("PLANE('',#{plane})"));
+        // y = x (1 - x) from x = -1 to 2.
+        let curve = r.spline(&[[-1.0, -2.0, 0.0], [0.5, 2.5, 0.0], [2.0, -2.0, 0.0]]);
+        let (left, right) = ([0.45, 0.2475 + off, 0.0], [0.55, 0.2475 + off, 0.0]);
+        let (low_left, low_right) = ([0.45, 0.0, 0.0], [0.55, 0.0, 0.0]);
+        let sides = [
+            (r.straight(low_left, low_right), true),
+            (r.straight(low_right, right), true),
+            (r.edge(curve, left, right, true), false),
+            (r.straight(left, low_left), true),
+        ];
+        r.face(plane, true, &[&sides]);
+        let seen = r.seen();
+        seen.assert_area(&format!("{off}"), 0.1 * 0.2485);
+        seen.assert_box(&format!("{off}"), low_left, [0.55, 0.25, 0.0]);
+    }
+}
+
 /// The ring that a part of a circle makes around Z, with both of its rims and a seam. `middle` is the distance and the
 /// height of the centre of the circle; its angles are in degrees from the direction away from the axis, upwards.
 fn ring(middle: [f64; 2], radius: f64, angles: [f64; 2], is_along: bool) -> Records {
@@ -443,6 +468,71 @@ fn a_turned_circle_keeps_its_face() {
             let reach = reach[0].max(reach[1]);
             let (low, high) = (heights[0].min(heights[1]), heights[0].max(heights[1]));
             seen.assert_box(&what, [-reach, -reach, low], [reach, reach, high]);
+        }
+    }
+}
+
+/// PV-MOD-3.17: the same rings with their outline the wrong way round, as some programs write them. The file then asks
+/// for the other part of the tube, but the seam is not on that.
+#[test]
+fn a_ring_that_is_written_backwards_keeps_its_side() {
+    let backwards = [
+        "TOROIDAL_SURFACE",
+        "SURFACE_OF_REVOLUTION",
+        "CYLINDRICAL_SURFACE",
+    ];
+    for kind in backwards {
+        for is_along in [true, false] {
+            for is_backwards in [true, false] {
+                // The outline starts at the seam, or at a rim.
+                for first in 0..4 {
+                    let mut r = Records::default();
+                    let center = [3.0, 0.0, 0.5];
+                    let (surface, ends) = if kind == "CYLINDRICAL_SURFACE" {
+                        let place = r.place(ORIGIN, Z, X);
+                        let pipe = r.add(&format!("{kind}('',#{place},4.)"));
+                        (pipe, [[4.0, 0.0, 0.0], [4.0, 0.0, 1.5]])
+                    } else {
+                        let ends = [20_f64, 75.0].map(|degrees| {
+                            let (sin, cos) = degrees.to_radians().sin_cos();
+                            [3.0 + cos, 0.0, 0.5 + sin]
+                        });
+                        let surface = if kind == "TOROIDAL_SURFACE" {
+                            let place = r.place([0.0, 0.0, 0.5], Z, X);
+                            r.add(&format!("{kind}('',#{place},3.,1.)"))
+                        } else {
+                            let profile = r.circle(center, [0.0, -1.0, 0.0], X, 1.0);
+                            r.turned(profile)
+                        };
+                        (surface, ends)
+                    };
+                    let rims = ends.map(|end| {
+                        let rim = r.circle([0.0, 0.0, end[2]], Z, X, end[0]);
+                        r.edge(rim, end, end, true)
+                    });
+                    let (seam, want) = if kind == "CYLINDRICAL_SURFACE" {
+                        (r.straight(ends[0], ends[1]), 12.0 * PI)
+                    } else {
+                        let seam = r.circle(center, [0.0, -1.0, 0.0], X, 1.0);
+                        let seam = r.edge(seam, ends[0], ends[1], true);
+                        (seam, ring_area(3.0, 1.0, [20.0, 75.0]))
+                    };
+                    let mut sides = [
+                        (rims[0], true),
+                        (seam, true),
+                        (rims[1], false),
+                        (seam, false),
+                    ];
+                    if is_backwards {
+                        sides.reverse();
+                        sides = sides.map(|(edge, way)| (edge, !way));
+                    }
+                    sides.rotate_left(first);
+                    r.face(surface, is_along, &[&sides]);
+                    let what = format!("{kind} {is_along} {is_backwards} {first}");
+                    r.seen().assert_area(&what, want);
+                }
+            }
         }
     }
 }
@@ -739,6 +829,68 @@ fn a_thin_spline_face_has_no_spike() {
         let (lo, hi) = ([3.0, 2.2, 0.2], [3.35, 2.55, 1.8]);
         seen.assert_box(&format!("{is_along}"), lo, hi);
         seen.assert_area(&format!("{is_along}"), 0.175);
+    }
+}
+
+/// PV-MOD-3.9: a spline surface that is lines between two curves, such as a thread, cut aslant. No triangle goes from one
+/// end of it to the other.
+#[test]
+fn a_cut_spline_wall_follows_its_curve() {
+    const HEIGHT: f64 = 0.2;
+    // Next to half a circle of radius 2.
+    let arm = 8.0 / 3.0;
+    let low = [
+        [2.0, 0.0, 0.0],
+        [2.0, arm, 0.0],
+        [-2.0, arm, 0.0],
+        [-2.0, 0.0, 0.0],
+    ];
+    let lifted = |share: [f64; 4]| [0, 1, 2, 3].map(|i| [low[i][0], low[i][1], HEIGHT * share[i]]);
+    let high = lifted([1.0; 4]);
+    for is_across in [true, false] {
+        for weights in ["", "1.", "2."] {
+            let mut r = Records::default();
+            let (size, lists) = if is_across {
+                let pairs = [0, 1, 2, 3].map(|i| format!("({})", r.points(&[low[i], high[i]])));
+                ("3,1", pairs.join(","))
+            } else {
+                let rows = [low, high].map(|row| format!("({})", r.points(&row)));
+                ("1,3", rows.join(","))
+            };
+            let counts = if is_across {
+                "(4,4),(2,2)"
+            } else {
+                "(2,2),(4,4)"
+            };
+            let knots = format!("{counts},(0.,1.),(0.,1.),.UNSPECIFIED.");
+            let wall = if weights.is_empty() {
+                format!(
+                    "B_SPLINE_SURFACE_WITH_KNOTS('',{size},({lists}),.UNSPECIFIED.,.F.,.F.,.F.,{knots})"
+                )
+            } else {
+                let rows = if is_across {
+                    vec![format!("({weights},{weights})"); 4].join(",")
+                } else {
+                    vec![format!("({weights},{weights},{weights},{weights})"); 2].join(",")
+                };
+                format!(
+                    "(BOUNDED_SURFACE() B_SPLINE_SURFACE({size},({lists}),.UNSPECIFIED.,.F.,.F.,.F.) \
+                     B_SPLINE_SURFACE_WITH_KNOTS({knots}) GEOMETRIC_REPRESENTATION_ITEM() \
+                     RATIONAL_B_SPLINE_SURFACE(({rows})) REPRESENTATION_ITEM('') SURFACE())"
+                )
+            };
+            let wall = r.add(&wall);
+            let (foot, slope) = (r.spline(&low), lifted([0.0, 1.0 / 3.0, 2.0 / 3.0, 1.0]));
+            let slope = r.spline(&slope);
+            let sides = [
+                (r.edge(foot, low[0], low[3], true), true),
+                (r.straight(low[3], high[3]), true),
+                (r.edge(slope, low[0], high[3], true), false),
+            ];
+            r.face(wall, !is_across, &[&sides]);
+            let what = format!("{is_across} {weights}");
+            r.seen().assert_area(&what, HEIGHT * PI);
+        }
     }
 }
 

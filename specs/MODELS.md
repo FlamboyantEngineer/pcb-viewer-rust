@@ -80,11 +80,13 @@ Sources: `crates/pcb-scene3d/src/{loaders,kicad,step,iges,vrml,archive,gzip}.rs`
   only a `PCURVE` does not convert (3.5). The parts of a complex spline may stand in any order. An edge takes the part of
   its spline or polyline that lies between its vertices, also against the direction of the curve and through the start of
   a closed one. Where a curve misses its vertices by less than the chord tolerance, the edge still ends in them.
+  A vertex that is off its curve ends the edge next to it when the curve goes on a hundred times as far past it.
 - **3.9** Faces lie on planes, spheres, cylinders, cones, tori, B-spline surfaces, and curves of 3.8 that are
   extruded or turned about an axis. A face keeps the area and the box that its outline gives it: when edges meet in
   the pole of a sphere or on the axis of a turned curve, when a seam is its only outline, when a closed spline surface
   starts again at its seam, when a turned arc is far larger than the face, and when one end of a spline surface is next
-  to nothing wide. No triangle goes through the inside of a cylinder, cone or extruded curve.
+  to nothing wide. No triangle goes through the inside of a cylinder, cone, extruded curve or
+  spline surface that is lines between two curves, such as a thread.
   A straight line, a parabola and a hyperbola have no end, so a face can be anywhere along one that is swept,
   whatever the length of its `VECTOR`.
 - **3.10** A conical face that is bounded by one circle, or by edges that meet in the tip, ends at the tip,
@@ -96,6 +98,7 @@ Sources: `crates/pcb-scene3d/src/{loaders,kicad,step,iges,vrml,archive,gzip}.rs`
   that it does not change.
 - **3.13** `FACE_SURFACE`, the general form of `ADVANCED_FACE`, is a face of its part like that one.
 - **3.14** The exponent of a number may be a small `e`, which some writers use though the standard has only `E`.
+  Nor does a number need a digit before its point (`.5`), or a point before its exponent (`1E-05`).
 - **3.15** A body that an AP242 file has as triangles alone is read too: `TESSELLATED_SOLID`, `TESSELLATED_SHELL` and
   `TESSELLATED_GEOMETRIC_SET` with `TRIANGULATED_FACE`, `TRIANGULATED_SURFACE_SET` and the `COMPLEX_` forms with strips and
   fans, also within a `REPOSITIONED_TESSELLATED_ITEM`. It has its place, name and colours like any other body. Only points
@@ -104,6 +107,10 @@ Sources: `crates/pcb-scene3d/src/{loaders,kicad,step,iges,vrml,archive,gzip}.rs`
   view. `CUBIC_BEZIER_TRIANGULATED_FACE` is not read.
 - **3.16** Triangles of a body whose exact surfaces are in the file as well are left out, so that nothing is there twice.
   So are those of notes and dimensions (`TESSELLATED_ANNOTATION_OCCURRENCE`), which are not shown.
+- **3.17** An outline that runs around its face the wrong way asks for the rest of a closed surface, such as a torus. It is
+  turned over when it goes along an edge there and back: that edge is the cut through the face, and the rest does not have it.
+- **3.18** A file whose `FILE_NAME` lacks a quote, as some part libraries write it, is read without that name.
+  `step::recolor` and the other writers write such a file with an empty one.
 
 ## PV-MOD-4 VRML
 

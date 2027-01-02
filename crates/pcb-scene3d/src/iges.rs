@@ -81,9 +81,9 @@ pub fn to_step(bytes: &[u8]) -> Result<Converted, ModelError> {
     let mut bodies: Vec<Body> = Vec::new();
     // The body of each solid that can have hollows.
     let mut bodies_of: HashMap<usize, usize> = HashMap::new();
-    for (group, faces) in groups {
+    let (groups, faces): (Vec<_>, Vec<_>) = groups.into_iter().unzip();
+    for (group, shells) in groups.into_iter().zip(sew::sew(&model.faces, &faces)) {
         let group = &model.groups[group];
-        let shells = sew::sew(&model.faces, &faces);
         let is_whole = shells.len() == 1 && shells.iter().all(|s| s.is_closed);
         let mut parts = shells.into_iter().map(|shell| Part {
             shell,

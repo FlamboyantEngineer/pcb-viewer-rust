@@ -183,6 +183,25 @@ impl Curve {
         out
     }
 
+    /// Whether all of the curve is farther than `reach` from `p`, as far as that takes no search. `false` says nothing.
+    pub(super) fn is_clear_of(&self, p: Vec3, reach: f64) -> bool {
+        let Self::Arc(arc) = self else {
+            return false;
+        };
+        let Some(radius) = arc.radius() else {
+            return false;
+        };
+        // An arc with slanted axes is part of an ellipse.
+        if dot(arc.x, arc.y).abs() > SAME_MM * radius {
+            return false;
+        }
+        let to = sub(p, arc.center);
+        let height = dot(to, arc.axis());
+        let beside = (dot(to, to) - height * height).max(0.0).sqrt();
+        // The axes may be off by as much as the same point is.
+        height.hypot(beside - radius) > reach + 4.0 * SAME_MM
+    }
+
     /// The parameter of the point nearest to `p`, and how far that is. `samples` are the points at
     /// [`Self::steps`].
     pub(super) fn nearest(&self, p: Vec3, samples: &[(f64, Vec3)]) -> (f64, f64) {
@@ -369,6 +388,44 @@ mod tests {
 
     fn samples(c: &Curve) -> Vec<(f64, Vec3)> {
         c.steps().into_iter().map(|t| (t, c.at(t))).collect()
+    }
+
+    /// What is left out of the search for the nearest point is never near.
+    #[test]
+    fn a_point_that_an_arc_is_clear_of_is_far_from_it() {
+        let reach = 0.02;
+        let own = Curve::Arc(arc(0.3, 4.0));
+        let samples = samples(&own);
+        let mut clear = 0;
+        for i in 0..720 {
+            let t = f64::from(i) * 0.1;
+            let away = 2.0 + 0.03 * (t * 7.0).sin();
+            let p = [
+                1.0 + away * t.cos(),
+                2.0 + 0.03 * (t * 3.0).cos(),
+                3.0 + away * t.sin(),
+            ];
+            let (_, off) = own.nearest(p, &samples);
+            if own.is_clear_of(p, reach) {
+                clear += 1;
+                assert!(off > reach, "{p:?} is {off} from the arc");
+            }
+        }
+        assert!(clear > 200, "{clear}");
+        // Nothing is said of an ellipse, a slanted one among them, or of a line.
+        let far = [90.0, 90.0, 90.0];
+        let wide = Arc {
+            y: [0.0, 0.0, 3.0],
+            ..arc(0.3, 4.0)
+        };
+        let slanted = Arc {
+            y: [1.2, 0.0, 1.6],
+            ..arc(0.3, 4.0)
+        };
+        let line = Curve::Line([[0.0; 3], [1.0; 3]]);
+        for curve in [Curve::Arc(wide), Curve::Arc(slanted), line] {
+            assert!(!curve.is_clear_of(far, reach), "{curve:?}");
+        }
     }
 
     /// PV-IGES-3.3: a circle comes back from its rational spline.
