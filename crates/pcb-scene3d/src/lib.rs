@@ -406,6 +406,17 @@ pub fn build_scene(board: &Board, options: &SceneOptions) -> Scene {
     build(board, options, None)
 }
 
+/// The components of a board as [`build_scene`] places them, in the same frame and with the same materials, without a
+/// mesh of the board itself. It takes little time also for a large board: a viewer that changes the model of a
+/// component keeps the meshes of the board.
+pub fn build_components(board: &Board, options: &SceneOptions) -> Scene {
+    let mut b = Builder::new(board, options, None);
+    if options.components {
+        b.components();
+    }
+    b.scene
+}
+
 #[derive(Clone, Copy)]
 enum Overlay<'a> {
     Net(&'a NetFilter),

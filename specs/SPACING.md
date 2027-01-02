@@ -24,6 +24,8 @@ Sources: `crates/pcb-scene3d/src/spacing.rs` and `spacing/`, `crates/ecad-scene/
   triangles, so that a list of nets against the same one puts that together once. Neither changes an answer. A finder
   borrows its board, which cannot change meanwhile: a changed board needs a new finder. `add_board` and `add_body` forget
   the ends that are kept.
+- **1.7** `SpacingFinder::stop_by`, `Surroundings::stop_by` and `spacing_until` take a flag. A search ends soon after another thread sets it, and its
+  answer is `None` or to be thrown away.
 
 ## PV-SPACE-2 What counts
 

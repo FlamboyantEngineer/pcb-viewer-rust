@@ -32,6 +32,7 @@ Sources: `crates/ecad-model/src/length/`. Tests: `crates/ecad-model/src/length/t
 - **1.6** Power nets are listed as skipped unless `LengthOptions::skip_power` is false. The test includes
   all classes of the net (`power`, `pwr`, `gnd`, `ground`, `supply`) and the names recognised by `is_power_net`,
   including grounds ([NETS.md](NETS.md), PV-NET-6), rail words and voltages such as `3V3`.
+  The name of a signal that controls, measures or reports on a rail (`VBUS_EN`, `3V3_PG`, `12V_FB`) is no rail.
 - **1.7** Nets with more than `DEFAULT_MAX_PADS` (64) pads are skipped with
   `SkipReason::TooManyPads`; `compute_with` sets another limit. Nets with more than `MAX_STUB_PADS`
   (32) pads get no stubs.

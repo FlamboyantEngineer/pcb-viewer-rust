@@ -213,7 +213,7 @@ impl StepAssembly {
         let mut products = found.products();
         if products.is_empty() {
             // A file of a shape alone gets the product that an assembly needs.
-            products = found.shapes().map(|shape| (None, shape)).collect();
+            products = found.shapes().map(|shape| (None, vec![shape])).collect();
         }
         if products.is_empty() {
             return Err(ModelError::Empty);
@@ -227,8 +227,11 @@ impl StepAssembly {
             self.out.write(id, &entity);
         }
         let mut part = Vec::with_capacity(products.len());
-        for (definition, shape) in products {
-            let shape = shape + shift;
+        for (definition, shapes) in products {
+            // The others are in the frame of the first, which readers know by the product that they share.
+            let Some(shape) = shapes.first().map(|first| first + shift) else {
+                continue;
+            };
             let definition = if let Some(definition) = definition {
                 definition + shift
             } else {

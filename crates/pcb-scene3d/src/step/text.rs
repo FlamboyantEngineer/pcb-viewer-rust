@@ -429,10 +429,11 @@ impl<'a> Found<'a> {
             .map(move |(id, span)| (*id, &text[span.clone()]))
     }
 
-    /// The products that are in no other one, each by its definition, with its shape.
-    pub(crate) fn products(&self) -> Vec<(Option<u64>, u64)> {
+    /// The products that are in no other one, each by its definition, with its shapes. Some programs give each body
+    /// of a product a shape of its own.
+    pub(crate) fn products(&self) -> Vec<(Option<u64>, Vec<u64>)> {
         let mut inner = BTreeSet::new();
-        let mut shapes: BTreeMap<u64, u64> = BTreeMap::new();
+        let mut shapes: BTreeMap<u64, Vec<u64>> = BTreeMap::new();
         for (_, statement) in self.all() {
             let named = || outer_names(statement);
             match kind_of(statement) {
@@ -450,14 +451,14 @@ impl<'a> Found<'a> {
                     if let Some(definition) = definition.filter(is_product)
                         && !self.statement(shape).is_empty()
                     {
-                        shapes.entry(definition).or_insert(shape);
+                        shapes.entry(definition).or_default().push(shape);
                     }
                 }
                 _ => {}
             }
         }
         let outer = shapes.into_iter().filter(|(id, _)| !inner.contains(id));
-        outer.map(|(id, shape)| (Some(id), shape)).collect()
+        outer.map(|(id, own)| (Some(id), own)).collect()
     }
 
     /// The representations with bodies or surfaces.

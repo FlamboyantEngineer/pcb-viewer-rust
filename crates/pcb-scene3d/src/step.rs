@@ -1007,23 +1007,27 @@ impl<'a> Index<'a> {
         ]
     }
 
+    /// What a `PRODUCT_DEFINITION_SHAPE` is the shape of.
+    fn defined_by(&self, shape: u64) -> Option<u64> {
+        let r = self.record(shape, "PRODUCT_DEFINITION_SHAPE")?;
+        args(r).get(2).and_then(as_ref)
+    }
+
+    /// Each representation that is the shape of something, such as a product, with that.
+    fn defined_shapes(&self) -> impl Iterator<Item = (u64, u64)> + '_ {
+        let all = self.all();
+        let all = all.filter(|r| r.name == "SHAPE_DEFINITION_REPRESENTATION");
+        all.filter_map(|r| {
+            let a = args(r);
+            Some((as_ref(a.get(1)?)?, self.defined_by(as_ref(a.first()?)?)?))
+        })
+    }
+
     /// Match each placement to its parent and child products. STEP writers can
     /// serialize the relationship in either direction, even within one assembly.
     fn parent_first_relationships(&self) -> HashSet<u64> {
-        let definition = |shape| {
-            let r = self.record(shape, "PRODUCT_DEFINITION_SHAPE")?;
-            args(r).get(2).and_then(as_ref)
-        };
-        let products: HashMap<_, _> = self
-            .all()
-            .filter_map(|r| {
-                if r.name != "SHAPE_DEFINITION_REPRESENTATION" {
-                    return None;
-                }
-                let a = args(r);
-                Some((as_ref(a.get(1)?)?, definition(as_ref(a.first()?)?)?))
-            })
-            .collect();
+        let definition = |shape| self.defined_by(shape);
+        let products: HashMap<_, _> = self.defined_shapes().collect();
         self.all()
             .filter_map(|r| {
                 if r.name != "CONTEXT_DEPENDENT_SHAPE_REPRESENTATION" {
@@ -1093,6 +1097,16 @@ impl<'a> Index<'a> {
                 // Plain product shape and B-rep links share one coordinate frame.
                 up.entry(r1).or_default().push((r2, None));
                 up.entry(r2).or_default().push((r1, None));
+            }
+        }
+        // A product can have a shape for each of its bodies, of which a placement names one only. All are in the
+        // frame of the product.
+        let mut first_of: HashMap<u64, u64> = HashMap::new();
+        for (shape, product) in self.defined_shapes() {
+            let first = *first_of.entry(product).or_insert(shape);
+            if first != shape {
+                up.entry(first).or_default().push((shape, None));
+                up.entry(shape).or_default().push((first, None));
             }
         }
 

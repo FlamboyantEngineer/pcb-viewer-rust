@@ -58,10 +58,12 @@ fn edges(board: &Board) -> impl Iterator<Item = &Graphic> {
 }
 
 /// Whether the outline of a board is what its drawings on the edge make. In some sources it is an item of its own.
+/// Drawings that leave a gap are completed by each reader in its own way, such as with the box around them.
 fn is_drawn(board: &Board) -> bool {
     let shapes: Vec<Shape> = edges(board).map(|g| g.shape.clone()).collect();
     let found = assemble(&shapes, DEFAULT_TOLERANCE);
-    (&found.outlines, &found.cutouts) == (&board.outlines, &board.cutouts)
+    found.open_segments > 0
+        || (&found.outlines, &found.cutouts) == (&board.outlines, &board.cutouts)
 }
 
 /// Whether two boards have the same drawings on the edge, apart from rounding.

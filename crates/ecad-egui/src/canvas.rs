@@ -44,7 +44,7 @@ pub use framing::FitArea;
 pub use labels::ViewPadLabels;
 pub use look::DrawingLook;
 pub use overlay::{Overlay, OverlayKind, OverlayLook};
-pub use ruler::{Dimension, Ruler, RulerPrompt, RulerState};
+pub use ruler::{Dimension, KeptDimensions, Ruler, RulerPrompt, RulerState};
 pub use selection::SelectionLook;
 pub use state::ViewState;
 

@@ -1231,6 +1231,169 @@ fn a_check_leads_to_its_parts_and_values() {
 }
 
 #[test]
+fn footprints_and_assembly_marks_that_differ_are_found() {
+    // PV-PRJ-5.2, PV-PRJ-5.6
+    let of = |drawn: [&str; 2], placed: [&str; 2], marks: [[bool; 2]; 2]| {
+        let mut design = linked();
+        for sheet in &mut design.schematic.as_mut().unwrap().sheets {
+            for symbol in &mut sheet.symbols {
+                symbol.value = drawn[0].into();
+                symbol.footprint = Some(drawn[1].into());
+                symbol.do_not_populate = marks[0][0];
+                symbol.exclude_from_bom = marks[0][1];
+            }
+        }
+        let parts = &mut design.board.as_mut().unwrap().components;
+        for part in parts.iter_mut() {
+            part.value = placed[0].into();
+            part.footprint = placed[1].into();
+            part.do_not_populate = marks[1][0];
+            part.exclude_from_bom = marks[1][1];
+        }
+        Project::analyze(&design, None)
+    };
+    let found = |project: &Project| -> Vec<String> {
+        let checks = project.checks.iter();
+        let of_r2 = checks.filter(|c| c.designator.as_deref() == Some("R2"));
+        let own = of_r2.filter(|c| c.code.ends_with("_MISMATCH"));
+        own.map(|c| format!("{} {}", c.code, c.message)).collect()
+    };
+    let fitted = [[false; 2]; 2];
+    let same = of(["10k ", "R:R_0603"], ["10k", "r_0603"], fitted);
+    assert_eq!(found(&same), [""; 0]);
+    let none = of(["10k", ""], ["10k", "R_0603"], [[true; 2]; 2]);
+    assert_eq!(found(&none), [""; 0]);
+    let other = of(["10k", "R:R_0603"], ["11k", "R:R_1206"], fitted);
+    assert_eq!(
+        found(&other),
+        [
+            "VALUE_MISMATCH R2 has different saved schematic and PCB values: 10k and 11k.",
+            "FOOTPRINT_MISMATCH R2 has different saved schematic and PCB footprints: R_0603 and R_1206.",
+        ]
+    );
+    let row = other.component("R2").unwrap();
+    assert_eq!(row.board_footprint.as_deref(), Some("R:R_1206"));
+    let marked = of(["", "R"], ["", "R"], [[false, true], [true, false]]);
+    assert_eq!(
+        found(&marked),
+        [
+            "ASSEMBLY_MISMATCH R2 is marked do not populate only on the PCB, not in the schematic.",
+            "ASSEMBLY_MISMATCH R2 is marked exclude from BOM only in the schematic, not on the PCB.",
+        ]
+    );
+    // PV-PRJ-8.1: another footprint on the board alone is a change too.
+    let changes = compare(&same, &of(["10k", "R_0603"], ["10k", "R_1206"], fitted));
+    let r2 = changes.iter().find(|c| c.designator == "R2").unwrap();
+    assert!(r2.fields.contains(&ChangedField::Footprint), "{r2:?}");
+}
+
+/// The codes of what R2 has different in schematic and board, after `change` of the design, its symbol and its footprint.
+fn differences_of_r2(
+    change: impl Fn(&mut Design, &mut dyn FnMut(&mut Design, &dyn Fn(&mut SchSymbol))),
+) -> Vec<String> {
+    let mut design = linked();
+    change(&mut design, &mut |design, edit| {
+        let sheets = &mut design.schematic.as_mut().unwrap().sheets;
+        let symbols = sheets.iter_mut().flat_map(|s| &mut s.symbols);
+        symbols.for_each(edit);
+    });
+    let project = Project::analyze(&design, None);
+    let checks = project.checks.iter();
+    let of_r2 = checks.filter(|c| c.designator.as_deref() == Some("R2"));
+    let own = of_r2.filter(|c| c.code.ends_with("_MISMATCH"));
+    own.map(|c| c.code.clone()).collect()
+}
+
+#[test]
+fn a_footprint_that_the_symbol_allows_is_no_difference() {
+    // PV-PRJ-5.7
+    for (list, placed, is_told) in [
+        ("C0402_BGA", "c0402_bga", false),
+        ("(T:C0402_BGA,C0402_X;B:C0402_B)", "C0402_BGA", false),
+        ("(T:C0402_BGA,C0402_X;B:C0402_B)", "C0402_B", false),
+        ("(T:C0402_BGA)", "C0603", true),
+        ("", "C0603", true),
+    ] {
+        let found = differences_of_r2(|design, symbols| {
+            symbols(design, &|s| {
+                s.footprint = Some("C0402".into());
+                s.properties.insert("Alt_Symbols".into(), list.into());
+            });
+            for part in &mut design.board.as_mut().unwrap().components {
+                part.footprint = placed.into();
+            }
+        });
+        assert_eq!(
+            found.len(),
+            usize::from(is_told),
+            "{list} {placed}: {found:?}"
+        );
+    }
+}
+
+#[test]
+fn marks_that_a_file_cannot_hold_are_no_difference() {
+    // PV-PRJ-5.8
+    use ecad_model::SourceFormat as Format;
+    let kicad = |drawn: &'static str, placed: Option<&'static str>| (Format::KiCad, drawn, placed);
+    for ((format, drawn, placed), marks) in [
+        // KiCad 7, then a schematic of KiCad 8 with a board of KiCad 7, and one of KiCad 7 with a newer board.
+        (kicad("20230121", None), [false, true]),
+        (kicad("20231120", Some("20221018")), [false, true]),
+        (kicad("20230121", Some("20240108")), [true, true]),
+        (kicad("20231120", None), [true, true]),
+        // KiCad 5.
+        (kicad("4", Some("20171130")), [false, false]),
+        ((Format::Altium, "", None), [false, true]),
+        ((Format::Eagle, "", None), [false, false]),
+        ((Format::OrCad, "", None), [false, false]),
+    ] {
+        for (i, is_told) in marks.into_iter().enumerate() {
+            let found = differences_of_r2(|design, symbols| {
+                design.source.format = format;
+                design.source.version = Some(drawn.into());
+                design.source.board_version = placed.map(str::to_owned);
+                symbols(design, &|s| {
+                    s.do_not_populate = i == 0;
+                    s.exclude_from_bom = i == 1;
+                });
+            });
+            let what = format!("{format:?} {drawn} {placed:?} {i}: {found:?}");
+            assert_eq!(found.len(), usize::from(is_told), "{what}");
+        }
+    }
+}
+
+#[test]
+fn a_board_saved_for_a_variant_is_no_difference() {
+    // PV-PRJ-5.9
+    let of = |variant: Option<Variant>| {
+        differences_of_r2(|design, symbols| {
+            symbols(design, &|s| {
+                s.value = "10k".into();
+                s.footprint = Some("R_0603".into());
+            });
+            design.variants.extend(variant.clone());
+            for part in &mut design.board.as_mut().unwrap().components {
+                part.value = "22k".into();
+                part.footprint = "R_0805".into();
+                part.do_not_populate = true;
+            }
+        })
+    };
+    let all = ["VALUE_MISMATCH", "FOOTPRINT_MISMATCH", "ASSEMBLY_MISMATCH"];
+    assert_eq!(of(None), all);
+    let mut lite = Variant::new("Lite");
+    lite.part_mut("R1").dnp = Some(true);
+    assert_eq!(of(Some(lite.clone())), all, "another part");
+    let part = lite.part_mut("R2");
+    part.dnp = Some(true);
+    part.fields.insert("Value".into(), "22k".into());
+    part.fields.insert("Footprint".into(), "R_0805".into());
+    assert_eq!(of(Some(lite)), [""; 0]);
+}
+
+#[test]
 fn a_board_net_of_another_schematic_net_is_not_taken_for_its_name() {
     // PV-PRJ-7.2: the board is a step behind, and what is `Net-(R1-Pad2)` there is another net now.
     let mut design = linked();

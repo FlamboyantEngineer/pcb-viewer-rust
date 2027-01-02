@@ -11,6 +11,7 @@ use std::ops::ControlFlow;
 use crate::math::{add, cross, distance, lerp, normalize, scaled, sub};
 use crate::nearest::{Soup, V3, apart, around};
 
+use super::Halt;
 use super::over::on_line;
 use super::skin::Skin;
 
@@ -29,6 +30,7 @@ const MOST: usize = 6_000;
 pub(super) struct Air<'a> {
     pub solids: Vec<&'a Skin>,
     pub ends: [&'a Soup; 2],
+    pub halt: Halt<'a>,
 }
 
 /// A place where a way can bend: on an edge of a solid.
@@ -125,6 +127,9 @@ impl Air<'_> {
             loop {
                 let mut look = self.look(&blockers, step, most);
                 let found = look.search(most);
+                if self.halt.is_set() {
+                    return None;
+                }
                 let is_complete = look.stopped_by.is_subset(&blockers);
                 if let Some(way) = found {
                     let way = self.tighten(way, step);
@@ -170,6 +175,9 @@ impl Air<'_> {
             let skin = self.solids[solid];
             let mut is_kept = vec![false; skin.corners.len()];
             for edge in (0..skin.edges.len() as u32).filter(|e| skin.is_bend(*e)) {
+                if self.halt.is_set() {
+                    break;
+                }
                 let line = skin.ends(edge);
                 let parts = parts_of(line, step);
                 let ends = skin.edges[edge as usize].ends;
@@ -190,7 +198,12 @@ impl Air<'_> {
                 }
             }
         }
-        let samples = [0, 1].map(|end| sampled(self.ends[end], self.ends[1 - end], step, limit));
+        let samples = [0, 1].map(|end| {
+            if self.halt.is_set() {
+                return Vec::new();
+            }
+            sampled(self.ends[end], self.ends[1 - end], step, limit)
+        });
         Some(Look {
             air: self,
             bends,
@@ -204,7 +217,7 @@ impl Air<'_> {
     fn tighten(&self, bends: Vec<(V3, Option<Bend>)>, step: f64) -> Vec<(V3, Option<Bend>)> {
         let mut way = bends;
         let mut step = step / 2.0;
-        while step > FINEST {
+        while step > FINEST && !self.halt.is_set() {
             let before = length_of(&way);
             let worth = (step / 16.0).max(before * WORTH);
             let mut i = 1;
@@ -239,7 +252,7 @@ impl Air<'_> {
         let mut step = step / 2.0;
         // A way around something round has many corners, which hold each other less.
         let is_short = way.len() <= MOST_AT_ONCE;
-        while is_short && step > FINEST {
+        while is_short && step > FINEST && !self.halt.is_set() {
             let mut look = Look {
                 air: self,
                 bends: Vec::new(),
@@ -460,6 +473,9 @@ impl Look<'_> {
             }
         }
         while let Some(line) = open.pop() {
+            if self.air.halt.is_set() {
+                return None;
+            }
             if let Stop::Bend(to) = line.to
                 && from[to as usize].is_some()
             {
@@ -549,6 +565,7 @@ fn coarsening_stops_when_only_corners_remain() {
     let air = Air {
         solids: vec![triangle; MOST / 3 + 1],
         ends: [&triangle.soup; 2],
+        halt: Halt::default(),
     };
     let blockers = (0..air.solids.len()).collect();
     assert!(air.look_by(&blockers, 0.5, 10.0).is_none());

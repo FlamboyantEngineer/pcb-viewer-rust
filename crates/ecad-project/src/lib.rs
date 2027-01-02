@@ -112,6 +112,8 @@ pub struct ComponentRow {
     pub symbols: Vec<SymbolRef>,
     /// Index into the board's components.
     pub board: Option<usize>,
+    /// The footprint that is on the board, which can differ from `footprint`.
+    pub board_footprint: Option<String>,
     /// Match state.
     pub reconciliation: Reconciliation,
     /// Not fitted, in the source or in the selected variant.
@@ -233,8 +235,8 @@ pub struct Check {
     /// The line in that file, counted from 1.
     #[cfg_attr(feature = "serde", serde(skip_serializing_if = "Option::is_none"))]
     pub line: Option<u32>,
-    /// What it is about besides `designator`. For [`codes::VALUE_MISMATCH`] the value of the schematic and that of the
-    /// board.
+    /// What it is about besides `designator`. For [`codes::VALUE_MISMATCH`] and [`codes::FOOTPRINT_MISMATCH`]
+    /// what the schematic has and what the board has.
     #[cfg_attr(feature = "serde", serde(skip_serializing_if = "Vec::is_empty"))]
     pub items: Vec<String>,
     /// The layer.
@@ -355,6 +357,7 @@ impl Project {
                         lib_id: sym.lib_id.clone(),
                         symbols: Vec::new(),
                         board: None,
+                        board_footprint: None,
                         reconciliation: Reconciliation::SchematicOnly,
                         dnp: false,
                         exclude_from_bom: false,
@@ -450,25 +453,12 @@ impl Project {
                     Some(row) => {
                         row.board = Some(bi);
                         row.reconciliation = Reconciliation::Matched;
+                        row.board_footprint = Some(c.footprint.clone());
+                        if annotated(&c.designator) {
+                            out.checks.extend(disagreements(row, c, design));
+                        }
                         if row.footprint.is_empty() {
                             row.footprint.clone_from(&c.footprint);
-                        }
-                        if annotated(&c.designator)
-                            && !row.value.is_empty()
-                            && !c.value.is_empty()
-                            && row.value != c.value
-                        {
-                            let mut found = check(
-                                Severity::Warning,
-                                codes::VALUE_MISMATCH,
-                                format!(
-                                    "{} has different saved schematic and PCB values: {} and {}.",
-                                    c.designator, row.value, c.value
-                                ),
-                                Some(c.designator.as_str()),
-                            );
-                            found.items = vec![row.value.clone(), c.value.clone()];
-                            out.checks.push(found);
                         }
                         row.dnp |= c.do_not_populate;
                         row.exclude_from_bom |= c.exclude_from_bom;
@@ -483,6 +473,7 @@ impl Project {
                                 lib_id: String::new(),
                                 symbols: Vec::new(),
                                 board: Some(bi),
+                                board_footprint: Some(c.footprint.clone()),
                                 reconciliation: Reconciliation::PcbOnly,
                                 dnp: c.do_not_populate,
                                 exclude_from_bom: c.exclude_from_bom,
@@ -722,7 +713,12 @@ impl Project {
             // Of several footprints with one designator only the first was compared with the symbol.
             let compared = |i: &usize| {
                 let row = self.components.get(*i);
-                found.code != codes::VALUE_MISMATCH
+                let codes = [
+                    codes::VALUE_MISMATCH,
+                    codes::FOOTPRINT_MISMATCH,
+                    codes::ASSEMBLY_MISMATCH,
+                ];
+                !codes.contains(&found.code.as_str())
                     || row.is_some_and(|c| c.reconciliation == Reconciliation::Matched)
             };
             found.components = named
@@ -824,6 +820,116 @@ fn unknown_variant(design: &Design, asked: &str) -> Check {
         format!("The design has no variant {asked}. {known}. The parts are as drawn."),
         None,
     )
+}
+
+/// Whether both the schematic and the board of a design can mark a part "do not populate" and "exclude from BOM".
+fn shared_marks(source: &ecad_model::SourceInfo) -> [bool; 2] {
+    use ecad_model::SourceFormat as Format;
+    // KiCad 6 is the first with "exclude from BOM" in both files. KiCad 7 has "do not populate" in the schematic only.
+    const BOM: u64 = 20_211_014;
+    const DNP_DRAWN: u64 = 20_220_914;
+    const DNP_ON_BOARD: u64 = 20_230_410;
+    match source.format {
+        Format::KiCad => {
+            let number = |version: &Option<String>| version.as_ref()?.parse::<u64>().ok();
+            let drawn = number(&source.version).unwrap_or(u64::MAX);
+            // A project is mostly saved by one KiCad.
+            let placed = number(&source.board_version).unwrap_or(drawn);
+            [
+                drawn >= DNP_DRAWN && placed >= DNP_ON_BOARD,
+                drawn.min(placed) >= BOM,
+            ]
+        }
+        // A part that is not fitted is so in a variant, which the board does not keep.
+        Format::Altium => [false, true],
+        Format::Other => [true; 2],
+        // The board of EAGLE has the mark of the current variant, and the schematic those of all variants. The others
+        // have neither.
+        _ => [false; 2],
+    }
+}
+
+/// The footprints that the symbol allows beside its own. Allegro places any of `ALT_SYMBOLS`, such as `(T:A,B;B:C)` with
+/// those for the top and for the bottom.
+fn alternates(row: &ComponentRow) -> impl Iterator<Item = &str> {
+    let lists = row.properties.iter();
+    let lists = lists.filter(|(name, _)| name.trim().eq_ignore_ascii_case("ALT_SYMBOLS"));
+    lists
+        .flat_map(|(_, list)| list.split(['(', ')', ',', ';']))
+        .map(|name| footprint_name(name).trim())
+}
+
+/// What the saved symbol in `row` and its footprint on the board say differently. What a variant of the design gives the
+/// part is no difference: the board can have been saved for it.
+fn disagreements(
+    row: &ComponentRow,
+    placed: &ecad_model::board::Component,
+    design: &Design,
+) -> Vec<Check> {
+    let designator = placed.designator.as_str();
+    let varied = design.variants.iter().filter_map(|v| {
+        let mut varied = row.clone();
+        apply_variant(&mut varied, v.part(designator)?, design.source.format);
+        Some(varied)
+    });
+    let varied: Vec<ComponentRow> = varied.collect();
+    let allows =
+        |is_same: &dyn Fn(&ComponentRow) -> bool| is_same(row) || varied.iter().any(is_same);
+    let warning = |code, message| check(Severity::Warning, code, message, Some(designator));
+    let mut out = Vec::new();
+    let mut differ = |code, what: &str, drawn: &str, placed: &str, same: bool| {
+        if !drawn.is_empty() && !placed.is_empty() && !same {
+            let text = format!(
+                "{designator} has different saved schematic and PCB {what}: {drawn} and {placed}."
+            );
+            let mut found = warning(code, text);
+            found.items = vec![drawn.to_owned(), placed.to_owned()];
+            out.push(found);
+        }
+    };
+    let (drawn, on_board) = (row.value.trim(), placed.value.trim());
+    let same = allows(&|row| row.value.trim() == on_board);
+    differ(codes::VALUE_MISMATCH, "values", drawn, on_board, same);
+    let names = [&row.footprint, &placed.footprint].map(|name| footprint_name(name).trim());
+    let [drawn, on_board] = names;
+    // Allegro and the OrCAD schematic beside it write one name in different cases.
+    let is_placed = |name: &str| name.eq_ignore_ascii_case(on_board);
+    let same = allows(&|row| is_placed(footprint_name(&row.footprint).trim()))
+        || alternates(row).any(is_placed);
+    differ(
+        codes::FOOTPRINT_MISMATCH,
+        "footprints",
+        drawn,
+        on_board,
+        same,
+    );
+    let [has_dnp, has_bom] = shared_marks(&design.source);
+    let is_fitted_so = allows(&|row| row.dnp == placed.do_not_populate);
+    let is_listed_so = allows(&|row| row.exclude_from_bom == placed.exclude_from_bom);
+    for (mark, is_on_board, same) in [
+        (
+            "do not populate",
+            placed.do_not_populate,
+            is_fitted_so || !has_dnp,
+        ),
+        (
+            "exclude from BOM",
+            placed.exclude_from_bom,
+            is_listed_so || !has_bom,
+        ),
+    ] {
+        if same {
+            continue;
+        }
+        let side = if is_on_board {
+            "on the PCB, not in the schematic"
+        } else {
+            "in the schematic, not on the PCB"
+        };
+        let text = format!("{designator} is marked {mark} only {side}.");
+        out.push(warning(codes::ASSEMBLY_MISMATCH, text));
+    }
+    out
 }
 
 /// The parts that only one side has.

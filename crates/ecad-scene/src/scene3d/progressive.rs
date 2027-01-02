@@ -211,6 +211,36 @@ impl Scene3dData {
         Arc::unwrap_or_clone(progress.data)
     }
 
+    /// The same board with other components: its own meshes stay, and share their buffers, and those of `scene` take
+    /// the place of its components. `scene` is of the same board, as
+    /// [`build_components`](pcb_scene3d::build_components) makes it. `decode` is asked once for each distinct model;
+    /// one from a [`ModelCache`](super::ModelCache) is not read again. Add no other boards before. The scene gets a
+    /// new revision.
+    #[must_use]
+    pub fn with_components(
+        &self,
+        scene: &Scene,
+        board: &Board,
+        decode: &mut dyn FnMut(&Model3d) -> Result<PreparedModel, ModelError>,
+    ) -> Self {
+        let own = self.meshes.iter().filter(|m| m.component.is_none());
+        let mut data = Self {
+            meshes: own.cloned().collect(),
+            bounds: super::EMPTY_BOX,
+            origin: self.origin,
+            thickness: self.thickness,
+            generation: next_generation(),
+            revision: next_generation(),
+            ..Self::default()
+        };
+        for mesh in &data.meshes {
+            super::instance::join(&mut data.bounds, &mesh.bounds);
+        }
+        let mut progress = Progress::new(Arc::new(data), scene, board);
+        while progress.advance(scene, board, decode, usize::MAX).is_some() {}
+        Arc::unwrap_or_clone(progress.data)
+    }
+
     /// Decode distinct models on a bounded pool. A component is published once
     /// all of its models have finished, independently of earlier components.
     /// Each snapshot lists its components, and the missing models, in the

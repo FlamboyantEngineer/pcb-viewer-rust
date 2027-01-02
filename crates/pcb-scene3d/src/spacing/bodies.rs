@@ -8,6 +8,7 @@ use std::cell::RefCell;
 use std::collections::{BTreeSet, HashMap};
 use std::ops::{ControlFlow, Deref};
 use std::rc::Rc;
+use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 
 use ecad_model::board::{ComponentId, NetId};
@@ -23,8 +24,8 @@ use super::over::{Ground, Land, ON_SURFACE, Stop, TOUCH};
 use super::skin::Skin;
 use super::sleeve::Sleeve;
 use super::{
-    Copper, SpacingFinder, SpacingNote, SpacingOptions, SpacingPath, WallBelow, flat_triangles,
-    keep, take_kept,
+    Copper, Halt, SpacingFinder, SpacingNote, SpacingOptions, SpacingPath, WallBelow,
+    flat_triangles, keep, take_kept,
 };
 
 /// Lengths that differ by less are the same, millimetres.
@@ -110,7 +111,7 @@ pub struct BodyPath {
 }
 
 /// The shortest ways between two ends among boards and bodies.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, Default, PartialEq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct BodySpacing {
     /// The straight distance, through anything. `None` when an end has nothing.
@@ -218,6 +219,7 @@ pub struct Surroundings<'a> {
     bodies: Vec<Body>,
     /// See [`Self::end`].
     known: Mutex<Vec<(SpacingEnd, Arc<End>)>>,
+    halt: Halt<'a>,
 }
 
 /// How many ends are kept with their triangles: those of one question. A plane of a large board takes a hundred megabytes.
@@ -286,7 +288,14 @@ impl<'a> Surroundings<'a> {
             boards: Vec::new(),
             bodies: Vec::new(),
             known: Mutex::default(),
+            halt: Halt::default(),
         }
+    }
+
+    /// Ends a search soon after another thread sets `flag`. What [`Self::between`] gives then is of no use: look at the
+    /// flag before you take it.
+    pub fn stop_by(&mut self, flag: &'a AtomicBool) {
+        self.halt = Halt(Some(flag));
     }
 
     /// Forgets the ends that are kept: a number can now stand for something that was not there.
@@ -298,7 +307,8 @@ impl<'a> Surroundings<'a> {
     /// Adds a board and gives its number, counted from 0. `place` goes from board millimetres, with the height from the middle
     /// of the board, to the frame of the bodies. It turns and moves only.
     pub fn add_board(&mut self, board: &'a ecad_model::Board, place: &Mat4) -> usize {
-        let finder = SpacingFinder::new(board, &self.options);
+        let mut finder = SpacingFinder::new(board, &self.options);
+        finder.halt = self.halt;
         self.place(Held::Own(Box::new(finder)), place)
     }
 
@@ -508,10 +518,16 @@ impl<'a> Surroundings<'a> {
             return found;
         }
         let ends = [self.end(first), self.end(second)];
+        if self.halt.is_set() {
+            return BodySpacing::default();
+        }
         let ends = [&*ends[0], &*ends[1]];
         let on_board: [&OnBoard<'_, 'a>; 2] =
             [&SpacingFinder::clearance, &SpacingFinder::best_creepage];
         let [clearance, creepage] = self.ways(first, second, ends, on_board);
+        if self.halt.is_set() {
+            return BodySpacing::default();
+        }
         BodySpacing {
             gap: self.gap(ends),
             clearance,
@@ -608,6 +624,7 @@ impl<'a> Surroundings<'a> {
                 bridged,
                 ..finder.asked
             });
+            all.halt = finder.halt;
             all.place(Held::Lent(finder), &IDENTITY);
             let [clearance, creepage] = best
                 .each_ref()
@@ -668,6 +685,9 @@ impl<'a> Surroundings<'a> {
         let size = self.size(ends);
         let search = |limit: f64, include_bodies: bool| {
             deepen(straight?, limit, 16.0 * size, |most| {
+                if self.halt.is_set() {
+                    return ControlFlow::Break(None);
+                }
                 match self.creepage(
                     ends,
                     &|i| is_end(i) || !include_bodies,
@@ -695,6 +715,9 @@ impl<'a> Surroundings<'a> {
         let alone = self.on_boards(ends, on_board[0]);
         let clearance = straight.and_then(|straight| {
             deepen(straight, limit, 4.0 * size, |most| {
+                if self.halt.is_set() {
+                    return ControlFlow::Break(None);
+                }
                 match self.clearance(ends, &is_end, most, alone.as_ref(), &kept) {
                     None => ControlFlow::Continue(()),
                     found => ControlFlow::Break(found),
@@ -940,6 +963,7 @@ impl<'a> Surroundings<'a> {
             off_faces: [ends[0].off_faces(), ends[1].off_faces()],
             touch,
             reach,
+            halt: self.halt,
         };
         let of = |ground: Option<usize>| ground.map_or(On::Air, |g| all[reached[g]].0);
         let found = land.shortest(limit - SAME, limit >= known);
@@ -1038,6 +1062,7 @@ impl<'a> Surroundings<'a> {
         Air {
             solids: solids.collect(),
             ends: [&ends[0].open, &ends[1].open],
+            halt: self.halt,
         }
     }
 

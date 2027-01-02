@@ -5,7 +5,7 @@ mod fixture;
 use ecad_draw::LayerKind;
 use ecad_draw::board::{BoardOptions, board_drawing};
 use ecad_egui::legend::{
-    LegendOptions, OverlayLayer, layer_legend_with, layer_legend_with_overlays,
+    LegendOptions, OverlayLayer, layer_legend_with, layer_legend_with_overlays, shared_start,
 };
 use ecad_egui::{
     DrawingView, Highlight, NavigationLegend, NavigationScheme, Projection, Scene3dView, ViewKind,
@@ -13,7 +13,7 @@ use ecad_egui::{
     translate,
 };
 use ecad_model::Board;
-use ecad_model::layer::{Layer, Side};
+use ecad_model::layer::{Layer, LayerInfo, Side};
 use egui::accesskit::Role;
 use egui::{Key, Modifiers, PointerButton};
 use fixture::host::Host;
@@ -104,6 +104,62 @@ fn layers_are_toggled_isolated_and_made_active_by_name() {
     host.press(row, PointerButton::Primary, Modifiers::ALT);
     settle(&mut host, &mut v, options);
     assert_eq!(shown(&v), [top.as_str()]);
+}
+
+/// PV-V2D-4.4: layers that are all called after one project show what differs, and a tooltip has the rest.
+#[test]
+fn layers_of_one_project_are_told_apart() {
+    const PROJECT: &str = "RoyalBlue54L-NFC-Antenna-";
+    let mut b = board(4, 3);
+    let names = [
+        (Layer::TOP_COPPER, "CuTop.gbr"),
+        (Layer::BOTTOM_COPPER, "CuBottom.gbr"),
+        (Layer::SolderMask(Side::Top), "MaskTop.gbr"),
+        (Layer::SolderMask(Side::Bottom), "MaskBottom.gbr"),
+        (Layer::Silkscreen(Side::Top), "SilkTop.gbr"),
+        (Layer::Silkscreen(Side::Bottom), "SilkBottom.gbr"),
+    ];
+    b.layers = names
+        .map(|(layer, name)| LayerInfo::new(layer, format!("{PROJECT}{name}")))
+        .into();
+    let drawing = board_drawing(&b, &BoardOptions::default());
+    let drawing = ecad_draw::Drawing {
+        layers: drawing
+            .layers
+            .iter()
+            .filter(|l| l.kind == LayerKind::Drill || l.name.starts_with(PROJECT))
+            .cloned()
+            .collect(),
+        ..drawing
+    };
+    let mut v = DrawingView::new(arc(drawing));
+    let mut host = Host::new();
+    let options = LegendOptions::default();
+    settle(&mut host, &mut v, options);
+    for (_, name) in &names[..3] {
+        assert!(host.has(Role::Button, name), "{name}");
+    }
+    let whole = "RoyalBlue54L-NFC-Antenna-CuTop.gbr";
+    let at = host.centre(Role::Button, "CuTop.gbr");
+    host.h.event(egui::Event::PointerMoved(at));
+    let told = |host: &Host| host.nodes.iter().any(|(_, n)| n.value() == Some(whole));
+    assert!(!told(&host));
+    for _ in 0..60 {
+        settle(&mut host, &mut v, options);
+    }
+    assert!(told(&host), "the tooltip has the whole name");
+}
+
+/// PV-V2D-4.4: names that only look alike keep their words.
+#[test]
+fn a_short_or_partly_shared_start_stays() {
+    assert_eq!(shared_start(["Mechanical 1", "Mechanical 2"]), "");
+    assert_eq!(shared_start(["F.Cu", "B.Cu"]), "");
+    let project = ["My long project-F_Cu.gbr", "My long project-B_Cu.gbr"];
+    assert_eq!(shared_start(project), "My long project-");
+    assert_eq!(shared_start(["My long project-F_Cu.gbr", "Board edge"]), "");
+    let whole = ["My long project-", "My long project-F_Cu.gbr"];
+    assert_eq!(shared_start(whole), "");
 }
 
 /// PV-V2D-4.4: the eye and the colour are at the left of the name, on its line.

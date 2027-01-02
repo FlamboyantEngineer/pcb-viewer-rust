@@ -15,7 +15,7 @@ Sources: `crates/ecad-project/src/`. Tests: `crates/ecad-project/tests/`.
 - **1.4** A board part is matched by designator. When several footprints share one, only the first is
   matched. `board_only` parts are skipped.
 - **1.5** Value and footprint come from the schematic; from the board when there is no symbol, and the
-  footprint also when the symbol names none.
+  footprint also when the symbol names none. `board_footprint` is the one on the board.
 - **1.6** "Do not populate" and "exclude from BOM" hold when the schematic or the board says so.
 
 - **1.7** `ComponentRow::part_number`, `manufacturer` and `description` read the fields of the part
@@ -82,6 +82,8 @@ in `ecad_project::codes`.
 | `BUS_MEMBER_LIMIT` | warning | A bus has too many members or an alias that contains itself; some members are not connected. |
 | `SHEET_PATH_LIMIT` | warning | Sheet paths are too long for the net names ([NETS.md](NETS.md), 3.8). |
 | `VALUE_MISMATCH` | warning | Schematic and board give different values. |
+| `FOOTPRINT_MISMATCH` | warning | Schematic and board give different footprints. |
+| `ASSEMBLY_MISMATCH` | warning | Only the schematic or only the board marks a part "do not populate" or "exclude from BOM". |
 | `NET_SPLIT` | warning | A schematic net is split over several board nets. |
 | `NET_JOINED` | warning | A board net joins several schematic nets. |
 | `UNMATCHED_REFERENCE` | info | A part is only in the schematic or only on the board. |
@@ -89,16 +91,23 @@ in `ecad_project::codes`.
 - **5.1** `UNMATCHED_REFERENCE`, `NET_SPLIT` and `NET_JOINED` need both a schematic and a board. A schematic
   with sheets but no parts counts. Parts excluded
   from the board are not reported as missing there.
-- **5.2** Checks run after the variant is applied, except `VALUE_MISMATCH`, which compares the saved
-  values.
+- **5.2** Checks run after the variant is applied, except `VALUE_MISMATCH`, `FOOTPRINT_MISMATCH` and `ASSEMBLY_MISMATCH`,
+  which compare what is saved. Spaces around a value do not count, and neither do the library of a footprint and upper and
+  lower case in its name. What only one side gives is no mismatch.
 - **5.3** Net names alone may differ between schematic and board; only the grouping of pins counts. An unconnected pin whose pads
   each have an `unconnected-(…)` net of their own on the board, as KiCad gives them, is not split.
 - **5.4** Pins from test points count in the net check like pads.
 - **5.5** A diagnostic of the reader keeps its file, line, items, layer, place and count.
 - **5.6** A check gives the rows of its parts in `components`. A net check names the nets in `nets`, the one it is about
   first, and in `pins` those pins of it that are not where most of the net is, or all when no side has more. `designator`
-  is the part of the first of these pins, and the message lists up to five. `VALUE_MISMATCH` has both values in
-  `items`, that of the schematic first.
+  is the part of the first of these pins, and the message lists up to five. `VALUE_MISMATCH` and
+  `FOOTPRINT_MISMATCH` have both sides in `items`, that of the schematic first.
+- **5.7** A footprint that the symbol lists in `ALT_SYMBOLS`, from which Allegro can place any, is no mismatch.
+- **5.8** `ASSEMBLY_MISMATCH` looks only at marks that both files can hold. KiCad boards have "do not populate" from file
+  version 20230410 on, schematics from 20220914, and both have "exclude from BOM" from KiCad 6 on. Without
+  `SourceInfo::board_version` the board counts as old as the schematic. Altium boards have "exclude from BOM" only. EAGLE,
+  OrCAD and PADS have neither: the mark of an EAGLE board is that of its current variant.
+- **5.9** What any variant of the design gives a part is no mismatch on the board, which can have been saved for it.
 
 ## PV-PRJ-6 Features
 
@@ -142,7 +151,7 @@ in `ecad_project::codes`.
 ## PV-PRJ-8 Comparing designs
 
 - **8.1** `compare` puts the parts of two designs side by side by designator and lists which of value,
-  footprint name, part number and fitted differ. `compare_matching` limits that list to selected
+  footprint name, part number and fitted differ. Other footprints on two boards count as another footprint. `compare_matching` limits that list to selected
   designators, keeping the order and component indices of the full comparison.
 - **8.2** Of parts that share a designator, equal ones go together first and the rest in order.
 - **8.3** `compare_designs` also lists the nets that differ, with the pins that left and came. Nets that share the most pins
