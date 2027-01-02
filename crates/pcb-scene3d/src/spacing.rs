@@ -357,6 +357,7 @@ pub struct SpacingFinder<'a> {
     notes: Vec<SpacingNote>,
     /// See [`Self::copper`].
     known: Mutex<Vec<Arc<Copper>>>,
+    halt: Halt<'a>,
 }
 
 #[cfg(test)]
@@ -537,7 +538,14 @@ impl<'a> SpacingFinder<'a> {
             section,
             scene,
             known: Mutex::default(),
+            halt: Halt::default(),
         }
+    }
+
+    /// Ends a search soon after another thread sets `flag`. What [`Self::between`] gives then is of no use: look at the
+    /// flag before you take it.
+    pub fn stop_by(&mut self, flag: &'a AtomicBool) {
+        self.halt = Halt(Some(flag));
     }
 
     /// What is around each opening, from the top down. Openings that end inside the board make more than one.
@@ -575,8 +583,14 @@ impl<'a> SpacingFinder<'a> {
         let b = builder(self.board, &self.scene, &self.options);
         let [from, to] = nets.map(|net| self.copper(&b, net));
         let (from, to) = (&*from, &*to);
+        if self.halt.is_set() {
+            return None;
+        }
         let mut creepage = self.creepage(from, to);
         let mut clearance = self.clearance(from, to);
+        if self.halt.is_set() {
+            return None;
+        }
         if self.has_more(from, to, length_of(creepage.as_ref())) {
             [clearance, creepage] = Surroundings::on_one_board(self, nets, [clearance, creepage]);
         }
@@ -1211,6 +1225,9 @@ impl<'a> SpacingFinder<'a> {
             }
         }
         for void in &self.voids {
+            if self.halt.is_set() {
+                break;
+            }
             let [starts, ends] = [from, to].map(|copper| {
                 let faces = copper.faces.each_ref();
                 let faces = faces.map(|f| (!f.is_empty()).then_some((f, Leg::Air)));
@@ -1309,6 +1326,9 @@ impl<'a> SpacingFinder<'a> {
         });
         for side in 0..2 {
             for (part, field) in fields[0][side].iter().enumerate() {
+                if self.halt.is_set() {
+                    return None;
+                }
                 let (a, b) = (&from.parts[side][part], &to.parts[side][part]);
                 let limit = length_of(best.as_ref());
                 if a.is_empty() || b.is_empty() {
@@ -1338,6 +1358,9 @@ impl<'a> SpacingFinder<'a> {
         // The rims with the least that a way by them can cost, and what one by some of their places does.
         let mut open: Vec<(f64, f64, usize)> = Vec::new();
         for (i, rim) in self.rims.iter().enumerate() {
+            if self.halt.is_set() {
+                return None;
+            }
             if self.cut_rims.contains(&i) {
                 continue;
             }
@@ -1354,6 +1377,9 @@ impl<'a> SpacingFinder<'a> {
         // A good way early on leaves little to look at after it.
         open.sort_unstable_by(|a, b| a.0.total_cmp(&b.0));
         for (_, least, i) in open {
+            if self.halt.is_set() {
+                return None;
+            }
             let limit = length_of(best.as_ref());
             if least >= limit {
                 continue;
@@ -1961,6 +1987,24 @@ mod tests {
             let own = SpacingFinder::new(&board, &options).between(0, net);
             assert_eq!(&own, known, "net {net}");
         }
+    }
+
+    /// PV-SPACE-1.7
+    #[test]
+    fn a_finder_ends_when_it_is_told_to() {
+        let mut board = board();
+        board.nets = (0..2).map(|i| Net::new(format!("N{i}"))).collect();
+        for (net, x) in [(0, 1.0), (1, 8.0)] {
+            board
+                .zones
+                .push(bar(net, Layer::TOP_COPPER, [x, 1.0], [x + 1.0, 2.0]));
+        }
+        let stop = AtomicBool::new(false);
+        let mut finder = SpacingFinder::new(&board, &SpacingOptions::default());
+        finder.stop_by(&stop);
+        assert!(finder.between(0, 1).is_some());
+        stop.store(true, Ordering::Relaxed);
+        assert_eq!(finder.between(0, 1), None);
     }
 
     /// PV-SPACE-3.6: the filled corner of a wide opening counts also where rounding leaves a hair of it along the wall.

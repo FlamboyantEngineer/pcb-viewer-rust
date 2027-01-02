@@ -307,7 +307,8 @@ impl<'a> Surroundings<'a> {
     /// Adds a board and gives its number, counted from 0. `place` goes from board millimetres, with the height from the middle
     /// of the board, to the frame of the bodies. It turns and moves only.
     pub fn add_board(&mut self, board: &'a ecad_model::Board, place: &Mat4) -> usize {
-        let finder = SpacingFinder::new(board, &self.options);
+        let mut finder = SpacingFinder::new(board, &self.options);
+        finder.halt = self.halt;
         self.place(Held::Own(Box::new(finder)), place)
     }
 
@@ -623,6 +624,7 @@ impl<'a> Surroundings<'a> {
                 bridged,
                 ..finder.asked
             });
+            all.halt = finder.halt;
             all.place(Held::Lent(finder), &IDENTITY);
             let [clearance, creepage] = best
                 .each_ref()
