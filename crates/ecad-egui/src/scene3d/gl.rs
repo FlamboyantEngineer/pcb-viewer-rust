@@ -5,9 +5,14 @@ use std::collections::hash_map::Entry;
 use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Weak};
 
+use egui::epaint::ViewportInPixels;
 use egui_glow::glow::{self, HasContext as _};
 
-use super::draw::{self, Batch, Batches, Boxes, Draw, Frame, Pass, Row, Setting, Shading, Sides};
+use super::chunks::in_view;
+use super::draw::{
+    self, Batch, Batches, Boxes, Draw, Eye, Frame, Pass, Row, Setting, Shading, Sides, transform_of,
+};
+use super::hidden::leave_out;
 use super::order::see_through;
 use super::store::{Orphan, Resident, abandon, bytes_of, free_orphans};
 use super::{BufferKey, CpuMesh};
@@ -15,6 +20,7 @@ use crate::field::Surroundings;
 use crate::field::gpu::FieldGpu;
 use crate::field::vectors::gpu::VectorGpu;
 use crate::glsl::{ContextId, Once, Program, adopt, filled, texel_texture, uniforms};
+use crate::offscreen::{COMPOSITE_VS, Kept, Step};
 
 /// What a GPU upload of a scene does, decided without a GL context.
 #[derive(Debug, Default, PartialEq)]
@@ -103,6 +109,8 @@ struct RowTexture {
     texture: Option<glow::Texture>,
     /// What it holds.
     rows: Vec<Row>,
+    /// Rises with each change of them.
+    serial: u64,
 }
 
 impl RowTexture {
@@ -135,7 +143,79 @@ impl RowTexture {
             }
         }
         self.rows = rows;
+        self.serial += 1;
         Some(())
+    }
+}
+
+/// Scenes with fewer triangles than this are drawn as fast as their picture.
+const WORTH_KEEPING: usize = 200_000;
+
+uniforms!(CopyUniforms { area, picture });
+
+const COPY_FS: &str = r"
+in vec2 v_uv;
+uniform sampler2D u_picture;
+out vec4 out_color;
+void main() {
+    out_color = texture(u_picture, v_uv);
+}
+";
+
+/// One draw call by all that it depends on beside the rows and the camera.
+#[derive(Debug, Clone, PartialEq)]
+struct Call {
+    /// The pass, or which of the lists over everything it is of.
+    step: usize,
+    mesh: BufferKey,
+    list: Option<usize>,
+    shading: Shading,
+    setting: Setting,
+    batch: Batch,
+}
+
+/// All that a picture of the scene depends on.
+#[derive(Debug, PartialEq)]
+struct Drawn {
+    size: (i32, i32),
+    eye: Eye,
+    /// [`RowTexture::serial`].
+    rows: u64,
+    /// Another list of triangles can get the address of one that is gone, but not without an upload.
+    uploaded: u64,
+    calls: Vec<Call>,
+}
+
+/// The draw calls of a frame, each pass and list with its own.
+struct Calls<'a> {
+    draws: Vec<Draw<'a>>,
+    passes: [(Pass, Vec<Batch>); 4],
+    /// What is drawn over everything ([`draw::marked`]).
+    over: Vec<(Vec<Draw<'a>>, Vec<Batch>)>,
+}
+
+impl Calls<'_> {
+    fn all(&self) -> impl Iterator<Item = (usize, &Draw<'_>, &Batch)> {
+        let passes = self
+            .passes
+            .iter()
+            .map(|(_, batches)| (&self.draws, batches));
+        let over = self.over.iter().map(|(draws, batches)| (draws, batches));
+        let steps = passes.chain(over).enumerate();
+        steps.flat_map(|(step, (draws, batches))| {
+            batches.iter().map(move |b| (step, &draws[b.draw], b))
+        })
+    }
+
+    fn triangles(&self) -> usize {
+        let of = |(_, draw, batch): (usize, &Draw<'_>, &Batch)| {
+            let indices = draw
+                .indices
+                .as_ref()
+                .map_or(draw.mesh.indices.len(), |l| l.len());
+            indices / 3 * batch.count as usize
+        };
+        self.all().map(of).sum()
     }
 }
 
@@ -282,6 +362,9 @@ pub(super) struct Gpu {
     waiting: HashSet<BufferKey>,
     boxes: Boxes,
     rows: RowTexture,
+    /// The last frame of a large scene.
+    kept: Kept<Drawn>,
+    copy: Once<Program<CopyUniforms>>,
     /// Bytes of positions and triangles given to the driver.
     pub(super) uploaded: u64,
     /// The triangles of the parts of divided meshes, by the address of the list.
@@ -304,8 +387,10 @@ impl Drop for Gpu {
         };
         let slices = self.slices.drain().map(|(_, s)| Orphan::Buffer(s.ebo));
         let program = self.program.take().map(|p| Orphan::Program(p.handle));
-        let rows = self.rows.texture.take().map(Orphan::Texture);
-        abandon(&context, slices.chain(program).chain(rows));
+        let copy = self.copy.take().map(|p| Orphan::Program(p.handle));
+        let textures = [self.rows.texture.take(), self.kept.take_picture()];
+        let textures = textures.into_iter().flatten().map(Orphan::Texture);
+        abandon(&context, slices.chain(program).chain(copy).chain(textures));
     }
 }
 
@@ -428,7 +513,14 @@ impl Gpu {
         self.generation = generation;
     }
 
-    fn draw(&self, gl: &glow::Context, state: &mut State, draws: &[Draw<'_>], batches: &[Batch]) {
+    fn draw(
+        &self,
+        gl: &glow::Context,
+        state: &mut State,
+        vp: &[f32; 16],
+        draws: &[Draw<'_>],
+        batches: &[Batch],
+    ) {
         for batch in batches {
             let draw = &draws[batch.draw];
             let Some(mesh) = self.buffers.get(&BufferKey::of(draw.mesh)) else {
@@ -454,8 +546,25 @@ impl Gpu {
             }
             state.set(gl, at, &draw.setting);
             state.show(gl, batch.sides, draw.setting.is_mirrored);
-            state.start_at(gl, at, batch.first);
             state.bind(gl, mesh.surface.vao);
+            if is_whole && !mesh.chunks.is_empty() {
+                // Each copy has other parts in view.
+                for row in batch.first..batch.first + batch.count {
+                    let Some(transform) = self.rows.rows.get(row as usize).map(transform_of) else {
+                        continue;
+                    };
+                    state.start_at(gl, at, row);
+                    for (first, count) in in_view(&mesh.chunks, vp, &transform) {
+                        let (first, count) = (4 * first as i32, count as i32);
+                        let kind = glow::UNSIGNED_INT;
+                        unsafe {
+                            gl.draw_elements_instanced(glow::TRIANGLES, count, kind, first, 1);
+                        }
+                    }
+                }
+                continue;
+            }
+            state.start_at(gl, at, batch.first);
             let count = part.map_or(mesh.surface.count, |(_, count)| count);
             let mode = if has_lines {
                 glow::LINES
@@ -511,7 +620,12 @@ impl Gpu {
         }
     }
 
-    pub(super) fn paint(&mut self, gl: &Arc<glow::Context>, frame: &Frame<'_>) {
+    pub(super) fn paint(
+        &mut self,
+        gl: &Arc<glow::Context>,
+        viewport: &ViewportInPixels,
+        frame: &Frame<'_>,
+    ) {
         free_orphans(gl);
         crate::canvas::gpu::sweep(gl);
         let context = ContextId::of(gl);
@@ -524,13 +638,15 @@ impl Gpu {
         }
         self.upload(gl, &context, frame);
         self.sweep_slices(gl);
-        let (fields, eye) = (frame.fields, &frame.eye);
+        let eye = &frame.eye;
         // While the scene is coloured by material the buffers of the fields wait as they are.
-        let has_fields = fields.materials.is_none();
+        let has_fields = frame.fields.materials.is_none();
+        let vectors = frame.vectors.all();
         if has_fields {
-            self.vectors.begin(gl, &frame.vectors.all());
+            self.vectors.begin(gl, &vectors);
         }
-        let draws = draw::draws(frame, &mut self.boxes);
+        let mut draws = draw::draws(frame, &mut self.boxes);
+        leave_out(frame, &mut draws, &mut self.boxes);
         let marked = draw::marked(frame);
         self.prepare(gl, &draws);
         for list in &marked {
@@ -547,11 +663,90 @@ impl Gpu {
                 batches.blended(&draws, &steps, Pass::Translucent),
             ),
         ];
-        let over = marked.iter().map(|list| (list, batches.opaque(list)));
-        let over: Vec<_> = over.collect();
+        let over = marked.into_iter().map(|list| {
+            let batches = batches.opaque(&list);
+            (list, batches)
+        });
+        let over = over.collect();
+        let calls = Calls {
+            draws,
+            passes,
+            over,
+        };
         if self.rows.fill(gl, batches.rows).is_none() {
             return;
         }
+        // Fields, arrows and lines have much that a picture depends on, and a scene that is still coming changes.
+        let is_plain = vectors.is_empty()
+            && (!has_fields
+                || frame
+                    .fields
+                    .draws(frame.data, frame.filter, eye.at)
+                    .is_empty());
+        if self.is_waiting() || !is_plain || calls.triangles() < WORTH_KEEPING {
+            if let Some(picture) = self.kept.take_picture() {
+                unsafe { gl.delete_texture(picture) };
+            }
+            return self.render(gl, frame, &calls);
+        }
+        let drawn = Drawn {
+            size: (viewport.width_px, viewport.height_px),
+            eye: *eye,
+            rows: self.rows.serial,
+            uploaded: self.uploaded,
+            calls: (calls.all())
+                .map(|(step, draw, batch)| Call {
+                    step,
+                    mesh: BufferKey::of(draw.mesh),
+                    list: draw.indices.as_ref().map(address),
+                    shading: draw.shading,
+                    setting: draw.setting,
+                    batch: batch.clone(),
+                })
+                .collect(),
+        };
+        let old = |picture| unsafe { gl.delete_texture(picture) };
+        let mut kept = std::mem::take(&mut self.kept);
+        let has_picture = match kept.step(drawn, old) {
+            Step::Draw => false,
+            Step::Keep => kept.keep(gl, viewport, |_| self.render(gl, frame, &calls)),
+            Step::Show => true,
+        };
+        let picture = kept.picture().filter(|_| has_picture);
+        self.kept = kept;
+        if !picture.is_some_and(|picture| self.show(gl, picture)) {
+            self.render(gl, frame, &calls);
+        }
+    }
+
+    /// Draws a picture over the whole view. `false` when the driver refuses the shaders for it.
+    fn show(&mut self, gl: &glow::Context, picture: glow::Texture) -> bool {
+        let made = self
+            .copy
+            .get_or(|| Program::new(gl, "3D copy", [COMPOSITE_VS, COPY_FS], &[]));
+        let (Some(Program { handle, at }), Ok(empty)) = (made, unsafe { gl.create_vertex_array() })
+        else {
+            return false;
+        };
+        unsafe {
+            gl.use_program(Some(*handle));
+            gl.uniform_4_f32(at.area.as_ref(), 0.0, 0.0, 1.0, 1.0);
+            gl.uniform_1_i32(at.picture.as_ref(), 0);
+            gl.active_texture(glow::TEXTURE0);
+            gl.bind_texture(glow::TEXTURE_2D, Some(picture));
+            gl.bind_vertex_array(Some(empty));
+            gl.draw_arrays(glow::TRIANGLE_STRIP, 0, 4);
+            gl.bind_vertex_array(None);
+            gl.bind_texture(glow::TEXTURE_2D, None);
+            gl.delete_vertex_array(empty);
+        }
+        true
+    }
+
+    /// Draws the scene into the framebuffer in use.
+    fn render(&mut self, gl: &Arc<glow::Context>, frame: &Frame<'_>, calls: &Calls<'_>) {
+        let (fields, eye) = (frame.fields, &frame.eye);
+        let has_fields = fields.materials.is_none();
         let Some(Program { handle, at }) = self.program.get() else {
             return;
         };
@@ -568,6 +763,8 @@ impl Gpu {
             gl.uniform_3_f32_slice(at.view.as_ref(), &eye.forward);
             gl.uniform_3_f32_slice(at.eye.as_ref(), &eye.at);
             gl.uniform_1_i32(at.rows.as_ref(), 0);
+            gl.active_texture(glow::TEXTURE0);
+            gl.bind_texture(glow::TEXTURE_2D, self.rows.texture);
         }
         // A field covers opaque surfaces and lies under see-through ones. When it is
         // seen through the board, it is drawn last and hidden by nothing else.
@@ -577,7 +774,7 @@ impl Gpu {
         } else {
             Pass::Opaque
         };
-        for (pass, batches) in &passes {
+        for (pass, batches) in &calls.passes {
             unsafe {
                 match pass {
                     Pass::Opaque => {}
@@ -585,7 +782,7 @@ impl Gpu {
                     Pass::Light | Pass::Translucent => gl.depth_mask(false),
                 }
             }
-            self.draw(gl, &mut state, &draws, batches);
+            self.draw(gl, &mut state, &eye.vp, &calls.draws, batches);
             if *pass == last && has_fields {
                 self.resume(gl, &mut state);
                 if through {
@@ -599,15 +796,15 @@ impl Gpu {
             }
         }
         unsafe { gl.depth_mask(true) };
-        for (list, batches) in &over {
+        for (list, batches) in &calls.over {
             unsafe { gl.clear(glow::DEPTH_BUFFER_BIT) };
             if list.iter().any(|d| d.opacity < 1.0) {
                 // The depth of the nearest surface first, so that nothing of the list behind it is blended too.
                 unsafe { gl.color_mask(false, false, false, false) };
-                self.draw(gl, &mut state, list, batches);
+                self.draw(gl, &mut state, &eye.vp, list, batches);
                 unsafe { gl.color_mask(true, true, true, true) };
             }
-            self.draw(gl, &mut state, list, batches);
+            self.draw(gl, &mut state, &eye.vp, list, batches);
         }
         self.resume(gl, &mut state);
         unsafe { gl.disable(glow::CULL_FACE) };

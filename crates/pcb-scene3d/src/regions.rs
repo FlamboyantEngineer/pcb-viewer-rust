@@ -97,7 +97,10 @@ impl<'a> Builder<'a> {
                 jobs.extend((0..stack.len()).map(Job::Surface));
                 jobs.extend([Job::Barrels, Job::EdgePlating, Job::Fills]);
             }
-            let made = crate::jobs::run(jobs.len(), |i| {
+            // The outer foils take the longest by far: begun last, all else would wait for them.
+            let mut order: Vec<usize> = (0..jobs.len()).collect();
+            order.sort_by_key(|i| !matches!(jobs[*i], Job::Surface(f) if stack[f].face.is_some()));
+            let made = crate::jobs::run_indexed(&order, crate::jobs::threads(), |i| {
                 let mut b = self.fork();
                 match jobs[i] {
                     Job::Body => b.body(stack, &bores, bands, area),

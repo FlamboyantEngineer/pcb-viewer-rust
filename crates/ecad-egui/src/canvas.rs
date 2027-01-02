@@ -783,24 +783,23 @@ impl DrawingView {
         Some(Arc::new(gpu::GpuMesh::plain(&m.mesh)))
     }
 
-    /// A paint callback drawing `mesh` with the current camera, when it has triangles.
+    /// The drawing of `mesh` on the GPU with the current camera, when it has triangles.
     fn gpu_shape(
         &self,
         rect: Rect,
         mesh: &Arc<gpu::GpuMesh>,
         tint: impl Into<Tint>,
         only: Option<&Arc<gpu::NetMask>>,
-    ) -> Option<Shape> {
+    ) -> Option<gpu::Art> {
         (!mesh.is_empty() && only.is_none_or(|o| mesh.has_any(o))).then(|| {
-            gpu::Draw::new(
+            gpu::Art::Layer(gpu::Draw::new(
                 Arc::clone(mesh),
                 &self.camera,
                 rect,
                 tint.into(),
                 only.cloned(),
                 Arc::clone(&self.gpu_failed),
-            )
-            .shape(rect)
+            ))
         })
     }
 
@@ -1417,16 +1416,22 @@ impl DrawingView {
     }
 
     fn build_shapes(&mut self, ui: &Ui, rect: Rect, h: &Highlight) -> Vec<Shape> {
+        gpu::shapes(self.build_art(ui, rect, h), rect)
+    }
+
+    /// What is drawn from back to front.
+    fn build_art(&mut self, ui: &Ui, rect: Rect, h: &Highlight) -> Vec<gpu::Art> {
         self.prepare();
         #[cfg(feature = "images")]
         self.load_pictures(ui.ctx(), self.camera.visible(rect));
         let cam = self.camera;
-        let mut shapes = Vec::new();
+        let mut shapes: Vec<gpu::Art> = Vec::new();
+        let egui = gpu::Art::from;
         let to = |p: Pt| cam.to_screen(rect, p);
         if let Some(m) = &self.gpu_substrate {
             shapes.extend(self.gpu_shape(rect, m, 1.0, None));
         } else if let Some(m) = &self.substrate {
-            shapes.extend(self.mesh_shape(rect, m, 1.0));
+            shapes.extend(self.mesh_shape(rect, m, 1.0).map(egui));
         }
         // A highlighted net fades every other coat layer by layer, so the net keeps its
         // colours and its place in the stack. A selection alone veils the scene once.
@@ -1473,11 +1478,15 @@ impl DrawingView {
                 continue;
             }
             if ratsnest::is_ratsnest(layer) {
-                self.ratsnest_shapes(rect, layer, net, &mut shapes);
+                let mut lines = Vec::new();
+                self.ratsnest_shapes(rect, layer, net, &mut lines);
+                shapes.extend(lines.into_iter().map(egui));
                 continue;
             }
             if let Some(grid) = layer.grid {
-                self.paper_grid(rect, grid, &mut shapes);
+                let mut lines = Vec::new();
+                self.paper_grid(rect, grid, &mut lines);
+                shapes.extend(lines.into_iter().map(egui));
             }
             let alpha = if self
                 .active_layer
@@ -1525,7 +1534,7 @@ impl DrawingView {
             };
             let repaint = self.repaint.as_ref();
             if let Some(paper) = repaint.and_then(|r| r.paper(li)) {
-                shapes.extend(self.mesh_shape(rect, paper, 1.0));
+                shapes.extend(self.mesh_shape(rect, paper, 1.0).map(egui));
             }
             for (bi, m) in prepared.batches.iter().enumerate() {
                 let repaint = repaint.and_then(|r| r.batch(li, bi));
@@ -1536,7 +1545,7 @@ impl DrawingView {
                     shapes.extend(self.gpu_shape(rect, g, rest, None));
                     coats.extend(mask.and_then(|o| self.gpu_shape(rect, g, alpha, Some(o))));
                 } else {
-                    shapes.extend(self.mesh_shape(rect, &m.mesh, rest));
+                    shapes.extend(self.mesh_shape(rect, &m.mesh, rest).map(egui));
                     // Board coats are stored once per layer.
                     if !schematic {
                         for coat in net
@@ -1544,7 +1553,7 @@ impl DrawingView {
                             .flatten()
                             .filter_map(|&n| prepared.nets.get(n))
                         {
-                            coats.extend(self.mesh_shape(rect, coat, alpha));
+                            coats.extend(self.mesh_shape(rect, coat, alpha).map(egui));
                         }
                     }
                 }
@@ -1554,16 +1563,16 @@ impl DrawingView {
                     shapes.extend(coats);
                 }
                 if let Some(r) = repaint {
-                    shapes.extend(self.mesh_shape(rect, &r.art, 1.0));
+                    shapes.extend(self.mesh_shape(rect, &r.art, 1.0).map(egui));
                 }
                 if m.min_pen * cam.scale >= 1.5 {
                     if let Some(t) = &m.gpu_text {
                         shapes.extend(self.gpu_shape(rect, t, rest, None));
                     } else {
-                        shapes.extend(self.mesh_shape(rect, &m.text_mesh, rest));
+                        shapes.extend(self.mesh_shape(rect, &m.text_mesh, rest).map(egui));
                     }
                     if let Some(r) = repaint {
-                        shapes.extend(self.mesh_shape(rect, &r.text, 1.0));
+                        shapes.extend(self.mesh_shape(rect, &r.text, 1.0).map(egui));
                     }
                 } else if hairlines {
                     // Pens thinner than a pixel and a half would break up in an unsmoothed
@@ -1582,7 +1591,8 @@ impl DrawingView {
                         // anti-aliasing does.
                         let stroke = Stroke::new((t.pen * cam.scale).max(0.6), color);
                         for s in &t.strokes {
-                            shapes.push(Shape::line(s.iter().map(|p| to(*p)).collect(), stroke));
+                            let line = s.iter().map(|p| to(*p)).collect();
+                            shapes.push(egui(Shape::line(line, stroke)));
                         }
                     }
                 }
@@ -1608,22 +1618,22 @@ impl DrawingView {
                         } if *width * cam.scale < 1.0 && points.len() >= 2 => {
                             let pts: Vec<Pos2> = points.iter().map(|p| to(*p)).collect();
                             let stroke = Stroke::new(1.0, color());
-                            shapes.push(if *closed {
+                            shapes.push(egui(if *closed {
                                 Shape::closed_line(pts, stroke)
                             } else {
                                 Shape::line(pts, stroke)
-                            });
+                            }));
                         }
                         Prim::Circle {
                             center,
                             radius,
                             width,
                         } if *width > 0.0 && *width * cam.scale < 1.0 => {
-                            shapes.push(Shape::circle_stroke(
+                            shapes.push(egui(Shape::circle_stroke(
                                 to(*center),
                                 radius * cam.scale,
                                 Stroke::new(1.0, color()),
-                            ));
+                            )));
                         }
                         _ => {}
                     }
@@ -1641,7 +1651,7 @@ impl DrawingView {
                         min_text_px,
                         ink(it),
                     ) {
-                        shapes.push(s);
+                        shapes.push(egui(s));
                     }
                 }
                 for &i in &m.images {
@@ -1685,7 +1695,7 @@ impl DrawingView {
                             }
                             mesh.add_triangle(0, 1, 2);
                             mesh.add_triangle(0, 2, 3);
-                            shapes.push(Shape::mesh(mesh));
+                            shapes.push(egui(Shape::mesh(mesh)));
                             continue;
                         }
                         let color = ink(it)
@@ -1696,7 +1706,9 @@ impl DrawingView {
                             .images
                             .get(image)
                             .map_or("", |m| m.mime.as_str());
-                        image_placeholder(ui, &mut shapes, corners, mime, color);
+                        let mut lines = Vec::new();
+                        image_placeholder(ui, &mut lines, corners, mime, color);
+                        shapes.extend(lines.into_iter().map(egui));
                     }
                 }
             }
@@ -1705,11 +1717,11 @@ impl DrawingView {
         // Dim the composed scene once, before selection feedback. Fading every
         // triangle separately would expose joins even on otherwise opaque ink.
         if dim_board {
-            shapes.push(Shape::rect_filled(
+            shapes.push(egui(Shape::rect_filled(
                 rect,
                 0.0,
                 c32(self.drawing.background).gamma_multiply(0.65),
-            ));
+            )));
         }
         shapes
     }
@@ -2902,7 +2914,7 @@ mod tests {
             assert!(m.mesh.mesh.indices.is_empty(), "no CPU coat");
             assert!(m.gpu.is_some());
         }
-        // A net: one more callback per layer carrying it, and no coats tessellated.
+        // A net: one more pass per layer carrying it, and no coats tessellated.
         let net = gpu
             .drawing
             .layers
@@ -2925,10 +2937,22 @@ mod tests {
             nets: [net].into(),
             ..Highlight::default()
         };
-        let (_, with_net) = count(&h.frame(|ui| {
-            gpu.show(ui, &lit, &[]);
-        }));
-        assert_eq!(with_net, gpu_callbacks + layers_with_net);
+        let mut layers = |highlight: &Highlight| {
+            let mut count = 0;
+            h.frame(|ui| {
+                let art = gpu.build_art(ui, ui.max_rect(), highlight);
+                count = (art.iter())
+                    .filter(|art| matches!(art, super::gpu::Art::Layer(_)))
+                    .count();
+            });
+            count
+        };
+        let plain = layers(&none);
+        assert!(
+            plain > gpu_callbacks,
+            "layers that follow each other are one"
+        );
+        assert_eq!(layers(&lit), plain + layers_with_net);
         assert!(gpu.meshes.iter().flatten().all(|m| !m.nets.has(net)));
         // Switching back prepares CPU coats again.
         gpu.set_gpu(false);

@@ -164,8 +164,11 @@ fn on_board(scene: &Scene3dData) -> impl Iterator<Item = &CpuMesh> {
     meshes.filter(|m| m.id.component.is_none() && m.name.contains("copper"))
 }
 
+/// The bytes of these meshes, of those that share their buffers once.
 fn bytes_of<'a>(meshes: impl Iterator<Item = &'a CpuMesh>) -> isize {
-    let bytes = meshes.map(|m| size_of_val(&*m.vertices) + size_of_val(&*m.indices));
+    let mut known = BTreeSet::new();
+    let own = meshes.filter(|m| known.insert(m.vertices.as_ptr()));
+    let bytes = own.map(|m| size_of_val(&*m.vertices) + size_of_val(&*m.indices));
     bytes.sum::<usize>() as isize
 }
 

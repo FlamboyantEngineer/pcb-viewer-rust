@@ -239,6 +239,11 @@ fn clearances_leave_out_the_pairs_within_an_instance() -> Result<(), Failure> {
     let part = Scene3dData::from_scene(&scene, &board, &mut MemoryModels::default());
     let mut assembly = Scene3dData::default();
     assembly.append(&part, &Pose::at([0.0; 3]).transform()?, 1, 0)?;
+    // PV-SCN-4.6: boxes of one size are one body at two places.
+    let [first, second] = assembly.meshes.as_slice() else {
+        return Err(format!("{} meshes", assembly.meshes.len()).into());
+    };
+    assert!(Arc::ptr_eq(&first.vertices, &second.vertices));
     let found = clearances(&assembly, Settings::default(), &|_| true)?;
     assert_eq!(found.bodies.len(), 2);
     assert_eq!((found.report.pairs.len(), found.report.left_out), (0, 1));

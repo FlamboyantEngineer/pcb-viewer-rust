@@ -834,7 +834,7 @@ impl Builder<'_> {
             metal,
             holes,
             windows,
-            mut paste,
+            paste,
         } = areas;
         let own_layer = SceneLayer::of(layer).unwrap_or_default();
         let Some(s) = side else {
@@ -874,72 +874,83 @@ impl Builder<'_> {
                 format!("inner_copper_{index}")
             }
         };
-        let mut foil_mesh = Mesh::new(foil_name("copper"), mat::COPPER).on(own_layer);
-        face(&mut foil_mesh, &metal, foil.z, up);
-        let mut edges = Mesh::new(foil_name("copper_edges"), mat::COPPER).on(own_layer);
-        foil_edges(&mut edges, &solid, &holes, base, foil.z);
-
-        let present = |layer| self.is_present(layer);
+        let copper = || {
+            let mut mesh = Mesh::new(foil_name("copper"), mat::COPPER).on(own_layer);
+            face(&mut mesh, &metal, foil.z, up);
+            mesh
+        };
+        let edges = || {
+            let mut mesh = Mesh::new(foil_name("copper_edges"), mat::COPPER).on(own_layer);
+            foil_edges(&mut mesh, &solid, &holes, base, foil.z);
+            mesh
+        };
         // A surface finish covers all copper the mask leaves open: pad lands, but also open
         // via lands and track ends inside a pad's opening (S4-8).
-        let plated = combine(&metal, &windows, OverlayRule::Intersect);
+        let finish = || {
+            let plated = combine(&metal, &windows, OverlayRule::Intersect);
+            let mut mesh = Mesh::new(foil_name("finish"), finish_index).on(own_layer);
+            face(&mut mesh, &plated, levels.finish(s), up);
+            mesh
+        };
+        let has_mask = self.is_present(Layer::SolderMask(s));
+        let relief = |covered: &Region| {
+            let mut mesh = coat("mask_relief", relief_index, Layer::SolderMask(s));
+            mesh.requires = Some(own_layer);
+            face(&mut mesh, covered, levels.mask(s), up);
+            walls(&mut mesh, covered, levels.film(s), levels.mask(s));
+            mesh
+        };
         // The mask film is the area less its openings. An overlay has no film, and its
         // copper lies within the area, so its covered copper is its copper less the openings.
-        let (mask, covered) = if !present(Layer::SolderMask(s)) {
-            (Region::new(), Region::new())
-        } else if self.overlay.is_some() {
-            (
-                Region::new(),
-                combine(&metal, &windows, OverlayRule::Difference),
-            )
-        } else {
-            let mask = combine(area, &windows, OverlayRule::Difference);
-            let covered = combine(&metal, &mask, OverlayRule::Intersect);
-            (mask, covered)
-        };
-        let mut finish = Mesh::new(foil_name("finish"), finish_index).on(own_layer);
-        face(&mut finish, &plated, levels.finish(s), up);
-        // The base coat is continuous wherever there is no aperture, including above a
-        // tented via drill; over copper it is raised to the mask's full thickness.
-        let mut film = coat("mask", mask_index, Layer::SolderMask(s));
-        face(&mut film, &mask, levels.film(s), up);
-        let mut relief = coat("mask_relief", relief_index, Layer::SolderMask(s));
-        relief.requires = Some(own_layer);
-        face(&mut relief, &covered, levels.mask(s), up);
-        walls(&mut relief, &covered, levels.film(s), levels.mask(s));
         if self.overlay.is_some() {
-            self.scene.meshes.extend([foil_mesh, edges, finish, relief]);
+            let covered = if has_mask {
+                combine(&metal, &windows, OverlayRule::Difference)
+            } else {
+                Region::new()
+            };
+            let meshes = [copper(), edges(), finish(), relief(&covered)];
+            self.scene.meshes.extend(meshes);
             return;
         }
-
-        let mut stencil = coat("paste", mat::PASTE, Layer::SolderPaste(s));
-        if present(Layer::SolderPaste(s)) {
-            paste.extend(self.artwork(Layer::SolderPaste(s)));
-            face(
-                &mut stencil,
-                &clipped(paste, area, &holes),
-                levels.paste(s),
-                up,
-            );
-        }
-        let mut silk = coat("silkscreen", silk_index, Layer::Silkscreen(s));
-        if present(Layer::Silkscreen(s)) {
-            let ink = self.artwork(Layer::Silkscreen(s));
-            let substrate = if present(Layer::SolderMask(s)) {
-                &mask
-            } else {
-                area
-            };
-            face(
-                &mut silk,
-                &clipped(ink, substrate, &Region::new()),
-                levels.silk(s),
-                up,
-            );
-        }
-        self.scene
-            .meshes
-            .extend([foil_mesh, edges, finish, film, relief, stencil, silk]);
+        let mask = if has_mask {
+            combine(area, &windows, OverlayRule::Difference)
+        } else {
+            Region::new()
+        };
+        // The base coat is continuous wherever there is no aperture, including above a
+        // tented via drill; over copper it is raised to the mask's full thickness.
+        let film = || {
+            let mut mesh = coat("mask", mask_index, Layer::SolderMask(s));
+            face(&mut mesh, &mask, levels.film(s), up);
+            mesh
+        };
+        let raised = || relief(&combine(&metal, &mask, OverlayRule::Intersect));
+        let stencil = || {
+            let mut mesh = coat("paste", mat::PASTE, Layer::SolderPaste(s));
+            if self.is_present(Layer::SolderPaste(s)) {
+                let mut paste = paste.clone();
+                paste.extend(self.artwork(Layer::SolderPaste(s)));
+                let paste = clipped(paste, area, &holes);
+                face(&mut mesh, &paste, levels.paste(s), up);
+            }
+            mesh
+        };
+        let silk = || {
+            let mut mesh = coat("silkscreen", silk_index, Layer::Silkscreen(s));
+            if self.is_present(Layer::Silkscreen(s)) {
+                let ink = self.artwork(Layer::Silkscreen(s));
+                let substrate = if has_mask { &mask } else { area };
+                let ink = clipped(ink, substrate, &Region::new());
+                face(&mut mesh, &ink, levels.silk(s), up);
+            }
+            mesh
+        };
+        // In the order of the scene. Each is its own work once the areas are known, and together they take
+        // longer than all other layers of a board.
+        let makers: [&(dyn Fn() -> Mesh + Sync); 7] =
+            [&copper, &edges, &finish, &film, &raised, &stencil, &silk];
+        let meshes = crate::jobs::run(makers.len(), |i| makers[i]());
+        self.scene.meshes.extend(meshes);
     }
 }
 
