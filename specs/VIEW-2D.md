@@ -155,6 +155,13 @@ The same schemes in the 3D view (PV-V3D-3.2):
 - **4.9** `translate(ctx, words)` (feature `legend`) puts the words of the host in place of the English ones in the layer
   lists, the navigation legend, the buttons of both kinds of view and `ItemView`, for the screen reader too. Each is a
   `ViewWord`. The names of layers come from the drawing and the scene.
+- **4.10** With layers on the GPU only the parts of a layer that reach into the view are drawn. An area of 256 points or more
+  is filled by counting the triangles over each pixel. They are nested along its outline, so that a pour with thousands of
+  holes does not cover the same pixels hundreds of times.
+- **4.11** Three or more layers on the GPU that follow each other and are painted again as they were are drawn once more into a
+  picture and then shown as that picture, until the camera, the size, a layer or the highlight changes. What egui draws over them, such
+  as the outline of what is under the pointer, does not change it. A camera restored outside all the layers keeps
+  the GPU path available when the drawing comes into view.
 
 ## PV-V2D-5 Library parts
 

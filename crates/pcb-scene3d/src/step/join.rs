@@ -299,7 +299,7 @@ impl<'a> Names<'a> {
     }
 }
 
-fn text(p: Option<&Parameter>) -> Option<&str> {
+fn text<'a>(p: Option<&'a Parameter>) -> Option<&'a str> {
     match p? {
         Parameter::String(s) => Some(s.trim()).filter(|s| !s.is_empty()),
         Parameter::Typed(value) => text(Some(value)),
@@ -335,9 +335,9 @@ fn references(file: &str) -> Result<Vec<Reference>, ModelError> {
     let mut contents: HashMap<u64, Vec<u64>> = HashMap::new();
     // The shapes of each product.
     let mut shapes: HashMap<u64, Vec<u64>> = HashMap::new();
-    for (&id, records) in &index.records {
-        for r in *records {
-            match r.name.as_str() {
+    for (id, records) in index.records.iter() {
+        for r in records {
+            match &*r.name {
                 "DOCUMENT_FILE" => {
                     // The external identification can supply the whole path, even for an empty id.
                     let path = text(args(r).first()).unwrap_or_default();
@@ -413,9 +413,9 @@ fn references(file: &str) -> Result<Vec<Reference>, ModelError> {
         within.chain([document]).take(MAX_LINKS + 1)
     };
     let mut found: BTreeSet<(u64, u64)> = BTreeSet::new();
-    for (&id, records) in &index.records {
-        for r in *records {
-            let (products, document) = match r.name.as_str() {
+    for (id, records) in index.records.iter() {
+        for r in records {
+            let (products, document) = match &*r.name {
                 "APPLIED_DOCUMENT_REFERENCE" => match id_at(r, 0) {
                     Some(document) => (listed(r, 2), Some(document)),
                     None => continue,
@@ -496,7 +496,7 @@ fn references(file: &str) -> Result<Vec<Reference>, ModelError> {
 
 /// Whether an entity is a representation, and whether that has nothing but frames.
 fn kind_of(index: &Index, shape: u64) -> (bool, bool) {
-    let records = index.records.get(&shape).copied().unwrap_or_default();
+    let records = index.records.of(shape);
     let representations = || records.iter().filter(|r| super::is_representation(r));
     let mut items = Vec::new();
     for list in representations().filter_map(|r| args(r).get(1)) {

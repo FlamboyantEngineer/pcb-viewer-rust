@@ -62,6 +62,9 @@ No earlier public name or signature changed here, but pictures, figures and leng
 
 **Drawings and the 2D view**
 
+- Layers on the GPU (`set_gpu`) are drawn faster: pours with many holes several times over, parts out of view not at all, and
+  a view that did not change, also one with the pointer moving over it, from the picture of its last frame. Layers that follow each
+  other are one paint callback now.
 - Plated edges are drawn in 2D, in the new layer `edge_plating` (`board::EDGE_PLATING_KEY`, `BoardColors::edge_plating`).
   A board whose file says only that the edge is plated (KiCad, a Gerber job) shows plating in 2D and 3D where copper of one
   net reaches the edge on both sides, or else on the whole outline. `board::edge_plating` gives these edges. Analysis,
@@ -97,6 +100,8 @@ Text on a negative plane is `Prim::Fill`, unless no font has one of its characte
 
 **The 3D view, fields and scenes**
 
+- Large boards are drawn faster. What the board hides is left out, large meshes are drawn in parts that are in view, and a view that
+  did not change shows the picture of its last frame. Single pixels at edges can differ.
 - The wheel comes closer when it turns forward, as in the 2D view. It went away before.
 - Parts highlighted with `MeshHighlight::through` are seen through others evenly: no seam and no double strength. What
   was doubled is lighter.
@@ -148,6 +153,11 @@ Text on a negative plane is `Prim::Fill`, unless no font has one of its characte
   minutes.
 - Many ordinary parts that were torn, had bulges or missed faces are drawn right, among them axial inductors, disc and
   tantalum capacitors, metal cans, ball grid arrays and tactile switches. Some that took many seconds open at once.
+- STEP and IGES files open in about half the time, and STEP files with thousands of small bodies in a third.
+- STEP: the rounded rings of D-sub and other connectors no longer show the far side of their tube. Threads and other
+  spline faces that are lines between two curves have no cuts through them, and the corners of some packages no spikes.
+- STEP files with numbers such as `.5` and `1E-05`, and those whose `FILE_NAME` lacks a quote, are read instead of
+  being refused as damaged.
 - Damaged files that made the reader panic or run without end now leave out the face alone.
 - The terminals of packages that show only their underside are no longer recommended for removal.
 - Faces on a straight line or parabola that is extruded or turned are drawn wherever they lie along it, and a turned

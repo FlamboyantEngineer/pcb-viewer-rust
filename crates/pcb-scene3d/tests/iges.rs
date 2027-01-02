@@ -256,6 +256,8 @@ fn a_face_narrower_than_the_reach_is_closed() {
     faces.push((Z, strip));
     file.loose(&faces);
     let made = convert(&file);
+    let serial = ecad_model::jobs::with_limit(std::num::NonZeroUsize::MIN, || convert(&file));
+    assert_eq!(serial.step, made.step);
     assert_eq!((made.solids, made.sheets), (1, 0));
     let own = inventory(&made).totals;
     assert_eq!((own.faces, own.edges), (6, 12));

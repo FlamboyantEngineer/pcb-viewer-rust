@@ -90,7 +90,9 @@ pub(super) fn list(bytes: &[u8]) -> Result<Vec<StepPart>, ModelError> {
     // The place of each solid's body in `out`, and the walls of the voids in it.
     let mut bodies: HashMap<u64, usize> = HashMap::new();
     let mut voids: Vec<(u64, Mesh, Vec<u64>)> = Vec::new();
-    let records = Records::read(&decode(&unpacked(bytes)?))?;
+    let bytes = unpacked(bytes)?;
+    let text = decode(&bytes);
+    let records = Records::read(&text)?;
     mesh_shells(&records, TOLERANCE_MM, |index, shell| {
         if shell.faces.is_empty() {
             return Ok(());
@@ -245,8 +247,8 @@ pub(super) fn paint(text: &str, colors: &[(&[u64], String, f32)]) -> Result<Stri
     let entities = exchange::read(text)?;
     let index = Index::new(&entities);
     let mut draft = Draft::new(text).ok_or(RecolorError::SameNumber)?;
-    let context = index.records.keys().find_map(|&id| {
-        let r = index.records[&id].iter().find(|r| is_representation(r))?;
+    let context = index.records.ids().find_map(|id| {
+        let r = index.records.of(id).iter().find(|r| is_representation(r))?;
         let context = as_ref(args(r).get(2)?)?;
         index
             .record(context, "GEOMETRIC_REPRESENTATION_CONTEXT")
@@ -256,9 +258,9 @@ pub(super) fn paint(text: &str, colors: &[(&[u64], String, f32)]) -> Result<Stri
     let context = context.ok_or(RecolorError::NoShape)?;
     // Items that carry a style already get the new one in place, as others may refer to them.
     let mut styled: HashMap<u64, Vec<u64>> = HashMap::new();
-    for (&id, records) in &index.records {
-        for r in *records {
-            if matches!(r.name.as_str(), "STYLED_ITEM" | "OVER_RIDING_STYLED_ITEM")
+    for (id, records) in index.records.iter() {
+        for r in records {
+            if matches!(&*r.name, "STYLED_ITEM" | "OVER_RIDING_STYLED_ITEM")
                 && let Some(item) = args(r).get(2).and_then(as_ref)
             {
                 styled.entry(item).or_default().push(id);
@@ -583,14 +585,14 @@ fn area(mesh: &PolygonMesh) -> f64 {
 impl Index<'_> {
     /// The name of the solid a shell belongs to, or of the product it represents.
     pub(super) fn name_of_shell(&self, shell: u64) -> Result<String, ModelError> {
-        fn text(r: &Record, i: usize) -> Option<&str> {
+        fn text<'a>(r: &'a Record, i: usize) -> Option<&'a str> {
             match args(r).get(i) {
                 Some(Parameter::String(s)) => Some(s.trim()).filter(|s| !s.is_empty()),
                 _ => None,
             }
         }
         let solid = self.solid_of_shell.get(&shell).copied().unwrap_or(shell);
-        let records = self.records.get(&solid).copied().unwrap_or_default();
+        let records = self.records.of(solid);
         let own = records.iter().find_map(|r| text(r, 0));
         let of_product = || {
             let product = self.product_of(solid)?;
@@ -609,7 +611,7 @@ impl Index<'_> {
     }
 
     /// The product whose shape holds an item.
-    fn product_of(&self, item: u64) -> Option<&Record> {
+    fn product_of(&self, item: u64) -> Option<&Record<'_>> {
         self.record(self.product_id_of(item)?, "PRODUCT")
     }
 
@@ -639,7 +641,7 @@ impl Products {
         let records = index
             .records
             .iter()
-            .flat_map(|(&id, rs)| rs.iter().map(move |r| (id, r)));
+            .flat_map(|(id, rs)| rs.iter().map(move |r| (id, r)));
         for (place, (id, r)) in records.enumerate() {
             let a = args(r);
             if is_representation(r)
@@ -712,8 +714,10 @@ pub(super) fn product_of_definition(index: &Index, shape: u64) -> Option<u64> {
             return Some(product);
         }
         let mut deeper = Vec::new();
-        for r in at.iter().filter_map(|id| index.records.get(id)) {
-            r.iter().for_each(|r| all_refs(r, &mut deeper));
+        for r in at.iter().filter_map(|id| index.records.get(*id)) {
+            for r in r {
+                all_refs(r, &mut deeper);
+            }
         }
         at = deeper;
     }

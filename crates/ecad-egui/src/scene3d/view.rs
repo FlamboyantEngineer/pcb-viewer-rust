@@ -859,10 +859,11 @@ impl Scene3dView {
             vp: self.picture.last.1,
             at: self.camera.viewpoint(),
             forward: self.camera.basis().1,
+            height: rect.height() * ui.ctx().pixels_per_point(),
         };
         let ctx = ui.ctx().clone();
         let is_run = self.hand_over(ui, rect);
-        let cb = egui_glow::CallbackFn::new(move |_info, painter| {
+        let cb = egui_glow::CallbackFn::new(move |info, painter| {
             is_run();
             if let Ok(mut g) = gpu.lock() {
                 let failed = g.is_refused();
@@ -877,7 +878,7 @@ impl Scene3dView {
                     fields: &fields,
                     vectors: &vectors,
                 };
-                g.paint(painter.gl(), &frame);
+                g.paint(painter.gl(), &info.viewport_in_pixels(), &frame);
                 let after = (g.fields.is_unavailable(), g.vectors.is_unavailable());
                 if g.is_refused() != failed || after != before || g.is_waiting() {
                     // Let the host see [`Self::unavailable`] on an idle screen too, and the rest of a

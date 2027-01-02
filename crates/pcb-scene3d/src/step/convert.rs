@@ -161,8 +161,8 @@ where
 
 /// Any surface a face can lie on. Lines 1546-1721 and 1988-2046.
 pub(super) fn surface(index: &Index, id: u64) -> Option<StepSurface> {
-    let records = index.records.get(&id)?;
-    let kinds = records.iter().map(|r| (r.name.as_str(), args(r)));
+    let records = index.records.get(id)?;
+    let kinds = records.iter().map(|r| (&*r.name, args(r)));
     for (kind, a) in kinds {
         let place = || placement(index, a.get(1));
         let length = |i: usize| a.get(i).and_then(as_f64);
@@ -322,9 +322,9 @@ fn spline_surface(index: &Index, id: u64) -> Option<StepSurface> {
 /// which may stand in any order.
 struct Spline<'a> {
     /// The degree of each direction, then the control points.
-    shape: &'a [Parameter],
+    shape: &'a [Parameter<'a>],
     kind: Knots<'a>,
-    weights: Option<&'a Parameter>,
+    weights: Option<&'a Parameter<'a>>,
 }
 
 enum Knots<'a> {
@@ -332,7 +332,7 @@ enum Knots<'a> {
     Uniform,
     QuasiUniform,
     /// How often each knot counts, and the knots, both for each direction.
-    Given(&'a [Parameter], &'a [Parameter]),
+    Given(&'a [Parameter<'a>], &'a [Parameter<'a>]),
 }
 
 impl<'a> Spline<'a> {
@@ -430,7 +430,7 @@ fn triple(index: &Index, id: u64, kind: &str) -> Option<Vector3> {
     Some(Vector3::new(at(0), at(1), at(2)))
 }
 
-pub(super) fn list(p: Option<&Parameter>) -> Option<&[Parameter]> {
+pub(super) fn list<'a>(p: Option<&'a Parameter<'a>>) -> Option<&'a [Parameter<'a>]> {
     match p {
         Some(Parameter::List(list)) => Some(list),
         _ => None,

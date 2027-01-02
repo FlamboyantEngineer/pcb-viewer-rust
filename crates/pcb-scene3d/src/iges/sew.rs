@@ -12,6 +12,7 @@ use ecad_model::sets::Sets;
 use super::curve::Curve;
 use super::entities::Face;
 use super::{Vec3, distance};
+use crate::jobs;
 
 /// How far apart two points may be that become one vertex, millimetres. The narrowest that leaves the
 /// fewest open edges is taken.
@@ -55,11 +56,29 @@ struct Use {
     samples: Vec<(f64, Vec3)>,
 }
 
-/// Sews the faces with these places among `all`. The shells are in the order of their first faces.
-pub(super) fn sew(all: &[Face], faces: &[usize]) -> Vec<Shell> {
+/// Sews each group of faces, given by their places among `all`. The shells of a group are in the order of their first
+/// faces.
+pub(super) fn sew(all: &[Face], groups: &[Vec<usize>]) -> Vec<Vec<Shell>> {
+    if let [faces] = groups
+        && jobs::threads() > 1
+    {
+        // The narrowest reach does for most files, and the others have the same work to do.
+        let first = attempt(all, faces, REACH[0]);
+        if first.0 == 0 {
+            return vec![first.1];
+        }
+        let wider = jobs::run(REACH.len() - 1, |i| attempt(all, faces, REACH[i + 1]));
+        return vec![best(std::iter::once(first).chain(wider))];
+    }
+    jobs::run(groups.len(), |i| {
+        best(REACH.iter().map(|reach| attempt(all, &groups[i], *reach)))
+    })
+}
+
+/// The first of the attempts with the fewest open edges. On one thread we can stop at the first closed shell.
+fn best(attempts: impl Iterator<Item = (usize, Vec<Shell>)>) -> Vec<Shell> {
     let mut best: Option<(usize, Vec<Shell>)> = None;
-    for reach in REACH {
-        let (open, shells) = attempt(all, faces, reach);
+    for (open, shells) in attempts {
         if best.as_ref().is_none_or(|(least, _)| open < *least) {
             best = Some((open, shells));
         }
@@ -238,15 +257,20 @@ fn cut(uses: Vec<Use>, vertices: &Vertices, reach: f64) -> Vec<Use> {
     let boxes = Boxes::new(&vertices.all);
     let mut out = Vec::with_capacity(uses.len());
     for own in uses {
+        let ends = own.curve.ends();
         let mut places: Vec<(f64, usize)> = boxes
             .along(&own.samples, reach)
             .into_iter()
             .filter(|v| !own.ends.contains(v))
             .filter_map(|v| {
                 let p = vertices.all[v];
+                let is_inside = ends.iter().all(|e| distance(*e, p) > reach);
+                // Most of the vertices in the box of an arc are far from it, and the search takes long.
+                if !is_inside || own.curve.is_clear_of(p, reach) {
+                    return None;
+                }
                 let (t, off) = own.curve.nearest(p, &own.samples);
-                let is_inside = own.curve.ends().iter().all(|e| distance(*e, p) > reach);
-                (off <= reach && is_inside).then_some((t, v))
+                (off <= reach).then_some((t, v))
             })
             .collect();
         if places.is_empty() {

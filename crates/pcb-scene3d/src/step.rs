@@ -11,6 +11,7 @@ mod convert;
 mod ends;
 mod exchange;
 mod geometry;
+mod header;
 mod join;
 mod parts;
 mod poles;
@@ -19,6 +20,7 @@ mod repair;
 mod shell;
 pub mod source;
 pub(crate) mod surgery;
+mod table;
 mod tessellated;
 mod tessellation;
 pub(crate) mod text;
@@ -36,6 +38,7 @@ use parts::list;
 pub(crate) use parts::part_id;
 pub use parts::{RecolorError, StepPart, parts, recolor};
 pub(crate) use refine::{Removal, refined};
+use table::Table;
 
 use std::borrow::Cow;
 use std::cell::{Cell, OnceCell, RefCell};
@@ -114,17 +117,19 @@ pub(crate) fn read_model(bytes: &[u8], tolerance_mm: f64) -> Result<LoadedModel,
 
 /// The text of a STEP file. A byte that is not UTF-8 is taken for the character of ISO 8859-1.
 pub(crate) fn decode(bytes: &[u8]) -> Cow<'_, str> {
-    match std::str::from_utf8(bytes) {
-        Ok(text) => Cow::Borrowed(text),
-        Err(_) => Cow::Owned(bytes.iter().map(|b| char::from(*b)).collect()),
-    }
+    text_of(bytes).0
 }
 
 /// [`decode`], and whether the file is in ISO 8859-1, as [`encode`] asks.
 pub(crate) fn text_of(bytes: &[u8]) -> (Cow<'_, str>, bool) {
-    let text = decode(bytes);
-    let is_latin = matches!(text, Cow::Owned(_));
-    (text, is_latin)
+    let (text, is_latin) = match std::str::from_utf8(bytes) {
+        Ok(text) => (Cow::Borrowed(text), false),
+        Err(_) => (
+            Cow::Owned(bytes.iter().copied().map(char::from).collect()),
+            true,
+        ),
+    };
+    (header::mended(&text).map_or(text, Cow::Owned), is_latin)
 }
 
 /// An edited text as bytes, in the characters that the file is written in.
@@ -146,7 +151,9 @@ pub(crate) fn encode(text: &str, is_latin: bool) -> Vec<u8> {
 /// Why the file cannot be read.
 pub fn read(bytes: &[u8], tolerance_mm: f64) -> Result<LoadedModel, ModelError> {
     let mut out = Loading::default();
-    let records = Records::read(&decode(&unpacked(bytes)?))?;
+    let bytes = unpacked(bytes)?;
+    let text = decode(&bytes);
+    let records = Records::read(&text)?;
     mesh_shells(&records, tolerance_mm, |_, shell| {
         out.add(&shell);
         Ok(())
@@ -218,14 +225,14 @@ struct ShellMesh<'a> {
 
 /// The records of a STEP file as [`convert`] reads them.
 #[derive(Debug)]
-struct Records {
-    entities: Vec<EntityInstance>,
+struct Records<'a> {
+    entities: Vec<EntityInstance<'a>>,
     /// The edges whose curve may go on beyond their vertices.
     trimmed: HashSet<u64>,
 }
 
-impl Records {
-    fn read(text: &str) -> Result<Self, ModelError> {
+impl<'a> Records<'a> {
+    fn read(text: &'a str) -> Result<Self, ModelError> {
         let mut entities = exchange::read(text)?;
         let trimmed = repair::simplify_curves(&mut entities);
         if !exchange::geometry_is_sound(&entities) {
@@ -234,6 +241,15 @@ impl Records {
         repair::normalize_cone_angles(&mut entities);
         repair::normalize_directions(&mut entities);
         Ok(Self { entities, trimmed })
+    }
+
+    /// The records without the text that they were read from.
+    fn into_owned(self) -> Records<'static> {
+        let entities = self.entities.into_iter();
+        Records {
+            entities: entities.map(EntityInstance::into_owned).collect(),
+            trimmed: self.trimmed,
+        }
     }
 }
 
@@ -255,14 +271,69 @@ fn mesh_shells(
     let placements = index
         .shell_placements(fallback)
         .ok_or(ModelError::TooLarge("assembly placements"))?;
+    let unplaced = [Instance::new(fallback)];
     let mut triangles = 0usize;
+    let mut count = |mesh: &PolygonMesh, instances: &[Instance]| {
+        let own = mesh.faces().triangle_iter().count();
+        triangles = triangles.saturating_add(own.saturating_mul(instances.len()));
+        if triangles > MAX_TRIANGLES {
+            return Err(ModelError::TooLarge("triangles"));
+        }
+        Ok(own)
+    };
     let nothing = PolygonMesh::default();
+    let mut add = |waiting: Waiting, meshed: tessellation::Meshed| {
+        let reach = shell_reach(&meshed);
+        let id = waiting.id;
+        let shell_color = index
+            .solid_of_shell
+            .get(&id)
+            .and_then(|s| colors.get(s))
+            .or_else(|| colors.get(&id))
+            .copied();
+        let turned = index.turned_shells.contains(&id);
+        let mut faces = Vec::with_capacity(meshed.faces.len());
+        for (face, kept) in meshed.faces.iter().zip(&waiting.kept) {
+            let Some(shown) = waiting.shown(face, *kept, &meshed, reach, &nothing) else {
+                continue;
+            };
+            let (mesh, is_thin) = shown;
+            let id = waiting.faces[kept.place];
+            let color = colors.get(&id).copied().or(shell_color);
+            faces.push(FaceMesh {
+                id,
+                color,
+                finish: color.and_then(|c| finishes.get(&bits(c)).copied()),
+                mesh,
+                orientation: face.orientation != turned,
+                is_thin,
+            });
+            count(mesh, waiting.instances)?;
+        }
+        let edges = waiting.edges.iter().zip(&meshed.edges);
+        let shell = ShellMesh {
+            id,
+            faces,
+            edges: edges.map(|(id, e)| (*id, e.curve.as_slice())).collect(),
+            instances: waiting.instances,
+        };
+        each(&index, shell)
+    };
 
+    let mut batch = tessellation::Batch::default();
+    let mut waiting: Vec<Waiting> = Vec::new();
+    let mut mesh = |batch: &mut tessellation::Batch, waiting: &mut Vec<Waiting>| {
+        for (waiting, meshed) in waiting.drain(..).zip(batch.mesh()?) {
+            if let Some(meshed) = meshed {
+                add(waiting, meshed)?;
+            }
+        }
+        Ok::<_, ModelError>(())
+    };
     let mut repeats = shell::Repeats::new();
     for id in shell::all(&index) {
         let converted = shell::convert(&index, trimmed, &mut repeats, id)?;
         let outlines = outlines(&converted.shell);
-        let unplaced = [Instance::new(fallback)];
         let instances = placements.get(&id).map_or(&unplaced[..], Vec::as_slice);
         // Tessellate once at the finest tolerance required by any instance.
         let scale = instances
@@ -281,65 +352,22 @@ fn mesh_shells(
             let chords = tessellation::chords(&prepared.edges[edge.index].curve);
             repeats.chords(converted.edges[edge.index], chords)?;
         }
-        let Some(meshed) = tessellation::mesh(prepared, tol)? else {
-            continue;
-        };
-        let reach = shell_reach(&meshed);
-        let shell_color = index
-            .solid_of_shell
-            .get(&id)
-            .and_then(|s| colors.get(s))
-            .or_else(|| colors.get(&id))
-            .copied();
-        let turned = index.turned_shells.contains(&id);
-        let mut faces = Vec::with_capacity(meshed.faces.len());
-        for (fi, face) in meshed.faces.iter().enumerate() {
-            let tessellation::Kept { place, tip } = kept[fi];
-            let Outline { edges, is_flat } = &outlines[place];
-            let outline = edges.iter().flat_map(|e| meshed.edges[*e].curve.as_slice());
-            // Nothing of a flat face is beyond its edges, nor of a cone beyond its edges and tip.
-            let own = match &tip {
-                Some(tip) => Reach::of(outline.clone().chain([tip]), 2.0 * tol),
-                None if *is_flat => Reach::of(outline.clone(), tol),
-                None => None,
-            };
-            let is_beyond = |poly: &PolygonMesh| own.is_some_and(|r| !r.contains(poly.positions()));
-            let (poly, is_thin) = match &face.surface {
-                Some(poly) if !is_beyond(poly) => (poly, false),
-                // Between edges with the same chords there is nothing to trim a plane by.
-                _ if *is_flat && is_line(outline.clone(), tol) => (&nothing, true),
-                _ => continue,
-            };
-            // A face whose trim was lost is meshed over its whole parameter range, which
-            // for an extrusion with a long direction vector reaches far outside the part.
-            if own.or(reach).is_some_and(|r| !r.contains(poly.positions())) {
-                continue;
-            }
-            let id = converted.faces[place];
-            let color = colors.get(&id).copied().or(shell_color);
-            faces.push(FaceMesh {
-                id,
-                color,
-                finish: color.and_then(|c| finishes.get(&bits(c)).copied()),
-                mesh: poly,
-                orientation: face.orientation != turned,
-                is_thin,
-            });
-            let count = poly.faces().triangle_iter().count();
-            triangles = triangles.saturating_add(count.saturating_mul(instances.len()));
-            if triangles > MAX_TRIANGLES {
-                return Err(ModelError::TooLarge("triangles"));
-            }
+        let prepared = tessellation::Measured::new(prepared, tol);
+        if batch.is_full_for(&prepared) {
+            mesh(&mut batch, &mut waiting)?;
         }
-        let edges = converted.edges.iter().zip(&meshed.edges);
-        let shell = ShellMesh {
+        batch.push(prepared);
+        waiting.push(Waiting {
             id,
-            faces,
-            edges: edges.map(|(id, e)| (*id, e.curve.as_slice())).collect(),
+            faces: converted.faces,
+            edges: converted.edges,
+            outlines,
+            kept,
             instances,
-        };
-        each(&index, shell)?;
+            tol,
+        });
     }
+    mesh(&mut batch, &mut waiting)?;
     let mut numbers = tessellated::MAX_READ;
     for (&id, own) in index.triangulated_bodies()? {
         // Before any of it is made.
@@ -347,7 +375,6 @@ fn mesh_shells(
             let left = numbers.checked_sub(index.triangle_numbers(*face));
             numbers = left.ok_or(ModelError::TooLarge("triangles"))?;
         }
-        let unplaced = [Instance::new(fallback)];
         let instances = placements.get(&id).map_or(&unplaced[..], Vec::as_slice);
         let body_color = colors.get(&id).copied();
         let mut meshes = Vec::with_capacity(own.len());
@@ -355,12 +382,7 @@ fn mesh_shells(
             let Some(mesh) = index.triangles(*face) else {
                 continue;
             };
-            let count = mesh.faces().triangle_iter().count();
-            triangles = triangles.saturating_add(count.saturating_mul(instances.len()));
-            if triangles > MAX_TRIANGLES {
-                return Err(ModelError::TooLarge("triangles"));
-            }
-            if count > 0 {
+            if count(&mesh, instances)? > 0 {
                 meshes.push((face.id, mesh));
             }
         }
@@ -389,6 +411,52 @@ fn mesh_shells(
 /// A colour without its transparency, to look it up by.
 fn bits([r, g, b, _]: [f32; 4]) -> [u32; 3] {
     [r, g, b].map(f32::to_bits)
+}
+
+/// A shell that waits for its mesh.
+struct Waiting<'a> {
+    id: u64,
+    /// The `ADVANCED_FACE` of each face.
+    faces: Vec<u64>,
+    /// The `EDGE_CURVE` of each edge.
+    edges: Vec<u64>,
+    outlines: Vec<Outline>,
+    /// The faces that are meshed.
+    kept: Vec<tessellation::Kept>,
+    instances: &'a [Instance],
+    tol: f64,
+}
+
+impl Waiting<'_> {
+    /// What is drawn of a face and whether it has no width; `nothing` is for that.
+    fn shown<'m>(
+        &self,
+        face: &'m CompressedFace<Option<PolygonMesh>>,
+        kept: tessellation::Kept,
+        meshed: &tessellation::Meshed,
+        reach: Option<Reach>,
+        nothing: &'m PolygonMesh,
+    ) -> Option<(&'m PolygonMesh, bool)> {
+        let Outline { edges, is_flat } = &self.outlines[kept.place];
+        let outline = edges.iter().flat_map(|e| meshed.edges[*e].curve.as_slice());
+        // Nothing of a flat face is beyond its edges, nor of a cone beyond its edges and tip.
+        let own = match &kept.tip {
+            Some(tip) => Reach::of(outline.clone().chain([tip]), 2.0 * self.tol),
+            None if *is_flat => Reach::of(outline.clone(), self.tol),
+            None => None,
+        };
+        let is_beyond = |mesh: &PolygonMesh| own.is_some_and(|r| !r.contains(mesh.positions()));
+        let shown = match &face.surface {
+            Some(mesh) if !is_beyond(mesh) => (mesh, false),
+            // Between edges with the same chords there is nothing to trim a plane by.
+            _ if *is_flat && is_line(outline, self.tol) => (nothing, true),
+            _ => return None,
+        };
+        // A face whose trim was lost is meshed over its whole parameter range, which
+        // for an extrusion with a long direction vector reaches far outside the part.
+        let is_lost = |r: Reach| !r.contains(shown.0.positions());
+        (!own.or(reach).is_some_and(is_lost)).then_some(shown)
+    }
 }
 
 /// What bounds a face.
@@ -551,7 +619,7 @@ fn add_polygon(mesh: &mut Mesh, poly: &PolygonMesh, orientation: bool, m: &Mat4)
 /// The entities this module reads itself, by id.
 struct Index<'a> {
     /// One, or those of a complex entity.
-    records: BTreeMap<u64, &'a [Record]>,
+    records: Table<'a>,
     /// The solid or surface model that owns each shell.
     solid_of_shell: HashMap<u64, u64>,
     /// Shells that are the wall of a void in a solid.
@@ -567,7 +635,7 @@ struct Index<'a> {
     scales: RefCell<HashMap<u64, Option<f64>>>,
 }
 
-fn args(r: &Record) -> &[Parameter] {
+fn args<'a>(r: &'a Record<'a>) -> &'a [Parameter<'a>] {
     &r.args
 }
 
@@ -623,30 +691,17 @@ fn all_refs(r: &Record, out: &mut Vec<u64>) {
 }
 
 impl<'a> Index<'a> {
-    fn new(entities: &'a [EntityInstance]) -> Self {
-        let mut records: BTreeMap<u64, &[Record]> = BTreeMap::new();
-        for e in entities {
-            match e {
-                EntityInstance::Simple { id, record } => {
-                    records.insert(*id, std::slice::from_ref(record));
-                }
-                EntityInstance::Complex { id, records: parts } => {
-                    records.insert(*id, parts);
-                }
-            }
-        }
+    fn new(entities: &'a [EntityInstance<'a>]) -> Self {
+        let records = Table::new(entities);
         let mut solid_of_shell = HashMap::new();
         let mut void_shells = HashSet::new();
         let mut turned_shells = HashSet::new();
         // The shell that a solid names, itself or through an oriented one.
         let mut resolve = |named: u64| {
-            let own = records.get(&named).copied().unwrap_or_default();
-            let oriented = own.iter().find(|r| {
-                matches!(
-                    r.name.as_str(),
-                    "ORIENTED_CLOSED_SHELL" | "ORIENTED_OPEN_SHELL"
-                )
-            });
+            let own = records.of(named);
+            let oriented = own
+                .iter()
+                .find(|r| matches!(&*r.name, "ORIENTED_CLOSED_SHELL" | "ORIENTED_OPEN_SHELL"));
             let Some(a) = oriented.map(args) else {
                 return named;
             };
@@ -656,12 +711,12 @@ impl<'a> Index<'a> {
             }
             shell
         };
-        for (id, rs) in &records {
-            for r in *rs {
-                match r.name.as_str() {
+        for (id, rs) in records.iter() {
+            for r in rs {
+                match &*r.name {
                     "MANIFOLD_SOLID_BREP" | "BREP_WITH_VOIDS" => {
                         if let Some(shell) = args(r).get(1).and_then(as_ref) {
-                            solid_of_shell.insert(resolve(shell), *id);
+                            solid_of_shell.insert(resolve(shell), id);
                         }
                         let mut voids = Vec::new();
                         if r.name == "BREP_WITH_VOIDS"
@@ -672,7 +727,7 @@ impl<'a> Index<'a> {
                         for shell in voids {
                             let shell = resolve(shell);
                             if let Entry::Vacant(owner) = solid_of_shell.entry(shell) {
-                                owner.insert(*id);
+                                owner.insert(id);
                                 void_shells.insert(shell);
                             }
                         }
@@ -685,7 +740,7 @@ impl<'a> Index<'a> {
                             refs(items, &mut shells);
                         }
                         for shell in shells {
-                            solid_of_shell.entry(resolve(shell)).or_insert(*id);
+                            solid_of_shell.entry(resolve(shell)).or_insert(id);
                         }
                     }
                     _ => {}
@@ -715,17 +770,17 @@ impl<'a> Index<'a> {
         bodies.ok_or(ModelError::TooLarge("tessellated items"))
     }
 
-    fn record(&self, id: u64, name: &str) -> Option<&'a Record> {
-        self.records.get(&id)?.iter().find(|r| r.name == name)
+    fn record(&self, id: u64, name: &str) -> Option<&'a Record<'a>> {
+        self.records.record(id, name)
     }
 
     /// The records of all entities, in the order of their ids.
-    fn all(&self) -> impl Iterator<Item = &'a Record> {
-        self.records.values().copied().flatten()
+    fn all(&self) -> impl Iterator<Item = &'a Record<'a>> {
+        self.records.iter().flat_map(|(_, records)| records.iter())
     }
 
     /// The record of a face. Some programs write the more general name.
-    fn face(&self, id: u64) -> Option<&'a Record> {
+    fn face(&self, id: u64) -> Option<&'a Record<'a>> {
         self.record(id, "ADVANCED_FACE")
             .or_else(|| self.record(id, "FACE_SURFACE"))
     }
@@ -740,7 +795,7 @@ impl<'a> Index<'a> {
         self.record(id, "LENGTH_UNIT")?;
         if let Some(si) = self.record(id, "SI_UNIT") {
             let prefix = match args(si).first() {
-                Some(Parameter::Enumeration(p)) => p.as_str(),
+                Some(Parameter::Enumeration(p)) => &**p,
                 _ => "",
             };
             return Some(match prefix {
@@ -763,7 +818,7 @@ impl<'a> Index<'a> {
             }
         }
         // Any other name is free text; the unit is a number of another one.
-        let measure = self.records.get(&a.get(1).and_then(as_ref)?)?;
+        let measure = self.records.get(a.get(1).and_then(as_ref)?)?;
         let [value, unit, ..] = measure
             .iter()
             .filter(|r| r.name.ends_with("MEASURE_WITH_UNIT"))
@@ -798,23 +853,23 @@ impl<'a> Index<'a> {
     /// assignment to a loose declaration, breaking ties in entity order.
     fn length_scale(&self) -> f64 {
         self.records
-            .keys()
-            .find_map(|&id| {
+            .ids()
+            .find_map(|id| {
                 let geometry = self.record(id, "GEOMETRIC_REPRESENTATION_CONTEXT")?;
                 if !matches!(args(geometry).first(), Some(Parameter::Integer(3))) {
                     return None;
                 }
                 self.context_scale(id)
             })
-            .or_else(|| self.records.keys().find_map(|&id| self.context_scale(id)))
-            .or_else(|| self.records.keys().find_map(|&id| self.unit_scale(id)))
+            .or_else(|| self.records.ids().find_map(|id| self.context_scale(id)))
+            .or_else(|| self.records.ids().find_map(|id| self.unit_scale(id)))
             .unwrap_or(1.0)
     }
 
     fn representation_scale(&self, rep: u64) -> Option<f64> {
         let r = self
             .records
-            .get(&rep)?
+            .get(rep)?
             .iter()
             .find(|r| is_representation(r))?;
         self.context_scale(as_ref(args(r).get(2)?)?)
@@ -825,7 +880,7 @@ impl<'a> Index<'a> {
         let mut base = HashMap::new();
         let mut over = HashMap::new();
         for r in self.all() {
-            let target = match r.name.as_str() {
+            let target = match &*r.name {
                 "STYLED_ITEM" => &mut base,
                 "OVER_RIDING_STYLED_ITEM" => &mut over,
                 _ => continue,
@@ -877,12 +932,12 @@ impl<'a> Index<'a> {
             if !seen.insert(id) {
                 continue;
             }
-            let Some(rs) = self.records.get(&id) else {
+            let Some(rs) = self.records.get(id) else {
                 continue;
             };
-            for r in *rs {
+            for r in rs {
                 let a = args(r);
-                match r.name.as_str() {
+                match &*r.name {
                     "COLOUR_RGB" if color.is_none() => {
                         let v: Vec<f64> = a.iter().skip(1).filter_map(as_f64).collect();
                         if v.len() >= 3 {
@@ -912,15 +967,7 @@ impl<'a> Index<'a> {
 
     /// The coordinates of the `DIRECTION` (or `CARTESIAN_POINT`) that `p` names.
     fn direction(&self, p: Option<&Parameter>) -> Option<[f64; 3]> {
-        let id = p.and_then(as_ref)?;
-        let rec = self
-            .record(id, "CARTESIAN_POINT")
-            .or_else(|| self.record(id, "DIRECTION"))?;
-        let v: Vec<f64> = match args(rec).get(1)? {
-            Parameter::List(l) => l.iter().filter_map(as_f64).collect(),
-            _ => return None,
-        };
-        (v.len() >= 3).then(|| [v[0], v[1], v[2]])
+        self.records.direction(p)
     }
 
     /// The coordinates of a `CARTESIAN_POINT` or `DIRECTION` in space.
@@ -1005,7 +1052,7 @@ impl<'a> Index<'a> {
         let mut owners: HashMap<u64, Vec<u64>> = HashMap::new();
         let mut up = Links::new();
         let parent_first = self.parent_first_relationships();
-        for (&id, rs) in &self.records {
+        for (id, rs) in self.records.iter() {
             for r in rs.iter().filter(|r| is_representation(r)) {
                 if let Some(items) = args(r).get(1) {
                     let mut ids = Vec::new();
@@ -1020,7 +1067,7 @@ impl<'a> Index<'a> {
             }
             let Some(rel) = rs.iter().find(|r| {
                 matches!(
-                    r.name.as_str(),
+                    &*r.name,
                     "REPRESENTATION_RELATIONSHIP" | "SHAPE_REPRESENTATION_RELATIONSHIP"
                 ) && args(r).len() >= 4
             }) else {
@@ -1122,7 +1169,7 @@ const MAX_UNIT_CHAIN: usize = 4;
 fn is_representation(r: &Record) -> bool {
     r.name.ends_with("SHAPE_REPRESENTATION")
         || matches!(
-            r.name.as_str(),
+            &*r.name,
             "REPRESENTATION" | "TESSELLATED_SHAPE_REPRESENTATION_WITH_ACCURACY_PARAMETERS"
         )
 }
@@ -1288,11 +1335,12 @@ ENDSEC;
 END-ISO-10303-21;
 ";
 
-    fn index_of(text: &str) -> Vec<EntityInstance> {
-        exchange::read(text).unwrap()
+    fn index_of(text: &str) -> Vec<EntityInstance<'static>> {
+        let read = exchange::read(text).unwrap();
+        read.into_iter().map(EntityInstance::into_owned).collect()
     }
 
-    fn part(extra: &str) -> Vec<EntityInstance> {
+    fn part(extra: &str) -> Vec<EntityInstance<'static>> {
         let (header, _) = ASSEMBLY.split_once("#12 =").unwrap();
         index_of(&format!("{header}{extra}\nENDSEC;\nEND-ISO-10303-21;"))
     }

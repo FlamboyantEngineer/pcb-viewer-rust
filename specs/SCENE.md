@@ -92,6 +92,8 @@ Sources: `crates/pcb-scene3d/src/`. Tests: `crates/pcb-scene3d/tests/`, mainly `
 - **4.5** `SceneOptions::models` chooses which models of the components are placed: those for rendering
   (the default) or those for analysis (PV-BOARD-4.8). `Scene::model_set` says which set the indices of
   the nodes count in.
+- **4.6** In a `Scene3dData` bodies that are made for components, boxes among them, share their buffers when they are the same, as
+  the placements of one model do.
 
 ## PV-SCN-5 GLB
 

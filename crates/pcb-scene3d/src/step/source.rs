@@ -382,7 +382,7 @@ pub(crate) struct Shape {
 #[derive(Debug, Default)]
 struct Made {
     /// The records, until there is a shape.
-    records: Mutex<Option<Records>>,
+    records: Mutex<Option<Records<'static>>>,
     shape: OnceLock<Shape>,
     /// The model as it is shown, until it is taken.
     shown: Mutex<Option<LoadedModel>>,
@@ -409,6 +409,8 @@ impl Source {
     ///
     /// Why the file cannot be read, as [`crate::loaders::read_bytes`] gives it.
     pub fn read(text: &str) -> Result<Self, ModelError> {
+        let mended = super::header::mended(text);
+        let text = mended.as_deref().unwrap_or(text);
         let records = Records::read(text)?;
         let index = Index::new(&records.entities);
         let mut out = Self {
@@ -419,7 +421,7 @@ impl Source {
             edges: BTreeMap::new(),
             products: BTreeMap::new(),
             unresolved: Vec::new(),
-            is_in_degrees: repair::angles_are_degrees(&index),
+            is_in_degrees: repair::angles_are_degrees(&index.records),
             made: Arc::default(),
         };
         out.read_bodies(&index)?;
@@ -427,7 +429,7 @@ impl Source {
             return Err(ModelError::Empty);
         }
         out.read_products(&index);
-        *lock(&out.made.records) = Some(records);
+        *lock(&out.made.records) = Some(records.into_owned());
         Ok(out)
     }
 
@@ -437,7 +439,7 @@ impl Source {
         let placements = index
             .shell_placements(fallback)
             .ok_or(ModelError::TooLarge("assembly placements"))?;
-        for (&id, records) in &index.records {
+        for (id, records) in index.records.iter() {
             let Some(record) = records.iter().find(|r| is_shell(r)) else {
                 continue;
             };
@@ -586,7 +588,7 @@ impl Source {
             Some(Parameter::String(s)) => super::parts::decoded(s.trim()),
             _ => String::new(),
         };
-        for (&id, records) in &index.records {
+        for (id, records) in index.records.iter() {
             if let Some(r) = records.iter().find(|r| r.name == "PRODUCT") {
                 let name = [text(r, 1), text(r, 0)].into_iter().find(|n| !n.is_empty());
                 let product = Product {
@@ -603,7 +605,7 @@ impl Source {
             }
         }
         let places = index.occurrence_placements();
-        for (&id, records) in &index.records {
+        for (id, records) in index.records.iter() {
             let Some(r) = (records.iter()).find(|r| r.name == "NEXT_ASSEMBLY_USAGE_OCCURRENCE")
             else {
                 continue;
@@ -1148,14 +1150,14 @@ impl Index<'_> {
 
     /// The name of an entity; that of the most telling part of a complex one.
     fn kind(&self, id: u64) -> Option<String> {
-        let records = self.records.get(&id)?;
+        let records = self.records.get(id)?;
         let telling = records.iter().find(|r| r.name.ends_with("_WITH_KNOTS"));
-        Some(telling.or_else(|| records.first())?.name.clone())
+        Some(telling.or_else(|| records.first())?.name.to_string())
     }
 }
 
 fn is_shell(r: &Record) -> bool {
-    matches!(r.name.as_str(), "CLOSED_SHELL" | "OPEN_SHELL")
+    matches!(&*r.name, "CLOSED_SHELL" | "OPEN_SHELL")
 }
 
 /// A placement without the scale of the file's unit.

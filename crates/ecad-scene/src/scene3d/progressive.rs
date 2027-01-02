@@ -1,6 +1,6 @@
 //! Incremental model loading shares immutable geometry across placements and updates.
 
-use super::{PreparedModel, Scene3dData, Surface, m32, next_generation};
+use super::{CpuMesh, PreparedModel, Scene3dData, Surface, m32, next_generation};
 use ecad_model::Board;
 use ecad_model::board::Model3d;
 use pcb_scene3d::SceneLayer;
@@ -8,7 +8,8 @@ use pcb_scene3d::loaders::{ModelError, ModelKey, ModelLoader};
 use pcb_scene3d::math::{IDENTITY, mul};
 use pcb_scene3d::mesh::Mesh;
 use pcb_scene3d::{ComponentNode, Material, Scene};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
+use std::hash::{Hash, Hasher};
 use std::sync::Arc;
 
 /// The scene so far, how many components are complete, and of how many.
@@ -28,6 +29,55 @@ pub struct Progress {
     // outlive the call without retaining a second copy of embedded file data.
     slots: Vec<Vec<Option<usize>>>,
     cache: Vec<Option<Decoded>>,
+    shapes: Shapes,
+}
+
+/// The bodies made for components, by their vertices and triangles. Parts of one size have the same box, and share its
+/// buffers as placements of a model do: thousands of them are then drawn at once.
+#[derive(Default)]
+struct Shapes(HashSet<Shape>);
+
+/// Keep the buffers themselves as the key. Bitwise comparison preserves signed zero and NaN payloads.
+struct Shape {
+    vertices: Arc<[f32]>,
+    indices: Arc<[u32]>,
+}
+
+impl Shape {
+    fn bits(&self) -> impl Iterator<Item = u32> {
+        self.vertices.iter().map(|v| v.to_bits())
+    }
+}
+
+impl PartialEq for Shape {
+    fn eq(&self, other: &Self) -> bool {
+        self.indices == other.indices && self.bits().eq(other.bits())
+    }
+}
+
+impl Eq for Shape {}
+
+impl Hash for Shape {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        self.indices.hash(state);
+        self.vertices.len().hash(state);
+        for bits in self.bits() {
+            bits.hash(state);
+        }
+    }
+}
+
+impl Shapes {
+    fn share(&mut self, mesh: &mut CpuMesh) {
+        let (vertices, indices) = mesh.buffers();
+        let shape = Shape { vertices, indices };
+        if let Some(known) = self.0.get(&shape) {
+            mesh.vertices = Arc::clone(&known.vertices);
+            mesh.indices = Arc::clone(&known.indices);
+        } else {
+            self.0.insert(shape);
+        }
+    }
 }
 
 #[doc(hidden)]
@@ -54,6 +104,7 @@ impl Progress {
             next: Some(0),
             slots,
             cache: vec![None; ids.len()],
+            shapes: Shapes::default(),
         }
     }
 
@@ -85,7 +136,7 @@ impl Progress {
                 &scene.components[done],
                 decode,
                 slots,
-                &mut self.cache,
+                (&mut self.cache, &mut self.shapes),
             );
             let added = data.meshes.iter().skip(first);
             work += PLACEMENT + added.map(|m| m.positions().len()).sum::<usize>();
@@ -229,7 +280,7 @@ impl Scene3dData {
                     // Every model of a component that is ready has been decoded.
                     &mut |_| Err(ModelError::Unknown),
                     &p.slots[i],
-                    &mut p.cache,
+                    (&mut p.cache, &mut p.shapes),
                 );
             }
             data.missing_models
@@ -291,6 +342,23 @@ impl Scene3dData {
         });
     }
 
+    /// [`Self::push`] for a body of a component that others can have too.
+    fn push_shared(
+        &mut self,
+        body: &Mesh,
+        materials: &[Material],
+        transform: [f32; 16],
+        component: usize,
+        shapes: &mut Shapes,
+    ) {
+        if !body.is_empty() {
+            let mut mesh = CpuMesh::prepare(body, materials, true);
+            shapes.share(&mut mesh);
+            let id = self.next_id(Some(component));
+            self.place(mesh, transform, Some(component), id);
+        }
+    }
+
     fn add_component(
         &mut self,
         scene: &Scene,
@@ -298,7 +366,7 @@ impl Scene3dData {
         c: &ComponentNode,
         decode: &mut dyn FnMut(&Model3d) -> Decoded,
         slots: &[Option<usize>],
-        cache: &mut [Option<Decoded>],
+        (cache, shapes): (&mut [Option<Decoded>], &mut Shapes),
     ) {
         let comp = &board.components[c.component];
         self.sides.insert(c.component, c.side);
@@ -307,7 +375,7 @@ impl Scene3dData {
             let model = &comp.models_of(scene.model_set)[mn.model];
             let world = m32(&mul(&c.transform, &mn.transform));
             if let Some(g) = &mn.generated {
-                self.push(g, &scene.materials, world, Some(c.component));
+                self.push_shared(g, &scene.materials, world, c.component, shapes);
                 continue;
             }
             let Some(slot) = slot else {
@@ -335,7 +403,7 @@ impl Scene3dData {
         if self.meshes.len() == before
             && let Some(ph) = &c.placeholder
         {
-            self.push(ph, &scene.materials, m32(&c.transform), Some(c.component));
+            self.push_shared(ph, &scene.materials, m32(&c.transform), c.component, shapes);
         }
         if comp.do_not_populate {
             for mesh in self.meshes.iter_mut().skip(before) {
