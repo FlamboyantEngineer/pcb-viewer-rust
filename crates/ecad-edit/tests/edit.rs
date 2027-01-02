@@ -13,7 +13,7 @@ use ecad_model::board::{
     ModelFormat, ModelSource, Net, Pad, PadCopper, PadShape, PlatedEdge, Track, ValueSource, Via,
     ViaMask, ViaProtection, Zone,
 };
-use ecad_model::geometry::{Contour, Point, Polygon, Shape, Size, Stroke, Text, mm};
+use ecad_model::geometry::{BBox, Contour, Point, Polygon, Shape, Size, Stroke, Text, mm};
 use ecad_model::layer::{Layer, LayerSpan, Side};
 use ecad_model::stackup::SurfaceFinish;
 
@@ -1572,6 +1572,23 @@ fn draw_outline(s: &mut Snapshot) {
     (s.board.outlines, s.board.cutouts) = (found.outlines, found.cutouts);
 }
 
+/// Moves the last drawing on the edge to the side, and puts the box around all of them for an outline that does not close.
+fn move_last_side(s: &mut Snapshot, by: i64) {
+    let Some(Graphic {
+        shape: Shape::Line { start, end },
+        ..
+    }) = s.board.graphics.last_mut()
+    else {
+        panic!("a side");
+    };
+    (start.x, end.x) = (start.x + by, end.x + by);
+    let mut around = BBox::EMPTY;
+    for g in &s.board.graphics {
+        around.union(&g.shape.bbox());
+    }
+    s.board.outlines = vec![Contour::rect(around.min, around.max)];
+}
+
 /// PV-EDIT-5.8: the slot of a part moves with it, which nobody else did. Another change of the edge is still named.
 #[test]
 fn a_part_takes_its_edge_along_and_another_edge_is_a_change() {
@@ -1658,6 +1675,21 @@ fn a_part_takes_its_edge_along_and_another_edge_is_a_change() {
         s.board.thickness += 1;
     };
     assert_eq!(after(&base, thicker).0, [Area::Board]);
+
+    // A side that went along with its part before left a gap, and the tool closes that with a box.
+    let mut open = base.clone();
+    open.board.graphics.truncate(4);
+    open.board.graphics[3].component = Some(0);
+    move_last_side(&mut open, mm(-1.0));
+    let (report, now) = after(&open, |s| move_last_side(s, 3));
+    assert_eq!((report, now), (vec![], false));
+    let other_side = |s: &mut Snapshot| {
+        s.board.graphics.swap(0, 3);
+        move_last_side(s, mm(-1.0));
+        s.board.graphics.swap(0, 3);
+        move_last_side(s, 0);
+    };
+    assert!(after(&open, other_side).0.contains(&Area::Board));
 
     // A part without an edge, and an outline that the source has as an item of its own.
     let cut = |s: &mut Snapshot| s.board.cutouts.clear();
