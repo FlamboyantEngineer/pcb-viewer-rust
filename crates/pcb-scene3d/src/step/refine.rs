@@ -110,7 +110,7 @@ fn colored(
         let records = index.records.iter();
         // A complex one has more to it than a colour.
         let one = records.filter_map(|(id, r)| match r {
-            [record] => Some((*id, color_in(record)?)),
+            [record] => Some((id, color_in(record)?)),
             _ => None,
         });
         one.collect::<Vec<_>>()
@@ -142,7 +142,7 @@ fn colored(
 /// The colour that a record gives.
 fn color_in(record: &Record) -> Option<[f32; 3]> {
     let a = args(record);
-    match record.name.as_str() {
+    match &*record.name {
         "COLOUR_RGB" => {
             let v: Vec<f64> = a.iter().skip(1).filter_map(as_f64).collect();
             let [r, g, b, ..] = v[..] else { return None };

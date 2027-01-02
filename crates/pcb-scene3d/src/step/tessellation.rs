@@ -12,10 +12,13 @@ use super::geometry::{Cone, Conic, Curve, ElementarySurface, StepSurface, SweptC
 use super::poles::{self, Ring};
 use super::shell::Repeats;
 use super::{MAX_TRIANGLES, normalize_spline_domain};
+use crate::jobs;
 use crate::loaders::ModelError;
 use truck_geometry::prelude::{BSplineSurface, KnotVec, Processor, RevolutedCurve};
 use truck_meshalgo::prelude::*;
-use truck_topology::compress::{CompressedEdge, CompressedFace, CompressedShell};
+use truck_topology::compress::{
+    CompressedEdge, CompressedEdgeIndex, CompressedFace, CompressedShell,
+};
 
 type Range = (f64, f64);
 
@@ -123,10 +126,12 @@ pub(super) fn prepare(
                 return None;
             }
             kept.push(Kept { place: i, tip });
+            let surface = Surface::new(f.surface, tol, outline).within(limit);
+            surface.turn_backward_outline(&mut f.boundaries, &edges);
             Some(CompressedFace {
                 boundaries: f.boundaries,
                 orientation: f.orientation,
-                surface: Surface::new(f.surface, tol, outline).within(limit),
+                surface,
             })
         })
         .collect();
@@ -180,6 +185,9 @@ fn chords_of(
 /// given up before all of it is held.
 const BATCH: usize = 1_000_000;
 
+/// Triangles that the shells meshed at once may come to. That is enough to keep the threads busy, and little to hold.
+const WAITING: usize = 200_000;
+
 /// How many points a curve of a shell from [`prepare`] has.
 pub(super) fn chords(curve: &Curve) -> usize {
     match curve {
@@ -213,33 +221,174 @@ fn most_triangles(
     outline.saturating_add(inside)
 }
 
-/// Meshes a shell from [`prepare`]. The kernel panics on some faces; where panics unwind such a
-/// face gets no mesh and the others keep theirs.
-///
-/// # Errors
-///
-/// [`ModelError::TooLarge`] for more triangles than a file may have.
-pub(super) fn mesh(shell: Prepared, tol: f64) -> Result<Option<Meshed>, ModelError> {
-    mesh_within(shell, tol, BATCH, MAX_TRIANGLES)
-}
-
-/// [`mesh`] with other limits than [`BATCH`] and [`MAX_TRIANGLES`].
-fn mesh_within(
+/// A shell from [`prepare`] with what meshing it takes.
+pub(super) struct Measured {
     shell: Prepared,
     tol: f64,
-    batch: usize,
-    most: usize,
-) -> Result<Option<Meshed>, ModelError> {
-    let size = |f| {
-        let size = || most_triangles(f, &shell.edges, tol);
-        catch_unwind(AssertUnwindSafe(size)).unwrap_or(batch)
-    };
-    let mut sizes: Vec<usize> = shell.faces.iter().map(size).collect();
-    if sizes.iter().fold(0, |sum: usize, n| sum.saturating_add(*n)) <= batch {
-        if let Some(mut meshed) = guarded(&shell, tol) {
-            for (face, made) in shell.faces.iter().zip(&mut meshed.faces) {
-                add_rows(face, &shell.edges, tol, &mut made.surface);
+    /// [`most_triangles`] of each face.
+    sizes: Vec<usize>,
+}
+
+impl Measured {
+    pub(super) fn new(shell: Prepared, tol: f64) -> Self {
+        let size = |f| {
+            let size = || most_triangles(f, &shell.edges, tol);
+            catch_unwind(AssertUnwindSafe(size)).unwrap_or(BATCH)
+        };
+        let sizes = shell.faces.iter().map(size).collect();
+        Self { shell, tol, sizes }
+    }
+
+    fn size(&self) -> usize {
+        self.sizes.iter().fold(0, |sum, n| sum.saturating_add(*n))
+    }
+}
+
+/// Shells that wait to be meshed at once. The kernel shares the faces of a shell between threads; to hand over each of
+/// thousands of small ones would take longer than to mesh them.
+#[derive(Default)]
+pub(super) struct Batch {
+    shells: Vec<Measured>,
+    size: usize,
+}
+
+impl Batch {
+    /// Whether the batch must be meshed before it can take `next`.
+    pub(super) fn is_full_for(&self, next: &Measured) -> bool {
+        self.shells.last().is_some_and(|last| {
+            last.tol.to_bits() != next.tol.to_bits()
+                || self.size.saturating_add(next.size()) > WAITING
+        })
+    }
+
+    pub(super) fn push(&mut self, next: Measured) {
+        self.size = self.size.saturating_add(next.size());
+        self.shells.push(next);
+    }
+
+    /// Meshes the shells that wait, in their order. The kernel panics on some faces; where panics unwind such a
+    /// face gets no mesh and the others keep theirs.
+    ///
+    /// # Errors
+    ///
+    /// [`ModelError::TooLarge`] for more triangles than a file may have.
+    pub(super) fn mesh(&mut self) -> Result<Vec<Option<Meshed>>, ModelError> {
+        self.size = 0;
+        let mut shells = std::mem::take(&mut self.shells);
+        if shells.len() > 1 {
+            let counts: Vec<_> = shells.iter().map(|s| Counts::of(&s.shell)).collect();
+            let tol = shells[0].tol;
+            let whole = joined(shells.into_iter().map(|s| (s.shell, s.sizes)));
+            let meshed = guarded(&whole.0, tol);
+            if let Some(mut meshed) = meshed {
+                finish(&whole.0, tol, &mut meshed);
+                return Ok(parted(meshed, &counts).map(Some).collect());
             }
+            // Which shell it was is not known: mesh each alone.
+            let (whole, mut sizes) = whole;
+            shells = parted(whole, &counts)
+                .map(|shell| {
+                    let rest = sizes.split_off(shell.faces.len());
+                    let sizes = std::mem::replace(&mut sizes, rest);
+                    Measured { shell, tol, sizes }
+                })
+                .collect();
+        }
+        let meshed = shells
+            .into_iter()
+            .map(|shell| mesh_within(shell, BATCH, MAX_TRIANGLES));
+        meshed.collect()
+    }
+}
+
+/// How many vertices, edges and faces a shell has.
+struct Counts([usize; 3]);
+
+impl Counts {
+    fn of<C, S>(shell: &CompressedShell<Point3, C, S>) -> Self {
+        Self([shell.vertices.len(), shell.edges.len(), shell.faces.len()])
+    }
+}
+
+/// Shells as one, each with its own vertices and edges.
+fn joined(shells: impl Iterator<Item = (Prepared, Vec<usize>)>) -> (Prepared, Vec<usize>) {
+    let mut out = Prepared {
+        vertices: Vec::new(),
+        edges: Vec::new(),
+        faces: Vec::new(),
+    };
+    let mut all_sizes = Vec::new();
+    for (shell, sizes) in shells {
+        let Counts([vertices, edges, _]) = Counts::of(&out);
+        out.vertices.extend(shell.vertices);
+        out.edges.extend(shell.edges.into_iter().map(|mut edge| {
+            edge.vertices = (edge.vertices.0 + vertices, edge.vertices.1 + vertices);
+            edge
+        }));
+        out.faces.extend(shell.faces.into_iter().map(|mut face| {
+            for edge in face.boundaries.iter_mut().flatten() {
+                edge.index += edges;
+            }
+            face
+        }));
+        all_sizes.extend(sizes);
+    }
+    (out, all_sizes)
+}
+
+/// The shells that [`joined`] made one of.
+fn parted<C, S>(
+    whole: CompressedShell<Point3, C, S>,
+    counts: &[Counts],
+) -> impl Iterator<Item = CompressedShell<Point3, C, S>> {
+    let CompressedShell {
+        vertices,
+        edges,
+        faces,
+    } = whole;
+    let (mut vertices, mut edges) = (vertices.into_iter(), edges.into_iter());
+    let mut faces = faces.into_iter();
+    let (mut first_vertex, mut first_edge) = (0, 0);
+    counts.iter().map(move |Counts([v, e, f])| {
+        let edges = edges.by_ref().take(*e).map(|mut edge| {
+            let (a, b) = edge.vertices;
+            edge.vertices = (a - first_vertex, b - first_vertex);
+            edge
+        });
+        let faces = faces.by_ref().take(*f).map(|mut face| {
+            for edge in face.boundaries.iter_mut().flatten() {
+                edge.index -= first_edge;
+            }
+            face
+        });
+        let shell = CompressedShell {
+            vertices: vertices.by_ref().take(*v).collect(),
+            edges: edges.collect(),
+            faces: faces.collect(),
+        };
+        first_vertex += v;
+        first_edge += e;
+        shell
+    })
+}
+
+/// Gives the faces of a whole shell the rows that they lack.
+fn finish(shell: &Prepared, tol: f64, meshed: &mut Meshed) {
+    let made = meshed.faces.iter_mut().map(|face| &mut face.surface);
+    add_rows(&shell.faces, &shell.edges, tol, made);
+}
+
+/// Meshes a shell in parts of `batch` triangles, `most` in all.
+fn mesh_within(shell: Measured, batch: usize, most: usize) -> Result<Option<Meshed>, ModelError> {
+    let size = shell.size();
+    let Measured {
+        shell,
+        tol,
+        mut sizes,
+    } = shell;
+    if size <= batch {
+        if let Some(mut meshed) = guarded(&shell, tol) {
+            finish(&shell, tol, &mut meshed);
             return Ok(Some(meshed));
         }
         // Which face it was is not known: mesh each alone.
@@ -273,9 +422,7 @@ fn mesh_within(
             };
             part.iter().map(alone).collect()
         });
-        for (face, made) in part.iter().zip(&mut made) {
-            add_rows(face, &edges, tol, made);
-        }
+        add_rows(part, &edges, tol, made.iter_mut());
         let counts = made
             .iter()
             .flatten()
@@ -332,37 +479,57 @@ fn surfaces_of(
     Some(meshed.faces.into_iter().map(|f| f.surface).collect())
 }
 
-/// Meshes a face again with more rows where a triangle cuts through its body, see [`Surface::with_rows`].
-fn add_rows(
-    face: &CompressedFace<Surface>,
+/// Meshes those faces again with more rows where a triangle cuts through the body, see [`Surface::with_rows`].
+fn add_rows<'a>(
+    faces: &[CompressedFace<Surface>],
     edges: &[CompressedEdge<Curve>],
     tol: f64,
-    made: &mut Option<PolygonMesh>,
+    made: impl Iterator<Item = &'a mut Option<PolygonMesh>>,
 ) {
+    let mut cut: Vec<_> = faces
+        .iter()
+        .zip(made)
+        .filter_map(|(face, made)| {
+            let axis = face.surface.straight()?;
+            let is_cut = face.surface.is_cut_through(made.as_ref()?);
+            is_cut.then_some((face, axis, made))
+        })
+        .collect();
+    let denser = |i: usize| {
+        let (face, axis, _) = &cut[i];
+        // A face on which the kernel panics stays as it is.
+        let work = || with_more_rows(face, *axis, edges, tol);
+        catch_unwind(AssertUnwindSafe(work)).ok().flatten()
+    };
+    let denser = jobs::run(cut.len(), denser);
+    for ((_, _, made), denser) in cut.iter_mut().zip(denser) {
+        if denser.is_some() {
+            **made = denser;
+        }
+    }
+}
+
+/// The mesh of a face with as many rows as it takes for no triangle to cut through the body, or with the most there can
+/// be.
+fn with_more_rows(
+    face: &CompressedFace<Surface>,
+    axis: Axis,
+    edges: &[CompressedEdge<Curve>],
+    tol: f64,
+) -> Option<PolygonMesh> {
     /// Times that the rows are halved. Few faces need more than one.
     const ROUNDS: usize = 4;
-    let Some(axis) = face.surface.straight() else {
-        return;
-    };
-    let mut rows = Vec::new();
+    let outline = face.boundaries.iter().flatten();
+    let curves = outline.map(|e| &edges[e.index].curve);
+    let corners = curves.flat_map(|c| [c.front(), c.back()]);
+    let mut rows = face.surface.heights(axis, corners);
+    let mut made = None;
     for _ in 0..ROUNDS {
-        if !made
-            .as_ref()
-            .is_some_and(|m| face.surface.is_cut_through(m))
-        {
-            return;
-        }
-        if rows.is_empty() {
-            let outline = face.boundaries.iter().flatten();
-            let curves = outline.map(|e| &edges[e.index].curve);
-            let corners = curves.flat_map(|c| [c.front(), c.back()]);
-            rows = face.surface.heights(axis, corners);
-        }
         let between = rows.windows(2).map(|r| r[0].midpoint(r[1]));
         rows.extend(between.collect::<Vec<_>>());
         rows.sort_by(f64::total_cmp);
         if rows.len() > MAX_ROWS {
-            return;
+            break;
         }
         let denser = CompressedFace {
             surface: face.surface.with_rows(rows.clone()),
@@ -370,9 +537,14 @@ fn add_rows(
         };
         let again = surfaces_of(&[denser], edges, tol).and_then(|mut m| m.pop());
         if let Some(again) = again.flatten() {
-            *made = Some(again);
+            let is_done = !face.surface.is_cut_through(&again);
+            made = Some(again);
+            if is_done {
+                break;
+            }
         }
     }
+    made
 }
 
 /// Whether a sphere or torus has a radius to mesh by.
@@ -543,6 +715,71 @@ impl Surface {
         }
     }
 
+    /// Turns an outline over that runs around its face the wrong way, as some programs write it. Only one that
+    /// cannot be meant is turned: around all but a strip of a closed surface, when it has an edge along which it goes there
+    /// and back. That edge is the cut through the face, and would be outside it.
+    fn turn_backward_outline(
+        &self,
+        outlines: &mut [Vec<CompressedEdgeIndex>],
+        edges: &[CompressedEdge<Curve>],
+    ) {
+        let [outline] = outlines else {
+            return;
+        };
+        let mut ways = HashMap::new();
+        let mut is_cut = |edge: &CompressedEdgeIndex| {
+            let way = *ways.entry(edge.index).or_insert(edge.orientation);
+            way != edge.orientation
+        };
+        // Across a surface that is not closed the mesher would find nothing.
+        if self.spline() || !outline.iter().any(&mut is_cut) {
+            return;
+        }
+        if self.encloses(outline, edges).is_some_and(|area| area < 0.0) {
+            outline.reverse();
+            for edge in outline {
+                edge.orientation = !edge.orientation;
+            }
+        }
+    }
+
+    /// The area of the parameters that an outline runs around, below zero when it has them on its right. `None` when it
+    /// goes around the surface, or a point is not on that.
+    fn encloses(
+        &self,
+        outline: &[CompressedEdgeIndex],
+        edges: &[CompressedEdge<Curve>],
+    ) -> Option<f64> {
+        let near = |at: f64, before: f64, period: Option<f64>| match period {
+            Some(period) => at - period * ((at - before) / period).round(),
+            None => at,
+        };
+        let mut places: Vec<(f64, f64)> = Vec::new();
+        for edge in outline {
+            let mut points = match &edges.get(edge.index)?.curve {
+                Curve::Polyline(line) => line.to_vec(),
+                curve => vec![curve.front(), curve.back()],
+            };
+            if !edge.orientation {
+                points.reverse();
+            }
+            // The next edge starts where this one ends, but the last one has to come back to the start.
+            for point in points {
+                let before = places.last().copied();
+                let (u, v) = self.search_parameter(point, before, 100)?;
+                places.push(before.map_or((u, v), |(bu, bv)| {
+                    (near(u, bu, self.u_period()), near(v, bv, self.v_period()))
+                }));
+            }
+        }
+        let (first, last) = (places.first()?, places.last()?);
+        if (first.0 - last.0).hypot(first.1 - last.1) > 1e-3 {
+            return None;
+        }
+        let sides = places.iter().zip(places.iter().cycle().skip(1));
+        Some(sides.map(|(p, q)| p.0 * q.1 - q.0 * p.1).sum::<f64>() / 2.0)
+    }
+
     /// The surface for a mesher that closes an open outline along the ends of the surface, by chords. Around a radius
     /// above `limit`, or where a rational spline goes off to infinity, these would be without end.
     fn within(mut self, limit: f64) -> Self {
@@ -575,7 +812,8 @@ impl Surface {
                     | Curve::NurbsCurve(_) => None,
                 },
             },
-            StepSurface::BSplineSurface(_) | StepSurface::NurbsSurface(_) => None,
+            StepSurface::BSplineSurface(s) => lines_between(s),
+            StepSurface::NurbsSurface(s) => lines_between(s.non_rationalized()),
         }
     }
 
@@ -798,6 +1036,19 @@ impl ParameterDivision2D for Surface {
             vs = evenly(vs, most / us.len());
         }
         (us, vs)
+    }
+}
+
+/// The direction in which a spline surface is nothing but lines between two curves.
+fn lines_between<P>(surface: &BSplineSurface<P>) -> Option<Axis> {
+    let points = surface.control_points();
+    // Two points make one line; along more of them the surface has corners.
+    if points.len() == 2 {
+        Some(Axis::First)
+    } else if points.first().is_some_and(|row| row.len() == 2) {
+        Some(Axis::Second)
+    } else {
+        None
     }
 }
 
@@ -1217,10 +1468,10 @@ mod tests {
         );
     }
 
-    /// PV-MOD-6.1: a shell is meshed in parts, so that too many triangles are never there at once.
-    #[test]
-    fn a_shell_in_parts_has_the_same_triangles() {
-        let corners = [(0., 0.), (4., 0.), (4., 3.), (0., 3.)].map(|(x, y)| Point3::new(x, y, 0.));
+    /// A rectangle of two triangular faces.
+    fn rectangle(width: f64) -> Prepared {
+        let corners =
+            [(0., 0.), (width, 0.), (width, 3.), (0., 3.)].map(|(x, y)| Point3::new(x, y, 0.));
         let edge = |a: usize, b: usize| CompressedEdge {
             vertices: (a, b),
             curve: Curve::Polyline(vec![corners[a], corners[b]].into()),
@@ -1230,29 +1481,76 @@ mod tests {
             orientation: true,
             surface: Surface::new(plane(), 0.01, 3),
         };
-        let shell = CompressedShell {
+        CompressedShell {
             vertices: corners.to_vec(),
             edges: vec![edge(0, 1), edge(1, 2), edge(2, 0), edge(2, 3), edge(3, 0)],
             faces: vec![
                 face([(0, true), (1, true), (2, true)]),
                 face([(2, false), (3, true), (4, true)]),
             ],
-        };
-        let mesh = |batch, most| mesh_within(shell.clone(), 0.01, batch, most);
-        let points = |meshed: Meshed| {
-            let faces = meshed.faces.iter().map(|f| {
-                let mesh = f.surface.as_ref().unwrap();
-                (
-                    mesh.positions().clone(),
-                    mesh.faces().triangle_iter().count(),
-                )
-            });
-            (faces.collect::<Vec<_>>(), meshed.edges.len())
-        };
-        let whole = points(mesh(1000, 2).unwrap().unwrap());
+        }
+    }
+
+    /// The points and the number of triangles of each face, and the edges.
+    fn points(meshed: &Meshed) -> (Vec<(Vec<Point3>, usize)>, usize) {
+        let faces = meshed.faces.iter().map(|f| {
+            let mesh = f.surface.as_ref().unwrap();
+            (
+                mesh.positions().clone(),
+                mesh.faces().triangle_iter().count(),
+            )
+        });
+        (faces.collect(), meshed.edges.len())
+    }
+
+    /// Shells that are meshed at once come out as each does alone, in their order.
+    #[test]
+    fn shells_meshed_at_once_stay_apart() {
+        let widths = [4.0, 1.0, 2.5];
+        let mut batch = Batch::default();
+        assert_eq!(batch.mesh().unwrap().len(), 0);
+        for width in widths {
+            let next = Measured::new(rectangle(width), 0.01);
+            assert!(!batch.is_full_for(&next));
+            batch.push(next);
+        }
+        // One with another tolerance, or with too many triangles, waits for the next time.
+        assert!(batch.is_full_for(&Measured::new(rectangle(1.0), 0.02)));
+        let mut large = Measured::new(rectangle(1.0), 0.01);
+        large.sizes[0] = WAITING;
+        assert!(batch.is_full_for(&large));
+        let together = batch.mesh().unwrap();
+        assert_eq!(together.len(), widths.len());
+        for (width, meshed) in widths.into_iter().zip(together) {
+            let meshed = meshed.unwrap();
+            let alone = mesh_within(Measured::new(rectangle(width), 0.01), 1000, 1000);
+            let alone = alone.unwrap().unwrap();
+            assert_eq!(points(&meshed), points(&alone), "{width}");
+            assert_eq!(meshed.vertices, alone.vertices);
+            for (a, b) in meshed.edges.iter().zip(&alone.edges) {
+                assert_eq!(
+                    (a.vertices, a.curve.to_vec()),
+                    (b.vertices, b.curve.to_vec())
+                );
+            }
+            let used = |shell: &Meshed| {
+                let edges = shell.faces.iter().flat_map(|f| &f.boundaries).flatten();
+                edges.map(|e| e.index).collect::<Vec<_>>()
+            };
+            assert_eq!(used(&meshed), used(&alone));
+        }
+        assert_eq!(batch.mesh().unwrap().len(), 0);
+    }
+
+    /// PV-MOD-6.1: a shell is meshed in parts, so that too many triangles are never there at once.
+    #[test]
+    fn a_shell_in_parts_has_the_same_triangles() {
+        let shell = rectangle(4.0);
+        let mesh = |batch, most| mesh_within(Measured::new(shell.clone(), 0.01), batch, most);
+        let whole = points(&mesh(1000, 2).unwrap().unwrap());
         assert_eq!(whole.0.len(), 2);
         for batch in [1, 6, 7] {
-            assert_eq!(points(mesh(batch, 2).unwrap().unwrap()), whole);
+            assert_eq!(points(&mesh(batch, 2).unwrap().unwrap()), whole);
             let refused = mesh(batch, 1).unwrap_err();
             assert_eq!(refused, ModelError::TooLarge("triangles"));
         }

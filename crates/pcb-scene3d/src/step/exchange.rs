@@ -9,42 +9,87 @@
 //! it follows: `src/parser/token.rs` for words, numbers and names, `src/parser/exchange/` for
 //! parameters, records and sections, and `src/ast/` for the records themselves.
 
+use std::borrow::Cow;
+
 use super::{args, as_f64};
 use crate::loaders::ModelError;
 
-/// An entity of the data section.
+/// An entity of the data section. Its words are those of the text, which holds many: each on its own would take as long
+/// to put away as the rest of the file takes to read.
 #[derive(Debug, Clone, PartialEq)]
-pub(super) enum EntityInstance {
+pub(super) enum EntityInstance<'a> {
     /// `#1=PLANE('',#2);`
-    Simple { id: u64, record: Record },
+    Simple { id: u64, record: Record<'a> },
     /// `#1=(A(1) B(2));`
-    Complex { id: u64, records: Vec<Record> },
+    Complex { id: u64, records: Vec<Record<'a>> },
 }
 
 /// A keyword and what stands in its parentheses.
 #[derive(Debug, Clone, PartialEq)]
-pub(super) struct Record {
-    pub name: String,
-    pub args: Vec<Parameter>,
+pub(super) struct Record<'a> {
+    pub name: Cow<'a, str>,
+    pub args: Vec<Parameter<'a>>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
-pub(super) enum Parameter {
+pub(super) enum Parameter<'a> {
     /// `$` and `*`, and what nothing here reads: an empty list, a binary literal (`"0FF"`), the
     /// name of a constant (`#PI`) and of a value (`@1`).
     NotProvided,
     Integer(i64),
     Real(f64),
     /// Between its quotes, with a doubled quote as a typographic one.
-    String(String),
+    String(Cow<'a, str>),
     /// `.T.` without its dots.
-    Enumeration(String),
+    Enumeration(Cow<'a, str>),
     /// `#1`.
     Ref(u64),
     /// Never empty.
-    List(Vec<Parameter>),
+    List(Vec<Self>),
     /// The value of `LENGTH_MEASURE(1.)`.
-    Typed(Box<Parameter>),
+    Typed(Box<Self>),
+}
+
+impl EntityInstance<'_> {
+    /// The entity without the text that it was read from.
+    pub(super) fn into_owned(self) -> EntityInstance<'static> {
+        match self {
+            Self::Simple { id, record } => EntityInstance::Simple {
+                id,
+                record: record.into_owned(),
+            },
+            Self::Complex { id, records } => EntityInstance::Complex {
+                id,
+                records: records.into_iter().map(Record::into_owned).collect(),
+            },
+        }
+    }
+}
+
+impl Record<'_> {
+    fn into_owned(self) -> Record<'static> {
+        Record {
+            name: Cow::Owned(self.name.into_owned()),
+            args: self.args.into_iter().map(Parameter::into_owned).collect(),
+        }
+    }
+}
+
+impl Parameter<'_> {
+    fn into_owned(self) -> Parameter<'static> {
+        match self {
+            Self::NotProvided => Parameter::NotProvided,
+            Self::Integer(v) => Parameter::Integer(v),
+            Self::Real(v) => Parameter::Real(v),
+            Self::String(text) => Parameter::String(Cow::Owned(text.into_owned())),
+            Self::Enumeration(word) => Parameter::Enumeration(Cow::Owned(word.into_owned())),
+            Self::Ref(id) => Parameter::Ref(id),
+            Self::List(list) => {
+                Parameter::List(list.into_iter().map(Parameter::into_owned).collect())
+            }
+            Self::Typed(value) => Parameter::Typed(Box::new(value.into_owned())),
+        }
+    }
 }
 
 /// Deepest parenthesis nesting read, one stack frame each. Entity records nest three or four deep
@@ -83,11 +128,11 @@ pub(super) fn size(args: &[Parameter]) -> usize {
 /// Fails with [`ModelError::Damaged`] without that keyword, and with [`ModelError::DamagedAt`] where the
 /// text breaks the grammar, for parentheses that nest deeper than [`MAX_NESTING`], and for an integer
 /// over 64 bits. With more than [`MAX_PARAMETERS`] it is [`ModelError::TooLarge`].
-pub(super) fn read(text: &str) -> Result<Vec<EntityInstance>, ModelError> {
+pub(super) fn read(text: &str) -> Result<Vec<EntityInstance<'_>>, ModelError> {
     read_within(text, MAX_PARAMETERS)
 }
 
-fn read_within(text: &str, parameters: usize) -> Result<Vec<EntityInstance>, ModelError> {
+fn read_within(text: &str, parameters: usize) -> Result<Vec<EntityInstance<'_>>, ModelError> {
     #[cfg(test)]
     READS.with(|n| n.set(n.get() + 1));
     let text = text.strip_prefix('\u{feff}').unwrap_or(text);
@@ -114,6 +159,8 @@ struct Reader<'a> {
     left: usize,
     /// Whether there were more.
     is_full: bool,
+    /// The parameters so far of the lists that are open.
+    open: Vec<Parameter<'a>>,
 }
 
 /// The arguments of `FILE_SCHEMA`, ignoring mentions inside comments and quoted file names.
@@ -157,6 +204,7 @@ impl<'a> Reader<'a> {
             at,
             left: MAX_PARAMETERS,
             is_full: false,
+            open: Vec::new(),
         }
     }
 
@@ -169,7 +217,7 @@ impl<'a> Reader<'a> {
     }
 
     /// The entities of all data sections, from behind the first keyword of the file.
-    fn data(&mut self) -> Option<Vec<EntityInstance>> {
+    fn data(&mut self) -> Option<Vec<EntityInstance<'a>>> {
         self.through(b"DATA")?;
         let mut out = Vec::new();
         loop {
@@ -213,7 +261,7 @@ impl<'a> Reader<'a> {
     }
 
     /// An entity from behind its `#`.
-    fn entity(&mut self) -> Option<EntityInstance> {
+    fn entity(&mut self) -> Option<EntityInstance<'a>> {
         let id = self.id()?;
         self.need(b'=')?;
         let entity = if self.eat(b'(') {
@@ -230,34 +278,34 @@ impl<'a> Reader<'a> {
         Some(entity)
     }
 
-    fn record(&mut self) -> Option<Record> {
+    fn record(&mut self) -> Option<Record<'a>> {
         self.keep(2)?;
         Some(Record {
-            name: self.keyword()?,
+            name: self.keyword()?.into(),
             args: self.list(MAX_NESTING)?,
         })
     }
 
-    fn list(&mut self, depth: usize) -> Option<Vec<Parameter>> {
+    fn list(&mut self, depth: usize) -> Option<Vec<Parameter<'a>>> {
         let depth = depth.checked_sub(1)?;
         self.need(b'(')?;
-        let mut out = Vec::new();
         if self.eat(b')') {
-            return Some(out);
+            return Some(Vec::new());
         }
+        let start = self.open.len();
         loop {
-            out.push(self.parameter(depth)?);
+            let parameter = self.parameter(depth)?;
+            self.open.push(parameter);
             if !self.eat(b',') {
                 break;
             }
         }
         self.need(b')')?;
-        // Most lists are short, and their room is for four at least.
-        out.shrink_to_fit();
-        Some(out)
+        // With room for no more than it has: there are many lists, and most are short.
+        Some(self.open.drain(start..).collect())
     }
 
-    fn parameter(&mut self, depth: usize) -> Option<Parameter> {
+    fn parameter(&mut self, depth: usize) -> Option<Parameter<'a>> {
         self.keep(1)?;
         Some(match self.peek()? {
             b'$' | b'*' => {
@@ -280,17 +328,17 @@ impl<'a> Reader<'a> {
                 self.need(b'"')?;
                 Parameter::NotProvided
             }
-            b'.' => {
+            b'.' if !self.text.get(self.at + 1).is_some_and(u8::is_ascii_digit) => {
                 self.at += 1;
                 let value = self.keyword()?;
                 self.need(b'.')?;
-                Parameter::Enumeration(value)
+                Parameter::Enumeration(value.into())
             }
             b'(' => match self.list(depth)? {
                 list if list.is_empty() => Parameter::NotProvided,
                 list => Parameter::List(list),
             },
-            b'0'..=b'9' | b'+' | b'-' => self.number()?,
+            b'0'..=b'9' | b'+' | b'-' | b'.' => self.number()?,
             _ => {
                 self.keyword()?;
                 let depth = depth.checked_sub(1)?;
@@ -303,7 +351,7 @@ impl<'a> Reader<'a> {
     }
 
     /// What a name says from behind its `#` or `@`: a number, or nothing for a constant.
-    fn name(&mut self) -> Option<Parameter> {
+    fn name(&mut self) -> Option<Parameter<'a>> {
         if self.text.get(self.at)?.is_ascii_digit() {
             return self.id().map(Parameter::Ref);
         }
@@ -312,74 +360,93 @@ impl<'a> Reader<'a> {
     }
 
     fn id(&mut self) -> Option<u64> {
-        self.digits().parse().ok()
+        let digits = self.run(|b| b.is_ascii_digit());
+        let value = digits.iter().try_fold(0_u64, |sum, b| {
+            sum.checked_mul(10)?.checked_add(u64::from(b - b'0'))
+        });
+        value.filter(|_| !digits.is_empty())
     }
 
     /// A keyword, also one of a user (`!NAME`).
-    fn keyword(&mut self) -> Option<String> {
+    fn keyword(&mut self) -> Option<&'a str> {
         self.eat(b'!');
         self.peek()?;
         let word = self.run(is_word);
         let starts = word.first().is_some_and(|b| !b.is_ascii_digit());
-        starts.then(|| String::from_utf8_lossy(word).into_owned())
+        str::from_utf8(word).ok().filter(|_| starts)
     }
 
-    fn string(&mut self) -> Option<String> {
+    fn string(&mut self) -> Option<Cow<'a, str>> {
         self.need(b'\'')?;
-        let mut out = String::new();
+        let mut out = Cow::Borrowed("");
         loop {
             // Quotes are ASCII, so that a cut at one leaves whole characters.
-            out.push_str(str::from_utf8(self.run(|b| b != b'\'')).ok()?);
+            out += str::from_utf8(self.run(|b| b != b'\'')).ok()?;
             self.text.get(self.at)?;
             self.at += 1;
             if self.text.get(self.at) != Some(&b'\'') {
                 return Some(out);
             }
             self.at += 1;
-            out.push('\u{2019}');
+            out += "\u{2019}";
         }
     }
 
-    /// An integer, or a real, which has a point. Blanks around the sign of an exponent are read,
-    /// as `ruststep` does, and so is the small `e` that some programs write.
-    fn number(&mut self) -> Option<Parameter> {
-        let mut text = self.sign()?.to_owned();
+    /// An integer, or a real, which has a point or an exponent. Blanks around the signs are read, as `ruststep` does,
+    /// and so are the small `e`, a number without a digit before its point and an exponent without a point, which some
+    /// programs write.
+    fn number(&mut self) -> Option<Parameter<'a>> {
+        let start = self.at;
+        let mut is_spaced = self.sign()?;
         let whole = self.digits();
-        if whole.is_empty() {
+        let has_point = self.text.get(self.at) == Some(&b'.');
+        if has_point {
+            self.at += 1;
+            if self.digits() + whole == 0 {
+                return None;
+            }
+        } else if whole == 0 {
             return None;
         }
-        text.push_str(whole);
-        if self.text.get(self.at) != Some(&b'.') {
-            return text.parse().ok().map(Parameter::Integer);
-        }
-        self.at += 1;
-        text.push('.');
-        text.push_str(self.digits());
-        if matches!(self.text.get(self.at), Some(b'E' | b'e')) {
+        let has_exponent = matches!(self.text.get(self.at), Some(b'E' | b'e'));
+        if has_exponent {
             self.at += 1;
+            let sign = self.at;
             self.peek()?;
-            text.push('E');
-            text.push_str(self.sign()?);
-            let exponent = self.digits();
-            text.push_str(exponent);
+            is_spaced |= self.at > sign;
+            is_spaced |= self.sign()?;
+            if self.digits() == 0 {
+                return None;
+            }
         }
-        text.parse().ok().map(Parameter::Real)
-    }
-
-    /// A sign, if there is one, and the blanks after it.
-    fn sign(&mut self) -> Option<&'static str> {
-        let sign = match self.peek()? {
-            b'-' => "-",
-            b'+' => "+",
-            _ => return Some(""),
+        let text = str::from_utf8(self.text.get(start..self.at)?).ok()?;
+        let text = if is_spaced {
+            // Comments can stand there too.
+            Cow::Owned(unspaced(text))
+        } else {
+            Cow::Borrowed(text)
         };
-        self.at += 1;
-        self.peek()?;
-        Some(sign)
+        if has_point || has_exponent {
+            text.parse().ok().map(Parameter::Real)
+        } else {
+            text.parse().ok().map(Parameter::Integer)
+        }
     }
 
-    fn digits(&mut self) -> &'a str {
-        str::from_utf8(self.run(|b| b.is_ascii_digit())).unwrap_or_default()
+    /// Steps over a sign, if there is one, and the blanks after it. Whether there were some.
+    fn sign(&mut self) -> Option<bool> {
+        if !matches!(self.peek()?, b'-' | b'+') {
+            return Some(false);
+        }
+        self.at += 1;
+        let behind = self.at;
+        self.peek()?;
+        Some(self.at > behind)
+    }
+
+    /// Steps over digits. How many there are.
+    fn digits(&mut self) -> usize {
+        self.run(|b| b.is_ascii_digit()).len()
     }
 
     /// The bytes from here on that `keep` takes, stepped over.
@@ -423,6 +490,19 @@ impl<'a> Reader<'a> {
     }
 }
 
+/// A number without the blanks and comments in it.
+fn unspaced(text: &str) -> String {
+    let mut out = String::new();
+    let mut rest = text;
+    while let Some((before, behind)) = rest.split_once("/*") {
+        out.push_str(before);
+        rest = behind.split_once("*/").map_or("", |(_, behind)| behind);
+    }
+    out.push_str(rest);
+    out.retain(|c| !c.is_ascii_whitespace());
+    out
+}
+
 fn is_word(b: u8) -> bool {
     b.is_ascii_uppercase() || b.is_ascii_digit() || b == b'_'
 }
@@ -433,7 +513,7 @@ pub(super) fn geometry_is_sound(entities: &[EntityInstance]) -> bool {
 }
 
 /// Every record, and whether it is an entity of its own rather than a part of a complex one.
-fn records(entities: &[EntityInstance]) -> impl Iterator<Item = (&Record, bool)> {
+fn records<'a>(entities: &'a [EntityInstance]) -> impl Iterator<Item = (&'a Record<'a>, bool)> {
     entities.iter().flat_map(|e| {
         let (records, simple) = match e {
             EntityInstance::Simple { record, .. } => (std::slice::from_ref(record), true),
@@ -456,7 +536,7 @@ const MAX_MULTIPLICITY: i64 = 64;
 /// - a rational spline has weights.
 fn spline_is_sound(record: &Record, simple: bool) -> bool {
     let a = args(record);
-    let name = record.name.as_str();
+    let name = &*record.name;
     // Argument positions of the first degree (the control points follow the last one) and of
     // (multiplicities, knots), per parameter direction.
     let first = usize::from(simple);
@@ -522,11 +602,12 @@ mod tests {
     use super::*;
 
     /// The records of `#1` as the reader gives them.
-    fn one(record: &str) -> Option<EntityInstance> {
-        file(&format!("#1={record};")).ok()?.pop()
+    fn one(record: &str) -> Option<EntityInstance<'static>> {
+        let text = format!("#1={record};");
+        file(&text).ok()?.pop().map(EntityInstance::into_owned)
     }
 
-    fn args_of(record: &str) -> Option<Vec<Parameter>> {
+    fn args_of(record: &str) -> Option<Vec<Parameter<'static>>> {
         match one(record)? {
             EntityInstance::Simple { record, .. } => Some(record.args),
             EntityInstance::Complex { .. } => None,
@@ -554,8 +635,8 @@ mod tests {
     #[test]
     fn every_kind_of_parameter_reads() {
         use Parameter::{Enumeration, Integer, List, NotProvided, Real, Ref, String, Typed};
-        let text = |s: &str| String(s.to_owned());
-        let word = |s: &str| Enumeration(s.to_owned());
+        let text = |s: &str| String(s.to_owned().into());
+        let word = |s: &str| Enumeration(s.to_owned().into());
         for (record, want) in [
             ("A()", vec![]),
             ("A( $ , * )", vec![NotProvided, NotProvided]),
@@ -585,6 +666,12 @@ mod tests {
             ),
             ("!A(1. , 2.E - 1)", vec![Real(1.0), Real(0.2)]),
             ("A(1.0e+0,1.5e-3)", vec![Real(1.0), Real(0.0015)]),
+            // PV-MOD-3.14: what the grammar does not have, but some programs write.
+            (
+                "A(.5,-.25,+ .5E1,1E-3,2e+2)",
+                vec![Real(0.5), Real(-0.25), Real(5.0), Real(0.001), Real(200.0)],
+            ),
+            ("A(- /* 7 */ 1.5E - /*8*/ 1)", vec![Real(-0.15)]),
         ] {
             assert_eq!(args_of(record), Some(want), "{record}");
         }
@@ -592,13 +679,13 @@ mod tests {
             Some(EntityInstance::Complex { id: 1, records }) => records,
             other => panic!("{other:?}"),
         };
-        let names: Vec<_> = parts.iter().map(|r| r.name.as_str()).collect();
+        let names: Vec<_> = parts.iter().map(|r| &*r.name).collect();
         assert_eq!(names, ["A", "B"]);
     }
 
     #[test]
     fn text_that_breaks_the_grammar_is_refused() {
-        let bad = "A(1|A(1))|A(1,)|A(,1)|A 1|a(1)|1A(1)|A(.T)|A(.5)|A(1 2)|A(--1)|A(1.E)|A(#)|\
+        let bad = "A(1|A(1))|A(1,)|A(,1)|A 1|a(1)|1A(1)|A(.T)|A(.)|A(-.)|A(.E1)|A(1E)|A(1E-)|A(E5.)|A(1 2)|A(--1)|A(1.E)|A(#)|\
                    A(\"0FF)|(A(1)|A(1);B(2)|";
         for bad in bad.split('|') {
             assert_eq!(one(bad), None, "{bad}");
@@ -638,7 +725,7 @@ mod tests {
             "ISO-10303-21;HEADER;MY_DATA();ENDSEC;DATA;#1=B();ENDSEC;SIGNATURE;#1=C(",
         ] {
             let record = Record {
-                name: "B".to_owned(),
+                name: "B".into(),
                 args: Vec::new(),
             };
             let want = vec![EntityInstance::Simple { id: 1, record }];
@@ -652,7 +739,7 @@ mod tests {
         let sections = "ISO-10303-21;HEADER;A();ENDSEC;DATA('a',(''));#1=B();ENDSEC;\n\
                         /* more */ DATA('b',(''));#2=C();ENDSEC;END-ISO-10303-21;";
         let read = read(sections).unwrap();
-        let names: Vec<_> = records(&read).map(|(r, _)| r.name.as_str()).collect();
+        let names: Vec<_> = records(&read).map(|(r, _)| &*r.name).collect();
         assert_eq!(names, ["B", "C"]);
     }
 
@@ -687,13 +774,14 @@ mod tests {
         );
     }
 
-    fn file(data: &str) -> Result<Vec<EntityInstance>, ModelError> {
+    fn file(data: &str) -> Result<Vec<EntityInstance<'static>>, ModelError> {
         let text = format!(
             "ISO-10303-21;HEADER;FILE_DESCRIPTION((''),'2;1');\
              FILE_NAME('a','',(''),(''),'','','');FILE_SCHEMA(('A'));ENDSEC;\
              DATA;{data}ENDSEC;END-ISO-10303-21;"
         );
-        read(&text)
+        let read = read(&text)?;
+        Ok(read.into_iter().map(EntityInstance::into_owned).collect())
     }
 
     /// SM8-12: a knot is made per unit of the degree.

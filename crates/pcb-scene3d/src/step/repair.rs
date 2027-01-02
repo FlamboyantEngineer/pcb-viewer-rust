@@ -4,7 +4,8 @@
 use std::collections::{HashMap, HashSet};
 
 use super::exchange::{EntityInstance, Parameter, Record};
-use super::{Index, all_refs, args, as_f64, as_ref, usable_direction, usable_reference};
+use super::table::Table;
+use super::{all_refs, args, as_f64, as_ref, usable_direction, usable_reference};
 
 /// Longest chain of curves followed to the one an edge runs along.
 const MAX_CHAIN: usize = 32;
@@ -36,13 +37,13 @@ pub(super) fn simplify_curves(entities: &mut [EntityInstance]) -> HashSet<u64> {
         let Some(curve) = a.get(1).and_then(as_ref) else {
             continue;
         };
-        match record.name.as_str() {
+        match &*record.name {
             "SURFACE_CURVE" | "SEAM_CURVE" | "INTERSECTION_CURVE" if a.len() == 4 => {
                 if record.name == "INTERSECTION_CURVE" {
-                    "SURFACE_CURVE".clone_into(&mut record.name);
+                    record.name = "SURFACE_CURVE".into();
                 }
                 a[2] = Parameter::List(Vec::new());
-                a[3] = Parameter::Enumeration("CURVE_3D".to_owned());
+                a[3] = Parameter::Enumeration("CURVE_3D".into());
                 along.insert(*id, (curve, true, false));
             }
             "TRIMMED_CURVE" => {
@@ -70,7 +71,7 @@ pub(super) fn simplify_curves(entities: &mut [EntityInstance]) -> HashSet<u64> {
             continue;
         };
         let a = &mut record.args;
-        let (place, edge) = match record.name.as_str() {
+        let (place, edge) = match &*record.name {
             "EDGE_CURVE" => (3, true),
             "SURFACE_OF_LINEAR_EXTRUSION" | "SURFACE_OF_REVOLUTION" => (1, false),
             _ => continue,
@@ -85,7 +86,7 @@ pub(super) fn simplify_curves(entities: &mut [EntityInstance]) -> HashSet<u64> {
             if !same {
                 let turned = if is_false(a.get(4)) { "T" } else { "F" };
                 if let Some(sense) = a.get_mut(4) {
-                    *sense = Parameter::Enumeration(turned.to_owned());
+                    *sense = Parameter::Enumeration(turned.into());
                 }
             }
             if trims {
@@ -111,7 +112,7 @@ pub(super) fn normalize_cone_angles(entities: &mut [EntityInstance]) {
     {
         return;
     }
-    let degrees = angles_are_degrees(&Index::new(entities));
+    let degrees = angles_are_degrees(&Table::new(entities));
     if degrees {
         for entity in entities {
             if let EntityInstance::Simple { record, .. } = entity
@@ -126,25 +127,25 @@ pub(super) fn normalize_cone_angles(entities: &mut [EntityInstance]) {
 }
 
 /// Whether every 3D context of the file measures plane angles in degrees.
-pub(super) fn angles_are_degrees(index: &Index) -> bool {
+pub(super) fn angles_are_degrees(table: &Table) -> bool {
     let mut degrees = false;
-    for &id in index.records.keys() {
-        let Some(context) = index.record(id, "GEOMETRIC_REPRESENTATION_CONTEXT") else {
+    for id in table.ids() {
+        let Some(context) = table.record(id, "GEOMETRIC_REPRESENTATION_CONTEXT") else {
             continue;
         };
         if !matches!(args(context).first(), Some(Parameter::Integer(3))) {
             continue;
         }
-        let Some(assigned) = index.record(id, "GLOBAL_UNIT_ASSIGNED_CONTEXT") else {
+        let Some(assigned) = table.record(id, "GLOBAL_UNIT_ASSIGNED_CONTEXT") else {
             continue;
         };
         let mut units = Vec::new();
         all_refs(assigned, &mut units);
         for unit in units {
-            if index.record(unit, "PLANE_ANGLE_UNIT").is_none() {
+            if table.record(unit, "PLANE_ANGLE_UNIT").is_none() {
                 continue;
             }
-            let label = index
+            let label = table
                 .record(unit, "CONVERSION_BASED_UNIT")
                 .and_then(|r| args(r).first());
             if !matches!(label,
@@ -177,16 +178,15 @@ pub(super) fn normalize_directions(entities: &mut Vec<EntityInstance>) {
         }
     }
     let fixes: HashMap<u64, Fix> = {
-        let index = Index::new(entities);
-        index
-            .records
-            .keys()
-            .filter_map(|&id| {
-                let a = args(index.record(id, "AXIS2_PLACEMENT_3D")?);
-                let axis = index.direction(a.get(2));
+        let table = Table::new(entities);
+        table
+            .ids()
+            .filter_map(|id| {
+                let a = args(table.record(id, "AXIS2_PLACEMENT_3D")?);
+                let axis = table.direction(a.get(2));
                 let drop_axis = axis.is_some_and(|z| !usable_direction(z));
                 let axis = axis.filter(|_| !drop_axis).unwrap_or([0.0, 0.0, 1.0]);
-                let given = index.direction(a.get(3));
+                let given = table.direction(a.get(3));
                 let usable = given.is_some_and(|x| usable_reference(axis, x));
                 let fix = Fix {
                     drop_axis,
@@ -261,9 +261,9 @@ fn add_direction(entities: &mut Vec<EntityInstance>, [x, y, z]: [f64; 3]) -> u64
     entities.push(EntityInstance::Simple {
         id,
         record: Record {
-            name: "DIRECTION".to_owned(),
+            name: "DIRECTION".into(),
             args: vec![
-                Parameter::String(String::new()),
+                Parameter::String("".into()),
                 Parameter::List([x, y, z].map(Parameter::Real).to_vec()),
             ],
         },

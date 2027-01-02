@@ -30,12 +30,12 @@ pub(super) struct Converted {
 
 /// The shells of a file, by id: every `CLOSED_SHELL` and `OPEN_SHELL` with a list of faces.
 pub(super) fn all(index: &Index) -> Vec<u64> {
-    let ids = index.records.keys().copied();
+    let ids = index.records.ids();
     ids.filter(|id| faces(index, *id).is_some()).collect()
 }
 
 /// What stands for the faces of a shell.
-fn faces<'a>(index: &Index<'a>, id: u64) -> Option<&'a [Parameter]> {
+fn faces<'a>(index: &Index<'a>, id: u64) -> Option<&'a [Parameter<'a>]> {
     let shell = index
         .record(id, "CLOSED_SHELL")
         .or_else(|| index.record(id, "OPEN_SHELL"))?;
@@ -95,13 +95,13 @@ impl Repeats {
         // A swept curve is not swept itself.
         for _ in 0..2 {
             let Some(id) = next.take() else { break };
-            let records = index.records.get(&id).copied().unwrap_or_default();
+            let records = index.records.of(id);
             self.take(id, || {
                 let sizes = records.iter().map(|r| exchange::size(args(r)));
                 sizes.sum::<usize>().saturating_sub(SMALL)
             })?;
             let swept = ["SURFACE_OF_LINEAR_EXTRUSION", "SURFACE_OF_REVOLUTION"];
-            let swept = records.iter().find(|r| swept.contains(&r.name.as_str()));
+            let swept = records.iter().find(|r| swept.contains(&&*r.name));
             next = swept.and_then(|r| args(r).get(1)).and_then(as_ref);
         }
         Ok(())
@@ -202,7 +202,7 @@ impl Shell<'_> {
         let bounds = list(a.get(1)).unwrap_or_default();
         self.repeats.take(id, || FACE + bounds.len())?;
         for bound in bounds.iter().filter_map(as_ref) {
-            let bound = self.index.records.get(&bound).copied().unwrap_or_default();
+            let bound = self.index.records.of(bound);
             for outline in bound
                 .iter()
                 .filter_map(|r| args(r).get(1))
@@ -320,7 +320,7 @@ impl Index<'_> {
             let Some(listed) = self.record(id, "EDGE_LOOP") else {
                 // A loop of another kind, such as the vertex at the tip of a cone, trims
                 // nothing. One that is missing does not count as that.
-                self.records.get(&id)?;
+                self.records.get(id)?;
                 continue;
             };
             let edges = list(args(listed).get(1))?.iter().map(|edge| {

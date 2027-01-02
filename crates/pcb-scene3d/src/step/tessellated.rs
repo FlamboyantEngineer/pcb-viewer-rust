@@ -45,12 +45,12 @@ fn numbers_at(name: &str) -> Option<usize> {
 
 fn is_group(r: &Record) -> bool {
     matches!(
-        r.name.as_str(),
+        &*r.name,
         "TESSELLATED_SOLID" | "TESSELLATED_SHELL" | "TESSELLATED_GEOMETRIC_SET"
     )
 }
 
-fn list(p: Option<&Parameter>) -> &[Parameter] {
+fn list<'a>(p: Option<&'a Parameter<'a>>) -> &'a [Parameter<'a>] {
     match p {
         Some(Parameter::List(list)) => list,
         _ => &[],
@@ -99,7 +99,7 @@ impl Index<'_> {
         let mut notes = HashSet::new();
         let mut surfaces = HashSet::new();
         for r in self.all() {
-            match r.name.as_str() {
+            match &*r.name {
                 // Text and arrows of dimensions are triangles too.
                 "TESSELLATED_ANNOTATION_OCCURRENCE" => {
                     notes.extend(args(r).get(2).and_then(as_ref));
@@ -140,17 +140,17 @@ impl Index<'_> {
 
     /// Whether a body has exact surfaces in the file as well: it names them, or all of its faces do.
     fn is_exact_too(&self, body: u64, faces: &[Face], surfaces: &HashSet<u64>) -> bool {
-        let records = self.records.get(&body).copied().unwrap_or_default();
+        let records = self.records.of(body);
         let link = records
             .iter()
             .filter(|r| r.name != "TESSELLATED_GEOMETRIC_SET" && is_group(r))
             .find_map(|r| args(r).get(2).and_then(as_ref));
         let is_there = |id: u64| {
-            let records = self.records.get(&id).copied().unwrap_or_default();
+            let records = self.records.of(id);
             records.iter().any(|r| {
                 r.name.ends_with("_SOLID_BREP")
                     || r.name.ends_with("_SHELL")
-                    || matches!(r.name.as_str(), "BREP_WITH_VOIDS" | "FACETED_BREP")
+                    || matches!(&*r.name, "BREP_WITH_VOIDS" | "FACETED_BREP")
             })
         };
         if link.is_some_and(is_there) {
@@ -166,8 +166,8 @@ impl Index<'_> {
     }
 
     /// The record with the triangles of a face, and where the numbers of its points are in it.
-    fn triangulated(&self, id: u64) -> Option<(&Record, usize)> {
-        let mut records = self.records.get(&id)?.iter();
+    fn triangulated(&self, id: u64) -> Option<(&Record<'_>, usize)> {
+        let mut records = self.records.get(id)?.iter();
         records.find_map(|r| Some((r, numbers_at(&r.name)?)))
     }
 
@@ -178,7 +178,7 @@ impl Index<'_> {
         {
             return;
         }
-        let records = self.records.get(&item).copied().unwrap_or_default();
+        let records = self.records.of(item);
         // No record of this kind has many arguments, but one could be looked through as often as it is named.
         let arguments: usize = records.iter().map(|r| args(r).len()).sum();
         walk.left = walk.left.saturating_sub(1 + arguments / 16);
@@ -315,7 +315,7 @@ impl Index<'_> {
 
     /// What kind of record a face of triangles is.
     pub(super) fn triangulated_name(&self, id: u64) -> &str {
-        self.triangulated(id).map_or("", |(r, _)| r.name.as_str())
+        self.triangulated(id).map_or("", |(r, _)| &*r.name)
     }
 }
 

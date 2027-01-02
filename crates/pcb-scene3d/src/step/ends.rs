@@ -62,19 +62,24 @@ impl Part {
     }
 }
 
+/// How near to a vertex a curve has to come, as a share of how far from it the curve ends.
+const NEAREST: f64 = 1e-2;
+
 /// Where a curve meets two points, the second after the first or across the seam.
 fn places(curve: &Curve, [from, to]: [Point3; 2]) -> Option<(f64, f64)> {
     let (start, end) = range(curve);
     let near = 1e-3 * from.distance(to) + TOLERANCE;
     let away = |t: f64, p: Point3| curve.subs(t).distance(p);
     let place = |p: Point3, own_end: f64| {
-        if away(own_end, p) <= TOLERANCE {
+        let without = away(own_end, p);
+        if without <= TOLERANCE {
             return Some(own_end);
         }
         let all = SPHint1D::Range(start, end);
         let found = curve.search_nearest_parameter(p, all, 100);
         let t = found.filter(|t| t.is_finite())?.clamp(start, end);
-        (away(t, p) <= near).then_some(t)
+        // A vertex can be a little off its curve. To end next to it is still better than to go on far past it.
+        (away(t, p) <= near.max(NEAREST * without)).then_some(t)
     };
     let (a, b) = (place(from, start)?, place(to, end)?);
     let is_closed = || curve.subs(start).distance(curve.subs(end)) <= TOLERANCE;
