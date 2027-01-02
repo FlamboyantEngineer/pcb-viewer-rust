@@ -278,7 +278,7 @@ mod tests {
         let mut scene = board();
         // Both internal and far-side copper protrude beyond the laminate.
         for (mesh, axis) in scene.meshes[2..4].iter_mut().zip([0, 1]) {
-            for vertex in Arc::make_mut(&mut mesh.vertices).chunks_exact_mut(6) {
+            for vertex in Arc::make_mut(&mut mesh.vertices).as_chunks_mut::<6>().0 {
                 vertex[axis] += 5.0;
             }
         }
