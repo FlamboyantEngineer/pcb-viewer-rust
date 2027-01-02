@@ -51,6 +51,7 @@ mod span;
 use std::cell::OnceCell;
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::ops::ControlFlow;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 
 use ecad_model::Board;
@@ -80,6 +81,16 @@ use rim::{Crossing, Leg, Level, Rim, Stop, Stretch, crossing, drop_of};
 use span::Spans;
 
 pub use bodies::{BodyPath, BodySpacing, Conductor, On, SpacingEnd, Surroundings, pieces};
+
+/// What ends a search before it is done, if anything.
+#[derive(Clone, Copy, Default)]
+struct Halt<'a>(Option<&'a AtomicBool>);
+
+impl Halt<'_> {
+    fn is_set(self) -> bool {
+        self.0.is_some_and(|flag| flag.load(Ordering::Relaxed))
+    }
+}
 
 /// How to look for the shortest ways.
 #[derive(Debug, Clone, Copy, PartialEq)]

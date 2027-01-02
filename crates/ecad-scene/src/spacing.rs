@@ -4,6 +4,7 @@
 //! Specification: [clearance and creepage](https://github.com/FlamboyantEngineer/pcb-viewer-rust/blob/main/specs/SPACING.md).
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use ecad_field::V3;
 use ecad_field::geometry::around;
@@ -301,10 +302,31 @@ pub fn spacing(
     included: Included,
     options: &SpacingOptions,
 ) -> Option<SceneSpacing> {
+    spacing_until(
+        scene,
+        boards,
+        ends,
+        included,
+        options,
+        &AtomicBool::new(false),
+    )
+}
+
+/// As [`spacing`]. It ends soon after another thread sets `stop`, with `None`.
+pub fn spacing_until(
+    scene: &Scene3dData,
+    boards: &[(u32, &Board)],
+    ends: [SceneEnd; 2],
+    included: Included,
+    options: &SpacingOptions,
+    stop: &AtomicBool,
+) -> Option<SceneSpacing> {
+    let is_stopped = || stop.load(Ordering::Relaxed);
     if ends[0] == ends[1] {
         return None;
     }
     let mut all = Surroundings::new(options);
+    all.stop_by(stop);
     let mut names = Names::default();
     let is_wanted =
         |instance: u32| included.others || ends.iter().any(|e| e.instance() == instance);
@@ -313,6 +335,9 @@ pub fn spacing(
         let Some(place) = board_place(scene, *instance) else {
             continue;
         };
+        if is_stopped() {
+            return None;
+        }
         all.add_board(board, &place);
         names.boards.push(*instance);
     }
@@ -385,6 +410,9 @@ pub fn spacing(
     }
 
     for ((instance, component), meshes) in bodies {
+        if is_stopped() {
+            return None;
+        }
         let end = as_end(instance, component);
         let mut add = |all: &mut Surroundings<'_>, own: Vec<[V3; 3]>, conducts: bool| {
             names.bodies.push((instance, component));
@@ -470,6 +498,9 @@ pub fn spacing(
         return None;
     }
     let found = all.between(&made[0], &made[1]);
+    if is_stopped() {
+        return None;
+    }
     let instance = |board: usize| names.boards.get(board).copied();
     let notes = found.notes.into_iter();
     Some(SceneSpacing {

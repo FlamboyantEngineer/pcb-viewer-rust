@@ -1,13 +1,16 @@
 //! Clearance and creepage in scenes (PV-SPACE-6): packages with their leads, housings and other boards.
 
+use std::sync::atomic::AtomicBool;
+
 use ecad_field::Transform;
 use ecad_model::Board;
 use ecad_model::board::{Component, Model3d, ModelSet, Net, Pad, PadKind, PadShape};
-use ecad_model::geometry::{Contour, Point, Size, mm};
+use ecad_model::geometry::{Contour, Point, Point3, Size, mm};
 use ecad_model::layer::{Layer, LayerSpan, StackEntry, StackMaterial};
 use ecad_scene::assembly::Pose;
 use ecad_scene::spacing::{
     Included, PartNote, SceneConductor, SceneEnd, SceneOn, ScenePath, SceneSpacing, spacing,
+    spacing_until,
 };
 use ecad_scene::{MemoryModels, Scene3dData};
 use pcb_scene3d::mesh::Mesh;
@@ -407,4 +410,65 @@ fn a_board_that_is_not_in_the_scene_is_left_out() {
     let both = [(7, &board), (0, &board)];
     assert_eq!(ask(&both, net(0, 0)), alone);
     assert_eq!(ask(&both, net(7, 0)), None);
+}
+
+/// PV-SPACE-1.7
+#[test]
+fn a_search_that_is_stopped_has_no_answer() {
+    let board = board();
+    let scene = scene(&board, true);
+    let find = |stop: bool| {
+        spacing_until(
+            &scene,
+            &[(0, &board)],
+            [net(0, 0), net(0, 1)],
+            PACKAGES,
+            &SpacingOptions::default(),
+            &AtomicBool::new(stop),
+        )
+    };
+    assert_eq!(find(true), None);
+    close(length(find(false).and_then(|s| s.clearance).as_ref()), 6.0);
+}
+
+/// PV-V3D-2.12: a board whose component gets another model keeps its own meshes.
+#[test]
+fn other_components_are_put_on_the_same_board() {
+    let options = SceneOptions {
+        placeholders: false,
+        ..SceneOptions::default()
+    };
+    let before = Scene3dData::build(&board(), &options, &mut files());
+    let mut changed = board();
+    changed.components[0].models = vec![Model3d {
+        offset: Point3 {
+            x: mm(1.0),
+            y: 0,
+            z: mm(2.0),
+        },
+        ..Model3d::from_path("body.stl")
+    }];
+    let files = files();
+    let parts = pcb_scene3d::build_components(&changed, &options);
+    assert!(parts.meshes.is_empty());
+    let now = before.with_components(&parts, &changed, &mut |model| {
+        let read = files.try_load_with(model, |bytes, format| {
+            pcb_scene3d::loaders::read_bytes(bytes, format)
+        });
+        read.map(Into::into)
+    });
+    let whole = Scene3dData::build(&changed, &options, &mut files.clone());
+    assert_eq!(now.meshes.len(), whole.meshes.len());
+    for (a, b) in now.meshes.iter().zip(&whole.meshes) {
+        assert_eq!((a.id, a.bounds), (b.id, b.bounds));
+        assert_eq!((&a.vertices, &a.indices), (&b.vertices, &b.indices));
+        assert_eq!((a.transform, a.color), (b.transform, b.color));
+    }
+    assert_eq!((now.bounds, now.origin), (whole.bounds, whole.origin));
+    assert_eq!(now.components, whole.components);
+    assert_ne!(now.revision(), before.revision());
+    let own = now.meshes.iter().filter(|m| m.component.is_none());
+    for (a, b) in own.zip(&before.meshes) {
+        assert!(std::sync::Arc::ptr_eq(&a.vertices, &b.vertices));
+    }
 }
