@@ -4,6 +4,7 @@
 //! (`NativeOptions::depth_buffer = 24`, `WebOptions::depth_buffer = 24`).
 
 mod align;
+mod chunks;
 pub(crate) mod clicks;
 mod cube;
 mod draw;
@@ -20,6 +21,7 @@ mod gizmo;
 )]
 mod gl;
 mod handle;
+mod hidden;
 mod highlight;
 mod hold;
 mod hover;

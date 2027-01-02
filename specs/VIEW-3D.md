@@ -30,6 +30,12 @@ Sources: `scene3d.rs` and `scene3d/` in `crates/ecad-scene/src/` and in `crates/
 - **1.6** One frame uploads at most 64 MB of meshes, or one mesh that is larger, the largest first. While
   some are missing the view draws what is there and asks for another frame.
 - **1.7** A view that nobody touches asks for no more frames, whatever is switched on in it.
+- **1.8** A scene of 200 000 triangles or more that is painted again as it was, as egui does whenever something moves beside it,
+  is drawn once more into a picture and from then on shown as that picture, until anything of it or the camera changes.
+  The picture has the size and the samples of the view. There is none while meshes are still to be uploaded or
+  fields, arrows or lines of values are on show.
+- **1.9** An opaque mesh of 16 384 triangles or more is drawn in parts of about 2048 that lie together. Those outside the view are left
+  out. The mesh in the scene keeps the order of its triangles.
 
 ## PV-V3D-2 Data
 
@@ -233,6 +239,10 @@ Sources: `scene3d.rs` and `scene3d/` in `crates/ecad-scene/src/` and in `crates/
   pick instead, and `placement` what it would pick (PV-V3D-10.3). This light and the tints of `set_highlight` are as
   strong all over and from every distance: each is mixed into the surface that is seen, and that of a layer does not
   come through the layer above it.
+- **4.19** What the board hides is not drawn: layers between its two faces, and those on its far side when no more than
+  half a pixel of them could be seen past its edge or through a hole. That holds while the laminate is opaque,
+  uncut and in sight as a whole, lies between two heights and has the eye outside. Components are always drawn. So are
+  plating of holes and edges, which reach through the board.
 
 ## PV-V3D-5 Models in the background
 

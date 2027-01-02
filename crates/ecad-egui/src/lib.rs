@@ -77,6 +77,7 @@ pub mod measure {
     pub use ecad_scene::measure::*;
 }
 pub mod navigation;
+mod offscreen;
 mod plate;
 pub mod review;
 mod route;

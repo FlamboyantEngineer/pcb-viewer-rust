@@ -19,13 +19,15 @@ use crate::field::gpu::is_mirrored;
 use crate::material::Sign;
 
 /// Where a frame is seen from.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub(super) struct Eye {
     /// The view-projection matrix, column-major.
     pub vp: [f32; 16],
     /// [`OrbitCamera::viewpoint`](super::OrbitCamera::viewpoint).
     pub at: [f32; 3],
     pub forward: [f32; 3],
+    /// The height of the picture in pixels.
+    pub height: f32,
 }
 
 /// All that a frame shows.
@@ -452,6 +454,7 @@ struct Known {
     bounds: ([f32; 3], [f32; 3]),
     /// Made when it is asked for.
     flux: Option<Flux>,
+    faces: Option<Vec<f32>>,
 }
 
 impl Boxes {
@@ -467,6 +470,22 @@ impl Boxes {
             let corners = triangles.filter_map(|t| mesh.corners(*t));
             corners.for_each(|c| flux.add(c));
             flux
+        })
+    }
+
+    /// The heights of the faces of a mesh that look up or down in its own frame, up to three of them.
+    pub fn faces(&mut self, mesh: &CpuMesh) -> &[f32] {
+        self.known(mesh).faces.get_or_insert_with(|| {
+            let mut heights: Vec<f32> = Vec::new();
+            for &[_, _, z, _, _, up] in mesh.vertices.as_chunks::<6>().0 {
+                if up.abs() > 0.5 && !heights.contains(&z) {
+                    heights.push(z);
+                    if heights.len() == 3 {
+                        break;
+                    }
+                }
+            }
+            heights
         })
     }
 
@@ -486,6 +505,7 @@ impl Boxes {
                 _indices: Arc::downgrade(&mesh.indices),
                 bounds,
                 flux: None,
+                faces: None,
             }
         })
     }
@@ -765,6 +785,19 @@ pub(super) fn marked<'a>(frame: &Frame<'a>) -> Vec<Vec<Draw<'a>>> {
 /// What `scene.vert` reads for each copy of a mesh: eight texels.
 pub(super) type Row = [f32; 32];
 
+/// The transform in a row.
+pub(super) fn transform_of(row: &Row) -> [f32; 16] {
+    let m = row;
+    #[rustfmt::skip]
+    let transform = [
+        m[0], m[1], m[2], 0.0,
+        m[4], m[5], m[6], 0.0,
+        m[8], m[9], m[10], 0.0,
+        m[12], m[13], m[14], 1.0,
+    ];
+    transform
+}
+
 impl Draw<'_> {
     fn row(&self) -> Row {
         let m = &self.mesh.transform;
@@ -906,7 +939,7 @@ impl Batches {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::super::fixture::{self, cube, mesh};
     use super::super::instance::joined;
     use super::super::pointed::Pointed;
@@ -919,7 +952,10 @@ mod tests {
     use egui::Rect;
 
     /// What `show` gives to the painter, for a view that looks at all of its scene.
-    fn with_frame<T>(view: &mut Scene3dView, ask: impl FnOnce(&Frame<'_>) -> T) -> T {
+    pub(in crate::scene3d) fn with_frame<T>(
+        view: &mut Scene3dView,
+        ask: impl FnOnce(&Frame<'_>) -> T,
+    ) -> T {
         let data = Arc::clone(view.data());
         view.camera.fit(data.bounds);
         let net = view.net_overlay().cloned();
@@ -937,6 +973,7 @@ mod tests {
                 vp: view.view_proj(1.0),
                 at: view.camera.viewpoint(),
                 forward: view.camera.basis().1,
+                height: 1000.0,
             },
             selected: &BTreeSet::new(),
             filter: &filter,

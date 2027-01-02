@@ -6,6 +6,7 @@ use std::sync::{Arc, Mutex, OnceLock, Weak};
 
 use egui_glow::glow::{self, HasContext as _};
 
+use super::chunks::{Chunk, divided};
 use super::{BufferKey, CpuMesh};
 use crate::field::gpu::Surface as GpuSurface;
 use crate::glsl::{ContextId, filled};
@@ -71,6 +72,8 @@ pub(crate) fn free_orphans(gl: &Arc<glow::Context>) {
 pub(crate) struct Resident {
     context: ContextId,
     pub surface: GpuSurface,
+    /// The parts of a large mesh. None for one that is drawn whole.
+    pub(super) chunks: Vec<Chunk>,
     /// The index buffer of the triangles' edges and its length, made when first drawn. `None` when the
     /// driver has no room for it.
     lines: OnceLock<Option<(glow::Buffer, i32)>>,
@@ -105,7 +108,10 @@ impl Resident {
 
     /// Uploads a mesh, for every view of this context. `None` when the driver refuses it.
     pub fn new(gl: &glow::Context, context: &ContextId, mesh: &CpuMesh) -> Option<Arc<Self>> {
-        let (vertices, indices) = (&mesh.vertices, &mesh.indices);
+        let (vertices, own) = (&mesh.vertices, &mesh.indices);
+        // On the GPU alone: what names a triangle by its number has that of the mesh.
+        let (sorted, chunks) = divided(mesh).unwrap_or_default();
+        let indices = if chunks.is_empty() { own } else { &*sorted };
         let surface = GpuSurface::new(gl, mesh, vertices, 24, Some(indices), indices.len())?;
         // The normals, beside the positions.
         unsafe {
@@ -118,6 +124,7 @@ impl Resident {
         let made = Arc::new(Self {
             context: context.clone(),
             surface,
+            chunks,
             lines: OnceLock::new(),
         });
         made.shelve(BufferKey::of(mesh));
@@ -198,6 +205,7 @@ pub(super) mod tests {
                 count: 3,
                 size: bytes_of(mesh),
             },
+            chunks: Vec::new(),
             lines: OnceLock::from(Some((glow::NativeBuffer(id(n + 3)), 6))),
         });
         made.shelve(BufferKey::of(mesh));

@@ -14,7 +14,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, Weak};
 
 use ecad_draw::tess::{Mesh2, resolve_fill};
-use ecad_draw::{Item, Prim, Rgba, TextFont};
+use ecad_draw::{Bounds, Item, Prim, Pt, Rgba, TextFont};
 use egui::{Color32, Rect};
 
 use super::{Tint, c32};
@@ -45,14 +45,20 @@ struct GpuVertex {
 /// earcut tens of milliseconds each; the stencil fill costs nothing to prepare.
 const STENCIL_FILL_POINTS: usize = 256;
 
+/// Most indices of a run of plain triangles. With fewer a whole board takes more draw calls, and with more a
+/// part of it draws more that is out of view.
+const RUN: u32 = 3 * 2048;
+
 /// A range of the index buffer, drawn in order.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Run {
     /// Plain triangles: `(first index, index count)`.
     Tris(u32, u32),
-    /// An even-odd area: a fan per ring, counted in the stencil buffer, then a cover
-    /// quad painted where the count is odd.
-    Stencil { fan: (u32, u32), cover: (u32, u32) },
+    /// Triangles of the rings of an even-odd area, counted in the stencil buffer. They can be in any order, and those that
+    /// do not reach a pixel do not change its count.
+    Count(u32, u32),
+    /// The quad over the area that was counted, painted where the count is odd.
+    Cover(u32, u32),
 }
 
 /// A layer's triangles in world millimetres, ready for upload.
@@ -62,6 +68,8 @@ pub(super) struct GpuMesh {
     indices: Vec<u32>,
     /// The index buffer in drawing order.
     runs: Vec<Run>,
+    /// What each of them covers.
+    areas: Vec<Bounds>,
     /// Drawn into the offscreen target and composited as one coat.
     planar: bool,
     /// The nets with artwork in the mesh, ascending.
@@ -75,6 +83,7 @@ impl std::fmt::Debug for GpuMesh {
             .field("vertices", &self.vertices.len())
             .field("triangles", &(self.indices.len() / 3))
             .field("runs", &self.runs.len())
+            .field("areas", &self.areas.len())
             .field("planar", &self.planar)
             .field("nets", &self.nets.len())
             .finish()
@@ -97,58 +106,127 @@ impl GpuMesh {
             vertices: Vec::new(),
             indices: Vec::new(),
             runs: Vec::new(),
+            areas: Vec::new(),
             planar,
             nets: Vec::new(),
         }
     }
 
-    fn push(&mut self, mesh: &Mesh2, color: Color32, net: f32) {
+    /// Adds the triangles of one item and tells where they are.
+    fn push(&mut self, mesh: &Mesh2, color: Color32, net: f32) -> Part {
         let first = self.vertices.len() as u32;
         let color = color.to_array();
-        self.vertices.extend(
-            mesh.positions
-                .iter()
-                .map(|&pos| GpuVertex { pos, color, net }),
-        );
+        let vertex = |&pos| GpuVertex { pos, color, net };
+        self.vertices.extend(mesh.positions.iter().map(vertex));
         let start = self.indices.len() as u32;
         self.indices.extend(mesh.indices.iter().map(|i| first + i));
-        let added = self.indices.len() as u32 - start;
-        match self.runs.last_mut() {
-            Some(Run::Tris(_, count)) => *count += added,
-            _ => self.runs.push(Run::Tris(start, added)),
+        Part {
+            first: start,
+            count: self.indices.len() as u32 - start,
+            area: Bounds::of(mesh.positions.iter().copied()),
         }
     }
 
-    /// Adds an area as stencil fans and a cover quad (see [`Run::Stencil`]).
-    fn push_stencil(&mut self, rings: &[Vec<ecad_draw::Pt>], color: Color32, net: f32) {
+    /// Makes runs of items that follow each other in the index buffer and are of one ink. So their order does not show,
+    /// and those that are near each other come together: what is out of view can be left out then, also where
+    /// a file has its tracks in no order.
+    fn close(&mut self, parts: &mut Vec<Part>) {
+        let Some(start) = parts.first().map(|p| p.first) else {
+            return;
+        };
+        let end = self.indices.len() as u32;
+        if end - start > RUN {
+            let all = Bounds::around_all(parts.iter().map(|p| p.area));
+            parts.sort_by_cached_key(|p| morton(p.area.center(), &all));
+            let old = self.indices.split_off(start as usize);
+            for part in &mut *parts {
+                let from = (part.first - start) as usize;
+                part.first = self.indices.len() as u32;
+                let own = old.get(from..from + part.count as usize);
+                self.indices.extend_from_slice(own.unwrap_or_default());
+            }
+        }
+        let mut open: Option<Part> = None;
+        for part in parts.drain(..) {
+            match &mut open {
+                Some(run) if run.count + part.count <= RUN => {
+                    run.count += part.count;
+                    run.area.union(&part.area);
+                }
+                _ => {
+                    if let Some(run) = open.replace(part) {
+                        self.add_run(Run::Tris(run.first, run.count), run.area);
+                    }
+                }
+            }
+        }
+        if let Some(run) = open {
+            self.add_run(Run::Tris(run.first, run.count), run.area);
+        }
+    }
+
+    fn add_run(&mut self, run: Run, area: Bounds) {
+        self.runs.push(run);
+        self.areas.push(area);
+    }
+
+    /// The runs that reach into `view`, those of one kind that follow each other as one, and what they cover.
+    fn seen(&self, view: &Bounds) -> (Vec<Run>, Bounds) {
+        let (mut out, mut around) = (Vec::new(), Bounds::EMPTY);
+        let all = self.runs.iter().zip(&self.areas);
+        for (&run, area) in all.filter(|(_, area)| area.intersects(view)) {
+            around.union(area);
+            match (out.last_mut(), run) {
+                (Some(Run::Tris(first, count)), Run::Tris(next, more))
+                | (Some(Run::Count(first, count)), Run::Count(next, more))
+                    if *first + *count == next =>
+                {
+                    *count += more;
+                }
+                _ => out.push(run),
+            }
+        }
+        (out, around)
+    }
+
+    /// Adds an area to be counted in the stencil buffer, and its cover.
+    fn push_stencil(&mut self, rings: &[Vec<Pt>], color: Color32, net: f32) {
         let color = color.to_array();
-        let fan_start = self.indices.len() as u32;
-        let mut around = ecad_draw::Bounds::EMPTY;
+        let all = Bounds::of(rings.iter().flatten().copied());
+        // A few triangles are large, whatever they are near to. Apart from the others, they do not widen their runs.
+        let large = all.size().into_iter().fold(0.0, f32::max) / 16.0;
+        let mut triangles = Vec::new();
         for ring in rings.iter().filter(|r| r.len() >= 3) {
             let first = self.vertices.len() as u32;
-            for &pos in ring {
-                around.include(pos);
-                self.vertices.push(GpuVertex { pos, color, net });
-            }
-            for i in 1..ring.len() as u32 - 1 {
-                self.indices.extend([first, first + i, first + i + 1]);
-            }
+            let vertex = |&pos| GpuVertex { pos, color, net };
+            self.vertices.extend(ring.iter().map(vertex));
+            let at = |i: usize| ring.get(i).copied().unwrap_or_default();
+            triangles.extend(nested(ring.len()).map(|corners| {
+                let area = Bounds::of(corners.map(at));
+                let is_small = area.size().into_iter().all(|side| side < large);
+                let place = (is_small, morton(area.center(), &all));
+                (place, corners.map(|i| first + i as u32), area)
+            }));
         }
-        let fan = (fan_start, self.indices.len() as u32 - fan_start);
-        if fan.1 == 0 {
+        if triangles.is_empty() {
             return;
         }
+        triangles.sort_by_key(|(place, ..)| *place);
+        for part in triangles.chunk_by(|a, b| a.0.0 == b.0.0) {
+            for run in part.chunks(RUN as usize / 3) {
+                let first = self.indices.len() as u32;
+                self.indices.extend(run.iter().flat_map(|(_, t, _)| *t));
+                let area = Bounds::around_all(run.iter().map(|(.., area)| *area));
+                self.add_run(Run::Count(first, 3 * run.len() as u32), area);
+            }
+        }
         let first = self.vertices.len() as u32;
-        for pos in around.corners() {
+        for pos in all.corners() {
             self.vertices.push(GpuVertex { pos, color, net });
         }
-        let cover_start = self.indices.len() as u32;
-        self.indices
-            .extend([first, first + 1, first + 2, first, first + 2, first + 3]);
-        self.runs.push(Run::Stencil {
-            fan,
-            cover: (cover_start, 6),
-        });
+        let start = self.indices.len() as u32;
+        self.indices.extend([0, 1, 2, 0, 2, 3].map(|i| first + i));
+        self.add_run(Run::Cover(start, 6), all);
     }
 
     /// The items that `keep` accepts, each tessellated on its own in drawing
@@ -164,6 +242,8 @@ impl GpuMesh {
     ) -> Self {
         let mut out = Self::new(planar);
         let mut scratch = Mesh2::default();
+        // Items of one ink that no run has yet.
+        let (mut parts, mut ink) = (Vec::new(), None);
         for it in items {
             if !keep(it) || (it.clear && !planar) {
                 continue;
@@ -199,15 +279,20 @@ impl GpuMesh {
             if let Some(n) = it.net.filter(|_| !it.clear) {
                 out.nets.push(n);
             }
+            if stencil.is_some() || ink != Some(color) {
+                out.close(&mut parts);
+            }
+            ink = Some(color);
             match stencil {
                 Some(shapes) => {
                     for rings in &shapes {
                         out.push_stencil(rings, color, net);
                     }
                 }
-                None => out.push(&scratch, color, net),
+                None => parts.push(out.push(&scratch, color, net)),
             }
         }
+        out.close(&mut parts);
         out.nets.sort_unstable();
         out.nets.dedup();
         out
@@ -228,9 +313,44 @@ impl GpuMesh {
                 }),
         );
         out.indices.extend(mesh.indices.iter().map(|i| first + i));
-        out.runs.push(Run::Tris(0, out.indices.len() as u32));
+        let all = Run::Tris(0, out.indices.len() as u32);
+        out.add_run(all, Bounds::of(mesh.positions.iter().copied()));
         out
     }
+}
+
+/// Triangles over a ring of `n` points, of which an odd number cover each point inside and an even number each other one: every
+/// second point is cut off, and again from what is left. A fan from one point does that too, with triangles that all
+/// reach across the area. A pour with a hundred thousand points then fills the screen hundreds of times.
+fn nested(n: usize) -> impl Iterator<Item = [usize; 3]> {
+    let last = n.saturating_sub(1);
+    let steps = std::iter::successors(Some(1), |step| Some(step * 2));
+    steps
+        .take_while(move |step| *step < last)
+        .flat_map(move |step| {
+            let starts = (0..last - step).step_by(2 * step);
+            starts.map(move |i| [i, i + step, (i + 2 * step).min(last)])
+        })
+}
+
+/// The triangles of one or more items, by their place in the index buffer.
+struct Part {
+    first: u32,
+    count: u32,
+    area: Bounds,
+}
+
+/// The place of a point along a line that stays near what it has passed (Z-order), on a grid of 256 by 256.
+fn morton(at: Pt, all: &Bounds) -> u32 {
+    let size = all.size();
+    let cell = |k: usize| {
+        // A point that is not finite goes to the first one.
+        let part = (at[k] - all.min[k]) / size[k].max(f32::MIN_POSITIVE);
+        u32::from((part * 255.0) as u8)
+    };
+    (0..8).fold(0, |line, bit| {
+        line | (cell(0) >> bit & 1) << (2 * bit) | (cell(1) >> bit & 1) << (2 * bit + 1)
+    })
 }
 
 fn net_of(it: &Item) -> f32 {
@@ -318,24 +438,87 @@ impl Draw {
         }
     }
 
-    /// The paint callback that draws this mesh over `rect`.
-    pub(super) fn shape(self, rect: Rect) -> egui::Shape {
-        let cb = egui_glow::CallbackFn::new(move |info, painter| {
-            if let Ok(mut contexts) = SHARED.lock()
-                && !of_context(&mut contexts, &ContextId::of(painter.gl())).paint(
-                    painter.gl(),
-                    &info,
-                    &self,
-                )
-            {
-                self.failed.store(true, Ordering::Relaxed);
-            }
-        });
-        egui::Shape::Callback(egui::PaintCallback {
-            rect,
-            callback: Arc::new(cb),
-        })
+    /// What is in view, in millimetres.
+    fn view(&self) -> Bounds {
+        let reach = |k: usize| 1.0 / self.scale[k].abs();
+        let corner = |sign: f32| [0, 1].map(|k| self.center[k] + sign * reach(k));
+        Bounds::of([corner(-1.0), corner(1.0)])
     }
+
+    /// All that decides what it looks like.
+    fn key(&self) -> DrawKey {
+        DrawKey {
+            mesh: self.mesh.id,
+            only: self.only.as_ref().map(|mask| mask.id),
+            place: [self.center, self.scale].map(|v| v.map(f32::to_bits)),
+            tint: self.tint,
+        }
+    }
+}
+
+/// What tells one [`Draw`] from another.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct DrawKey {
+    mesh: u64,
+    only: Option<u64>,
+    place: [[u32; 2]; 2],
+    tint: Tint,
+}
+
+/// What a view draws: something of egui, or a layer on the GPU.
+pub(super) enum Art {
+    Egui(egui::Shape),
+    Layer(Draw),
+}
+
+impl From<egui::Shape> for Art {
+    fn from(shape: egui::Shape) -> Self {
+        Self::Egui(shape)
+    }
+}
+
+/// The same as shapes of egui over `rect`. Layers that follow each other are one paint callback, which keeps the
+/// picture of them all.
+pub(super) fn shapes(art: Vec<Art>, rect: Rect) -> Vec<egui::Shape> {
+    let (mut out, mut group, mut groups) = (Vec::new(), Vec::new(), 0);
+    let mut close = |group: &mut Vec<Draw>, out: &mut Vec<egui::Shape>| {
+        if !group.is_empty() {
+            out.push(callback(std::mem::take(group), groups, rect));
+            groups += 1;
+        }
+    };
+    for art in art {
+        match art {
+            Art::Layer(draw) => group.push(draw),
+            Art::Egui(shape) => {
+                close(&mut group, &mut out);
+                out.push(shape);
+            }
+        }
+    }
+    close(&mut group, &mut out);
+    out
+}
+
+/// The paint callback that draws these layers of one view over `rect`. `place` tells it from the others of the view.
+fn callback(draws: Vec<Draw>, place: usize, rect: Rect) -> egui::Shape {
+    let cb = egui_glow::CallbackFn::new(move |info, painter| {
+        if let Ok(mut contexts) = SHARED.lock()
+            && !of_context(&mut contexts, &ContextId::of(painter.gl())).paint(
+                painter.gl(),
+                &info.viewport_in_pixels(),
+                &draws,
+                place,
+            )
+            && let Some(draw) = draws.first()
+        {
+            draw.failed.store(true, Ordering::Relaxed);
+        }
+    });
+    egui::Shape::Callback(egui::PaintCallback {
+        rect,
+        callback: Arc::new(cb),
+    })
 }
 
 /// GL resources shared by the 2D views of each context. Buffers live as long as the mesh
@@ -413,12 +596,17 @@ fn target_for<'a, T>(
 mod gl {
     //! OpenGL calls. glow's calls are `unsafe` because they talk to the driver directly.
 
-    use super::{Draw, GpuMesh, GpuVertex, HashMap, NetMask, Run, SharedTarget, Weak, target_for};
+    use super::{
+        AtomicBool, Draw, DrawKey, GpuMesh, GpuVertex, HashMap, NetMask, Run, SharedTarget, Tint,
+        Weak, target_for,
+    };
+    use egui::epaint::ViewportInPixels;
     use egui_glow::glow::{self, HasContext as _};
     use std::collections::hash_map::Entry;
     use std::sync::Arc;
 
     use crate::glsl::{Once, Program, filled, texel_texture, uniforms};
+    use crate::offscreen::{COMPOSITE_VS, Kept, Step, Target, host_framebuffer};
 
     const INK_VS: &str = r"
 in vec2 a_pos;
@@ -462,16 +650,6 @@ void main() {
 }
 ";
 
-    const COMPOSITE_VS: &str = r"
-out vec2 v_uv;
-void main() {
-    // One triangle covering the viewport.
-    vec2 p = vec2(float((gl_VertexID << 1) & 2), float(gl_VertexID & 2));
-    v_uv = p;
-    gl_Position = vec4(p * 2.0 - 1.0, 0.0, 1.0);
-}
-";
-
     const COMPOSITE_FS: &str = r"
 in vec2 v_uv;
 uniform sampler2D u_layer;
@@ -486,7 +664,6 @@ void main() {
         vao: glow::VertexArray,
         vbo: glow::Buffer,
         ebo: glow::Buffer,
-        count: i32,
     }
 
     uniforms!(InkUniforms {
@@ -499,23 +676,18 @@ void main() {
         alpha,
         dim,
     });
-    uniforms!(CompositeUniforms { alpha, dim, layer });
+    uniforms!(CompositeUniforms {
+        alpha,
+        dim,
+        layer,
+        area
+    });
 
     struct Programs {
         ink: Program<InkUniforms>,
         composite: Program<CompositeUniforms>,
         /// An empty vertex array for the attribute-less composite triangle.
         empty: glow::VertexArray,
-    }
-
-    /// The offscreen target of a coat: a colour buffer with a stencil, multisampled where
-    /// the driver allows, resolved into a texture.
-    struct Target {
-        /// Where the coat is drawn: the multisampled framebuffer, or `resolve` itself.
-        draw: glow::Framebuffer,
-        renderbuffers: Vec<glow::Renderbuffer>,
-        resolve: glow::Framebuffer,
-        texture: glow::Texture,
     }
 
     /// The table of a [`NetMask`] on the GPU.
@@ -533,143 +705,35 @@ void main() {
         buffers: HashMap<u64, Uploaded>,
         targets: Vec<SharedTarget<Target>>,
         nets: Option<Nets>,
+        groups: Vec<Group>,
+    }
+
+    /// Layers of a view that follow each other.
+    struct Group {
+        /// The failure flag that the draws of the view share.
+        view: Weak<AtomicBool>,
+        place: usize,
+        kept: Kept<((i32, i32), Vec<DrawKey>)>,
+    }
+
+    /// Fewer layers than this are drawn as fast as their picture.
+    const WORTH_KEEPING: usize = 3;
+
+    /// Where layers are drawn.
+    #[derive(Clone, Copy)]
+    struct Canvas {
+        /// The framebuffer, `None` for that of the window.
+        into: Option<glow::Framebuffer>,
+        /// Where in it, from the lower left corner.
+        corner: (i32, i32),
+        size: (i32, i32),
+        /// Whether egui bounds what is drawn.
+        has_scissor: bool,
     }
 
     // SAFETY: raw GL handles are plain integers or JS objects owned by the one GL context; they are
     // only touched from paint callbacks, on the thread that owns the context.
     unsafe impl Send for Gpu2d {}
-
-    /// A renderbuffer of `format` with `samples` (0 for none).
-    unsafe fn renderbuffer(
-        gl: &glow::Context,
-        samples: i32,
-        format: u32,
-        size: (i32, i32),
-    ) -> Option<glow::Renderbuffer> {
-        unsafe {
-            let rb = gl.create_renderbuffer().ok()?;
-            gl.bind_renderbuffer(glow::RENDERBUFFER, Some(rb));
-            if samples > 1 {
-                gl.renderbuffer_storage_multisample(
-                    glow::RENDERBUFFER,
-                    samples,
-                    format,
-                    size.0,
-                    size.1,
-                );
-            } else {
-                gl.renderbuffer_storage(glow::RENDERBUFFER, format, size.0, size.1);
-            }
-            gl.bind_renderbuffer(glow::RENDERBUFFER, None);
-            Some(rb)
-        }
-    }
-
-    unsafe fn delete_target(gl: &glow::Context, t: &Target) {
-        unsafe {
-            if t.draw != t.resolve {
-                gl.delete_framebuffer(t.draw);
-            }
-            for &rb in &t.renderbuffers {
-                gl.delete_renderbuffer(rb);
-            }
-            gl.delete_framebuffer(t.resolve);
-            gl.delete_texture(t.texture);
-        }
-    }
-
-    /// Makes the target of a coat and leaves one of its framebuffers bound. `None`, with nothing left
-    /// behind, when the driver refuses it.
-    unsafe fn make_target(gl: &glow::Context, size: (i32, i32)) -> Option<Target> {
-        unsafe {
-            let texture = texel_texture(gl)?;
-            gl.tex_image_2d(
-                glow::TEXTURE_2D,
-                0,
-                glow::RGBA8 as i32,
-                size.0,
-                size.1,
-                0,
-                glow::RGBA,
-                glow::UNSIGNED_BYTE,
-                glow::PixelUnpackData::Slice(None),
-            );
-            gl.bind_texture(glow::TEXTURE_2D, None);
-            let Ok(resolve) = gl.create_framebuffer() else {
-                gl.delete_texture(texture);
-                return None;
-            };
-            gl.bind_framebuffer(glow::FRAMEBUFFER, Some(resolve));
-            gl.framebuffer_texture_2d(
-                glow::FRAMEBUFFER,
-                glow::COLOR_ATTACHMENT0,
-                glow::TEXTURE_2D,
-                Some(texture),
-                0,
-            );
-            // Coats are anti-aliased like the rest of the scene: four samples where the
-            // driver offers them, else one sample with a stencil on the texture itself.
-            let samples = gl.get_parameter_i32(glow::MAX_SAMPLES).clamp(0, 4);
-            if samples > 1
-                && let Ok(fb) = gl.create_framebuffer()
-            {
-                let color = renderbuffer(gl, samples, glow::RGBA8, size);
-                let stencil = renderbuffer(gl, samples, glow::DEPTH24_STENCIL8, size);
-                gl.bind_framebuffer(glow::FRAMEBUFFER, Some(fb));
-                if let (Some(c), Some(st)) = (color, stencil) {
-                    gl.framebuffer_renderbuffer(
-                        glow::FRAMEBUFFER,
-                        glow::COLOR_ATTACHMENT0,
-                        glow::RENDERBUFFER,
-                        Some(c),
-                    );
-                    gl.framebuffer_renderbuffer(
-                        glow::FRAMEBUFFER,
-                        glow::DEPTH_STENCIL_ATTACHMENT,
-                        glow::RENDERBUFFER,
-                        Some(st),
-                    );
-                    if gl.check_framebuffer_status(glow::FRAMEBUFFER) == glow::FRAMEBUFFER_COMPLETE
-                    {
-                        return Some(Target {
-                            draw: fb,
-                            renderbuffers: vec![c, st],
-                            resolve,
-                            texture,
-                        });
-                    }
-                }
-                gl.delete_framebuffer(fb);
-                for rb in [color, stencil].into_iter().flatten() {
-                    gl.delete_renderbuffer(rb);
-                }
-            }
-            let stencil = renderbuffer(gl, 0, glow::DEPTH24_STENCIL8, size);
-            gl.bind_framebuffer(glow::FRAMEBUFFER, Some(resolve));
-            if let Some(st) = stencil {
-                gl.framebuffer_renderbuffer(
-                    glow::FRAMEBUFFER,
-                    glow::DEPTH_STENCIL_ATTACHMENT,
-                    glow::RENDERBUFFER,
-                    Some(st),
-                );
-            }
-            let complete = stencil.is_some()
-                && gl.check_framebuffer_status(glow::FRAMEBUFFER) == glow::FRAMEBUFFER_COMPLETE;
-            let target = Target {
-                draw: resolve,
-                renderbuffers: stencil.into_iter().collect(),
-                resolve,
-                texture,
-            };
-            if !complete {
-                log::warn!("2D: no offscreen target of {} x {} pixels", size.0, size.1);
-                delete_target(gl, &target);
-                return None;
-            }
-            Some(target)
-        }
-    }
 
     impl Programs {
         fn new(gl: &glow::Context) -> Option<Self> {
@@ -699,6 +763,33 @@ void main() {
                     }
                     None
                 }
+            }
+        }
+    }
+
+    impl Programs {
+        /// Draws a part of a picture over the same part of the viewport.
+        fn composite(
+            &self,
+            gl: &glow::Context,
+            picture: glow::Texture,
+            tint: Tint,
+            area: [f32; 4],
+        ) {
+            let (alpha, dim) = tint_uniforms(tint);
+            let Program { handle, at } = &self.composite;
+            unsafe {
+                gl.use_program(Some(*handle));
+                gl.uniform_1_f32(at.alpha.as_ref(), alpha);
+                gl.uniform_4_f32_slice(at.dim.as_ref(), &dim);
+                gl.uniform_4_f32_slice(at.area.as_ref(), &area);
+                gl.uniform_1_i32(at.layer.as_ref(), 0);
+                gl.active_texture(glow::TEXTURE0);
+                gl.bind_texture(glow::TEXTURE_2D, Some(picture));
+                gl.bind_vertex_array(Some(self.empty));
+                gl.draw_arrays(glow::TRIANGLE_STRIP, 0, 4);
+                gl.bind_vertex_array(None);
+                gl.bind_texture(glow::TEXTURE_2D, None);
             }
         }
     }
@@ -737,7 +828,6 @@ void main() {
                     vao,
                     vbo,
                     ebo,
-                    count: mesh.indices.len() as i32,
                 })
             }
         }
@@ -784,14 +874,21 @@ void main() {
             self.targets.retain(|t| {
                 let keep = !idle && t.users.iter().any(|u| u.strong_count() != 0);
                 if !keep {
-                    unsafe { delete_target(gl, &t.value) };
+                    t.value.free(gl);
                 }
                 keep
             });
         }
 
-        /// Frees the buffers of meshes that no longer exist.
+        /// Frees the buffers of meshes and the pictures of views that no longer exist.
         fn sweep(&mut self, gl: &glow::Context) {
+            self.groups.retain_mut(|group| {
+                let is_used = group.view.strong_count() > 0;
+                if !is_used && let Some(picture) = group.kept.take_picture() {
+                    unsafe { gl.delete_texture(picture) };
+                }
+                is_used
+            });
             self.buffers.retain(|_, up| {
                 if up.mesh.strong_count() > 0 {
                     return true;
@@ -810,12 +907,12 @@ void main() {
             buffers: &mut HashMap<u64, Uploaded>,
             gl: &glow::Context,
             mesh: &Arc<GpuMesh>,
-        ) -> Option<(glow::VertexArray, i32)> {
+        ) -> Option<glow::VertexArray> {
             let up = match buffers.entry(mesh.id) {
                 Entry::Occupied(known) => known.into_mut(),
                 Entry::Vacant(place) => place.insert(Uploaded::new(gl, mesh)?),
             };
-            Some((up.vao, up.count))
+            Some(up.vao)
         }
 
         /// The table of `mask`, in place of the one before.
@@ -833,24 +930,89 @@ void main() {
             nets.as_ref()
         }
 
-        /// Draws `draw`; `false` when this context refuses the layer shaders or another
-        /// object the drawing needs (nothing is drawn then).
+        /// Draws the layers, of which there is one or more; `false` when this context refuses the layer shaders or
+        /// another object the drawing needs. `place` tells them from other ones of the view.
         pub(super) fn paint(
             &mut self,
             gl: &Arc<glow::Context>,
-            info: &egui::PaintCallbackInfo,
-            draw: &Draw,
+            viewport: &ViewportInPixels,
+            draws: &[Draw],
+            place: usize,
         ) -> bool {
-            if draw.mesh.is_empty() {
-                return true;
-            }
             self.sweep(gl);
             crate::scene3d::free_orphans(gl);
+            let size = (viewport.width_px.max(1), viewport.height_px.max(1));
+            let host = Canvas {
+                into: host_framebuffer(gl),
+                corner: (viewport.left_px, viewport.from_bottom_px),
+                size,
+                has_scissor: true,
+            };
+            let all = |gpu: &mut Self, canvas| draws.iter().all(|d| gpu.layer(gl, canvas, d));
+            let Some(view) = draws.first().map(|d| Arc::downgrade(&d.failed)) else {
+                return true;
+            };
+            if draws.len() < WORTH_KEEPING {
+                return all(self, host);
+            }
+            let is_it = |g: &Group| g.place == place && g.view.ptr_eq(&view);
+            let at = self.groups.iter().position(is_it);
+            let mut group = at.map_or_else(
+                || Group {
+                    view: view.clone(),
+                    place,
+                    kept: Kept::default(),
+                },
+                |at| self.groups.swap_remove(at),
+            );
+            let key = (size, draws.iter().map(Draw::key).collect());
+            let old = |picture| unsafe { gl.delete_texture(picture) };
+            let is_drawn = match group.kept.step(key, old) {
+                Step::Draw => all(self, host),
+                Step::Keep => {
+                    let mut is_drawn = true;
+                    let is_kept = group.kept.keep(gl, viewport, |into| {
+                        let canvas = Canvas {
+                            into: Some(into),
+                            corner: (0, 0),
+                            size,
+                            has_scissor: false,
+                        };
+                        is_drawn = all(self, canvas);
+                    });
+                    if is_kept {
+                        is_drawn && self.show(gl, &group)
+                    } else {
+                        all(self, host)
+                    }
+                }
+                Step::Show => self.show(gl, &group),
+            };
+            self.groups.push(group);
+            is_drawn
+        }
+
+        /// Draws the picture of layers.
+        fn show(&self, gl: &glow::Context, group: &Group) -> bool {
+            let (Some(programs), Some(picture)) = (self.programs.get(), group.kept.picture())
+            else {
+                return false;
+            };
+            programs.composite(gl, picture, Tint::from(1.0), [0.0, 0.0, 1.0, 1.0]);
+            true
+        }
+
+        /// Draws one layer.
+        fn layer(&mut self, gl: &Arc<glow::Context>, canvas: Canvas, draw: &Draw) -> bool {
+            let (runs, around) = draw.mesh.seen(&draw.view());
+            if runs.is_empty() {
+                return true;
+            }
             let Some(programs) = self.programs.get_or(|| Programs::new(gl)) else {
                 return false;
             };
-            let (ink, composite) = (&programs.ink, &programs.composite);
-            let Some((vao, count)) = Self::upload(&mut self.buffers, gl, &draw.mesh) else {
+            let ink = &programs.ink;
+            let Some(vao) = Self::upload(&mut self.buffers, gl, &draw.mesh) else {
                 return false;
             };
             let nets = match &draw.only {
@@ -860,8 +1022,8 @@ void main() {
                 },
                 None => None,
             };
-            let (alpha, dim) = tint_uniforms(draw.tint);
-            let identity = (1.0, [0.0, 0.0, 0.0, 1.0]);
+            let is_coat = draw.mesh.planar;
+            let (alpha, dim) = tint_uniforms(if is_coat { Tint::from(1.0) } else { draw.tint });
             unsafe {
                 gl.use_program(Some(ink.handle));
                 let at = &ink.at;
@@ -875,101 +1037,88 @@ void main() {
                     gl.uniform_1_i32(at.nets_width.as_ref(), nets.width);
                     gl.uniform_1_i32(at.nets_len.as_ref(), nets.len);
                 }
-                let (a, d) = if draw.mesh.planar {
-                    identity
-                } else {
-                    (alpha, dim)
-                };
-                gl.uniform_1_f32(at.alpha.as_ref(), a);
-                gl.uniform_4_f32_slice(at.dim.as_ref(), &d);
+                gl.uniform_1_f32(at.alpha.as_ref(), alpha);
+                gl.uniform_4_f32_slice(at.dim.as_ref(), &dim);
 
-                if !draw.mesh.planar {
+                if !is_coat {
                     // Straight onto the screen, blended like egui's own meshes.
                     gl.bind_vertex_array(Some(vao));
-                    gl.draw_elements(glow::TRIANGLES, count, glow::UNSIGNED_INT, 0);
+                    draw_runs(gl, &runs);
                     gl.bind_vertex_array(None);
                     return true;
                 }
 
-                let vp = info.viewport_in_pixels();
-                let size = (vp.width_px.max(1), vp.height_px.max(1));
-                let into = host_framebuffer(gl);
+                // Coats are anti-aliased like the rest of the scene: four samples where the driver offers them.
+                let (size, into) = (canvas.size, canvas.into);
                 let target = target_for(
                     &mut self.targets,
                     &draw.failed,
                     size,
-                    || make_target(gl, size),
-                    |t| delete_target(gl, t),
+                    || Target::new(gl, size, 4),
+                    |t| t.free(gl),
                 );
-                let Some(t) = target else {
+                let Some(target) = target else {
                     gl.bind_framebuffer(glow::FRAMEBUFFER, into);
                     return false;
                 };
-                let (draw_fb, resolve, texture) = (t.draw, t.resolve, t.texture);
+                // Nothing of it is beside these pixels, so the rest of the target stays as it is.
+                let [from, to] = pixels(draw, &around, size);
                 // Draw the coat: last ink wins, clear items write transparency.
-                gl.bind_framebuffer(glow::FRAMEBUFFER, Some(draw_fb));
+                gl.bind_framebuffer(glow::FRAMEBUFFER, Some(target.draw));
                 gl.viewport(0, 0, size.0, size.1);
-                gl.disable(glow::SCISSOR_TEST);
+                let egui_scissor = scissor(gl);
+                gl.enable(glow::SCISSOR_TEST);
+                gl.scissor(from.0, from.1, to.0 - from.0, to.1 - from.1);
                 gl.disable(glow::BLEND);
                 gl.clear_color(0.0, 0.0, 0.0, 0.0);
                 gl.stencil_mask(0xff);
                 gl.clear_stencil(0);
                 gl.clear(glow::COLOR_BUFFER_BIT | glow::STENCIL_BUFFER_BIT);
-                gl.use_program(Some(ink.handle));
                 gl.bind_vertex_array(Some(vao));
-                draw_runs(gl, &draw.mesh.runs);
+                draw_runs(gl, &runs);
                 gl.bind_vertex_array(None);
-                if draw_fb != resolve {
-                    gl.bind_framebuffer(glow::READ_FRAMEBUFFER, Some(draw_fb));
-                    gl.bind_framebuffer(glow::DRAW_FRAMEBUFFER, Some(resolve));
-                    gl.blit_framebuffer(
-                        0,
-                        0,
-                        size.0,
-                        size.1,
-                        0,
-                        0,
-                        size.0,
-                        size.1,
-                        glow::COLOR_BUFFER_BIT,
-                        glow::NEAREST,
-                    );
-                }
-                // Composite it once, faded, over what egui has drawn so far.
+                target.finish(gl, [from, to]);
+                // Composite it once, faded, over what was drawn so far.
                 gl.bind_framebuffer(glow::FRAMEBUFFER, into);
-                gl.viewport(vp.left_px, vp.from_bottom_px, vp.width_px, vp.height_px);
-                gl.enable(glow::SCISSOR_TEST);
+                gl.viewport(canvas.corner.0, canvas.corner.1, size.0, size.1);
+                let [x, y, width, height] = egui_scissor;
+                gl.scissor(x, y, width, height);
+                if !canvas.has_scissor {
+                    gl.disable(glow::SCISSOR_TEST);
+                }
                 gl.enable(glow::BLEND);
-                gl.use_program(Some(composite.handle));
-                let at = &composite.at;
-                gl.uniform_1_f32(at.alpha.as_ref(), alpha);
-                gl.uniform_4_f32_slice(at.dim.as_ref(), &dim);
-                gl.uniform_1_i32(at.layer.as_ref(), 0);
-                gl.active_texture(glow::TEXTURE0);
-                gl.bind_texture(glow::TEXTURE_2D, Some(texture));
-                gl.bind_vertex_array(Some(programs.empty));
-                gl.draw_arrays(glow::TRIANGLES, 0, 3);
-                gl.bind_vertex_array(None);
-                gl.bind_texture(glow::TEXTURE_2D, None);
+                let part =
+                    |(x, y): (i32, i32)| [x as f32 / size.0 as f32, y as f32 / size.1 as f32];
+                let ([left, low], [right, high]) = (part(from), part(to));
+                programs.composite(gl, target.texture, draw.tint, [left, low, right, high]);
             }
             true
         }
     }
 
-    /// The framebuffer egui is painted into: the window's, or that of a host that draws egui onto a texture.
-    #[cfg(not(target_arch = "wasm32"))]
-    unsafe fn host_framebuffer(gl: &glow::Context) -> Option<glow::Framebuffer> {
-        // SAFETY: a query without side effects on the current context.
-        unsafe { gl.get_parameter_framebuffer(glow::DRAW_FRAMEBUFFER_BINDING) }
+    /// The pixels of a picture of this size that what covers `around` can reach, as two corners of a box.
+    fn pixels(draw: &Draw, around: &super::Bounds, size: (i32, i32)) -> [(i32, i32); 2] {
+        let along = |k: usize, size: i32| {
+            let at = |world: f32| {
+                let inside = (world - draw.center[k]) * draw.scale[k];
+                (inside * 0.5 + 0.5) * size as f32
+            };
+            let (a, b) = (at(around.min[k]), at(around.max[k]));
+            // A pixel more on each side for rounding.
+            let (low, high) = (a.min(b).floor() - 1.0, a.max(b).ceil() + 1.0);
+            ((low as i32).clamp(0, size), (high as i32).clamp(0, size))
+        };
+        let (x, y) = (along(0, size.0), along(1, size.1));
+        [(x.0, y.0), (x.1, y.1)]
     }
 
-    /// The canvas. Glow panics when it is asked on the web while no other framebuffer is bound.
-    #[cfg(target_arch = "wasm32")]
-    unsafe fn host_framebuffer(_: &glow::Context) -> Option<glow::Framebuffer> {
-        None
+    fn scissor(gl: &glow::Context) -> [i32; 4] {
+        let mut place = [0; 4];
+        unsafe { gl.get_parameter_i32_slice(glow::SCISSOR_BOX, &mut place) };
+        place
     }
 
-    /// Draws a coat's runs in order. Stencil areas count their fans' coverage (even-odd),
+    /// Draws a coat's runs in order. Stencil areas count what covers each pixel (even-odd),
     /// then paint the cover where it is odd and reset the count for the next area.
     unsafe fn draw_runs(gl: &glow::Context, runs: &[Run]) {
         let draw = |(first, count): (u32, u32)| unsafe {
@@ -984,16 +1133,20 @@ void main() {
             for run in runs {
                 match *run {
                     Run::Tris(first, count) => draw((first, count)),
-                    Run::Stencil { fan, cover } => {
+                    Run::Count(first, count) => {
                         gl.enable(glow::STENCIL_TEST);
                         gl.color_mask(false, false, false, false);
                         gl.stencil_func(glow::ALWAYS, 0, 0xff);
                         gl.stencil_op(glow::KEEP, glow::KEEP, glow::INVERT);
-                        draw(fan);
+                        draw((first, count));
                         gl.color_mask(true, true, true, true);
+                        gl.disable(glow::STENCIL_TEST);
+                    }
+                    Run::Cover(first, count) => {
+                        gl.enable(glow::STENCIL_TEST);
                         gl.stencil_func(glow::NOTEQUAL, 0, 0xff);
                         gl.stencil_op(glow::ZERO, glow::ZERO, glow::ZERO);
-                        draw(cover);
+                        draw((first, count));
                         gl.disable(glow::STENCIL_TEST);
                     }
                 }
@@ -1001,7 +1154,7 @@ void main() {
         }
     }
 
-    fn tint_uniforms(t: super::Tint) -> (f32, [f32; 4]) {
+    fn tint_uniforms(t: Tint) -> (f32, [f32; 4]) {
         let dim = match t.dim {
             Some((bg, keep)) => {
                 let [r, g, b, _] = bg.to_array();
@@ -1023,7 +1176,7 @@ mod tests {
     use super::*;
     use ecad_draw::{DrawLayer, LayerKind};
 
-    fn square(x: f32, n: usize) -> Vec<ecad_draw::Pt> {
+    fn square(x: f32, n: usize) -> Vec<Pt> {
         // `n` points around a 1 mm square at `x`.
         (0..n)
             .map(|i| {
@@ -1031,6 +1184,112 @@ mod tests {
                 [x + 0.5 * t.cos(), 0.5 * t.sin()]
             })
             .collect()
+    }
+
+    /// The corners of the triangles that the stencil counts.
+    fn counted_triangles(mesh: &GpuMesh) -> Vec<[Pt; 3]> {
+        let runs = mesh.runs.iter().filter_map(|run| match *run {
+            Run::Count(first, count) => Some(first as usize..(first + count) as usize),
+            Run::Tris(..) | Run::Cover(..) => None,
+        });
+        let triangles = runs.flat_map(|run| mesh.indices[run].as_chunks::<3>().0);
+        triangles
+            .map(|t| t.map(|i| mesh.vertices[i as usize].pos))
+            .collect()
+    }
+
+    fn area([a, b, c]: [Pt; 3]) -> f32 {
+        ((b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0])).abs() / 2.0
+    }
+
+    /// PV-V2D-4.10: KiCad joins the holes of a pour to its outline, which gives one ring with very many points.
+    #[test]
+    fn a_pour_with_many_holes_is_filled_without_covering_the_view_many_times() {
+        // A comb: a square of 100 mm with a slit for each hole.
+        let mut ring = vec![[100.0, 0.0], [100.0, 100.0], [0.0, 100.0], [0.0, 0.0]];
+        for i in 0..2000 {
+            let x = 0.05 * i as f32;
+            ring.extend([
+                [x + 0.01, 0.0],
+                [x + 0.01, 90.0],
+                [x + 0.02, 90.0],
+                [x + 0.02, 0.0],
+            ]);
+        }
+        let mut layer = DrawLayer::new("c", "c", LayerKind::Copper, Rgba([200, 0, 0, 255]), true);
+        layer.items.push(Item::new(Prim::Fill {
+            rings: vec![ring.clone()],
+        }));
+        let mesh = GpuMesh::layer(&layer.items, layer.color, true, |_| true);
+        let triangles = counted_triangles(&mesh);
+        assert_eq!(triangles.len(), ring.len() - 2);
+        let drawn = triangles.into_iter().map(area).sum::<f32>() / 10_000.0;
+        let fan: f32 = ring
+            .windows(2)
+            .map(|w| area([ring[0], w[0], w[1]]))
+            .sum::<f32>()
+            / 10_000.0;
+        assert!(drawn < 15.0 && fan > 500.0, "{drawn} times, {fan} as a fan");
+    }
+
+    /// PV-V2D-4.10
+    #[test]
+    fn only_what_reaches_into_the_view_is_drawn() {
+        let mut layer = DrawLayer::new("c", "c", LayerKind::Copper, Rgba([200, 0, 0, 128]), true);
+        // Tracks in no order over 100 by 100 mm, and a pour.
+        for i in 0..10_000 {
+            let i = i * 7919 % 10_000;
+            let at =
+                |k: usize| [0.0, 0.5].map(|d| (if k == 0 { i % 100 } else { i / 100 }) as f32 + d);
+            let ([x, right], [y, top]) = (at(0), at(1));
+            let ring = vec![[x, y], [right, y], [right, top], [x, top]];
+            layer
+                .items
+                .push(Item::new(Prim::Fill { rings: vec![ring] }));
+        }
+        let pour = square(0.0, 20_000)
+            .iter()
+            .map(|p| p.map(|v| 50.0 * v + 50.0))
+            .collect();
+        layer
+            .items
+            .push(Item::new(Prim::Fill { rings: vec![pour] }));
+        let mesh = GpuMesh::layer(&layer.items, layer.color, true, |_| true);
+        let size = |runs: &[Run]| -> u32 {
+            let counts = runs.iter().map(|run| match *run {
+                Run::Tris(_, n) | Run::Count(_, n) | Run::Cover(_, n) => n,
+            });
+            counts.sum()
+        };
+        let all = mesh.seen(&Bounds::of([[-10.0; 2], [200.0; 2]])).0;
+        assert_eq!(size(&all), mesh.indices.len() as u32);
+        assert!(all.len() < 6, "{} draw calls", all.len());
+        let view = Bounds::of([[20.0, 70.0], [25.0, 75.0]]);
+        let (near, around) = mesh.seen(&view);
+        assert!(
+            size(&near) * 4 < size(&all),
+            "{} of {}",
+            size(&near),
+            size(&all)
+        );
+        assert!(around.contains([22.0, 72.0]));
+        // What is left out does not reach into the view.
+        let drawn = |i: u32| {
+            near.iter().any(|run| match *run {
+                Run::Tris(first, n) | Run::Count(first, n) | Run::Cover(first, n) => {
+                    (first..first + n).contains(&i)
+                }
+            })
+        };
+        for (i, triangle) in mesh.indices.as_chunks::<3>().0.iter().enumerate() {
+            let corners = triangle.map(|i| mesh.vertices[i as usize].pos);
+            assert!(
+                drawn(3 * i as u32) || !Bounds::of(corners).intersects(&view),
+                "{corners:?}"
+            );
+        }
+        let beside = mesh.seen(&Bounds::of([[500.0; 2], [501.0; 2]]));
+        assert_eq!(beside.0, []);
     }
 
     #[test]
@@ -1055,15 +1314,23 @@ mod tests {
         let m = GpuMesh::layer(&l.items, l.color, true, |_| true);
         assert!(m.planar);
         assert_eq!(m.nets, vec![3, 7]);
+        let (counted, rest): (Vec<Run>, Vec<Run>) =
+            (m.runs.iter()).partition(|run| matches!(run, Run::Count(..)));
         assert!(matches!(
-            m.runs.as_slice(),
-            [Run::Tris(..), Run::Stencil { .. }, Run::Tris(..)]
+            rest.as_slice(),
+            [
+                Run::Tris(..),
+                Run::Cover(_, 6),
+                Run::Tris(..),
+                Run::Tris(..)
+            ]
         ));
-        let Run::Stencil { fan, cover } = m.runs[1] else {
-            unreachable!()
-        };
-        assert_eq!(fan.1 as usize, 3 * (STENCIL_FILL_POINTS - 2));
-        assert_eq!(cover.1, 6);
+        assert!(m.runs[1..=counted.len()] == counted, "before their cover");
+        assert_eq!(
+            counted_triangles(&m).len(),
+            STENCIL_FILL_POINTS - 2,
+            "as many as in a fan"
+        );
         // The clear item erases: transparent, kept in every pass.
         assert!(
             m.vertices
@@ -1082,7 +1349,7 @@ mod tests {
     /// The stencil counts even-odd, which holes that overlap would fill again.
     #[test]
     fn a_large_area_whose_holes_overlap_is_plain_in_the_stencil() {
-        let wide: Vec<ecad_draw::Pt> = square(0.0, STENCIL_FILL_POINTS)
+        let wide: Vec<Pt> = square(0.0, STENCIL_FILL_POINTS)
             .iter()
             .map(|p| p.map(|v| v * 10.0))
             .collect();
@@ -1091,20 +1358,13 @@ mod tests {
         l.items.push(Item::new(Prim::Fill { rings }));
         let m = GpuMesh::layer(&l.items, l.color, true, |_| true);
         let covers = |at: [f32; 2]| {
-            m.runs.iter().any(|r| {
-                let Run::Stencil { fan, .. } = *r else {
-                    return false;
+            let hits = counted_triangles(&m).into_iter().filter(|[a, b, c]| {
+                let side = |a: &Pt, b: &Pt| {
+                    (b[0] - a[0]) * (at[1] - a[1]) - (b[1] - a[1]) * (at[0] - a[0]) > 0.0
                 };
-                let fans = &m.indices[fan.0 as usize..(fan.0 + fan.1) as usize];
-                let hits = fans.as_chunks::<3>().0.iter().filter(|t| {
-                    let [a, b, c] = t.map(|i| m.vertices[i as usize].pos);
-                    let side = |a: [f32; 2], b: [f32; 2]| {
-                        (b[0] - a[0]) * (at[1] - a[1]) - (b[1] - a[1]) * (at[0] - a[0]) > 0.0
-                    };
-                    side(a, b) == side(b, c) && side(b, c) == side(c, a)
-                });
-                hits.count() % 2 == 1
-            })
+                side(a, b) == side(b, c) && side(b, c) == side(c, a)
+            });
+            hits.count() % 2 == 1
         };
         assert!(covers([-2.03, 0.11]));
         for at in [[-0.31, 0.03], [0.26, 0.03], [0.81, 0.03]] {

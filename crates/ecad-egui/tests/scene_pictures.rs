@@ -821,3 +821,128 @@ fn stays_on_its_plate(screen: &mut Screen, mut view: Scene3dView, layer: FieldLa
         assert_eq!(*uploads.get_or_insert(now), now, "a move uploads nothing");
     }
 }
+
+/// Pictures of what `show` draws, as often as it takes to have one that was kept. The first was drawn.
+fn again(screen: &mut Screen, show: &mut dyn FnMut(&mut egui::Ui)) -> [screen::Picture; 4] {
+    std::array::from_fn(|_| screen.picture_of(show))
+}
+
+/// How many pixels differ from the one in the corner.
+fn drawn(picture: &screen::Picture) -> usize {
+    let empty = screen::Picture(vec![picture.0[0]; picture.0.len()]);
+    picture.differs(&empty, 8)
+}
+
+/// PV-V3D-1.8, PV-V3D-1.9
+#[test]
+fn a_large_scene_that_did_not_change_looks_as_it_was_drawn() {
+    for api in [Api::Desktop, Api::Embedded] {
+        let Some(mut screen) = Screen::new(api) else {
+            return;
+        };
+        // A bed of 1600 pins, in one mesh.
+        let mut pins = Mesh::new("pins", 0);
+        for i in 0..1600 {
+            let (x, y) = (f64::from(i % 40), f64::from(i / 40));
+            let corner = |k: i32| {
+                let (sin, cos) = (f64::from(k) / 40.0 * std::f64::consts::TAU).sin_cos();
+                [x + 0.4 * cos, y + 0.4 * sin]
+            };
+            pins.prism(
+                &[(0..40).map(corner).collect()],
+                0.0,
+                1.0 + f64::from(i % 7),
+            );
+        }
+        assert!(pins.indices.len() > 200_000);
+        let metal = Material::from_srgb_f32("metal", [0.8, 0.6, 0.2, 1.0], 0.0, 0.5);
+        let data = Arc::new(Scene3dData::from_meshes([(pins, metal)]));
+        let mut view = Scene3dView::new(Arc::clone(&data));
+        let first = again(&mut screen, &mut |ui| {
+            view.show(ui, &BTreeSet::new());
+        });
+        assert!(drawn(&first[0]) > 50_000, "{}", drawn(&first[0]));
+        for picture in &first[1..] {
+            assert_eq!(picture.differs(&first[0], 2), 0);
+        }
+        // Another place of the camera, close enough for most of the mesh to be out of view.
+        view.camera.yaw += 40.0;
+        view.camera.distance *= 0.3;
+        let near = again(&mut screen, &mut |ui| {
+            view.show(ui, &BTreeSet::new());
+        });
+        assert!(near[0].differs(&first[0], 8) > 50_000);
+        for picture in &near[1..] {
+            assert_eq!(picture.differs(&near[0], 2), 0);
+        }
+    }
+}
+
+/// PV-V2D-4.10, PV-V2D-4.11
+#[test]
+fn layers_on_the_gpu_look_the_same_when_they_are_kept_and_as_on_the_cpu() {
+    for api in [Api::Desktop, Api::Embedded] {
+        let Some(mut screen) = Screen::new(api) else {
+            return;
+        };
+        let fill = |rings, color| {
+            let kind = ecad_draw::LayerKind::Copper;
+            let mut layer = ecad_draw::DrawLayer::new("c", "c", kind, color, true);
+            layer
+                .items
+                .push(ecad_draw::Item::new(ecad_draw::Prim::Fill { rings }));
+            layer
+        };
+        let ring = |x: f32, y: f32, radius: f32, n: usize| -> Vec<[f32; 2]> {
+            let turn = |i: usize| i as f32 / n as f32 * std::f32::consts::TAU;
+            let at = |i| [x + radius * turn(i).cos(), y + radius * turn(i).sin()];
+            (0..n).map(at).collect()
+        };
+        // A pour with holes, and two smaller ones over it.
+        let mut pour = vec![ring(50.0, 50.0, 48.0, 400)];
+        for i in 0..25 {
+            let (x, y) = ((i % 5) as f32, (i / 5) as f32);
+            pour.push(ring(26.0 + 12.0 * x, 26.0 + 12.0 * y, 4.0, 48));
+        }
+        let layers = vec![
+            fill(pour, ecad_draw::Rgba([200, 60, 50, 200])),
+            fill(
+                vec![ring(30.0, 30.0, 20.0, 300)],
+                ecad_draw::Rgba([50, 90, 200, 128]),
+            ),
+            fill(
+                vec![ring(70.0, 60.0, 15.0, 20)],
+                ecad_draw::Rgba([60, 200, 90, 128]),
+            ),
+        ];
+        let mut drawing = ecad_draw::Drawing::new(layers, ecad_draw::Rgba([20, 20, 30, 255]));
+        drawing.frame = ecad_draw::Bounds::of([[0.0; 2], [100.0; 2]]);
+        for (i, layer) in drawing.layers.iter_mut().enumerate() {
+            layer.key = format!("layer{i}");
+        }
+        let drawing = Arc::new(drawing);
+        let mut of = |is_gpu: bool, zoom: f32| {
+            let mut view = ecad_egui::DrawingView::new(Arc::clone(&drawing));
+            view.set_gpu(is_gpu);
+            let mut show = |view: &mut ecad_egui::DrawingView| {
+                again(&mut screen, &mut |ui| {
+                    view.show(ui, &ecad_egui::Highlight::default(), &[]);
+                })
+            };
+            show(&mut view);
+            view.camera.scale *= zoom;
+            view.camera.center[0] += 10.0 * (zoom - 1.0);
+            show(&mut view)
+        };
+        for zoom in [1.0, 4.0] {
+            let (gpu, cpu) = (of(true, zoom), of(false, zoom));
+            assert!(drawn(&gpu[0]) > 50_000, "{}", drawn(&gpu[0]));
+            for picture in &gpu[1..] {
+                assert_eq!(picture.differs(&gpu[0], 2), 0);
+            }
+            // Only the smoothing of edges is another.
+            let other = gpu[3].differs(&cpu[3], 40);
+            assert!(other < 6000, "{other} pixels");
+        }
+    }
+}
