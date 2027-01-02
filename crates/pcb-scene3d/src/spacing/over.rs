@@ -11,6 +11,7 @@ use std::ops::ControlFlow;
 use crate::math::{IDENTITY, add, cross, distance, dot, lerp, normalize, scaled, sub};
 use crate::nearest::{Box3, Soup, V3, apart, around, normal_of, on_triangle, pairs_within};
 
+use super::Halt;
 use super::air::{is_between, near_both, parts_of, sampled};
 use super::skin::{Place, Skin};
 use super::sleeve::{Sleeve, Spot};
@@ -60,6 +61,7 @@ pub(super) struct Land<'a> {
     pub touch: f64,
     /// The widest gap that a way crosses, at least `touch`.
     pub reach: f64,
+    pub halt: Halt<'a>,
 }
 
 /// A corner of a way, and what it runs over from there: the index of a ground, or `None` over a gap.
@@ -367,7 +369,7 @@ impl Land<'_> {
             debug_assert!(end.is_continue(), "nothing above ends the search");
             let mut kept = vec![false; skin.corners.len()];
             for (e, edge) in skin.edges.iter().enumerate().filter(|(e, _)| is_met[*e]) {
-                if graph.nodes.len() > MOST {
+                if graph.nodes.len() > MOST || self.halt.is_set() {
                     return None;
                 }
                 let line = skin.ends(e as u32);
@@ -395,10 +397,16 @@ impl Land<'_> {
             return None;
         }
         for from in 0..graph.nodes.len() as u32 {
+            if self.halt.is_set() {
+                return None;
+            }
             self.link(&mut graph, from, limit);
         }
         self.land_on(&mut graph, step, limit);
         self.meet(&mut graph, step, limit);
+        if self.halt.is_set() {
+            return None;
+        }
         if is_wide {
             self.thin_out(&mut graph);
         }
@@ -468,6 +476,9 @@ impl Land<'_> {
         let off_faces = self.off_faces;
         let off_faces = [places(off_faces, 0), places(off_faces, 1)].concat();
         for (g, ground) in self.grounds.iter().enumerate() {
+            if self.halt.is_set() {
+                return;
+            }
             // The copper of a board has its outline among the edges of the face already.
             for &p in if ground.is_board { &off_faces } else { &all } {
                 if let Some(near) = ground.skin.soup.nearest_to(p, self.reach_of(g)) {
@@ -486,6 +497,9 @@ impl Land<'_> {
         for (g, ground) in self.grounds.iter().enumerate() {
             let own = &ground.skin.soup;
             for (end, places) in if ground.is_board { &off_faces } else { &all } {
+                if self.halt.is_set() {
+                    return;
+                }
                 let mut met = Vec::new();
                 let done: ControlFlow<()> = pairs_within(
                     own,
@@ -516,6 +530,9 @@ impl Land<'_> {
                 }
             }
             for (h, other) in self.grounds.iter().enumerate().skip(g + 1) {
+                if self.halt.is_set() {
+                    return;
+                }
                 let mut met = Vec::new();
                 let theirs = &other.skin.soup;
                 let touch = self.touch + ground.coat + other.coat;
@@ -620,7 +637,7 @@ impl Land<'_> {
                 return Some((graph, step));
             }
             step *= 2.0;
-            if step > widest {
+            if step > widest || self.halt.is_set() {
                 return None;
             }
         }
@@ -639,7 +656,7 @@ impl Land<'_> {
     fn tighten(&self, mut best: Way, step: f64, finest: f64) -> Way {
         let mut step = step / 2.0;
         for _ in 0..ROUNDS {
-            if step < finest {
+            if step < finest || self.halt.is_set() {
                 break;
             }
             let mut near = Graph::new(step, true);
@@ -903,7 +920,7 @@ impl Graph {
         }
         let mut best = (limit, None);
         while let Some(Open(least, n)) = open.pop() {
-            if least >= best.0 {
+            if least >= best.0 || land.halt.is_set() {
                 break;
             }
             if std::mem::replace(&mut is_done[n as usize], true) {
@@ -1035,6 +1052,7 @@ mod tests {
             off_faces: ends,
             touch: TOUCH,
             reach: TOUCH,
+            halt: Halt::default(),
         };
         let limit = 12.0;
         let graph = land.first(0.2, limit, false, MOST).unwrap();

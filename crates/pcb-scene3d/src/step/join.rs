@@ -137,7 +137,7 @@ fn write(
             }
             out.replace_range(older, newer);
         }
-        let mut own: Vec<u64> = found.products().into_iter().map(|(_, s)| s).collect();
+        let mut own: Vec<u64> = found.products().into_iter().flat_map(|(_, s)| s).collect();
         // The product of the file is the one of the assembly that names it, which has the shape already.
         let doubled = if inner.contains(&at) {
             found.definitions_of(&own)

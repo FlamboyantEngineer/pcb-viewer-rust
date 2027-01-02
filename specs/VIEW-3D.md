@@ -68,7 +68,8 @@ Sources: `scene3d.rs` and `scene3d/` in `crates/ecad-scene/src/` and in `crates/
   components on.
 - **2.11** The materials of its solids and the interfaces between them are in [MATERIALS.md](MATERIALS.md).
 - **2.12** `reuse_buffers` gives a scene that was built again the buffers of the meshes that are as they were, so
-  that a view uploads only what is new.
+  that a view uploads only what is new. `with_components` gives the components of a board other models and keeps
+  the meshes of the board itself: `build_components` makes the scene for that without them.
 - **2.13** `Scene3dView::set_highlight` shows some meshes in colours of their own and fades the rest, over fields
   and materials alike. The scene keeps its buffers and its revision. `HighlightedSurface::triangles` belong to
   the geometry of the scene shown when they are given. They are not drawn while the mesh has another one or lacks a

@@ -274,6 +274,12 @@ fn dimensions_stay_with_the_board_and_go_with_what_moved() {
     // The first pad moves: what was measured from it is gone, the rest stays.
     shown.board.pads[0].position = p(2.5, 3.0);
     let moved = board_drawing(&shown.board, &turned);
+    // Also in a view of its own, as of a file that was read again.
+    let kept = shown.view.keep_dimensions();
+    let mut again = DrawingView::new(arc(moved.clone()));
+    assert_eq!(again.restore_dimensions(&kept), 2);
+    assert_eq!(again.dimensions().len(), 1);
+    assert_eq!(again.dimensions()[0].id, kept.all()[1].id);
     shown.view.set_drawing(arc(moved));
     shown.frame();
     assert_eq!(shown.lengths(), ["2 mm"]);

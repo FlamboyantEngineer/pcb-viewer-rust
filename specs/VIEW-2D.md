@@ -201,7 +201,8 @@ The same schemes in the 3D view (PV-V3D-3.2):
 - **6.6** Dimensions stay when the board is turned over. In another drawing those stay whose ends or objects are where they were,
   within 1 µm, and the others go. It does not matter whether their layer is shown, what else lies there or that an
   object has another number now. A retained clearance shows the current distance and whether the objects
-  touch, even for a shift below 1 µm. `ViewState` does not have the dimensions.
+  touch, even for a shift below 1 µm. `ViewState` does not have the dimensions: `keep_dimensions` takes them from a view
+  and `restore_dimensions` puts them in another one of the same board, by the same rule, and tells how many went.
 - **6.7** The text is at the middle of the part of the line that is in the picture. Texts make room for each other and
   lie over all lines.
 - **6.8** `DrawingLook` has the colours, at first those of the 3D view (PV-MEAS-7).
